@@ -9,10 +9,12 @@
 //   绑定后 group 可以从绑定推导，agent 不需要（也不应该）在提示词里记组名。
 import { Type } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { basename } from "node:path";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { basename, isAbsolute, relative, resolve } from "node:path";
 import { META_DIR, META_PROJECT, PROJECTS_DIR } from "./paths.mjs";
 import { loadAssistant, loadEnabledAgentDef } from "./agents.mjs";
 import { ConversationMeta } from "./extension.mjs";
+import { projectRoot } from "./files.mjs";
 import {
   MAX_REPORT_BYTES,
   deleteReport,
@@ -75,6 +77,82 @@ function pickGroup(actor, requested) {
 
 const text = (value) => ({ output: [{ type: "text", text: value }] });
 
+/**
+ * 「像不像一个文件路径」：单行、绝对路径、无空白、带扩展名。
+ * 正文几乎不可能长这样（多行、含空白），所以这个判据足够把两者分开。
+ */
+const PATH_LIKE = /^\/[^\s]*\.[A-Za-z0-9]{1,8}$/;
+
+/**
+ * content 的两种形态：正文，或者项目内某个文件的绝对路径。
+ *
+ * 为什么需要路径形态：
+ *   完整明细报告动辄几百 KB。让模型逐字复述不但慢（实测 26 万字符要 4~6 分钟、
+ *   4 万 output tokens），而且极不可靠 —— 实测 33 次发布只有 5 次内容完整，
+ *   其余要么流式连接被掐断（terminated），要么少抄了几百台设备的 <tr> 行却不报错。
+ *   服务端直接读文件，是唯一能保证「逐字节一致」的办法。
+ *
+ * 判定策略（宁可报错，也不要把路径当正文存进去）：
+ *   1. 不像路径 → 当正文，行为与从前完全一致
+ *   2. 像路径   → 必须解析到项目内的真实普通文件，否则明确报错
+ *
+ * 路径白名单：realpath 之后必须仍在项目目录之下，
+ *   这样 `../` 穿越和「软链指向项目外」都挡得住。
+ */
+async function resolveContent(project, raw, explicitFormat) {
+  const inline = String(raw ?? "");
+  const candidate = inline.trim();
+  if (!PATH_LIKE.test(candidate)) {
+    return { content: inline, format: explicitFormat ?? "md", source: null, formatConflict: false };
+  }
+
+  const root = await realpath(await projectRoot(project)).catch(() => projectRoot(project));
+  const real = await realpath(resolve(candidate)).catch(() => null);
+  if (!real) {
+    throw new Error(
+      `content 看起来是文件路径，但文件不存在或不可读：${candidate}\n` +
+        "若要发布正文，请直接传正文内容。",
+    );
+  }
+  const info = await stat(real);
+  if (!info.isFile()) throw new Error(`不是一个普通文件：${candidate}`);
+  const rel = relative(root, real);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+    throw new Error(`只能发布项目「${project}」内的文件（${root} 之下），拒绝：${candidate}`);
+  }
+  if (info.size > MAX_REPORT_BYTES) {
+    throw new Error(
+      `文件 ${(info.size / 1024 / 1024).toFixed(1)}MB 超过报告上限 ` +
+        `${Math.round(MAX_REPORT_BYTES / 1024 / 1024)}MB`,
+    );
+  }
+  const content = await readFile(real, "utf-8");
+  if (!content.trim()) throw new Error(`文件内容为空：${candidate}`);
+
+  // 扩展名是事实：路径模式下一律按扩展名定格式（调用方给的 format 若与之不符，只提示不改判）。
+  const ext = real.slice(real.lastIndexOf(".")).toLowerCase();
+  const format = ext === ".html" || ext === ".htm" ? "html" : "md";
+  return {
+    content,
+    format,
+    source: real,
+    formatConflict: Boolean(explicitFormat) && explicitFormat !== format,
+  };
+}
+
+/** 正文规模摘要：给 agent 一个能自检的硬依据（不再靠「几 KB」这种模糊判断）。 */
+function bodyScale(content, format) {
+  const bytes = Buffer.byteLength(content, "utf-8");
+  // 行数与 wc -l 对齐（只数换行符），方便 agent 用 shell 直接对照。
+  const lines = (content.match(/\n/g) ?? []).length;
+  const parts = [`${bytes.toLocaleString("en-US")} 字节`, `${lines} 行`];
+  if (format === "html") {
+    const rows = (content.match(/<tr[\s>]/g) ?? []).length;
+    parts.push(`明细行 <tr> ${rows} 个`);
+  }
+  return parts.join(" / ");
+}
+
 /** 统一的错误出口：报告类失败以文本返回（不抛错），模型能读到原因并自我纠正。 */
 function guarded(handler) {
   return async (args, api, ctx) => {
@@ -99,10 +177,15 @@ const ReportPublishTool = defineTool({
   description:
     "把一份报告发布到报告组。组内每次发布都是独立的新报告（按时间戳保存），不会覆盖历史报告。" +
     "markdown 直接写正文即可；html 必须是单文件自包含（内联 js/css/图片，禁止引用 CDN 或外链图片）。" +
+    "content 可以是正文，也可以是项目内某个文件的绝对路径（服务端直接读取该文件，不经过模型上下文）—— " +
+    "几百 KB 的完整明细报告请优先用路径，避免逐字转述造成内容残缺。" +
     `单份上限 ${Math.round(MAX_REPORT_BYTES / 1024 / 1024)}MB。` +
     "需要当前 agent 已绑定报告组才能使用；只绑定一个组时可以省略 group 参数。",
   parameters: Type.Object({
-    content: Type.String({ description: "报告正文（markdown 或完整 html）" }),
+    content: Type.String({
+      description:
+        "报告正文（markdown 或完整 html），或项目内文件的绝对路径（服务端直接读取该文件，不经过模型上下文）",
+    }),
     title: Type.Optional(Type.String({ description: "报告标题，缺省用发布时间" })),
     format: Type.Optional(
       Type.Union([Type.Literal("md"), Type.Literal("html")], { description: "报告格式，默认 md" }),
@@ -113,11 +196,12 @@ const ReportPublishTool = defineTool({
   execute: guarded(async (args, api, ctx) => {
     const actor = await actorOf(api, ctx);
     const group = pickGroup(actor, args.group);
+    const resolved = await resolveContent(actor.project, args.content, args.format);
     const published = await publishReport(actor.project, group, {
       agent: actor.actor,
       title: args.title,
-      format: args.format ?? "md",
-      content: args.content,
+      format: resolved.format,
+      content: resolved.content,
     });
     const [{ group: summary, reports }, groups] = await Promise.all([
       listReports(actor.project, group),
@@ -125,14 +209,20 @@ const ReportPublishTool = defineTool({
     ]);
     const meta = groups.find((item) => item.slug === group);
     const position = reports.findIndex((item) => item.stamp === published.stamp) + 1;
-    return text(
-      [
-        `已发布到报告组「${meta?.name ?? group}」：${published.title}`,
-        `编号 ${published.stamp}（组内第 ${position}/${reports.length} 份，共 ${summary.reportCount} 份）`,
-        `可见性：${published.visibility === "public" ? "公开（任何拿到链接的人都能看）" : "仅登录可见"}`,
-        `查看：/reports/${actor.project}/${group}/${published.stamp}`,
-      ].join("\n"),
+    const lines = [
+      `已发布到报告组「${meta?.name ?? group}」：${published.title}`,
+      `编号 ${published.stamp}（组内第 ${position}/${reports.length} 份，共 ${summary.reportCount} 份）`,
+    ];
+    if (resolved.source) lines.push(`正文来源：文件 ${resolved.source}`);
+    lines.push(`正文规模：${bodyScale(resolved.content, resolved.format)}`);
+    if (resolved.formatConflict) {
+      lines.push(`注意：format 与文件类型不符，已按文件扩展名按 ${resolved.format} 处理`);
+    }
+    lines.push(
+      `可见性：${published.visibility === "public" ? "公开（任何拿到链接的人都能看）" : "仅登录可见"}`,
+      `查看：/reports/${actor.project}/${group}/${published.stamp}`,
     );
+    return text(lines.join("\n"));
   }),
 });
 

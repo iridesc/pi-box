@@ -2,8 +2,8 @@
 // 工具是 agent 唯一的写入通道，所以这里测的是「它能不能被绕过」。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 const root = await mkdtemp(join(tmpdir(), "pibox-report-tools-"));
@@ -145,4 +145,89 @@ test("缺少项目上下文时给出可读错误（不抛异常）", async () =>
   const api = { conversationId: "c", env: {}, snapshot: async () => ({}) };
   const result = await tool("report_publish").execute({ content: "# x" }, api, {});
   assert.match(textOf(result), /无法确定当前项目/);
+});
+
+// ── content 传文件路径（服务端直读）────────────────────────────────────────
+// 背景：几百 KB 的明细报告靠模型逐字复述实测只有 15% 成功率，
+// 残件还不报错。所以 content 要能直接给路径，由服务端读文件。
+
+test("content 传项目内文件路径：服务端直读，格式按扩展名推断", async () => {
+  const file = join(projectDir, "tools", "reports", "audit_demo.html");
+  await mkdir(dirname(file), { recursive: true });
+  const html =
+    "<!DOCTYPE html><html><body><table id=\"audit\">" +
+    "<tr><td>203.0.113.1</td></tr><tr><td>203.0.113.2</td></tr>" +
+    "</table></body></html>";
+  await writeFile(file, html, "utf-8");
+
+  const result = await tool("report_publish").execute({ content: file, title: "明细版" }, apiFor("auditor"), {});
+  const text = textOf(result);
+  assert.match(text, /已发布到报告组/);
+  assert.match(text, /正文来源：文件/, "回执必须说清楚正文来自文件");
+  assert.match(text, /正文规模：/, "回执必须给出可自检的规模");
+  assert.match(text, /明细行 <tr> 2 个/, "html 报告要报出明细行数");
+  assert.match(text, new RegExp(`正文规模：${Buffer.byteLength(html, "utf-8")}`));
+
+  // 落盘正文必须与源文件逐字节一致
+  const listed = await tool("report_list").execute({ group: "daily-audit" }, apiFor("auditor"), {});
+  const stamp = /(\d{8}-\d{6}(?:-\d+)?)/.exec(textOf(listed))?.[1];
+  assert.ok(stamp);
+  const detail = await tool("report_read").execute({ stamp }, apiFor("auditor"), {});
+  assert.match(textOf(detail), /203\.0\.113\.2/);
+});
+
+test("content 传路径时：项目外的路径被拒", async () => {
+  const outside = join(root, "outside.html");
+  await writeFile(outside, "<html>secret</html>", "utf-8");
+  const result = await tool("report_publish").execute({ content: outside }, apiFor("auditor"), {});
+  assert.match(textOf(result), /只能发布项目「demo」内的文件/);
+});
+
+test("content 传路径时：用 .. 穿越也被拒", async () => {
+  // 文件真实存在于 workspace 之下、但不在项目 demo 里（模拟穿越到兄弟项目）
+  const outside = join(root, "workspace", "outside.html");
+  await writeFile(outside, "<html>secret</html>", "utf-8");
+  const sneaky = join(projectDir, "..", "outside.html");
+  const result = await tool("report_publish").execute({ content: sneaky }, apiFor("auditor"), {});
+  assert.match(textOf(result), /只能发布项目「demo」内的文件/);
+});
+
+test("content 传路径时：文件不存在要报错，而不是把路径当正文存进去", async () => {
+  const missing = join(projectDir, "tools", "reports", "not_there.html");
+  const result = await tool("report_publish").execute({ content: missing }, apiFor("auditor"), {});
+  assert.match(textOf(result), /看起来是文件路径，但文件不存在或不可读/);
+});
+
+test("content 传路径时：目录不是普通文件，要报错", async () => {
+  const dir = join(projectDir, "tools", "reports.html");
+  await mkdir(dir, { recursive: true });
+  const result = await tool("report_publish").execute({ content: dir }, apiFor("auditor"), {});
+  assert.match(textOf(result), /不是一个普通文件/);
+});
+
+test("content 传 html 路径时：外链检查依然生效（不能绕过去）", async () => {
+  const file = join(projectDir, "tools", "reports", "evil.html");
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, '<script src="https://evil.example.com/x.js"></script>', "utf-8");
+  const result = await tool("report_publish").execute({ content: file }, apiFor("auditor"), {});
+  assert.match(textOf(result), /自包含/);
+});
+
+test("content 仍是普通正文时行为不变（回归）", async () => {
+  const result = await tool("report_publish").execute(
+    { content: "# 今天的审计\n\n一切正常。" },
+    apiFor("auditor"),
+    {},
+  );
+  const text = textOf(result);
+  assert.match(text, /已发布到报告组/);
+  assert.doesNotMatch(text, /正文来源：文件/);
+  assert.match(text, /正文规模：\d+ 字节 \/ \d+ 行/);
+});
+
+test("content 是一行以 / 开头但不是路径的正文时，按正文处理", async () => {
+  // 单行、无扩展名 → 不像路径 → 正常当正文发布
+  const result = await tool("report_publish").execute({ content: "/是设备离线" }, apiFor("auditor"), {});
+  assert.match(textOf(result), /已发布到报告组/);
+  assert.doesNotMatch(textOf(result), /正文来源：文件/);
 });
