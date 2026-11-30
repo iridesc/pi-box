@@ -11,7 +11,7 @@ import { Type } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve } from "node:path";
-import { META_DIR, META_PROJECT, PROJECTS_DIR } from "./paths.mjs";
+import { META_DIR, META_PROJECT, PROJECTS_DIR, publicUrl } from "./paths.mjs";
 import { loadAssistant, loadEnabledAgentDef } from "./agents.mjs";
 import { ConversationMeta } from "./extension.mjs";
 import { projectRoot } from "./files.mjs";
@@ -76,6 +76,38 @@ function pickGroup(actor, requested) {
 }
 
 const text = (value) => ({ output: [{ type: "text", text: value }] });
+
+/**
+ * 同时给模型（output 文本）和程序/UI（details 结构化字段）两种形式。
+ *
+ * 为什么两处都要给：pi 发给模型的只有 output 里的文本，details 只留在本地记录与 UI；
+ * 反过来，程序/codemode 脚本读的是 details，光有文本就没法程序化取字段。
+ */
+const textWithDetails = (value, details) => ({
+  output: [{ type: "text", text: value }],
+  details,
+});
+
+/**
+ * 报告的两个链接。
+ *
+ * - `report_url`：管理页链接（需登录）。始终是这一份报告在报告组里的位置。
+ * - `report_public_url`：免认证公开链接。**只有公开组才有**（私有组不给，
+ *   否则等于把内网 IP/HASH 的明细泄露出去）。
+ *
+ * 没配置 PI_BOX_PUBLIC_URL → 两个都返回空字符串：宁可不给链接，也不给一个猜出来的
+ * （localhost 链接在别人浏览器里打不开，比空更误导）。
+ */
+function reportLinks(project, group, stamp, published) {
+  const base = publicUrl();
+  if (!base) return { report_url: "", report_public_url: "" };
+  const query = `project=${encodeURIComponent(project)}&group=${encodeURIComponent(group)}&stamp=${encodeURIComponent(stamp)}`;
+  const isPublic = published.visibility === "public" && Boolean(published.publicSlug);
+  return {
+    report_url: `${base}/reports?${query}`,
+    report_public_url: isPublic ? `${base}/r/${published.publicSlug}/${encodeURIComponent(stamp)}` : "",
+  };
+}
 
 /**
  * 「像不像一个文件路径」：单行、绝对路径、无空白、带扩展名。
@@ -179,6 +211,7 @@ const ReportPublishTool = defineTool({
     "markdown 直接写正文即可；html 必须是单文件自包含（内联 js/css/图片，禁止引用 CDN 或外链图片）。" +
     "content 可以是正文，也可以是项目内某个文件的绝对路径（服务端直接读取该文件，不经过模型上下文）—— " +
     "几百 KB 的完整明细报告请优先用路径，避免逐字转述造成内容残缺。" +
+    "返回里带 report_url（需登录的管理页链接）与 report_public_url（仅公开组才有的免认证链接，可直接分享）。" +
     `单份上限 ${Math.round(MAX_REPORT_BYTES / 1024 / 1024)}MB。` +
     "需要当前 agent 已绑定报告组才能使用；只绑定一个组时可以省略 group 参数。",
   parameters: Type.Object({
@@ -209,6 +242,7 @@ const ReportPublishTool = defineTool({
     ]);
     const meta = groups.find((item) => item.slug === group);
     const position = reports.findIndex((item) => item.stamp === published.stamp) + 1;
+    const links = reportLinks(actor.project, group, published.stamp, published);
     const lines = [
       `已发布到报告组「${meta?.name ?? group}」：${published.title}`,
       `编号 ${published.stamp}（组内第 ${position}/${reports.length} 份，共 ${summary.reportCount} 份）`,
@@ -219,10 +253,21 @@ const ReportPublishTool = defineTool({
       lines.push(`注意：format 与文件类型不符，已按文件扩展名按 ${resolved.format} 处理`);
     }
     lines.push(
-      `可见性：${published.visibility === "public" ? "公开（任何拿到链接的人都能看）" : "仅登录可见"}`,
-      `查看：/reports/${actor.project}/${group}/${published.stamp}`,
+      published.visibility === "public"
+        ? "可见性：公开（report_public_url 免登录可访问）"
+        : "可见性：仅登录可见（无免认证公开链接）",
+      `report_url: ${links.report_url}`,
+      `report_public_url: ${links.report_public_url}`,
     );
-    return text(lines.join("\n"));
+    return textWithDetails(lines.join("\n"), {
+      stamp: published.stamp,
+      group,
+      project: actor.project,
+      title: published.title,
+      visibility: published.visibility,
+      bytes: published.bytes,
+      ...links,
+    });
   }),
 });
 

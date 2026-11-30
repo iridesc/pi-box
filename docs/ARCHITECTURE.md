@@ -208,6 +208,21 @@ Agent 的 frontmatter 写 `reports: [组名]` 才能发布到该组。没绑定�
 
 回执带「正文来源」与「正文规模（字节 / 行 / `<tr>` 数）」，让 agent 有硬依据自检——这是堵住「静默残件混过模糊自检」的关键。
 
+### 为什么报告链接要分成两个字段
+
+`report_publish` 返回两个链接：
+
+| 字段 | 形态 | 谁能打开 |
+|---|---|---|
+| `report_url` | `<base>/reports?project=&group=&stamp=` | 仅登录用户（管理页） |
+| `report_public_url` | `<base>/r/<publicSlug>/<stamp>` | **任何人，免认证** |
+
+`report_public_url` **只在公开组才有**：报告里含内网 IP / HASH，私有组不该有免认证入口。
+
+两者都基于 `PI_BOX_PUBLIC_URL` 环境变量。**没配就两个都返回空字符串** —— 工具执行时拿不到 HTTP 请求上下文（`req.headers.host` 只在路由层有），猜一个 localhost 出来的链接在别人浏览器里必然打不开，比不给链接更误导。
+
+链接只出现在 `output` 文本里是不够的：`details` 不会进模型上下文（pi 只把 `content` 发给模型），所以两个字段同时写进 `output` 文本（模型可见）与 `details`（程序/UI 可见）。
+
 ### 为什么图片内联，文件只给路径
 
 模型要「看」图，就必须有 image block 进上下文。用户消息里的 image block **不会**像

@@ -22,6 +22,20 @@ export const META_AGENTS_DIR = join(META_DIR, "agents");
 // 持久化数据目录（SQLite + config.json）
 export const DATA_DIR = process.env.PI_BOXD_DATA_DIR ?? join(WORKSPACE, ".pi-boxd");
 export const PORT = Number(process.env.PORT ?? 8787);
+
+/**
+ * 对外可访问的基地址（如 http://pi-box.example.com:30142）。
+ *
+ * 用途：给报告组拼「可分享的链接」。报告组里存着的报告可能是几十万字节的完整明细，
+ * 链接必须能在没登录的浏览器里打开（企微群里贴的链接就是这种情况），所以要拼成
+ * 免认证的 /r/<publicSlug>/<stamp> 形态，而不是需要 Basic Auth 的管理页路径。
+ *
+ * 没配就没有可分享的链接 —— 此时 report_url / report_public_url 都返回空字符串，
+ * 不猜、不用 localhost 兜底（错的链接比没有链接更糟）。
+ */
+export function publicUrl() {
+  return String(process.env.PI_BOX_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+}
 // 静态页面目录
 export const WEB_DIR = process.env.PI_BOXD_WEB_DIR
   ? resolve(process.env.PI_BOXD_WEB_DIR)

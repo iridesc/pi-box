@@ -19,7 +19,7 @@ await mkdir(join(root, "meta"), { recursive: true });
 await mkdir(join(root, "data"), { recursive: true });
 
 const { ReportExtension } = await import("../src/report-tools.mjs");
-const { createGroup } = await import("../src/reports.mjs");
+const { createGroup, setGroupVisibility, loadGroupMeta } = await import("../src/reports.mjs");
 
 test.after(async () => {
   await rm(root, { recursive: true, force: true });
@@ -230,4 +230,71 @@ test("content 是一行以 / 开头但不是路径的正文时，按正文处理
   const result = await tool("report_publish").execute({ content: "/是设备离线" }, apiFor("auditor"), {});
   assert.match(textOf(result), /已发布到报告组/);
   assert.doesNotMatch(textOf(result), /正文来源：文件/);
+});
+
+// ── 报告链接（report_url / report_public_url）────────────────────────────────
+// 企微群里贴的链接必须是免认证的 /r/<slug>/<stamp>；管理页链接需登录。
+
+test("配置了 PI_BOX_PUBLIC_URL 且组是私有时：report_url 有值、report_public_url 为空", async () => {
+  process.env.PI_BOX_PUBLIC_URL = "http://pi.example:30142";
+  await createGroup(PROJECT, { name: "私有组", slug: "private-group" });
+  await writeAgent("priv-auditor", "reports: [private-group]\ntools: []");
+  const result = await tool("report_publish").execute(
+    { content: "# 私有组报告" },
+    apiFor("priv-auditor"),
+    {},
+  );
+  const text = textOf(result);
+  assert.match(text, /report_url: http:\/\/pi\.example:30142\/reports\?project=demo&group=private-group&stamp=\d{8}-\d{6}/);
+  assert.match(text, /report_public_url:\s*$/m, "私有组不能给免认证链接");
+  assert.equal(result.details.report_url.startsWith("http://pi.example:30142/reports?"), true);
+  assert.equal(result.details.report_public_url, "");
+});
+
+test("配置了 PI_BOX_PUBLIC_URL 且组是公开时：两个链接都有，public 是 /r/ 形态", async () => {
+  process.env.PI_BOX_PUBLIC_URL = "http://pi.example:30142";
+  await createGroup(PROJECT, { name: "公开组", slug: "public-group" });
+  await setGroupVisibility(PROJECT, "public-group", "public");
+  await writeAgent("pub-auditor", "reports: [public-group]\ntools: []");
+  const result = await tool("report_publish").execute(
+    { content: "# 公开组报告" },
+    apiFor("pub-auditor"),
+    {},
+  );
+  const text = textOf(result);
+  assert.match(text, /report_url: http:\/\/pi\.example:30142\/reports\?project=demo&group=public-group&stamp=/);
+  assert.match(text, /report_public_url: http:\/\/pi\.example:30142\/r\/[0-9a-f]{16,64}\/\d{8}-\d{6}/);
+  const groupMeta = await loadGroupMeta(PROJECT, "public-group");
+  assert.ok(
+    result.details.report_public_url.includes(`/r/${groupMeta.publicSlug}/`),
+    "公开链接必须用组自己的 publicSlug",
+  );
+  assert.match(text, /可见性：公开/);
+});
+
+test("没配置 PI_BOX_PUBLIC_URL 时：两个链接都是空字符串", async () => {
+  delete process.env.PI_BOX_PUBLIC_URL;
+  const result = await tool("report_publish").execute(
+    { content: "# 无链接报告" },
+    apiFor("auditor"),
+    {},
+  );
+  const text = textOf(result);
+  assert.match(text, /report_url:\s*$/m);
+  assert.match(text, /report_public_url:\s*$/m);
+  assert.equal(result.details.report_url, "");
+  assert.equal(result.details.report_public_url, "");
+  delete process.env.PI_BOX_PUBLIC_URL;
+});
+
+test("PI_BOX_PUBLIC_URL 末尾多余的斜杠会被去掉", async () => {
+  process.env.PI_BOX_PUBLIC_URL = "http://pi.example:30142///";
+  const result = await tool("report_publish").execute(
+    { content: "# 斜杠报告" },
+    apiFor("auditor"),
+    {},
+  );
+  assert.match(textOf(result), /report_url: http:\/\/pi\.example:30142\/reports\?/);
+  assert.doesNotMatch(textOf(result), /30142\/\/+/);
+  delete process.env.PI_BOX_PUBLIC_URL;
 });
