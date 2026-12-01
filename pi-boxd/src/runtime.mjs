@@ -7,7 +7,7 @@
 // 为了让 routes / web 层不用改成 getter，这里导出 `harness` / `context` / `mcpBridge`
 // 三个**转发 Proxy**：读取时总是取当前运行时的目标对象并绑定 this。
 import { cleanDatabase, dueForAutoClean, loadCleanupConfig, pruneAllLogs } from "./cleanup.mjs";
-import { ensureProjectConversations, createHarness } from "./harness.mjs";
+import { ensureProjectConversations, createHarness, syncAllConfig } from "./harness.mjs";
 import { listProjects } from "./agents.mjs";
 import { startProjectScheduler } from "./schedules.mjs";
 
@@ -157,6 +157,39 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
     durationMs: Date.now() - startedAt.getTime(),
     result: cleaned,
   };
+}
+
+/**
+ * MCP 看门狗：定期重连失败的 MCP server。
+ *
+ * 为什么要它：MCP 只在启动和配置变更时握手一次。外部服务比 pi-boxd 晚起、或者临时挂掉时，
+ * 那条 server 会永远停在「连不上」——配置还在、工具却消失，用户只能重启容器。
+ * 这里每隔一段时间只重试**失败的** server（连上的不动，免得打断正在跑的工具调用）。
+ */
+export function startMcpWatchdog({ intervalMs = 60_000 } = {}) {
+  let running = false;
+  let closed = false;
+  const tick = async () => {
+    if (running || closed || maintenance) return;   // 维护窗口内 harness 正在重建，别插手
+    running = true;
+    try {
+      const rt = current;
+      if (!rt?.mcpBridge) return;
+      const result = await rt.mcpBridge.retryFailed();
+      if (result.recovered.length === 0) return;
+      console.log(`[mcp] 重连成功：${result.recovered.join(", ")}`);
+      rt.updateMcpNamespaces?.();
+      // 已存在的会话里，agent 的工具集是创建时的快照：刷新一下才能用上恢复的 MCP。
+      await syncAllConfig(rt.harness);
+    } catch (error) {
+      console.error("[mcp] 重连失败：", error?.message ?? error);
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(() => tick().catch(console.error), intervalMs);
+  timer.unref?.();
+  return { close: () => { closed = true; clearInterval(timer); }, tick };
 }
 
 /** 定时清理：日志 + （可选）数据库。数据库清理要求当前没有任务在跑。 */

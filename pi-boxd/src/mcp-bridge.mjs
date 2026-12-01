@@ -6,7 +6,7 @@ import { McpClient, StdioTransport, StreamableHttpTransport, toLlmContent } from
 
 import { loadMcpConfig } from "./io.mjs";
 import { PROJECTS_DIR } from "./paths.mjs";
-import { setMcpToolsByServer } from "./agents.mjs";
+import { setMcpToolsByServer, mcpToolEntry } from "./agents.mjs";
 
 const NAME_RE = /^[A-Za-z0-9_-]+$/;
 const EXPOSURES = new Set(["codemode", "codemode-deferred", "deferred", "direct", "hidden"]);
@@ -42,6 +42,7 @@ function transportFor(name, config) {
       openGetStream: true,
     });
   }
+  // stderr: "pipe" —— 子进程自己报的错（文件不存在、依赖缺失…）是这个场景唯一的原因线索。
   return new StdioTransport({
     command: expandValue(config.command),
     args: (config.args ?? []).map(expandValue),
@@ -50,6 +51,30 @@ function transportFor(name, config) {
     inheritEnv: true,
     stderr: "pipe",
   });
+}
+
+/** stderr 摘要长度上限：连接失败时这是唯一能看清原因的地方。 */
+const STDERR_TAIL_LIMIT = 600;
+
+/** 取 stdio 子进程 stderr 的尾部摘要。子进程秒退时，握手错误只会说「连接关闭」，真正原因在这里。 */
+function stderrTail(transport) {
+  const raw = typeof transport?.stderr === "string" ? transport.stderr : "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return trimmed.length > STDERR_TAIL_LIMIT ? `…${trimmed.slice(-STDERR_TAIL_LIMIT)}` : trimmed;
+}
+
+/** 把底层错误翻译成一句人能直接看懂的话（前端原样展示，不再只说「连接失败」）。 */
+export function describeMcpError(error, transport) {
+  const parts = [];
+  parts.push(error instanceof Error ? error.message : String(error));
+  const status = error?.status ?? error?.statusCode;
+  if (Number.isFinite(status)) parts.push(`HTTP ${status}`);
+  const body = typeof error?.body === "string" ? error.body.trim() : "";
+  if (body) parts.push(body.slice(0, 200));
+  const stderr = stderrTail(transport);
+  if (stderr) parts.push(`stderr: ${stderr}`);
+  return parts.join(" · ");
 }
 
 function normalizePart(value) {
@@ -123,6 +148,49 @@ export class McpDurableBridge {
     this.status = new Map();
   }
 
+  /** 连接单个 server 并把工具装进 registry。失败只记录状态，不抛（一个 server 挂掉不该拖垮其它）。 */
+  async connectServer(name, rawConfig, used) {
+    const attempts = (this.status.get(name)?.attempts ?? 0) + 1;
+    let client = null;
+    let transport = null;
+    try {
+      const config = validatePublicMcpConfig(name, rawConfig);
+      client = new McpClient({ name: "pi-box", version: "0.1.0", requestTimeoutMs: (config.timeout ?? 60) * 1000 });
+      transport = transportFor(name, config);
+      await client.connect(transport);
+      const listed = await client.listTools();
+      const tools = createDurableMcpTools(name, config, client, listed, used);
+      const extension = defineExtension({ name: `mcp:${name}`, tools });
+      // 重连场景：旧扩展可能还挂着，先卸后装，避免同名工具重复注册。
+      const stale = this.extensions.get(name);
+      if (stale) this.registry.uninstall(stale);
+      this.registry.install(extension);
+      this.connections.set(name, client);
+      this.extensions.set(name, extension);
+      this.toolsByServer.set(name, tools);
+      this.status.set(name, {
+        connected: true,
+        tools: tools.map((tool) => tool.name),
+        error: null,
+        attempts,
+        at: new Date().toISOString(),
+      });
+      return { ok: true, tools };
+    } catch (error) {
+      const message = describeMcpError(error, transport);
+      if (client) await client.close().catch(() => {});
+      this.status.set(name, {
+        connected: false,
+        tools: [],
+        error: message,
+        attempts,
+        at: new Date().toISOString(),
+      });
+      console.error(`[mcp] ${name} 连接失败：${message}`);
+      return { ok: false, error: message };
+    }
+  }
+
   async reload() {
     await this.close();
     const { mcpServers = {} } = await loadMcpConfig();
@@ -130,32 +198,68 @@ export class McpDurableBridge {
     const normalizedServers = new Set();
     for (const [name, rawConfig] of Object.entries(mcpServers)) {
       if (rawConfig.enabled === false) continue;
-      try {
-        const config = validatePublicMcpConfig(name, rawConfig);
-        const normalizedServer = normalizePart(name);
-        if (normalizedServers.has(normalizedServer)) throw new Error(`MCP 名称与另一服务规范化后冲突：${name}`);
-        normalizedServers.add(normalizedServer);
-        const client = new McpClient({ name: "pi-box", version: "0.1.0", requestTimeoutMs: (config.timeout ?? 60) * 1000 });
-        await client.connect(transportFor(name, config));
-        const listed = await client.listTools();
-        const tools = createDurableMcpTools(name, config, client, listed, used);
-        const extension = defineExtension({ name: `mcp:${name}`, tools });
-        this.registry.install(extension);
-        this.connections.set(name, client);
-        this.extensions.set(name, extension);
-        this.toolsByServer.set(name, tools);
-        this.status.set(name, { connected: true, tools: tools.map((tool) => tool.name), error: null });
-      } catch (error) {
-        this.status.set(name, { connected: false, tools: [], error: error instanceof Error ? error.message : String(error) });
-        console.error(`[mcp] ${name} 连接失败：${this.status.get(name).error}`);
+      const normalizedServer = normalizePart(name);
+      if (normalizedServers.has(normalizedServer)) {
+        const message = `MCP 名称与另一服务规范化后冲突：${name}`;
+        this.status.set(name, { connected: false, tools: [], error: message, attempts: 1, at: new Date().toISOString() });
+        console.error(`[mcp] ${message}`);
+        continue;
       }
+      normalizedServers.add(normalizedServer);
+      await this.connectServer(name, rawConfig, used);
     }
     setMcpToolsByServer(this.toolsByServer);
     return this.snapshot();
   }
 
+  /**
+   * 只重连失败的 server（已经连上的保持不动，免得打断正在跑的工具调用）。
+   * 用途：外部服务比 pi-boxd 晚启动、或临时掉线时，不必重启容器就能自愈。
+   */
+  async retryFailed() {
+    const failed = [...this.status.entries()].filter(([, state]) => !state.connected).map(([name]) => name);
+    if (failed.length === 0) return { attempted: [], recovered: [] };
+    const { mcpServers = {} } = await loadMcpConfig();
+    // 工具名全局唯一：重连时要避开已连接 server 已占用的名字。
+    const used = new Set();
+    for (const tools of this.toolsByServer.values()) for (const tool of tools) used.add(tool.name);
+    const recovered = [];
+    for (const name of failed) {
+      const raw = mcpServers[name];
+      if (!raw || raw.enabled === false) continue;   // 配置已删或已停用：不重试
+      const result = await this.connectServer(name, raw, used);
+      if (result.ok) recovered.push(name);
+    }
+    if (recovered.length > 0) setMcpToolsByServer(this.toolsByServer);
+    return { attempted: failed, recovered };
+  }
+
   snapshot() {
     return Object.fromEntries(this.status);
+  }
+
+  /**
+   * 全部配置过的 server 的连接状态（含未连接、已停用）。
+   * 前端用它把「配了却连不上」的 server 显示出来，而不是让人以为没配。
+   */
+  async statusCatalog() {
+    const { mcpServers = {} } = await loadMcpConfig();
+    const out = [];
+    for (const [name, raw] of Object.entries(mcpServers)) {
+      const enabled = raw?.enabled !== false;
+      const state = this.status.get(name);
+      const tools = this.toolsByServer.get(name) ?? [];
+      out.push({
+        server: name,
+        enabled,
+        connected: enabled && state?.connected === true,
+        error: enabled ? (state?.error ?? null) : "已停用",
+        attempts: state?.attempts ?? 0,
+        at: state?.at ?? null,
+        tools: tools.map((tool) => mcpToolEntry(name, tool)),
+      });
+    }
+    return out;
   }
 
   async test(name) {

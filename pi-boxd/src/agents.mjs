@@ -237,15 +237,21 @@ export function toolCatalog({ role = "agent", required = [] } = {}) {
   return groups;
 }
 
-/** 前端 MCP 目录：按 server 分组，供「整组勾 + 单勾」界面使用。 */
+/** 一个 MCP 工具在前端目录里的样子（名字 / 短标签 / 暴露方式）。 */
+export function mcpToolEntry(server, tool) {
+  return {
+    name: tool.name,
+    label: tool.name.slice(`mcp__${server}__`.length) || tool.name,
+    exposure: tool.deferred === true ? "deferred" : tool.callers?.includes("tools") ? "codemode" : "direct",
+  };
+}
+
+/** 前端 MCP 目录：按 server 分组，供「整组勾 + 单勾」界面使用。
+ *  只含**已连接**的 server —— 目录来自运行时连接状态，不是配置文件。 */
 export function mcpCatalog() {
   return [...mcpToolsByServer].map(([server, tools]) => ({
     server,
-    tools: tools.map((tool) => ({
-      name: tool.name,
-      label: tool.name.slice(`mcp__${server}__`.length) || tool.name,
-      exposure: tool.deferred === true ? "deferred" : tool.callers?.includes("tools") ? "codemode" : "direct",
-    })),
+    tools: tools.map((tool) => mcpToolEntry(server, tool)),
   }));
 }
 

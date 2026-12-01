@@ -14,7 +14,7 @@ import { setConversationMeta } from "./extension.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
 import { deleteSchedule, listSchedules, loadScheduleStore, triggerSchedule, upsertSchedule } from "./schedules.mjs";
 import { readLogTail, scheduleLogDir, scheduleLogRoot } from "./schedule-log.mjs";
-import { harness as runtimeHarness, context as runtimeContext, mcpBridge as runtimeMcpBridge, getMaintenance, isMaintenance, restartRuntime } from "./runtime.mjs";
+import { harness as runtimeHarness, context as runtimeContext, mcpBridge as runtimeMcpBridge, getMaintenance, getRuntime, isMaintenance, restartRuntime } from "./runtime.mjs";
 import { cleanupStatus, pruneAllLogs, saveCleanupConfig } from "./cleanup.mjs";
 import { createProjectDir, deleteProjectPath, listDirectory, readFilePreview, renameProjectPath, resolveProjectPath, sendProjectFile, uploadProjectFile } from "./files.mjs";
 import { buildAttachmentContent, deleteAttachment, readAttachment, saveAttachment } from "./attachments.mjs";
@@ -1054,7 +1054,14 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
         // 元项目助理：read/write/edit/bash 是平台级强制工具，界面锁定不可取消。
         const required = project === META_PROJECT ? META_ASSISTANT_REQUIRED_TOOLS : [];
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-        res.end(JSON.stringify({ role, groups: toolCatalog({ role, required }), mcp: mcpCatalog() }));
+        // mcp = 已连接的 server（可勾选）；mcpStatus = 全部配置过的 server 及其连接状态。
+        // 两者分开给：前者是能力目录，后者是「配了却没连上」的可见性。
+        res.end(JSON.stringify({
+          role,
+          groups: toolCatalog({ role, required }),
+          mcp: mcpCatalog(),
+          mcpStatus: await mcpBridge.statusCatalog(),
+        }));
       },
     },
     // agent 删除
@@ -1204,6 +1211,37 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
         await mcpBridge.reload();
         await syncAllConfig(harness);
         return res.end(JSON.stringify({ ok: true, name, config: validated }));
+      },
+    },
+    // MCP 连接状态：全部配置过的 server + 是否连上 + 失败原因（前端用来显示“配了却连不上”）。
+    "/api/mcp/status": {
+      method: "GET",
+      async handler(req, res) {
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ servers: await mcpBridge.statusCatalog() }));
+      },
+    },
+    // 手动重连：只重连失败的 server（后台也有定时重连，这里给用户一个即时入口）。
+    "/api/mcp/retry": {
+      method: "POST",
+      async handler(req, res) {
+        try {
+          const result = await mcpBridge.retryFailed();
+          if (result.recovered.length > 0) {
+            await syncAllConfig(harness);
+            // 新连上的 server 要出现在 codemode 的工具描述里，否则模型看不到它。
+            try {
+              getRuntime()?.updateMcpNamespaces?.();
+            } catch {
+              /* 运行时未就绪：下次启动自然会带上 */
+            }
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, ...result }));
+        } catch (error) {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+        }
       },
     },
     // MCP 连接测试：使用正式 transport 完成握手并列出工具。

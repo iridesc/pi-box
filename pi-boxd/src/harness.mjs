@@ -89,12 +89,15 @@ export async function createHarness() {
   // MCP 工具先注册为独立 extension；codemode/tool_search 使用 Durable 1.2 的嵌套工具机制调用它们。
   const mcpBridge = new McpDurableBridge(registry);
   await mcpBridge.reload();
-  const namespaces = Object.keys(mcpBridge.snapshot()).map((name) => ({
+  // namespaces 只列**已连接**的 server（连不上的没有工具，列出来只会让模型去找空气）。
+  // 它必须能动态更新：重连成功后，新 server 的工具要出现在 codemode 的描述里。
+  const mcpNamespaces = () => [...mcpBridge.toolsByServer.keys()].map((name) => ({
     name: `mcp__${name}`,
     description: `MCP server ${name}`,
     prefix: `mcp__${name.replace(/[^A-Za-z0-9_]/g, "_")}__`,
   }));
-  const codemodeExtension = createCodemodeExtension({ sandbox: new CodemodeSandbox(), namespaces });
+  const codemodeOptions = { sandbox: new CodemodeSandbox(), namespaces: mcpNamespaces() };
+  const codemodeExtension = createCodemodeExtension(codemodeOptions);
   const toolSearchExtension = createToolSearchExtension();
   registry.install(codemodeExtension);
   registry.install(toolSearchExtension);
@@ -102,6 +105,8 @@ export async function createHarness() {
   // 把 registry 里除 MCP 之外的扩展工具注入 agents.mjs（它是纯逻辑模块，拿不到 registry）。
   // MCP 工具按 server 单独管理，不进 tools 白名单。
   setToolCatalog(registry.snapshot().tools());
+  /** MCP 重连成功后调用：让 codemode 的工具描述与实际连上的 server 保持一致。 */
+  const updateMcpNamespaces = () => { codemodeOptions.namespaces = mcpNamespaces(); };
 
   const harness = await Harness.open(
     storage,
@@ -119,7 +124,7 @@ export async function createHarness() {
     context,
   );
 
-  return { harness, context, PiBoxExtension: piBoxExt, mcpBridge };
+  return { harness, context, PiBoxExtension: piBoxExt, mcpBridge, updateMcpNamespaces };
 }
 
 /** 给定 harness，为项目目录里的每个项目确保有一个主会话（项目助理） */

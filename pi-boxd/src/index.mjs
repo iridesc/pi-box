@@ -5,7 +5,7 @@ import { initProvider, refreshProvider, getUseFaux, currentModel, getHasKey } fr
 import { boxSnapshot } from "./harness.mjs";
 import { buildExtraRoutes } from "./routes.mjs";
 import { join } from "node:path";
-import { bootRuntime, closeScheduler, context, harness, mcpBridge, startCleanupScheduler } from "./runtime.mjs";
+import { bootRuntime, closeScheduler, context, harness, mcpBridge, startCleanupScheduler, startMcpWatchdog } from "./runtime.mjs";
 import { installBasicAuth } from "./auth.mjs";
 import { installStaticOptimizer } from "./static.mjs";
 import { installReportPages, isPublicReportRequest } from "./report-pages.mjs";
@@ -23,6 +23,9 @@ harness.resume();
 
 // 定时清理（日志按规则在线清；数据库每天到点且空闲时执行，会短暂中断）。
 const cleanupScheduler = startCleanupScheduler();
+
+// MCP 看门狗：外部服务晚起或临时掉线时自动重连（只重连失败的 server）。
+const mcpWatchdog = startMcpWatchdog();
 
 // 启动 HTTP 服务。harness/context 是转发代理，维护重建后自动指向新实例。
 const server = createWebServer({
@@ -74,6 +77,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     console.log(`[shutdown] 收到 ${signal}：停止调度并中断运行中的任务`);
     closeScheduler();
     cleanupScheduler.close();
+    mcpWatchdog.close();
     // 关闭 harness 会让运行中的任务收到 abort：命令进程被终止、日志收尾、状态记为 aborted。
     await Promise.race([
       harness.close(context).catch((error) => console.error("[shutdown] 关闭失败:", error?.message ?? error)),
