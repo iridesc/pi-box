@@ -662,8 +662,40 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 /* 提示词模块：输入框铺满右侧空间，长提示词也能舒展着改
    （用 :not(.hidden) 避免盖掉 .drawer-tab.hidden 的 display:none） */
 .sectioned-modal .drawer-tab.agent-prompt-tab:not(.hidden) { display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
-.agent-prompt-textarea { flex: 1 1 auto; min-height: 240px; resize: none; line-height: 1.6; }
 .agent-prompt-count { text-align: right; font-size: 11px; }
+
+/* ── 提示词编辑区：透明 textarea 叠在 hljs 高亮层上（Markdown 源码边写边着色） ── */
+.prompt-editor {
+  position: relative; flex: 1 1 auto; min-height: 240px;
+  border: 1px solid #30363d; border-radius: 4px; overflow: hidden; background: #0d1117;
+}
+.prompt-editor:focus-within { border-color: #58a6ff; }
+/* 两层必须用同一条 font 简写 + 同 padding + 同样的换行规则，否则中文换行处高亮会错位 */
+.prompt-highlight, .agent-prompt-textarea {
+  margin: 0; padding: 8px 10px; border: 0;
+  font: 13px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  tab-size: 2; letter-spacing: normal; word-spacing: normal;
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word;
+}
+.prompt-highlight {
+  position: absolute; inset: 0; color: #c9d1d9;
+  overflow-y: scroll; scrollbar-gutter: stable; pointer-events: none;
+}
+.prompt-highlight code { font: inherit; }
+/* 底层滚动条只占位不显示：宽度得和 textarea 的一致，否则两层的换行点会错开 */
+.prompt-highlight::-webkit-scrollbar-thumb { background: transparent; }
+.prompt-highlight::-webkit-scrollbar-track { background: transparent; }
+.agent-prompt-textarea {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  overflow-y: scroll; scrollbar-gutter: stable;
+  background: transparent; color: transparent; caret-color: #58a6ff;
+  resize: none; outline: none;
+}
+.agent-prompt-textarea::selection { background: rgba(31, 111, 235, .4); }
+/* hljs 没加载时的降级：文字必须看得见 */
+.prompt-editor-plain .agent-prompt-textarea {
+  position: static; height: 100%; background: #0d1117; color: #c9d1d9;
+}
 
 /* 模型 Tab 内的表单行：在 drawer-content 里变紧凑 */
 .drawer-content .form-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
@@ -928,7 +960,7 @@ body.density-compact .tree-item { padding-top: 3px; padding-bottom: 3px; font-si
   .sectioned-modal-foot { flex-wrap: wrap; padding: 10px 12px max(10px, env(safe-area-inset-bottom)); }
   .sectioned-modal-foot .form-status { flex: 1 0 100%; margin: 0; }
   .sectioned-modal-foot button { min-height: 42px; }
-  .agent-prompt-textarea { min-height: 40dvh; }
+  .prompt-editor { min-height: 40dvh; }
 }
 
 /* ── 定时任务：执行方式 / 命令段 / 日志抽屉 ───────────────────────── */

@@ -3903,14 +3903,10 @@ async function openAssistantEditor(proj) {
   // 报告组绑定：助理也能写报告（对应 assistant.md 的 reports 字段）。
   const selectedReports = new Set(asst.reports ?? []);
 
-  const instructions = document.createElement("textarea");
-  instructions.className = "cfg-textarea agent-prompt-textarea";
-  instructions.value = asst.instructions || `你是项目「${proj}」的助理。理解用户意图，必要时将任务派发给合适的子 Agent，并汇总结果。`;
-  const promptCount = el("div", "muted agent-prompt-count");
-  const updatePromptCount = () => { promptCount.textContent = `${instructions.value.length} 字`; };
-  instructions.addEventListener("input", updatePromptCount);
-  updatePromptCount();
-
+  const promptEditor = createPromptEditor({
+    value: asst.instructions || `你是项目「${proj}」的助理。理解用户意图，必要时将任务派发给合适的子 Agent，并汇总结果。`,
+  });
+  const instructions = promptEditor.textarea;
   // toolsGroup / mcpPicker 由各模块的 render 回调填充；Skills 模块依赖 toolsGroup.refresh()，
   // 因此模块顺序必须保持 工具 → Skills。
   let toolsGroup = null;
@@ -3996,8 +3992,8 @@ async function openAssistantEditor(proj) {
       render(container) {
         container.classList.add("agent-prompt-tab");
         container.appendChild(el("div", "muted agent-editor-section-desc", "角色提示词（instructions）会写进助理定义文件，作为该角色的系统提示。"));
-        container.appendChild(instructions);
-        container.appendChild(promptCount);
+        container.appendChild(promptEditor.wrapper);
+        container.appendChild(promptEditor.count);
       },
     },
   ];
@@ -4459,6 +4455,60 @@ function openSectionedModal({ title, sections }) {
   return { overlay, modal, foot, show, close };
 }
 
+/**
+ * 提示词编辑区：透明 textarea 叠在 hljs 高亮层上，做 Markdown 源码的「边写边着色」。
+ *
+ * 为什么不引新依赖：项目里已经内置 highlight.js 11.12（自带 markdown 语言），
+ * vendor/hljs 的 github-dark 主题也已经带了 hljs-section / hljs-strong / hljs-bullet
+ * 这些 Markdown token 的配色。缺的只是 overlay 这层胶水。
+ *
+ * 三个必须对齐的点（否则中文换行处高亮会整体错位）：
+ *   1. textarea 与底层 pre 用同一条 font 简写 + 同 padding + 同样的换行规则；
+ *   2. 两边都 scrollbar-gutter: stable，滚动条占位一致；
+ *   3. 高亮时给文本补一个尾部 \n —— 否则 textarea 最后一行不换行，底层少一行高度。
+ */
+function createPromptEditor({ value }) {
+  const textarea = document.createElement("textarea");
+  textarea.className = "agent-prompt-textarea";
+  textarea.spellcheck = false;   // 透明文字上不画波浪线
+  textarea.value = value ?? "";
+
+  const count = el("div", "muted agent-prompt-count");
+  const updateCount = () => { count.textContent = `${textarea.value.length} 字`; };
+
+  const wrapper = el("div", "prompt-editor");
+  const hljs = window.hljs;
+  if (!hljs) {
+    // hljs 没加载出来时退回普通 textarea：文字必须看得见，不能留个透明的黑洞。
+    wrapper.classList.add("prompt-editor-plain");
+    textarea.addEventListener("input", updateCount);
+    updateCount();
+    wrapper.appendChild(textarea);
+    return { wrapper, count, textarea };
+  }
+
+  const pre = el("pre", "prompt-highlight");
+  pre.setAttribute("aria-hidden", "true");
+  const code = el("code", "");
+  pre.appendChild(code);
+  wrapper.append(pre, textarea);
+
+  const paint = () => {
+    try {
+      code.innerHTML = hljs.highlight(`${textarea.value}\n`, { language: "markdown", ignoreIllegals: true }).value;
+    } catch {
+      // 未闭合的语法等极端输入不该让编辑区变白板：退回纯文本。
+      code.textContent = textarea.value;
+    }
+    pre.scrollTop = textarea.scrollTop;
+  };
+  textarea.addEventListener("input", () => { paint(); updateCount(); });
+  textarea.addEventListener("scroll", () => { pre.scrollTop = textarea.scrollTop; });
+  paint();
+  updateCount();
+  return { wrapper, count, textarea };
+}
+
 // ── 全局 Agents Tab ──
 async function renderDrawerAgents(panel) {
   panel.innerHTML = `<div class="drawer-loading">加载中…</div>`;
@@ -4908,13 +4958,10 @@ async function openAgentEditor({ scope, project = null, existing = null, onSaved
   // 全局 Agent 不绑定（它被复制进各项目使用，而报告组是项目级的）。
   const selectedReports = new Set(existing?.reports ?? []);
 
-  const instructions = document.createElement("textarea");
-  instructions.className = "cfg-textarea agent-prompt-textarea";
-  instructions.value = existing?.instructions || `你是一个专注、可靠的${kind}。请根据收到的任务完成工作，并返回简洁、准确的结果。`;
-  const promptCount = el("div", "muted agent-prompt-count");
-  const updatePromptCount = () => { promptCount.textContent = `${instructions.value.length} 字`; };
-  instructions.addEventListener("input", updatePromptCount);
-  updatePromptCount();
+  const promptEditor = createPromptEditor({
+    value: existing?.instructions || `你是一个专注、可靠的${kind}。请根据收到的任务完成工作，并返回简洁、准确的结果。`,
+  });
+  const instructions = promptEditor.textarea;
 
   // toolsGroup / mcpPicker 由各模块的 render 回调填充；Skills 模块依赖 toolsGroup.refresh()，
   // 因此模块顺序必须保持 工具 → Skills。
@@ -4984,8 +5031,8 @@ async function openAgentEditor({ scope, project = null, existing = null, onSaved
     render(container) {
       container.classList.add("agent-prompt-tab");
       container.appendChild(el("div", "muted agent-editor-section-desc", "角色提示词（instructions）会写进 Agent 定义文件，作为该角色的系统提示。"));
-      container.appendChild(instructions);
-      container.appendChild(promptCount);
+      container.appendChild(promptEditor.wrapper);
+      container.appendChild(promptEditor.count);
     },
   });
 
