@@ -629,6 +629,11 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 .mcp-tool-item { display: flex; align-items: baseline; gap: 10px; }
 .mcp-tool-name { flex: 0 0 auto; color: #79c0ff; }
 .mcp-tool-description { color: #8b949e; line-height: 1.4; }
+/* MCP 连接状态行：已连接 / 未连接（带原因）/ 已停用 */
+.mcp-state-line { margin-top: 4px; font-size: 12px; line-height: 1.4; word-break: break-all; }
+.mcp-state-line.ok { color: #3fb950; }
+.mcp-state-line.err { color: #f85149; }
+.mcp-state-line.muted { color: #8b949e; }
 .drawer-tag-builtin { color: #d29922; }
 .drawer-tag-user { color: #58a6ff; }
 .drawer-tag-project { color: #3fb950; }
@@ -642,6 +647,23 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 .tag { padding: 2px 8px; border-radius: 10px; font-size: 11px; }
 .tag-ok { background: rgba(63,185,80,0.15); color: #3fb950; }
 .tag-warn { background: rgba(210,153,34,0.15); color: #d29922; }
+
+/* ── 两栏弹窗（子 Agent 编辑器复用系统设置骨架） ── */
+.sectioned-modal { width: 900px; max-width: min(96vw, 900px); height: min(88vh, 820px); }
+.sectioned-modal .modal-settings-body { min-height: 0; }
+.sectioned-modal .drawer-content { display: flex; flex-direction: column; }
+/* 每个模块自己滚动，底部操作条始终可见 */
+.sectioned-modal .drawer-tab { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.sectioned-modal-foot {
+  display: flex; align-items: center; gap: 10px;
+  padding: 12px 16px; border-top: 1px solid #21262d; background: #161b22;
+}
+.sectioned-modal-foot .form-status { margin-right: auto; }
+/* 提示词模块：输入框铺满右侧空间，长提示词也能舒展着改
+   （用 :not(.hidden) 避免盖掉 .drawer-tab.hidden 的 display:none） */
+.sectioned-modal .drawer-tab.agent-prompt-tab:not(.hidden) { display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+.agent-prompt-textarea { flex: 1 1 auto; min-height: 240px; resize: none; line-height: 1.6; }
+.agent-prompt-count { text-align: right; font-size: 11px; }
 
 /* 模型 Tab 内的表单行：在 drawer-content 里变紧凑 */
 .drawer-content .form-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
@@ -791,6 +813,10 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
   margin: 0 0 6px; letter-spacing: .02em;
 }
 .tool-group-head { width: fit-content; font-weight: 600; }
+/* 未连接的 MCP server：置灰，标题里直接写失败原因 */
+.tool-group-offline { opacity: .65; }
+.tool-group-offline .agent-option-text { color: #8b949e; }
+.tool-group-offline .agent-option-note { color: #f85149; }
 .tool-group-children { margin-top: 7px; }
 .agent-option {
   display: flex; align-items: center; gap: 7px; min-width: 0; padding: 6px 8px;
@@ -898,6 +924,11 @@ body.density-compact .tree-item { padding-top: 3px; padding-bottom: 3px; font-si
   .drawer-submodal .form-actions { flex-wrap: wrap; }
   .drawer-submodal .form-actions button { min-height: 42px; }
   .agent-option-grid { grid-template-columns: 1fr; }
+  /* 两栏弹窗（子 Agent 编辑器）：底部操作条在窄屏换行铺开 */
+  .sectioned-modal-foot { flex-wrap: wrap; padding: 10px 12px max(10px, env(safe-area-inset-bottom)); }
+  .sectioned-modal-foot .form-status { flex: 1 0 100%; margin: 0; }
+  .sectioned-modal-foot button { min-height: 42px; }
+  .agent-prompt-textarea { min-height: 40dvh; }
 }
 
 /* ── 定时任务：执行方式 / 命令段 / 日志抽屉 ───────────────────────── */

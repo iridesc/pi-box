@@ -3865,6 +3865,10 @@ function formRow(label, control) {
   return row;
 }
 
+/**
+ * 项目助理编辑器：与子 Agent 编辑器同一套两栏弹窗（左侧模块导航 + 右侧内容）。
+ * 模块：基本信息 / 工具 / Skills / MCP / 子 Agent / 报告组 / 提示词。
+ */
 async function openAssistantEditor(proj) {
   const asst = state.assistantByProject?.[proj] ?? { agents: [], instructions: "", model: null };
   // 元项目助理由平台维护：工具是强制项（read/write/edit/bash），提示词与技能列表不可在界面改。
@@ -3882,16 +3886,9 @@ async function openAssistantEditor(proj) {
   const mcpResponse = await fetch("/api/mcp");
   const mcpConfig = mcpResponse.ok ? await mcpResponse.json() : { mcpServers: {} };
   const mcpServers = Object.entries(mcpConfig.mcpServers ?? {});
-  const overlay = el("div", "drawer-submodal-backdrop");
-  const modal = el("div", "drawer-submodal agent-editor-modal");
-  modal.setAttribute("role", "dialog");
-  modal.setAttribute("aria-modal", "true");
-  modal.appendChild(el("h3", "", `编辑项目助理 · ${proj}`));
-  modal.appendChild(formRow("名称", el("div", "fixed-field", "助理（系统默认角色，不可修改）")));
-  modal.appendChild(formRow("存放位置", el("div", "fixed-field", `项目专属（${proj}，不可移动或删除）`)));
+
   const modelSelect = document.createElement("select");
   populateAgentModelSelect(modelSelect, asst.model ?? "");
-  modal.appendChild(formRow("模型", modelSelect));
 
   // 显式模型：文件里没有 tools 就是零工具（不再默认全选），迁移脚本会把老配置补全。
   const toolCatalogData = await fetchToolCatalog("assistant", proj);
@@ -3902,66 +3899,129 @@ async function openAssistantEditor(proj) {
   const selectedSkills = new Set(asst.skills ?? []);
   const linkage = skillReadLinkage(selectedSkills, selectedTools);
   linkage.sync(); // 已有 skill 引用时，把 read 补进将要提交的工具集，与界面展示保持一致
-  const toolsGroup = appendToolGroups(modal, { catalog: toolCatalogData, selected: selectedTools });
-  appendAgentCheckboxGroup(modal, {
-    title: "Skills",
-    description: isMeta
-      ? "元项目助理由平台维护：技能清单不可在界面修改（需在宿主机编辑 meta/assistant.md）。"
-      : "从全局技能库启用；勾选后自动附带 read（Skill 正文由模型读取）。未勾选则不注入任何 skill。",
-    choices: skillChoicesFor(skillLibrary, asst.skills ?? []),
-    selectedValues: selectedSkills,
-    disabledWhen: () => isMeta,
-    onChange: () => { linkage.sync(); toolsGroup.refresh(); },
-  });
-  const mcpPicker = appendMcpPicker(modal, {
-    catalog: toolCatalogData.mcp ?? [],
-    selectedServers: selectedMcps,
-    selectedTools: new Set(asst.mcpTools ?? []),
-    isEnabled: (name) => enabledMcpNames.has(name),
-  });
   const selectedGlobals = new Set(asst.agents ?? []);
-  appendAgentCheckboxGroup(modal, {
-    title: "可派发的子 Agent",
-    description: "项目 Agent 创建后始终启用；全局 Agent 可按需授权给当前助理。",
-    choices: [
-      ...catalog.project.map((agent) => ({ value: `project:${agent.name}`, label: `${agent.name}（项目内置，不可关闭）`, required: true })),
-      ...catalog.global.map((agent) => ({ value: agent.name, label: `${agent.name}（全局）` })),
-    ],
-    selectedValues: selectedGlobals,
-    disabledWhen: (choice) => choice.required === true,
-    checkedWhen: (choice) => choice.required === true || selectedGlobals.has(choice.value),
-  });
   // 报告组绑定：助理也能写报告（对应 assistant.md 的 reports 字段）。
   const selectedReports = new Set(asst.reports ?? []);
-  await appendReportBindingGroup(modal, { project: proj, selectedValues: selectedReports });
-  modal.appendChild(el("div", "form-label", "提示词（instructions）"));
+
   const instructions = document.createElement("textarea");
-  instructions.className = "cfg-textarea";
-  instructions.rows = 8;
+  instructions.className = "cfg-textarea agent-prompt-textarea";
   instructions.value = asst.instructions || `你是项目「${proj}」的助理。理解用户意图，必要时将任务派发给合适的子 Agent，并汇总结果。`;
-  modal.appendChild(instructions);
+  const promptCount = el("div", "muted agent-prompt-count");
+  const updatePromptCount = () => { promptCount.textContent = `${instructions.value.length} 字`; };
+  instructions.addEventListener("input", updatePromptCount);
+  updatePromptCount();
+
+  // toolsGroup / mcpPicker 由各模块的 render 回调填充；Skills 模块依赖 toolsGroup.refresh()，
+  // 因此模块顺序必须保持 工具 → Skills。
+  let toolsGroup = null;
+  let mcpPicker = null;
+  const sections = [
+    {
+      id: "basic",
+      label: "⚙ 基本信息",
+      render(container) {
+        container.appendChild(formRow("名称", el("div", "fixed-field", "助理（系统默认角色，不可修改）")));
+        container.appendChild(formRow("存放位置", el("div", "fixed-field", `项目专属（${proj}，不可移动或删除）`)));
+        container.appendChild(formRow("模型", modelSelect));
+        if (isMeta) {
+          // 元项目助理的维护说明放模块里（底部条只留按钮，长文本会挤掉按钮）。
+          container.appendChild(el("div", "form-status", "元项目助理由平台维护：工具固定为 read / write / edit / bash，提示词与技能不可修改。如需调整，请在宿主机编辑 /home/agent/.pi/agent/meta/assistant.md。"));
+        }
+      },
+    },
+    {
+      id: "tools",
+      label: "🧰 工具",
+      render(container) {
+        toolsGroup = appendToolGroups(container, { catalog: toolCatalogData, selected: selectedTools });
+      },
+    },
+    {
+      id: "skills",
+      label: "📚 Skills",
+      render(container) {
+        appendAgentCheckboxGroup(container, {
+          title: "Skills",
+          description: isMeta
+            ? "元项目助理由平台维护：技能清单不可在界面修改（需在宿主机编辑 meta/assistant.md）。"
+            : "从全局技能库启用；勾选后自动附带 read（Skill 正文由模型读取）。未勾选则不注入任何 skill。",
+          choices: skillChoicesFor(skillLibrary, asst.skills ?? []),
+          selectedValues: selectedSkills,
+          disabledWhen: () => isMeta,
+          onChange: () => { linkage.sync(); toolsGroup.refresh(); },
+        });
+      },
+    },
+    {
+      id: "mcp",
+      label: "🔌 MCP",
+      render(container) {
+        mcpPicker = appendMcpPicker(container, {
+          catalog: toolCatalogData.mcp ?? [],
+          status: toolCatalogData.mcpStatus ?? [],
+          selectedServers: selectedMcps,
+          selectedTools: new Set(asst.mcpTools ?? []),
+          isEnabled: (name) => enabledMcpNames.has(name),
+        });
+      },
+    },
+    {
+      id: "agents",
+      label: "🤖 子 Agent",
+      render(container) {
+        appendAgentCheckboxGroup(container, {
+          title: "可派发的子 Agent",
+          description: "项目 Agent 创建后始终启用；全局 Agent 可按需授权给当前助理。",
+          choices: [
+            ...catalog.project.map((agent) => ({ value: `project:${agent.name}`, label: `${agent.name}（项目内置，不可关闭）`, required: true })),
+            ...catalog.global.map((agent) => ({ value: agent.name, label: `${agent.name}（全局）` })),
+          ],
+          selectedValues: selectedGlobals,
+          disabledWhen: (choice) => choice.required === true,
+          checkedWhen: (choice) => choice.required === true || selectedGlobals.has(choice.value),
+        });
+      },
+    },
+    {
+      id: "reports",
+      label: "📄 报告组",
+      render(container) {
+        // 报告组列表要拉接口，render 不阻塞：内容稍后自己补进容器。
+        appendReportBindingGroup(container, { project: proj, selectedValues: selectedReports });
+      },
+    },
+    {
+      id: "prompt",
+      label: "💬 提示词",
+      render(container) {
+        container.classList.add("agent-prompt-tab");
+        container.appendChild(el("div", "muted agent-editor-section-desc", "角色提示词（instructions）会写进助理定义文件，作为该角色的系统提示。"));
+        container.appendChild(instructions);
+        container.appendChild(promptCount);
+      },
+    },
+  ];
+
+  const shell = openSectionedModal({
+    title: `编辑项目助理 · ${proj}`,
+    sections,
+  });
+  const { foot, close } = shell;
+
   const status = el("div", "form-status", "");
-  modal.appendChild(status);
-  const actions = el("div", "form-actions");
   const cancel = el("button", "btn-secondary", "取消");
   cancel.type = "button";
+  cancel.onclick = close;
   const save = el("button", "btn-primary", "保存");
   save.type = "button";
   if (isMeta) {
     // 元项目助理文件受保护（chmod 444 + 后端拒绝改写），界面直接锁死保存。
     save.disabled = true;
     save.title = "元项目助理由平台维护，不可编辑";
-    status.className = "form-status";
-    status.textContent = "元项目助理由平台维护：工具固定为 read / write / edit / bash，提示词与技能不可修改。如需调整，请在宿主机编辑 /home/agent/.pi/agent/meta/assistant.md。";
   }
-  actions.appendChild(cancel);
-  actions.appendChild(save);
-  modal.appendChild(actions);
-  overlay.appendChild(modal);
-  document.body.appendChild(overlay);
-  const close = () => overlay.remove();
-  cancel.onclick = close;
-  overlay.onclick = (event) => { if (event.target === overlay) close(); };
+  foot.appendChild(status);
+  foot.appendChild(cancel);
+  foot.appendChild(save);
   save.onclick = async () => {
     const prompt = instructions.value.trim();
     if (!prompt) {
@@ -4321,6 +4381,84 @@ for (const btn of document.querySelectorAll(".drawer-nav-item")) {
   btn.addEventListener("click", () => switchSettingsTab(btn.dataset.tab));
 }
 
+// ─── 两栏弹窗（复用系统设置的骨架：左侧模块导航 + 右侧内容） ─────────────────
+/**
+ * 打开一个「左侧模块导航 + 右侧内容」的弹窗，DOM 结构与系统设置完全一致
+ * （modal-content modal-settings → modal-head + modal-settings-body → drawer-nav + drawer-content）。
+ * sections: [{ id, label, render(container) }]，render 可以是异步的（内容稍后补进容器）。
+ * 返回 { overlay, modal, foot, show, close }：foot 用来放取消 / 保存等常驻操作按钮。
+ */
+function openSectionedModal({ title, sections }) {
+  const overlay = el("div", "drawer-submodal-backdrop");
+  const modal = el("div", "modal-content modal-settings sectioned-modal");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.tabIndex = -1;
+
+  const head = el("div", "modal-head");
+  head.appendChild(el("h2", "", title));
+  const closeBtn = el("button", "close-btn", "×");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "关闭");
+  head.appendChild(closeBtn);
+  modal.appendChild(head);
+
+  const body = el("div", "modal-body modal-settings-body");
+  const nav = el("nav", "drawer-nav");
+  const content = el("section", "drawer-content");
+  const tabs = new Map();
+  for (const section of sections) {
+    const item = el("button", "drawer-nav-item", section.label);
+    item.type = "button";
+    item.dataset.section = section.id;
+    nav.appendChild(item);
+    const tab = el("div", "drawer-tab");
+    tabs.set(section.id, tab);
+    content.appendChild(tab);
+  }
+  body.append(nav, content);
+  modal.appendChild(body);
+
+  const foot = el("div", "sectioned-modal-foot");
+  modal.appendChild(foot);
+
+  const close = () => overlay.remove();
+  closeBtn.onclick = close;
+  overlay.onclick = (event) => { if (event.target === overlay) close(); };
+  // Esc 关闭当前弹窗：监听放在 modal 上并阻止冒泡，避免连带关掉底层的系统设置。
+  modal.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    close();
+  });
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+
+  function show(id) {
+    for (const [key, tab] of tabs) tab.classList.toggle("hidden", key !== id);
+    for (const item of nav.querySelectorAll(".drawer-nav-item")) {
+      item.classList.toggle("active", item.dataset.section === id);
+    }
+  }
+  for (const item of nav.querySelectorAll(".drawer-nav-item")) {
+    item.onclick = () => show(item.dataset.section);
+  }
+  for (const section of sections) {
+    const tab = tabs.get(section.id);
+    const fail = (error) => tab.appendChild(el("div", "form-status err", `❌ ${error.message}`));
+    try {
+      const result = section.render(tab);
+      // render 允许是异步的（如报告组要拉接口）：失败原因显示在模块里，不静默吞掉。
+      if (result && typeof result.then === "function") result.catch(fail);
+    } catch (error) {
+      fail(error);
+    }
+  }
+  show(sections[0]?.id);
+  modal.focus();
+  return { overlay, modal, foot, show, close };
+}
+
 // ── 全局 Agents Tab ──
 async function renderDrawerAgents(panel) {
   panel.innerHTML = `<div class="drawer-loading">加载中…</div>`;
@@ -4416,7 +4554,7 @@ async function renderDrawerAgents(panel) {
 }
 
 /** 报告组多选（助理编辑器与 agent 编辑器共用）。拉不到组列表时给出引导文案，不阻塞编辑。 */
-async function appendReportBindingGroup(modal, { project, selectedValues }) {
+async function appendReportBindingGroup(container, { project, selectedValues }) {
   let groups = [];
   try {
     const res = await fetch(`/api/reports/groups?${new URLSearchParams({ project })}`);
@@ -4424,7 +4562,7 @@ async function appendReportBindingGroup(modal, { project, selectedValues }) {
   } catch {
     /* 报告接口故障不该挡住角色编辑 */
   }
-  appendAgentCheckboxGroup(modal, {
+  appendAgentCheckboxGroup(container, {
     title: "报告组",
     description: groups.length
       ? "勾选它可以写入的报告组。绑定后才有 report_publish / report_list / report_read / report_delete 工具；不勾选则不能写报告。可见性只能由人在左栏「报告」里调整。"
@@ -4434,7 +4572,7 @@ async function appendReportBindingGroup(modal, { project, selectedValues }) {
   });
 }
 
-function appendAgentCheckboxGroup(modal, {
+function appendAgentCheckboxGroup(container, {
   title,
   description,
   choices,
@@ -4479,27 +4617,28 @@ function appendAgentCheckboxGroup(modal, {
   }
   refresh();
   section.appendChild(grid);
-  modal.appendChild(section);
+  container.appendChild(section);
   return { refresh };
 }
 
-/** 拉取工具目录：分组 + 可用性 + 锁定原因。role=assistant|agent 决定 subagent 是否可勾。 */
+/** 拉取工具目录：分组 + 可用性 + 锁定原因。role=assistant|agent 决定 subagent 是否可勾。
+ *  同时带回 MCP 的连接状态（mcpStatus），供弹窗显示“配了却没连上”的服务。 */
 async function fetchToolCatalog(role = "agent", project = null) {
   try {
     const params = new URLSearchParams({ role });
     // 项目维度决定哪些工具是平台强制项（元项目助理的 read/write/edit/bash）。
     if (project) params.set("project", project);
     const res = await fetch(`/api/tool-catalog?${params.toString()}`);
-    if (!res.ok) return { role, groups: [], mcp: [] };
+    if (!res.ok) return { role, groups: [], mcp: [], mcpStatus: [] };
     return await res.json();
   } catch {
-    return { role, groups: [], mcp: [] };
+    return { role, groups: [], mcp: [], mcpStatus: [] };
   }
 }
 
 /** 工具分组面板：内置 / 系统 / 报告 / 高级各成一组。
  *  不可用项置灰并显示原因，锁定项显示 🔒（例如助理的 subagent）。 */
-function appendToolGroups(modal, { catalog, selected, onChange = () => {} }) {
+function appendToolGroups(container, { catalog, selected, onChange = () => {} }) {
   const section = el("section", "agent-editor-section");
   section.appendChild(el("div", "agent-editor-section-title", "工具"));
   section.appendChild(el("div", "muted agent-editor-section-desc",
@@ -4537,7 +4676,7 @@ function appendToolGroups(modal, { catalog, selected, onChange = () => {} }) {
     section.appendChild(block);
   }
   if (!(catalog.groups ?? []).length) section.appendChild(el("div", "muted", "（工具目录为空）"));
-  modal.appendChild(section);
+  container.appendChild(section);
   return {
     refresh() {
       for (const { tool, checkbox } of items) {
@@ -4550,24 +4689,38 @@ function appendToolGroups(modal, { catalog, selected, onChange = () => {} }) {
 
 /** MCP 面板：每个 server 一行「整组」开关 + 子工具。
  *  整组勾 → 落盘 mcps，不收窄；只勾部分 → 落盘 mcps + mcpTools（该 server 收窄）。
- *  收集规则与服务端一致：mcpTools 里出现的 server 按勾选收窄，没出现的给全部。 */
-function appendMcpPicker(modal, { catalog, selectedServers, selectedTools, isEnabled }) {
+ *  收集规则与服务端一致：mcpTools 里出现的 server 按勾选收窄，没出现的给全部。
+ *
+ *  catalog = 已连接的 server 及其工具；status = 全部配置过的 server 及其连接状态。
+ *  两者的差集（配了但没连上）也会列出来，但置灰不可选 —— 让人看得见「为什么没工具」，
+ *  而不是只看到 productdb 一个，怀疑自己是不是配错了。 */
+function appendMcpPicker(container, { catalog, status = [], selectedServers, selectedTools, isEnabled }) {
   const section = el("section", "agent-editor-section");
   section.appendChild(el("div", "agent-editor-section-title", "MCP 工具"));
   section.appendChild(el("div", "muted agent-editor-section-desc",
-    "勾「整组」= 该服务全部工具；只勾部分工具则按勾选收窄。已停用的服务不可选。"));
+    "勾「整组」= 该服务全部工具；只勾部分工具则按勾选收窄。未连接或已停用的服务不可选。"));
   const state = new Map();
   const rows = [];
 
-  for (const entry of catalog ?? []) {
-    const tools = entry.tools ?? [];
+  const catalogByServer = new Map((catalog ?? []).map((entry) => [entry.server, entry]));
+  const statusByServer = new Map((status ?? []).map((entry) => [entry.server, entry]));
+  const servers = [...new Set([...(status ?? []).map((entry) => entry.server), ...(catalog ?? []).map((entry) => entry.server)])];
+
+  for (const server of servers) {
+    const entry = catalogByServer.get(server);
+    const tools = entry?.tools ?? [];
     const allNames = tools.map((t) => t.name);
-    const enabled = selectedServers.has(entry.server);
+    const info = statusByServer.get(server);
+    // 没有 status（后端版本旧）时按目录判断：列出来就当它连上了。
+    const connected = info ? info.connected === true : !!entry;
+    const enabled = isEnabled(server);
+    const selected = selectedServers.has(server);
     const picked = new Set(allNames.filter((name) => selectedTools?.has(name)));
-    // 从文件推导：启用了且没收窄 → 整组
-    const all = enabled && picked.size === 0;
-    state.set(entry.server, {
+    // 从文件推导：启用了、连上了且没收窄 → 整组
+    const all = connected && selected && picked.size === 0;
+    state.set(server, {
       all,
+      connected,
       picked: all ? new Set(allNames) : picked,
     });
 
@@ -4575,10 +4728,17 @@ function appendMcpPicker(modal, { catalog, selectedServers, selectedTools, isEna
     const head = el("label", "agent-option tool-group-head");
     const groupBox = document.createElement("input");
     groupBox.type = "checkbox";
-    groupBox.disabled = !isEnabled(entry.server);
+    groupBox.disabled = !connected || !enabled;
     head.appendChild(groupBox);
-    head.appendChild(el("span", "agent-option-text", `${entry.server}（整组）`));
-    head.appendChild(el("span", "agent-option-note", `${allNames.length} 个工具`));
+    const reason = !connected
+      ? (info?.error || (enabled ? "未连接" : "已停用"))
+      : null;
+    head.appendChild(el("span", "agent-option-text", connected ? `${server}（整组）` : `${server}（不可选）`));
+    head.appendChild(el("span", "agent-option-note", connected ? `${allNames.length} 个工具` : reason));
+    if (!connected) {
+      head.title = `连接失败：${reason}`;
+      row.classList.add("tool-group-offline");
+    }
     row.appendChild(head);
 
     const grid = el("div", "agent-option-grid tool-group-children");
@@ -4588,7 +4748,7 @@ function appendMcpPicker(modal, { catalog, selectedServers, selectedTools, isEna
       label.title = tool.name;
       const box = document.createElement("input");
       box.type = "checkbox";
-      box.disabled = !isEnabled(entry.server);
+      box.disabled = !connected || !enabled;
       label.appendChild(box);
       label.appendChild(el("span", "agent-option-text", tool.label ?? tool.name));
       grid.appendChild(label);
@@ -4596,13 +4756,14 @@ function appendMcpPicker(modal, { catalog, selectedServers, selectedTools, isEna
     }
     row.appendChild(grid);
     section.appendChild(row);
-    rows.push({ server: entry.server, groupBox, childBoxes, allNames });
+    rows.push({ server, groupBox, childBoxes, allNames, connected });
   }
 
   function sync() {
     for (const row of rows) {
       const st = state.get(row.server);
-      const disabled = !isEnabled(row.server);
+      // 未连接的 server 不可选：配了也没工具，给了只会让模型去调一个不存在的东西。
+      const disabled = !st.connected || !isEnabled(row.server);
       row.groupBox.disabled = disabled;
       row.groupBox.checked = st.all;
       // 部分勾选显示半选态
@@ -4639,14 +4800,20 @@ function appendMcpPicker(modal, { catalog, selectedServers, selectedTools, isEna
   }
 
   sync();
-  if (!rows.length) section.appendChild(el("div", "muted", "（没有已连接的 MCP 服务）"));
-  modal.appendChild(section);
+  if (!rows.length) section.appendChild(el("div", "muted", "（还没有配置任何 MCP 服务）"));
+  container.appendChild(section);
 
   return {
     collect() {
       const mcps = [];
       const mcpTools = [];
       for (const [server, st] of state) {
+        // 未连接 / 已停用：只保留原有引用，不新增、不收窄。
+        // 外部服务晚起或临时掉线时，不该因为打开一次编辑器就把配置丢了。
+        if (!st.connected) {
+          if (selectedServers.has(server)) mcps.push(server);
+          continue;
+        }
         if (st.all) {
           mcps.push(server);
           continue;
@@ -4655,7 +4822,7 @@ function appendMcpPicker(modal, { catalog, selectedServers, selectedTools, isEna
         mcps.push(server);
         mcpTools.push(...st.picked);
       }
-      // 当前未连接的 server 不在目录里：原样保留，避免打开编辑器点保存就丢掉配置。
+      // 目录里完全没有的 server（例如配置被删）：原样保留，避免打开编辑器点保存就丢掉配置。
       for (const name of selectedServers) {
         if (!state.has(name)) mcps.push(name);
       }
@@ -4701,6 +4868,11 @@ function skillReadLinkage(selectedSkills, selectedTools) {
   };
 }
 
+/**
+ * 子 Agent 编辑器：两栏弹窗（左侧模块导航 + 右侧内容），骨架复用系统设置。
+ * 模块：基本信息 / 工具 / Skills / MCP / 报告组 / 提示词。
+ * 提示词单独占一个模块并铺满右侧，编辑长提示词时不用在小弹窗里挤。
+ */
 async function openAgentEditor({ scope, project = null, existing = null, onSaved = null }) {
   if (scope === "meta" || existing?.locked) {
     alert(scope === "meta"
@@ -4710,28 +4882,17 @@ async function openAgentEditor({ scope, project = null, existing = null, onSaved
   }
   const isNew = !existing;
   const isProject = scope === "project";
+  const kind = isProject ? "项目 Agent" : "全局 Agent";
   const mcpResponse = await fetch("/api/mcp");
   const mcpConfig = mcpResponse.ok ? await mcpResponse.json() : { mcpServers: {} };
   const mcpServers = Object.entries(mcpConfig.mcpServers ?? {});
-  const overlay = el("div", "drawer-submodal-backdrop");
-  const modal = el("div", "drawer-submodal agent-editor-modal");
-  modal.setAttribute("role", "dialog");
-  modal.setAttribute("aria-modal", "true");
-  const kind = isProject ? "项目 Agent" : "全局 Agent";
-  modal.appendChild(el("h3", "", isNew ? `新建${kind}` : `编辑${kind} · ${existing.name}`));
+
   const nameInput = document.createElement("input");
   nameInput.type = "text";
   nameInput.placeholder = "Agent 名（支持中文、字母、数字、-、_）";
   nameInput.value = existing?.name ?? "";
-  modal.appendChild(formRow("名称", nameInput));
-  modal.appendChild(formRow("存放位置", el(
-    "div",
-    "fixed-field",
-    isProject ? `项目专属（${project}，创建后始终启用）` : "全局库（由项目助理选择启用）",
-  )));
   const modelSelect = document.createElement("select");
   populateAgentModelSelect(modelSelect, existing?.model ?? "");
-  modal.appendChild(formRow("模型", modelSelect));
 
   // 显式模型：已有 agent 按文件显示（缺 tools = 零工具）；新建默认给 4 个内置工具。
   const editorRole = scope === "global" ? "assistant" : "agent";
@@ -4743,40 +4904,103 @@ async function openAgentEditor({ scope, project = null, existing = null, onSaved
   const selectedSkills = new Set(existing?.skills ?? []);
   const linkage = skillReadLinkage(selectedSkills, selectedTools);
   linkage.sync(); // 已有 skill 引用时，把 read 补进将要提交的工具集，与界面展示保持一致
-  const toolsGroup = appendToolGroups(modal, { catalog: toolCatalogData, selected: selectedTools });
-  appendAgentCheckboxGroup(modal, {
-    title: "Skills",
-    description: "从全局技能库启用；勾选后自动附带 read（Skill 正文由模型读取）。未勾选则不注入任何 skill。",
-    choices: skillChoicesFor(skillLibrary, existing?.skills ?? []),
-    selectedValues: selectedSkills,
-    onChange: () => { linkage.sync(); toolsGroup.refresh(); },
-  });
-  const mcpPicker = appendMcpPicker(modal, {
-    catalog: toolCatalogData.mcp ?? [],
-    selectedServers: selectedMcps,
-    selectedTools: new Set(existing?.mcpTools ?? []),
-    isEnabled: (name) => enabledMcpNames.has(name),
-  });
   // 报告组绑定：勾选后 agent 才拿到 report_* 工具（对应 frontmatter 的 reports）。
   // 全局 Agent 不绑定（它被复制进各项目使用，而报告组是项目级的）。
   const selectedReports = new Set(existing?.reports ?? []);
-  if (isProject) {
-    await appendReportBindingGroup(modal, { project, selectedValues: selectedReports });
-  }
-  modal.appendChild(el("div", "form-label", "提示词（instructions）"));
+
   const instructions = document.createElement("textarea");
-  instructions.className = "cfg-textarea";
-  instructions.rows = 8;
+  instructions.className = "cfg-textarea agent-prompt-textarea";
   instructions.value = existing?.instructions || `你是一个专注、可靠的${kind}。请根据收到的任务完成工作，并返回简洁、准确的结果。`;
-  modal.appendChild(instructions);
+  const promptCount = el("div", "muted agent-prompt-count");
+  const updatePromptCount = () => { promptCount.textContent = `${instructions.value.length} 字`; };
+  instructions.addEventListener("input", updatePromptCount);
+  updatePromptCount();
+
+  // toolsGroup / mcpPicker 由各模块的 render 回调填充；Skills 模块依赖 toolsGroup.refresh()，
+  // 因此模块顺序必须保持 工具 → Skills。
+  let toolsGroup = null;
+  let mcpPicker = null;
+  const sections = [
+    {
+      id: "basic",
+      label: "⚙ 基本信息",
+      render(container) {
+        container.appendChild(formRow("名称", nameInput));
+        container.appendChild(formRow("存放位置", el(
+          "div",
+          "fixed-field",
+          isProject ? `项目专属（${project}，创建后始终启用）` : "全局库（由项目助理选择启用）",
+        )));
+        container.appendChild(formRow("模型", modelSelect));
+      },
+    },
+    {
+      id: "tools",
+      label: "🧰 工具",
+      render(container) {
+        toolsGroup = appendToolGroups(container, { catalog: toolCatalogData, selected: selectedTools });
+      },
+    },
+    {
+      id: "skills",
+      label: "📚 Skills",
+      render(container) {
+        appendAgentCheckboxGroup(container, {
+          title: "Skills",
+          description: "从全局技能库启用；勾选后自动附带 read（Skill 正文由模型读取）。未勾选则不注入任何 skill。",
+          choices: skillChoicesFor(skillLibrary, existing?.skills ?? []),
+          selectedValues: selectedSkills,
+          onChange: () => { linkage.sync(); toolsGroup.refresh(); },
+        });
+      },
+    },
+    {
+      id: "mcp",
+      label: "🔌 MCP",
+      render(container) {
+        mcpPicker = appendMcpPicker(container, {
+          catalog: toolCatalogData.mcp ?? [],
+          status: toolCatalogData.mcpStatus ?? [],
+          selectedServers: selectedMcps,
+          selectedTools: new Set(existing?.mcpTools ?? []),
+          isEnabled: (name) => enabledMcpNames.has(name),
+        });
+      },
+    },
+  ];
+  if (isProject) {
+    sections.push({
+      id: "reports",
+      label: "📄 报告组",
+      render(container) {
+        // 报告组列表要拉接口，render 不阻塞：内容稍后自己补进容器。
+        appendReportBindingGroup(container, { project, selectedValues: selectedReports });
+      },
+    });
+  }
+  sections.push({
+    id: "prompt",
+    label: "💬 提示词",
+    render(container) {
+      container.classList.add("agent-prompt-tab");
+      container.appendChild(el("div", "muted agent-editor-section-desc", "角色提示词（instructions）会写进 Agent 定义文件，作为该角色的系统提示。"));
+      container.appendChild(instructions);
+      container.appendChild(promptCount);
+    },
+  });
+
+  const shell = openSectionedModal({
+    title: isNew ? `新建${kind}` : `编辑${kind} · ${existing.name}`,
+    sections,
+  });
+  const { foot, close } = shell;
+
   const status = el("div", "form-status");
-  modal.appendChild(status);
-  const actions = el("div", "form-actions");
   const cancel = el("button", "btn-secondary", "取消");
   cancel.type = "button";
+  cancel.onclick = close;
   const save = el("button", "btn-primary", "保存");
   save.type = "button";
-  actions.appendChild(cancel);
   if (!isNew) {
     const remove = el("button", "btn-danger", "删除");
     remove.type = "button";
@@ -4796,15 +5020,12 @@ async function openAgentEditor({ scope, project = null, existing = null, onSaved
       await refresh();
       if (onSaved) await onSaved();
     };
-    actions.appendChild(remove);
+    foot.appendChild(remove);
   }
-  actions.appendChild(save);
-  modal.appendChild(actions);
-  overlay.appendChild(modal);
-  document.body.appendChild(overlay);
-  const close = () => overlay.remove();
-  cancel.onclick = close;
-  overlay.onclick = (event) => { if (event.target === overlay) close(); };
+  foot.appendChild(status);
+  foot.appendChild(cancel);
+  foot.appendChild(save);
+  nameInput.focus();
   save.onclick = async () => {
     const name = nameInput.value.trim();
     const prompt = instructions.value.trim();
@@ -5061,12 +5282,39 @@ async function renderDrawerMcp(panel) {
   const render = async () => {
     const cfg = await (await fetch("/api/mcp")).json();
     const servers = Object.entries(cfg.mcpServers ?? {});
+    // 连接状态：没连上的 server 在列表里直接标出来（之前只写日志，界面上看不到）。
+    const statusByServer = new Map(
+      ((await (await fetch("/api/mcp/status")).json()).servers ?? []).map((entry) => [entry.server, entry]),
+    );
     panel.innerHTML = "";
     const head = el("div", "drawer-section-head");
     head.appendChild(el("h3", "", "🔌 MCP Servers"));
     const addBtn = el("button", "btn-secondary", "＋ 新增");
     addBtn.onclick = () => openMcpForm(null, render);
     head.appendChild(addBtn);
+    const retryBtn = el("button", "btn-secondary", "↻ 重连失败项");
+    retryBtn.title = "重新连接未连上的 MCP 服务（后台每分钟也会自动重试一次）";
+    retryBtn.onclick = async () => {
+      retryBtn.disabled = true;
+      retryBtn.textContent = "重连中…";
+      try {
+        const res = await fetch("/api/mcp/retry", { method: "POST" });
+        const data = await res.json();
+        if (!data.ok) {
+          alert(`重连失败：${data.error || "未知错误"}`);
+        } else if (data.recovered?.length) {
+          alert(`已重连：${data.recovered.join("、")}`);
+        } else {
+          alert("没有可重连的服务（失败的服务仍未恢复，请看下方错误原因）");
+        }
+      } catch (error) {
+        alert(`重连失败：${error.message}`);
+      }
+      retryBtn.disabled = false;
+      retryBtn.textContent = "↻ 重连失败项";
+      await render();
+    };
+    head.appendChild(retryBtn);
     panel.appendChild(head);
     if (servers.length === 0) {
       panel.appendChild(el("div", "muted drawer-empty", "（还没有配置 MCP server）"));
@@ -5082,6 +5330,22 @@ async function renderDrawerMcp(panel) {
       const desc = el("div", "muted drawer-row-desc");
       desc.textContent = config.description || (type === "stdio" ? config.command : config.url) || "（无描述）";
       left.appendChild(desc);
+      // 连接状态：已连接 / 未连接（带原因）/ 已停用
+      const stateLine = el("div", "mcp-state-line");
+      if (config.enabled === false) {
+        stateLine.className = "mcp-state-line muted";
+        stateLine.textContent = "⏸ 已停用";
+      } else if (stateByServer.get(name)?.connected) {
+        const info = statusByServer.get(name);
+        stateLine.className = "mcp-state-line ok";
+        stateLine.textContent = `✅ 已连接 · ${info.tools?.length ?? 0} 个工具`;
+      } else {
+        const info = statusByServer.get(name);
+        stateLine.className = "mcp-state-line err";
+        stateLine.textContent = `❌ 未连接：${info?.error || "原因未知"}`;
+        stateLine.title = info?.error || "";
+      }
+      left.appendChild(stateLine);
       row.appendChild(left);
       const acts = el("div", "drawer-row-actions");
       const toggle = document.createElement("input");
