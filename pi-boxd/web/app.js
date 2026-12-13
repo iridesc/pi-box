@@ -4071,7 +4071,8 @@ async function populateAgentModelSelect(select, selectedValue) {
     inherit.textContent = `跟随全局模型（${fallbackLabel}）`;
     select.appendChild(inherit);
     const groups = Object.entries(settings.providers ?? {}).filter(([, v]) => v.hasKey);
-    if (groups.length === 0) {
+    const customGroups = Object.entries(settings.custom ?? {});
+    if (groups.length === 0 && customGroups.length === 0) {
       const empty = document.createElement("option");
       empty.value = "";
       empty.textContent = "（尚未配置任何厂商，请先在 ⚙ 设置 → 模型中配置）";
@@ -4084,6 +4085,16 @@ async function populateAgentModelSelect(select, selectedValue) {
       for (const modelId of models) {
         const option = document.createElement("option");
         option.value = `${provider}/${modelId}`;
+        option.textContent = `${name} / ${modelId}`;
+        select.appendChild(option);
+      }
+    }
+    // 自定义端点不要求 key，全部列出。
+    for (const [cid, saved] of customGroups) {
+      const name = saved.name || cid;
+      for (const modelId of Array.isArray(saved.models) ? saved.models : []) {
+        const option = document.createElement("option");
+        option.value = `${cid}/${modelId}`;
         option.textContent = `${name} / ${modelId}`;
         select.appendChild(option);
       }
@@ -4272,7 +4283,7 @@ function showStoredKey(key, hasKey) {
   key.placeholder = hasKey ? "已保存；输入新值可替换" : "填入你的 API Key";
 }
 
-// 左侧二级菜单：一个提供商一个 tab
+// 左侧二级菜单：一个提供商（含自定义端点）一个 tab
 function renderProviderNav() {
   const nav = document.getElementById("provider-tabs");
   nav.innerHTML = "";
@@ -4290,11 +4301,29 @@ function renderProviderNav() {
     tab.onclick = () => selectProvider(pid);
     nav.appendChild(tab);
   }
+  // 自定义端点：跟在内置厂商后面，badge 标「自定义」。
+  for (const [cid, c] of Object.entries(cfgSettings.custom ?? {})) {
+    const isDefault = cfgSettings.activeProvider === cid
+      || (cfgSettings.currentModel && cfgSettings.currentModel.provider === cid);
+    const tab = el("button", "provider-tab" + (cid === cfgCurrentProvider ? " active" : ""));
+    tab.type = "button";
+    tab.appendChild(el("span", "provider-tab-name", c.name || cid));
+    tab.appendChild(el("span", "provider-tab-badge", "自定义"));
+    if (c.hasKey) tab.appendChild(el("span", "provider-tab-badge", "✓"));
+    if (isDefault) tab.appendChild(el("span", "provider-tab-badge default", "默认"));
+    tab.onclick = () => selectProvider(cid);
+    nav.appendChild(tab);
+  }
 }
 
 function selectProvider(pid) {
   cfgCurrentProvider = pid;
   renderProviderNav();
+  // 自定义端点走独立表单（不拉模型目录，协议/ID/模型手填）。
+  if (cfgSettings.custom?.[pid]) {
+    loadCustomForm(pid);
+    return;
+  }
   loadProviderForm(pid);
 }
 
@@ -4302,6 +4331,7 @@ function loadProviderForm(provider) {
   const meta = cfgProviders.find((p) => p.id === provider);
   const saved = cfgSettings.providers?.[provider] ?? {};
   if (!meta) return;
+  document.getElementById("custom-form").classList.add("hidden");
   document.getElementById("provider-form").classList.remove("hidden");
   document.getElementById("provider-empty").classList.add("hidden");
   document.getElementById("provider-form-title").textContent = meta.name;
@@ -4318,6 +4348,128 @@ function loadProviderForm(provider) {
   cfgModelsCatalog = []; // 目录与 provider 相关，切换时清空
   fillModelCatalog();
 }
+
+// ── 自定义端点表单（新建 / 编辑共用；id 创建后不可改，改 ID 请删除重建）──
+function loadCustomForm(id) {
+  document.getElementById("provider-form").classList.add("hidden");
+  document.getElementById("provider-empty").classList.add("hidden");
+  const form = document.getElementById("custom-form");
+  form.classList.remove("hidden");
+  const c = cfgSettings.custom?.[id] ?? {};
+  document.getElementById("custom-form-title").textContent = id ? `编辑：${c.name || id}` : "新建自定义端点";
+  const idInput = document.getElementById("custom-id");
+  idInput.value = id ?? "";
+  idInput.readOnly = !!id;
+  document.getElementById("custom-name").value = c.name ?? "";
+  document.getElementById("custom-baseurl").value = c.baseUrl ?? "";
+  document.getElementById("custom-protocol").value = c.api ?? "openai-completions";
+  document.getElementById("custom-models").value = (c.models ?? []).join(", ");
+  const key = document.getElementById("custom-key");
+  key.dataset.masked = c.hasKey ? "true" : "false";
+  key.value = c.hasKey ? MASKED_API_KEY : "";
+  key.placeholder = c.hasKey ? "已保存；输入新值可替换" : "可选：本地服务通常不需要";
+  document.getElementById("custom-active").checked = cfgSettings.activeProvider === id
+    || (cfgSettings.currentModel && cfgSettings.currentModel.provider === id);
+  document.getElementById("custom-delete").classList.toggle("hidden", !id);
+  document.getElementById("custom-status").textContent = "";
+  form.dataset.editing = id ?? "";
+}
+
+function customFormPayload() {
+  const keyInput = document.getElementById("custom-key");
+  return {
+    id: document.getElementById("custom-id").value.trim(),
+    name: document.getElementById("custom-name").value,
+    baseUrl: document.getElementById("custom-baseurl").value,
+    api: document.getElementById("custom-protocol").value,
+    models: document.getElementById("custom-models").value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean),
+    // 掩码未动 = 不传 key（后端保留已存值）
+    apiKey: keyInput.dataset.masked === "true" ? undefined : (keyInput.value || undefined),
+    setActive: document.getElementById("custom-active").checked,
+  };
+}
+
+document.getElementById("add-custom").onclick = () => {
+  document.getElementById("add-provider-panel").classList.add("hidden");
+  cfgCurrentProvider = "";
+  renderProviderNav();
+  loadCustomForm("");
+};
+document.getElementById("custom-save").onclick = async () => {
+  const status = document.getElementById("custom-status");
+  status.className = "form-status";
+  const payload = customFormPayload();
+  if (!payload.id) {
+    status.className = "form-status err";
+    status.textContent = "❌ 请填写端点 ID";
+    return;
+  }
+  if (!payload.models.length) {
+    status.className = "form-status err";
+    status.textContent = "❌ 至少填写一个模型 ID";
+    return;
+  }
+  status.textContent = "保存中…";
+  const r = await fetch("/api/settings/custom", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await r.json();
+  if (!r.ok) {
+    status.className = "form-status err";
+    status.textContent = `❌ ${data.error || "保存失败"}`;
+    return;
+  }
+  status.className = "form-status ok";
+  status.textContent = `✅ 已保存 · ${payload.id}/${payload.models.join(", ")}${payload.setActive ? " · 已设为默认" : ""}`;
+  cfgSettings = await (await fetch("/api/settings")).json();
+  cfgCurrentProvider = payload.id;
+  renderProviderNav();
+  refresh();
+};
+document.getElementById("custom-test").onclick = async () => {
+  const status = document.getElementById("custom-status");
+  status.className = "form-status";
+  const payload = customFormPayload();
+  if (!payload.models.length) {
+    status.className = "form-status err";
+    status.textContent = "❌ 至少填写一个模型 ID";
+    return;
+  }
+  status.textContent = "正在发起真实模型请求…";
+  const r = await fetch("/api/settings/test", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: payload.id, modelId: payload.models[0], ...payload }),
+  });
+  const data = await r.json();
+  status.className = `form-status ${r.ok ? "ok" : "err"}`;
+  status.textContent = r.ok ? `✅ 连接成功 · ${data.provider}/${data.modelId} · ${data.latencyMs}ms` : `❌ ${data.error || "连接失败"}`;
+};
+document.getElementById("custom-delete").onclick = async () => {
+  const id = document.getElementById("custom-form").dataset.editing;
+  if (!id) return;
+  if (!confirm(`删除自定义端点 ${id}？引用了它的 agent 会回到「未配置」状态。`)) return;
+  const r = await fetch("/api/settings/custom/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: id }),
+  });
+  const data = await r.json();
+  if (!r.ok) {
+    alert(data.error || "删除失败");
+    return;
+  }
+  cfgSettings = await (await fetch("/api/settings")).json();
+  cfgCurrentProvider = cfgSettings.activeProvider;
+  renderProviderNav();
+  selectProvider(cfgCurrentProvider);
+  refresh();
+};
+document.getElementById("custom-key").oninput = (ev) => {
+  ev.target.dataset.masked = "false";
+};
 
 async function openSettings() {
   await openSettingsModal("models");
@@ -6192,7 +6344,8 @@ document.getElementById("fetch-models").onclick = fetchModelCatalog;
 function renderAddProviderPanel() {
   const panel = document.getElementById("add-provider-panel");
   panel.innerHTML = "";
-  const candidates = cfgProviders.filter((p) => !cfgProviderTabs.includes(p.id));
+  // 自定义端点不在这里加（走「＋ 自定义端点」按钮），只列未添加的内置厂商。
+  const candidates = cfgProviders.filter((p) => !p.custom && !cfgProviderTabs.includes(p.id));
   if (candidates.length === 0) {
     panel.appendChild(el("div", "muted", "所有提供商都已添加"));
     return;

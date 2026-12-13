@@ -22,6 +22,86 @@ export const PROVIDER_LIST = Object.entries(PROVIDERS).map(([id, p]) => ({
   defaultBaseUrl: p.defaultBaseUrl,
 }));
 
+// ── 自定义端点（本地推理服务 / OpenAI・Anthropic 兼容网关）────────────────────
+// 用 pi-ai 官方的 createProvider() 扩展点：模型列表由用户手填（不拉目录），
+// 协议二选一；key 可空（本地服务通常无鉴权），有 key 时作为凭证下发。
+import { createProvider } from "@earendil-works/pi-ai";
+
+const CUSTOM_API_LOADERS = {
+  "openai-completions": () => import("@earendil-works/pi-ai/api/openai-completions.lazy").then((m) => m.openAICompletionsApi()),
+  "anthropic-messages": () => import("@earendil-works/pi-ai/api/anthropic-messages.lazy").then((m) => m.anthropicMessagesApi()),
+};
+
+export const CUSTOM_API_LIST = Object.keys(CUSTOM_API_LOADERS);
+
+/**
+ * 校验并归一化自定义端点输入。id 是 config.custom 的键，也是 agent frontmatter
+ * `model: <id>/<modelId>` 的 provider 段，不能与内置厂商撞名。校验失败抛 Error。
+ */
+export function validateCustomEntry(id, input) {
+  const cleanId = String(id ?? "").trim();
+  if (!/^[a-z][a-z0-9_-]{0,31}$/.test(cleanId)) {
+    throw new Error("自定义 ID 需以小写字母开头，仅含小写字母/数字/_/-，最长 32 字符");
+  }
+  if (PROVIDERS[cleanId]) throw new Error(`ID 与内置厂商冲突：${cleanId}`);
+  const baseUrl = String(input.baseUrl ?? "").trim();
+  if (!/^https?:\/\/.+/i.test(baseUrl)) throw new Error("Base URL 必须以 http:// 或 https:// 开头");
+  const api = String(input.api ?? "openai-completions");
+  if (!CUSTOM_API_LOADERS[api]) throw new Error(`未知协议：${api}（支持：${CUSTOM_API_LIST.join("、")}）`);
+  const models = [...new Set(
+    (Array.isArray(input.models) ? input.models : String(input.models ?? "").split(/[,，\s]+/))
+      .map((m) => String(m).trim()).filter(Boolean),
+  )];
+  if (models.length === 0) throw new Error("至少填写一个模型 ID");
+  const positiveInt = (value, def) => {
+    const n = Math.round(Number(value));
+    return Number.isFinite(n) && n > 0 ? n : def;
+  };
+  return {
+    name: String(input.name ?? "").trim(),
+    baseUrl,
+    apiKey: typeof input.apiKey === "string" ? input.apiKey : "",
+    api,
+    models,
+    contextWindow: positiveInt(input.contextWindow, 131072),
+    maxTokens: positiveInt(input.maxTokens, 8192),
+  };
+}
+
+/** 按配置构建 pi-ai 自定义 provider 实例（provider.id === 配置里的自定义 id）。 */
+export async function buildCustomProvider(id, entry) {
+  const apiImpl = await CUSTOM_API_LOADERS[entry.api]();
+  const modelDefs = entry.models.map((modelId) => ({
+    id: modelId,
+    name: `${entry.name || id} / ${modelId}`,
+    api: entry.api,
+    provider: id,
+    baseUrl: entry.baseUrl,
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: entry.contextWindow,
+    maxTokens: entry.maxTokens,
+    // 本地服务（Ollama/vLLM/自建网关）普遍不认 reasoning_effort，默认关掉。
+    ...(entry.api === "openai-completions" ? { compat: { supportsReasoningEffort: false } } : {}),
+  }));
+  return createProvider({
+    id,
+    name: entry.name || id,
+    baseUrl: entry.baseUrl,
+    auth: {
+      apiKey: {
+        name: entry.name || id,
+        // 无 key 的本地服务：pi-ai 请求层（getClientApiKey）对空凭证会直接报错，
+        // 所以下发占位 key「unused」当 Bearer——Ollama/vLLM/自建网关都会忽略它。
+        resolve: async () => ({ auth: { apiKey: entry.apiKey || "unused" } }),
+      },
+    },
+    models: modelDefs,
+    api: apiImpl,
+  });
+}
+
 // 懒加载 + 缓存所有 provider 的真实模型列表
 let providerModelsCache = null;
 export async function getAllProviderModels() {

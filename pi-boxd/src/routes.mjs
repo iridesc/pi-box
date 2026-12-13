@@ -3,11 +3,11 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { AgentDoc, configure } from "@earendil-works/pi-durable";
-import { readBody, loadConfig, saveConfig, providerConfig, loadMcpConfig, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME } from "./io.mjs";
+import { readBody, loadConfig, saveConfig, providerConfig, customProviderConfig, loadMcpConfig, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME } from "./io.mjs";
 import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, resolveSkills, projectSkillsDir, USER_SKILLS_DIR, BUILTIN_SKILLS_DIR } from "./skills.mjs";
 import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR } from "./paths.mjs";
-import { refreshProvider, currentModel, testProviderConnection } from "./model.mjs";
-import { PROVIDER_LIST, getAllProviderModels } from "./providers.mjs";
+import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
+import { PROVIDER_LIST, getAllProviderModels, validateCustomEntry, CUSTOM_API_LIST } from "./providers.mjs";
 import { listProjects, listAgents, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentFile, renameAgentFile, deleteAgentFile, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameSubagentRecords, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
@@ -798,23 +798,39 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
         await sendVendor(res, "hljs/github-dark.min.css", "text/css; charset=utf-8");
       },
     },
-    // provider 元数据
+    // provider 元数据（内置厂商 + 已保存的自定义端点）
     "/api/providers": {
       method: "GET",
       async handler(req, res) {
+        const cfg = await loadConfig();
+        const custom = Object.entries(cfg.custom ?? {}).map(([id, entry]) => ({
+          id,
+          name: entry.name || id,
+          defaultModel: entry.models[0] ?? "",
+          defaultBaseUrl: entry.baseUrl,
+          custom: true,
+          api: entry.api,
+        }));
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ providers: PROVIDER_LIST }));
+        res.end(JSON.stringify({ providers: [...PROVIDER_LIST, ...custom] }));
       },
     },
-    // 按需获取单个厂商的模型目录
+    // 按需获取单个厂商的模型目录（自定义端点直接返回手填的模型列表）
     "/api/models": {
       method: "POST",
       async handler(req, res) {
         const { provider } = await readBody(req);
         const meta = PROVIDER_LIST.find((p) => p.id === provider);
         if (!meta) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: `未知 Provider：${provider}` }));
+          const cfg = await loadConfig();
+          const customEntry = customProviderConfig(cfg, provider);
+          if (!customEntry) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: `未知 Provider：${provider}` }));
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ provider, models: customEntry.models, source: "custom" }));
           return;
         }
         const all = await getAllProviderModels();
@@ -823,15 +839,21 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
         res.end(JSON.stringify({ provider, models: modelIds, source: "provider-catalog" }));
       },
     },
-    // 用当前表单或已保存密钥发一个最小真实请求
+    // 用当前表单或已保存密钥发一个最小真实请求（内置厂商与自定义端点分流）
     "/api/settings/test": {
       method: "POST",
       async handler(req, res) {
         const input = await readBody(req);
         const cfg = await loadConfig();
-        const saved = cfg.providers?.[input.provider] ?? {};
         try {
-          const result = await testProviderConnection({ ...saved, ...input, apiKey: input.apiKey || saved.apiKey });
+          let result;
+          if (customProviderConfig(cfg, input.provider)) {
+            // 自定义端点：API Key 可空，直接用表单值测（未保存也能测）。
+            result = await testCustomProviderConnection({ ...input, id: input.provider });
+          } else {
+            const saved = cfg.providers?.[input.provider] ?? {};
+            result = await testProviderConnection({ ...saved, ...input, apiKey: input.apiKey || saved.apiKey });
+          }
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify(result));
         } catch (error) {
@@ -853,8 +875,17 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
               hasKey: !!value.apiKey,
             }]),
           );
+          const custom = Object.fromEntries(
+            Object.entries(cfg.custom ?? {}).map(([id, value]) => [id, {
+              name: value.name || id,
+              models: Array.isArray(value.models) ? value.models : [],
+              baseUrl: value.baseUrl ?? "",
+              api: value.api ?? "openai-completions",
+              hasKey: !!value.apiKey,
+            }]),
+          );
           res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ activeProvider: cfg.activeProvider, providers, currentModel }));
+          res.end(JSON.stringify({ activeProvider: cfg.activeProvider, providers, custom, currentModel }));
           return;
         }
         const input = await readBody(req);
@@ -882,6 +913,8 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
           version: 3,
           activeProvider,
           providers: { ...(old.providers ?? {}), [provider]: { apiKey, baseUrl, models } },
+          // 自定义端点配置原样保留（保存内置厂商不应丢掉 custom 段）。
+          custom: old.custom ?? {},
         };
         await saveConfig(next);
         const newHasKey = await refreshProvider();
@@ -908,6 +941,60 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
         delete next.providers[provider];
         if (next.activeProvider === provider) {
           next.activeProvider = Object.keys(next.providers)[0] ?? "openai";
+        }
+        await saveConfig(next);
+        await refreshProvider();
+        await syncAllConfig(harness);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, provider, activeProvider: next.activeProvider }));
+      },
+    },
+    // 自定义端点：新建 / 更新（id 为键；apiKey 掩码星号视为未改动）。
+    "/api/settings/custom": {
+      method: "POST",
+      async handler(req, res) {
+        const input = await readBody(req);
+        const id = String(input.id ?? "").trim();
+        const old = await loadConfig();
+        let entry;
+        try {
+          entry = validateCustomEntry(id, input);
+        } catch (error) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: error.message }));
+        }
+        // 与内置厂商一致的掩码处理：全星号 / 空值 = 保留已存 key。
+        let apiKey = input.apiKey;
+        if (apiKey === undefined || apiKey === null || apiKey === "" || /^\*+$/.test(apiKey)) {
+          apiKey = old.custom?.[id]?.apiKey ?? "";
+        }
+        entry.apiKey = apiKey;
+        const next = { ...old, custom: { ...(old.custom ?? {}), [id]: entry } };
+        if (input.setActive) next.activeProvider = id;
+        await saveConfig(next);
+        await refreshProvider();
+        await syncAllConfig(harness);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          ok: true, id, models: entry.models, baseUrl: entry.baseUrl,
+          activeProvider: next.activeProvider, effectiveProvider: currentModel.provider,
+        }));
+      },
+    },
+    // 删除自定义端点；若它是全局默认，回退到第一个内置厂商。
+    "/api/settings/custom/delete": {
+      method: "POST",
+      async handler(req, res) {
+        const { provider } = await readBody(req);
+        const old = await loadConfig();
+        if (!old.custom?.[provider]) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: `未配置过自定义端点：${provider}` }));
+        }
+        const next = { ...old, custom: { ...(old.custom ?? {}) } };
+        delete next.custom[provider];
+        if (next.activeProvider === provider) {
+          next.activeProvider = Object.keys(next.providers).find((id) => !!next.providers[id]?.apiKey) ?? "openai";
         }
         await saveConfig(next);
         await refreshProvider();

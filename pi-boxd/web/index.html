@@ -47,6 +47,7 @@
                 <div id="provider-tabs" class="provider-tabs"></div>
                 <div id="add-provider-panel" class="provider-add-panel hidden"></div>
                 <button id="add-provider" class="provider-add" type="button">＋ 添加提供商</button>
+                <button id="add-custom" class="provider-add" type="button">＋ 自定义端点</button>
               </nav>
               <div class="provider-panel">
                 <div id="provider-form" class="provider-form hidden">
@@ -82,6 +83,31 @@
                     <button id="cfg-delete" class="btn-secondary" type="button">删除此提供商</button>
                     <button id="test-settings" class="btn-secondary" type="button">测试连接</button>
                     <button id="save-settings" type="button">保存</button>
+                  </div>
+                </div>
+                <div id="custom-form" class="provider-form hidden">
+                  <div class="provider-form-head">
+                    <h3 id="custom-form-title">新建自定义端点</h3>
+                    <label class="cfg-inline"><input id="custom-active" type="checkbox"> 设为全局默认</label>
+                  </div>
+                  <div class="form-row"><label for="custom-id">端点 ID</label><input id="custom-id" type="text" placeholder="小写字母开头，如 mylocal；agent 里以 model: mylocal/模型ID 引用"></div>
+                  <div class="form-row"><label for="custom-name">显示名称</label><input id="custom-name" type="text" placeholder="可选，如 本地 Qwen4 35B"></div>
+                  <div class="form-row"><label for="custom-baseurl">Base URL</label><input id="custom-baseurl" type="text" placeholder="如 http://192.168.1.10:8000/v1"></div>
+                  <div class="form-row">
+                    <label for="custom-protocol">协议</label>
+                    <select id="custom-protocol">
+                      <option value="openai-completions">OpenAI 兼容（/v1/chat/completions）</option>
+                      <option value="anthropic-messages">Anthropic 兼容（/v1/messages）</option>
+                    </select>
+                  </div>
+                  <div class="form-row"><label for="custom-models">模型 ID</label><input id="custom-models" type="text" placeholder="逗号分隔，如 qwen4-35b"></div>
+                  <div class="form-row"><label for="custom-key">API Key</label><input id="custom-key" type="password" placeholder="可选：本地服务通常不需要"></div>
+                  <div id="custom-status" class="form-status"></div>
+                  <div class="form-actions">
+                    <span class="modal-hint">自定义端点不拉取模型目录，请手动填写模型 ID</span>
+                    <button id="custom-delete" class="btn-secondary hidden" type="button">删除此端点</button>
+                    <button id="custom-test" class="btn-secondary" type="button">测试连接</button>
+                    <button id="custom-save" type="button">保存</button>
                   </div>
                 </div>
                 <div id="provider-empty" class="provider-empty muted">← 从左侧选择或添加提供商</div>

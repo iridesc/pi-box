@@ -11,7 +11,37 @@ const mcpPath = process.env.PI_BOX_MCP_CONFIG || join(homedir(), ".pi", "agent",
 // UI 偏好
 const prefsPath = join(DATA_DIR, "prefs.json");
 
-const DEFAULT_CONFIG = { version: 3, activeProvider: "openai", providers: {} };
+const DEFAULT_CONFIG = { version: 3, activeProvider: "openai", providers: {}, custom: {} };
+
+/** 自定义端点支持的协议（与 pi-ai 的 createProvider API 实现一一对应）。 */
+export const CUSTOM_APIS = ["openai-completions", "anthropic-messages"];
+
+/** 自定义端点条目归一化：缺省协议 openai-completions，上下文/输出 token 给常用默认值。 */
+function normalizeCustomEntry(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const positiveInt = (value, def) => {
+    const n = Math.round(Number(value));
+    return Number.isFinite(n) && n > 0 ? n : def;
+  };
+  return {
+    name: typeof entry.name === "string" ? entry.name.trim() : "",
+    baseUrl: typeof entry.baseUrl === "string" ? entry.baseUrl.trim() : "",
+    apiKey: typeof entry.apiKey === "string" ? entry.apiKey : "",
+    api: CUSTOM_APIS.includes(entry.api) ? entry.api : "openai-completions",
+    models: Array.isArray(entry.models)
+      ? [...new Set(entry.models.map((m) => String(m).trim()).filter(Boolean))]
+      : [],
+    contextWindow: positiveInt(entry.contextWindow, 131072),
+    maxTokens: positiveInt(entry.maxTokens, 8192),
+  };
+}
+
+function normalizeCustom(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  return Object.fromEntries(
+    Object.entries(raw).map(([id, entry]) => [id, normalizeCustomEntry(entry)]).filter(([, e]) => e),
+  );
+}
 
 /** 把每个厂商的模型统一成 `models: string[]`（version 3）。旧版本只有单个 modelId。 */
 function normalizeProviderEntry(entry) {
@@ -30,6 +60,7 @@ function normalizeConfig(raw) {
       providers: Object.fromEntries(
         Object.entries(raw.providers).map(([id, entry]) => [id, normalizeProviderEntry(entry)]),
       ),
+      custom: normalizeCustom(raw.custom),
     };
   }
   // version 2：每个厂商只有单个 modelId；version 1：只有 activeProvider + 单个 modelId。
@@ -38,6 +69,7 @@ function normalizeConfig(raw) {
       version: 3,
       activeProvider: raw.provider,
       providers: { [raw.provider]: normalizeProviderEntry({ modelId: raw.modelId, apiKey: raw.apiKey, baseUrl: raw.baseUrl }) },
+      custom: normalizeCustom(raw.custom),
     };
   }
   if (raw?.providers && typeof raw.providers === "object") {
@@ -47,6 +79,7 @@ function normalizeConfig(raw) {
       providers: Object.fromEntries(
         Object.entries(raw.providers).map(([id, entry]) => [id, normalizeProviderEntry(entry)]),
       ),
+      custom: normalizeCustom(raw.custom),
     };
   }
   return structuredClone(DEFAULT_CONFIG);
@@ -78,9 +111,22 @@ export function activeProviderConfig(cfg) {
   return providerConfig(cfg, cfg.activeProvider ?? "openai");
 }
 
-/** 所有已配置 API Key 的厂商（按 key 是否非空过滤）。 */
+/** 所有已配置 API Key 的厂商（按 key 是否非空过滤）。自定义端点不要求 key，另走 customProviders。 */
 export function configuredProviders(cfg) {
   return Object.keys(cfg?.providers ?? {}).filter((id) => !!cfg.providers[id]?.apiKey);
+}
+
+/** 所有有效的自定义端点 id（baseUrl 与模型列表都非空才可用）。 */
+export function customProviders(cfg) {
+  return Object.keys(cfg?.custom ?? {}).filter((id) => {
+    const entry = cfg.custom[id];
+    return !!entry?.baseUrl && Array.isArray(entry.models) && entry.models.length > 0;
+  });
+}
+
+/** 单个自定义端点的完整配置；未配置返回 null。 */
+export function customProviderConfig(cfg, id) {
+  return cfg?.custom?.[id] ?? null;
 }
 
 /** 读取 HTTP 请求体并 JSON 解析；可选 maxBytes 限制（超出时抛 code=PAYLOAD_TOO_LARGE） */
