@@ -6,7 +6,8 @@ import { homedir } from "node:os";
 
 const configPath = join(DATA_DIR, "config.json");
 // MCP server 配置保存在应用 HOME 下，随 agent-home 持久化。
-const mcpPath = join(homedir(), ".pi", "agent", "mcp.json");
+// PI_BOX_MCP_CONFIG 仅供测试隔离：指向临时空配置，避免测试连真实 MCP server。
+const mcpPath = process.env.PI_BOX_MCP_CONFIG || join(homedir(), ".pi", "agent", "mcp.json");
 // UI 偏好
 const prefsPath = join(DATA_DIR, "prefs.json");
 

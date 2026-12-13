@@ -10,6 +10,9 @@ process.env.PI_BOXD_DATA_DIR = join(root, "data");
 // 技能库隔离到临时目录（避免测试碰到镜像内置库或宿主 ~/.pi）
 process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
 process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+// MCP 配置隔离到空文件：createHarness 会加载真实 ~/.pi/agent/mcp.json 并连接线上 server，
+// 遗留的 HTTP 流/子进程会让测试进程无法退出。
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 await mkdir(process.env.PI_BOX_WORKSPACE, { recursive: true });
 
 const { initProvider } = await import("../src/model.mjs");
@@ -17,6 +20,7 @@ const { loadConfig, saveConfig } = await import("../src/io.mjs");
 const {
   resolveAgentTools,
   resolveAssistantTools,
+  validateAgentConfig,
   ensureSkillReadTool,
   setMcpToolsByServer,
   parseAgentDef,
@@ -71,7 +75,8 @@ test("HTTP Basic Auth only accepts the new explicit credentials", () => {
 
 test("agent tool names resolve to registered tool definitions", () => {
   assert.deepEqual(resolveAgentTools(["read", "bash"]).map((tool) => tool.name), ["read", "bash"]);
-  assert.equal(resolveAgentTools(null), undefined);
+  // 显式模型（4a5dd65）：tools 缺失/空 = 没有工具，不再「继承全部」。
+  assert.deepEqual(resolveAgentTools(null), []);
   assert.throws(() => resolveAgentTools(["missing"]), /未知工具/);
 });
 
@@ -85,7 +90,9 @@ test("selected MCP servers add their durable tools and official support tools", 
     resolveAgentTools(["read"], ["demo"]).map((tool) => tool.name),
     ["read", "mcp__demo__read", "mcp__demo__search", "codemode"],
   );
-  assert.throws(() => resolveAgentTools(["read"], ["missing"]), /MCP 未连接/);
+  // MCP 临时掉线时 resolve 降级跳过（c36e72e），不能阻止启动；保存前的校验才 fail fast。
+  assert.deepEqual(resolveAgentTools(["read"], ["missing"]).map((tool) => tool.name), ["read"]);
+  assert.throws(() => validateAgentConfig({ tools: ["read"], mcps: ["missing"] }), /MCP 未连接或不存在/);
   setMcpToolsByServer(new Map(), []);
 });
 
@@ -248,7 +255,10 @@ test("saving a subagent can reset active context without deleting its persistent
     },
     snapshot: async () => {
       snapshotCount += 1;
-      return snapshotCount === 1 ? { cwd } : { agents: { [name]: { conversationId: 58, reported: [] } } };
+      // 现行代码的查询顺序：ConversationMeta → AgentDoc → Subagents。
+      if (snapshotCount === 1) return {};
+      if (snapshotCount === 2) return { cwd };
+      return { agents: { [name]: { conversationId: 58, reported: [] } } };
     },
     conversation: async (id) => ({ reset: async (handoff) => resets.push({ id, handoff }) }),
   };
@@ -406,13 +416,14 @@ test("an isolated schedule occurrence runs with an ephemeral assistant session",
 
 test("harness installs custom tasks and can start its recovery scheduler", async () => {
   await initProvider();
-  const { harness, context, PiBoxExtension } = await createHarness();
+  const { harness, context, PiBoxExtension, mcpBridge } = await createHarness();
   assert.deepEqual(
     PiBoxExtension.tasks.map((task) => task.definition.name),
     ["pibox.anchor", "pibox.reporter", "pibox.schedule.command", "pibox.schedule.llm"],
   );
   harness.resume();
   await harness.close(context);
+  await mcpBridge.close();
 });
 
 // ── Skills ───────────────────────────────────────────────────────────────
@@ -523,8 +534,8 @@ test("invalid skill definitions are reported instead of silently advertised", as
 
 test("enabling a skill requires the read tool", () => {
   assert.equal(ensureSkillReadTool(resolveAgentTools(["read", "bash"]), 1), undefined);
-  // tools 未配置 = 继承默认全部工具，天然含 read，不报错
-  assert.equal(ensureSkillReadTool(resolveAgentTools(null), 1), undefined);
+  // 显式模型（4a5dd65）：tools 未配置 = 没有工具，不天然含 read，同样报错。
+  assert.throws(() => ensureSkillReadTool(resolveAgentTools(null), 1), /必须同时启用 read/);
   assert.equal(ensureSkillReadTool(resolveAgentTools(["bash"]), 0), undefined);
   assert.throws(() => ensureSkillReadTool(resolveAgentTools(["bash"]), 1), /必须同时启用 read/);
   // 助理侧同样适用：subagent 是系统强制工具，但不替代 read

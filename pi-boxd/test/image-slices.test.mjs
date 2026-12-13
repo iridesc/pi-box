@@ -54,7 +54,8 @@ function makeImage(width, height, format = "png") {
 const LIMITS = { maxWidth: 2000, maxHeight: 2000, maxBytes: 4.5 * 1024 * 1024 };
 
 function apiFor(env, { vision = true } = {}) {
-  const model = { input: vision ? ["text", "image"] : ["text"], inputLimits: { images: { resize: LIMITS } } };
+  // id 必填：上游用 details.imageUnsupportedByModel = model.id 标记纯文本模型（1.6.0）。
+  const model = { id: vision ? "test-vision" : "test-text", input: vision ? ["text", "image"] : ["text"], inputLimits: { images: { resize: LIMITS } } };
   return {
     env,
     output: () => {},
@@ -228,8 +229,9 @@ test("纯文本模型不做切片（上游会换成占位符）", async () => {
   const read = wrappedRead();
   const result = await read.execute({ path: "tall.png" }, apiFor(new NodeExecutionEnv({ cwd: dir }), { vision: false }), BACKGROUND_CONTEXT);
   const images = result.output.filter((block) => block.type === "image");
-  assert.equal(images.length, 1); // 上游行为：一张图 + 「模型不支持图片」提示
-  assert.match(result.diagnostics.map((item) => item.message).join(" "), /does not support images/);
+  assert.equal(images.length, 1); // 上游行为：一张图 + details 里的「模型不支持图片」标记
+  // 1.6.0 起上游不再发诊断文本，改成 details.imageUnsupportedByModel = 模型 id（供 UI 展示）。
+  assert.equal(result.details?.imageUnsupportedByModel, "test-text");
 });
 
 // 用户消息里的图不会被 read 的 inputLimits 自动缩放，所以 prepareImageBlocks 必须

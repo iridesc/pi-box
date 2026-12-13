@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
-import { Type } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { McpClient, StdioTransport, StreamableHttpTransport, toLlmContent } from "@earendil-works/pi-mcp";
 
@@ -112,11 +111,13 @@ function durableTool(serverName, config, client, mcpTool, used) {
   return defineTool({
     name,
     description: mcpTool.description || mcpTool.title || `${serverName}: ${mcpTool.name}`,
-    parameters: Type.Unsafe({
+    // 1.5.0 起 defineTool 直接接受任意 JSON Schema（pi-schema），MCP 的 inputSchema 本来就是，
+    // 不再需要 Type.Unsafe 包一层。
+    parameters: {
       ...mcpTool.inputSchema,
       type: "object",
       properties: mcpTool.inputSchema?.properties ?? {},
-    }),
+    },
     annotations: mcpTool.annotations,
     replay: "unsafe",
     ...(exposure === "codemode" ? { callers: ["tools"] } : {}),
@@ -146,6 +147,38 @@ export class McpDurableBridge {
     this.extensions = new Map();
     this.toolsByServer = new Map();
     this.status = new Map();
+    // 声明「连不上的 server 的 namespace」的扩展（pending）；连接状态每次变化后重建。
+    this.pendingExtension = null;
+  }
+
+  /** server 在 codemode 里的 namespace 名（与工具名前缀一致：mcp__<server>__<tool>）。 */
+  static namespaceName(name) {
+    return `mcp__${normalizePart(name)}`;
+  }
+
+  /**
+   * 同步 pending namespace 声明：连不上的 server 以 `pending: true` 声明，codemode 的描述里
+   * 会显示为「连接中」，脚本可以提前调它的工具并自动等待注册（上游 1.10 的 pending namespaces，
+   * 取代了过去「只列已连接 server」的手工 hack）。同名 namespace 首个声明生效，所以连上的
+   * server 必须从这里移出，由它自己的扩展声明正式 namespace。
+   */
+  refreshPendingNamespaces() {
+    if (this.pendingExtension) {
+      this.registry.uninstall(this.pendingExtension);
+      this.pendingExtension = null;
+    }
+    const pending = [...this.status.entries()]
+      // 名称冲突的 server 永远连不上，不值得声明（前端状态页照常展示错误）。
+      .filter(([, state]) => !state.connected && !state.permanent)
+      .map(([name]) => ({
+        name: McpDurableBridge.namespaceName(name),
+        description: `MCP server ${name}（连接中或暂时不可达；工具就绪后自动可用）`,
+        pending: true,
+      }));
+    if (pending.length > 0) {
+      this.pendingExtension = defineExtension({ name: "mcp:namespaces", namespaces: pending });
+      this.registry.install(this.pendingExtension);
+    }
   }
 
   /** 连接单个 server 并把工具装进 registry。失败只记录状态，不抛（一个 server 挂掉不该拖垮其它）。 */
@@ -160,7 +193,15 @@ export class McpDurableBridge {
       await client.connect(transport);
       const listed = await client.listTools();
       const tools = createDurableMcpTools(name, config, client, listed, used);
-      const extension = defineExtension({ name: `mcp:${name}`, tools });
+      const extension = defineExtension({
+        name: `mcp:${name}`,
+        tools,
+        // 每个 server 自己的 codemode namespace（上游 1.6+ 由扩展声明，不再是 codemode 的全局选项）。
+        namespace: {
+          name: McpDurableBridge.namespaceName(name),
+          description: `MCP server ${name}`,
+        },
+      });
       // 重连场景：旧扩展可能还挂着，先卸后装，避免同名工具重复注册。
       const stale = this.extensions.get(name);
       if (stale) this.registry.uninstall(stale);
@@ -175,6 +216,7 @@ export class McpDurableBridge {
         attempts,
         at: new Date().toISOString(),
       });
+      this.refreshPendingNamespaces();
       return { ok: true, tools };
     } catch (error) {
       const message = describeMcpError(error, transport);
@@ -187,6 +229,7 @@ export class McpDurableBridge {
         at: new Date().toISOString(),
       });
       console.error(`[mcp] ${name} 连接失败：${message}`);
+      this.refreshPendingNamespaces();
       return { ok: false, error: message };
     }
   }
@@ -201,7 +244,8 @@ export class McpDurableBridge {
       const normalizedServer = normalizePart(name);
       if (normalizedServers.has(normalizedServer)) {
         const message = `MCP 名称与另一服务规范化后冲突：${name}`;
-        this.status.set(name, { connected: false, tools: [], error: message, attempts: 1, at: new Date().toISOString() });
+        // permanent：名字永远冲突，不该出现在 pending namespace 里让模型白等。
+        this.status.set(name, { connected: false, tools: [], error: message, attempts: 1, permanent: true, at: new Date().toISOString() });
         console.error(`[mcp] ${message}`);
         continue;
       }
@@ -209,6 +253,7 @@ export class McpDurableBridge {
       await this.connectServer(name, rawConfig, used);
     }
     setMcpToolsByServer(this.toolsByServer);
+    this.refreshPendingNamespaces();
     return this.snapshot();
   }
 
@@ -231,6 +276,7 @@ export class McpDurableBridge {
       if (result.ok) recovered.push(name);
     }
     if (recovered.length > 0) setMcpToolsByServer(this.toolsByServer);
+    this.refreshPendingNamespaces();
     return { attempted: failed, recovered };
   }
 
@@ -278,6 +324,8 @@ export class McpDurableBridge {
 
   async close() {
     for (const extension of this.extensions.values()) this.registry.uninstall(extension);
+    if (this.pendingExtension) this.registry.uninstall(this.pendingExtension);
+    this.pendingExtension = null;
     await Promise.allSettled([...this.connections.values()].map((client) => client.close()));
     this.connections.clear();
     this.extensions.clear();

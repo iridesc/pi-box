@@ -1228,13 +1228,8 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
         try {
           const result = await mcpBridge.retryFailed();
           if (result.recovered.length > 0) {
+            // 已存在的会话里，agent 的工具集是创建时的快照：刷新一下才能用上恢复的 MCP。
             await syncAllConfig(harness);
-            // 新连上的 server 要出现在 codemode 的工具描述里，否则模型看不到它。
-            try {
-              getRuntime()?.updateMcpNamespaces?.();
-            } catch {
-              /* 运行时未就绪：下次启动自然会带上 */
-            }
           }
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, ...result }));

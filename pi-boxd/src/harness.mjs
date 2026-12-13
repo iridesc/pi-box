@@ -86,18 +86,11 @@ export async function createHarness() {
   // 缺工具必须报错的硬约束；同样不能挂在 pi-box 扩展上，否则子 agent 拿不到。
   registry.install(ToolGuardExtension);
 
-  // MCP 工具先注册为独立 extension；codemode/tool_search 使用 Durable 1.2 的嵌套工具机制调用它们。
+  // MCP 工具先注册为独立 extension（每个 server 自己声明 codemode namespace，连不上的由
+  // bridge 以 pending namespace 声明）；codemode/tool_search 使用 Durable 的嵌套工具机制调用它们。
   const mcpBridge = new McpDurableBridge(registry);
   await mcpBridge.reload();
-  // namespaces 只列**已连接**的 server（连不上的没有工具，列出来只会让模型去找空气）。
-  // 它必须能动态更新：重连成功后，新 server 的工具要出现在 codemode 的描述里。
-  const mcpNamespaces = () => [...mcpBridge.toolsByServer.keys()].map((name) => ({
-    name: `mcp__${name}`,
-    description: `MCP server ${name}`,
-    prefix: `mcp__${name.replace(/[^A-Za-z0-9_]/g, "_")}__`,
-  }));
-  const codemodeOptions = { sandbox: new CodemodeSandbox(), namespaces: mcpNamespaces() };
-  const codemodeExtension = createCodemodeExtension(codemodeOptions);
+  const codemodeExtension = createCodemodeExtension({ sandbox: new CodemodeSandbox() });
   const toolSearchExtension = createToolSearchExtension();
   registry.install(codemodeExtension);
   registry.install(toolSearchExtension);
@@ -105,8 +98,6 @@ export async function createHarness() {
   // 把 registry 里除 MCP 之外的扩展工具注入 agents.mjs（它是纯逻辑模块，拿不到 registry）。
   // MCP 工具按 server 单独管理，不进 tools 白名单。
   setToolCatalog(registry.snapshot().tools());
-  /** MCP 重连成功后调用：让 codemode 的工具描述与实际连上的 server 保持一致。 */
-  const updateMcpNamespaces = () => { codemodeOptions.namespaces = mcpNamespaces(); };
 
   const harness = await Harness.open(
     storage,
@@ -114,7 +105,12 @@ export async function createHarness() {
       models,
       registry,
       env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? process.cwd() }),
-      onReport: (e) => console.error("[harness report]", String(e?.stack ?? e)),
+      onReport: (report) => {
+        // 1.5.0 起入参是 tagged Report：{ kind, error, ...ReportInfo }。
+        const error = report?.error;
+        console.error(`[harness report] ${report?.kind ?? "unknown"}`,
+          error instanceof Error ? (error.stack ?? error.message) : (error ?? ""));
+      },
       // 关掉自动压缩：durable 的阈值压缩与溢出恢复压缩都受这个开关控制，pi-box 只用
       // 「会话顶部手动压缩」这一条路。上下文超限时宁可让请求直接报错，也不悄悄改历史。
       // keepRecentTokens 决定手动压缩保留多少最近上下文（默认 8k，durable 默认是 20k）：
@@ -124,7 +120,7 @@ export async function createHarness() {
     context,
   );
 
-  return { harness, context, PiBoxExtension: piBoxExt, mcpBridge, updateMcpNamespaces };
+  return { harness, context, PiBoxExtension: piBoxExt, mcpBridge };
 }
 
 /** 给定 harness，为项目目录里的每个项目确保有一个主会话（项目助理） */
@@ -459,7 +455,10 @@ export async function conversationContextSummary(harness, conversation) {
 /** 完整快照：会话 + cwd/project + agentsByProject + assistantByProject + agentsStatus + assistantStatus + 全局 model */
 export async function boxSnapshot(harness) {
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
-  const taskGraph = (await harness.taskGraph(context)).value;
+  // 1.5.0 移除了 harness.taskGraph()：改成取一次 watch 的当前值就停掉（旧代码从不 stop，本身就是泄漏）。
+  const graphWatch = await harness.watchTaskGraph(context);
+  const taskGraph = graphWatch.value;
+  await graphWatch.stop();
   const infoById = new Map();
   for (const rec of records) {
     const agent = await harness.snapshot(AgentDoc, rec.id, context);

@@ -178,8 +178,8 @@ export function startMcpWatchdog({ intervalMs = 60_000 } = {}) {
       const result = await rt.mcpBridge.retryFailed();
       if (result.recovered.length === 0) return;
       console.log(`[mcp] 重连成功：${result.recovered.join(", ")}`);
-      rt.updateMcpNamespaces?.();
       // 已存在的会话里，agent 的工具集是创建时的快照：刷新一下才能用上恢复的 MCP。
+      // （codemode 描述里的 namespace 由 bridge 自己维护 pending 声明，无需额外同步。）
       await syncAllConfig(rt.harness);
     } catch (error) {
       console.error("[mcp] 重连失败：", error?.message ?? error);

@@ -1,6 +1,6 @@
 // pi-box 的 durable 扩展：subagent 工具 + Anchor + Reporter（对应 23-subagent-background）
 // 主 agent 用 subagent 工具 spawn 出命名的子 agent conversation，Reporter 把答案自动回流主会话。
-import { Type } from "@earendil-works/pi-ai";
+import { bool, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { AssistantEntry, LiveDoc, configure, defineDoc, defineExtension, defineTask, defineTool } from "@earendil-works/pi-durable";
 import { basename } from "node:path";
 import {
@@ -24,6 +24,8 @@ export const Subagents = defineDoc({
   scope: "conversation",
   history: "latest",
   fork: "initial",
+  // 小状态文档，永远走 delta（1.4.0 起 checkpointWhen 必填；true 表示整值落盘）。
+  checkpointWhen: () => false,
   initial: () => ({ agents: {}, reporters: {} }),
 });
 
@@ -34,6 +36,7 @@ export const ConversationMeta = defineDoc({
   scope: "conversation",
   history: "latest",
   fork: "initial",
+  checkpointWhen: () => false,
   initial: () => ({
     project: null,
     actorType: null,
@@ -123,11 +126,11 @@ export function makeSubagentTool(getPiBoxExtension) {
     name: "subagent",
     description:
       "管理持久后台子 agent。action：spawn（创建并派首条消息）/ send（发消息，followUp=true 排在当前回答后）/ stop（中止当前工作）/ status（查状态）。子 agent 干完的答案会自动回到你这里。",
-    parameters: Type.Object({
-      action: Type.Union([Type.Literal("spawn"), Type.Literal("send"), Type.Literal("stop"), Type.Literal("status")]),
-      name: Type.Optional(Type.String({ description: "子 agent 名（对应 .pi/agents/<name>.md）" })),
-      message: Type.Optional(Type.String({ description: "消息内容" })),
-      followUp: Type.Optional(Type.Boolean({ description: "true=排在当前回答后；false=插话" })),
+    parameters: obj({
+      action: union([lit("spawn"), lit("send"), lit("stop"), lit("status")]),
+      name: opt(str({ description: "子 agent 名（对应 .pi/agents/<name>.md）" })),
+      message: opt(str({ description: "消息内容" })),
+      followUp: opt(bool({ description: "true=排在当前回答后；false=插话" })),
     }),
     replay: "unsafe",
     execute: async (args, api, ctx) => {

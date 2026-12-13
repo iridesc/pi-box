@@ -256,7 +256,7 @@ export function mcpCatalog() {
 }
 
 /** 启用 skill 时必须有读取手段：SKILL.md 正文只能靠 read 工具加载。
- *  注意 resolvedTools === undefined 表示"继承默认全部工具"，此时天然包含 read，不应报错。 */
+ *  显式模型下 tools 缺失/空 = 没有工具（不含 read），同样报错；undefined 分支仅作防御保留。 */
 export function ensureSkillReadTool(resolvedTools, skillCount) {
   if (!skillCount) return;
   if (resolvedTools === undefined) return;

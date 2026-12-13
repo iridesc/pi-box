@@ -7,7 +7,7 @@
 // 「绑定即授权」：agent 定义里的 `reports: [slug, ...]` 是白名单。
 //   没绑定时工具仍然存在（工具列表是全局的），但调用会返回明确的拒绝提示；
 //   绑定后 group 可以从绑定推导，agent 不需要（也不应该）在提示词里记组名。
-import { Type } from "@earendil-works/pi-ai";
+import { lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve } from "node:path";
@@ -214,16 +214,16 @@ const ReportPublishTool = defineTool({
     "返回里带 report_url（需登录的管理页链接）与 report_public_url（仅公开组才有的免认证链接，可直接分享）。" +
     `单份上限 ${Math.round(MAX_REPORT_BYTES / 1024 / 1024)}MB。` +
     "需要当前 agent 已绑定报告组才能使用；只绑定一个组时可以省略 group 参数。",
-  parameters: Type.Object({
-    content: Type.String({
+  parameters: obj({
+    content: str({
       description:
         "报告正文（markdown 或完整 html），或项目内文件的绝对路径（服务端直接读取该文件，不经过模型上下文）",
     }),
-    title: Type.Optional(Type.String({ description: "报告标题，缺省用发布时间" })),
-    format: Type.Optional(
-      Type.Union([Type.Literal("md"), Type.Literal("html")], { description: "报告格式，默认 md" }),
+    title: opt(str({ description: "报告标题，缺省用发布时间" })),
+    format: opt(
+      union([lit("md"), lit("html")], { description: "报告格式，默认 md" }),
     ),
-    group: Type.Optional(Type.String({ description: "报告组 slug；只绑定一个组时可省略" })),
+    group: opt(str({ description: "报告组 slug；只绑定一个组时可省略" })),
   }),
   replay: "unsafe",
   execute: guarded(async (args, api, ctx) => {
@@ -276,8 +276,8 @@ const ReportListTool = defineTool({
   description:
     "列出报告组或组内的报告。不传 group 时列出当前角色绑定的所有报告组（名称、份数、最近一次时间）；" +
     "传 group 时列出该组的报告清单（编号、标题、发布者、时间）。",
-  parameters: Type.Object({
-    group: Type.Optional(Type.String({ description: "报告组 slug；省略则列出所有绑定的组" })),
+  parameters: obj({
+    group: opt(str({ description: "报告组 slug；省略则列出所有绑定的组" })),
   }),
   replay: "safe",
   execute: guarded(async (args, api, ctx) => {
@@ -318,9 +318,9 @@ const ReportListTool = defineTool({
 const ReportReadTool = defineTool({
   name: "report_read",
   description: "读取某一份报告的正文。需要 group（除非只绑定了一个组）与报告编号 stamp。",
-  parameters: Type.Object({
-    stamp: Type.String({ description: "报告编号，形如 20261112-140000" }),
-    group: Type.Optional(Type.String({ description: "报告组 slug；只绑定一个组时可省略" })),
+  parameters: obj({
+    stamp: str({ description: "报告编号，形如 20261112-140000" }),
+    group: opt(str({ description: "报告组 slug；只绑定一个组时可省略" })),
   }),
   replay: "safe",
   execute: guarded(async (args, api, ctx) => {
@@ -344,9 +344,9 @@ const ReportReadTool = defineTool({
 const ReportDeleteTool = defineTool({
   name: "report_delete",
   description: "删除某一份报告。只能删自己发布的报告（别人发布的会拒绝）；删整个报告组只能在界面上操作。",
-  parameters: Type.Object({
-    stamp: Type.String({ description: "报告编号，形如 20261112-140000" }),
-    group: Type.Optional(Type.String({ description: "报告组 slug；只绑定一个组时可省略" })),
+  parameters: obj({
+    stamp: str({ description: "报告编号，形如 20261112-140000" }),
+    group: opt(str({ description: "报告组 slug；只绑定一个组时可省略" })),
   }),
   replay: "unsafe",
   execute: guarded(async (args, api, ctx) => {

@@ -125,6 +125,34 @@ test("失败的 server 可以被重连恢复", async () => {
   await bridge.close();
 });
 
+test("namespace：连上的 server 声明自己的，断开的以 pending 声明", async () => {
+  await writeMcpConfig({
+    good: { command: "node", args: [serverPath] },
+    bad: { command: "definitely-not-a-real-binary-xyz" },
+  });
+  const registry = createRegistry();
+  const bridge = new McpDurableBridge(registry);
+  await bridge.reload();
+
+  // 连上的 server：自己的扩展声明正式 namespace（上游 1.6+ 由扩展声明，不再是 codemode 全局选项）。
+  const goodExt = registry.snapshot().extension("mcp:good");
+  assert.equal(goodExt?.namespace?.name, "mcp__good");
+  assert.notEqual(goodExt?.namespace?.pending, true);
+
+  // 断开的 server：pending 扩展声明「连接中」，脚本可提前调用并自动等待工具注册（上游 1.10）。
+  const pending = registry.snapshot().extension("mcp:namespaces")?.namespaces ?? [];
+  assert.deepEqual(pending.map((ns) => ns.name), ["mcp__bad"]);
+  assert.equal(pending[0].pending, true);
+
+  // 恢复后 pending 声明必须移除：同名 namespace 首个声明生效，留着会让模型永远白等。
+  await writeMcpConfig({ bad: { command: "node", args: [serverPath] } });
+  const result = await bridge.retryFailed();
+  assert.deepEqual(result.recovered, ["bad"]);
+  assert.equal(registry.snapshot().extension("mcp:namespaces"), undefined, "全部连上后应卸载 pending 扩展");
+  assert.equal(registry.snapshot().extension("mcp:bad")?.namespace?.name, "mcp__bad");
+  await bridge.close();
+});
+
 test("已停用或已删除的配置不参与重连", async () => {
   await writeMcpConfig({ demo: { command: "definitely-not-a-real-binary-xyz" } });
   const bridge = new McpDurableBridge(createRegistry());
