@@ -152,6 +152,8 @@ export async function testCustomProviderConnection(input) {
     apiKey: input.apiKey || saved.apiKey || "",
     api: input.api || saved.api || "openai-completions",
     models: Array.isArray(input.models) && input.models.length ? input.models : (saved.models ?? []),
+    reasoning: input.reasoning ?? saved.reasoning ?? false,
+    vision: input.vision ?? saved.vision ?? false,
     contextWindow: input.contextWindow || saved.contextWindow || 131072,
     maxTokens: input.maxTokens || saved.maxTokens || 8192,
   };

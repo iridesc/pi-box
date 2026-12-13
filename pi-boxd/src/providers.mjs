@@ -63,6 +63,9 @@ export function validateCustomEntry(id, input) {
     apiKey: typeof input.apiKey === "string" ? input.apiKey : "",
     api,
     models,
+    // 布尔字段宽容接受 true/"true"/1；默认关。
+    reasoning: input.reasoning === true || input.reasoning === "true" || input.reasoning === 1,
+    vision: input.vision === true || input.vision === "true" || input.vision === 1,
     contextWindow: positiveInt(input.contextWindow, 131072),
     maxTokens: positiveInt(input.maxTokens, 8192),
   };
@@ -77,8 +80,8 @@ export async function buildCustomProvider(id, entry) {
     api: entry.api,
     provider: id,
     baseUrl: entry.baseUrl,
-    reasoning: false,
-    input: ["text"],
+    reasoning: !!entry.reasoning,
+    input: entry.vision ? ["text", "image"] : ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: entry.contextWindow,
     maxTokens: entry.maxTokens,

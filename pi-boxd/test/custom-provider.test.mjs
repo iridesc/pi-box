@@ -67,6 +67,7 @@ test("buildCustomProvider：无 key 也能加载，模型可按 provider/modelId
       mylocal: {
         name: "本地", baseUrl: "http://127.0.0.1:9/v1", apiKey: "",
         api: "openai-completions", models: ["qwen4-35b"],
+        reasoning: true, vision: true,
         contextWindow: 32768, maxTokens: 4096,
       },
     },
@@ -83,6 +84,19 @@ test("buildCustomProvider：无 key 也能加载，模型可按 provider/modelId
   assert.equal(model.maxTokens, 4096);
   assert.equal(model.cost.input, 0, "自定义端点按零成本计");
   assert.equal(model.baseUrl, "http://127.0.0.1:9/v1");
+  assert.equal(model.reasoning, true, "reasoning 能力应透传");
+  assert.deepEqual(model.input, ["text", "image"], "vision 能力应透传");
+
+  // 未声明 reasoning/vision 时保持保守默认（纯文本、非推理）。
+  const plain = models.getModel("mylocal", "qwen4-35b");
+  assert.ok(plain);
+  const textOnly = await buildCustomProvider("plain-local", {
+    name: "", baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions",
+    models: ["m"], contextWindow: 8192, maxTokens: 1024, apiKey: "",
+  });
+  const plainModel = (await textOnly.getModels())[0];
+  assert.equal(plainModel.reasoning, false);
+  assert.deepEqual(plainModel.input, ["text"]);
 
   // anthropic-messages 协议同样能构建。
   const anthropic = await buildCustomProvider("anthropic-local", {

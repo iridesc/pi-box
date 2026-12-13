@@ -31,6 +31,9 @@ function normalizeCustomEntry(entry) {
     models: Array.isArray(entry.models)
       ? [...new Set(entry.models.map((m) => String(m).trim()).filter(Boolean))]
       : [],
+    // 推理模型（思考块管理）与图片输入能力；默认关闭（保守：不带 reasoning/图片参数）。
+    reasoning: !!entry.reasoning,
+    vision: !!entry.vision,
     contextWindow: positiveInt(entry.contextWindow, 131072),
     maxTokens: positiveInt(entry.maxTokens, 8192),
   };

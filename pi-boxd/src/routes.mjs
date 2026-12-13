@@ -881,6 +881,10 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
               models: Array.isArray(value.models) ? value.models : [],
               baseUrl: value.baseUrl ?? "",
               api: value.api ?? "openai-completions",
+              reasoning: !!value.reasoning,
+              vision: !!value.vision,
+              contextWindow: value.contextWindow,
+              maxTokens: value.maxTokens,
               hasKey: !!value.apiKey,
             }]),
           );

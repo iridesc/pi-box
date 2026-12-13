@@ -101,6 +101,20 @@
                     </select>
                   </div>
                   <div class="form-row"><label for="custom-models">模型 ID</label><input id="custom-models" type="text" placeholder="逗号分隔，如 qwen4-35b"></div>
+                  <div class="form-row">
+                    <label>模型能力</label>
+                    <div class="cfg-inline" style="gap:16px">
+                      <label class="cfg-inline"><input id="custom-reasoning" type="checkbox"> 推理模型（思考块）</label>
+                      <label class="cfg-inline"><input id="custom-vision" type="checkbox"> 支持图片输入</label>
+                    </div>
+                  </div>
+                  <div class="form-row">
+                    <label>上下文 / 输出上限</label>
+                    <div class="cfg-inline" style="gap:8px">
+                      <input id="custom-context" type="number" min="1024" step="1024" placeholder="上下文窗口，默认 131072" style="width:200px">
+                      <input id="custom-maxtokens" type="number" min="256" step="256" placeholder="最大输出，默认 8192" style="width:180px">
+                    </div>
+                  </div>
                   <div class="form-row"><label for="custom-key">API Key</label><input id="custom-key" type="password" placeholder="可选：本地服务通常不需要"></div>
                   <div id="custom-status" class="form-status"></div>
                   <div class="form-actions">

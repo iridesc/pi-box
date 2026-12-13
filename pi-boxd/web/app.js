@@ -4364,6 +4364,10 @@ function loadCustomForm(id) {
   document.getElementById("custom-baseurl").value = c.baseUrl ?? "";
   document.getElementById("custom-protocol").value = c.api ?? "openai-completions";
   document.getElementById("custom-models").value = (c.models ?? []).join(", ");
+  document.getElementById("custom-reasoning").checked = !!c.reasoning;
+  document.getElementById("custom-vision").checked = !!c.vision;
+  document.getElementById("custom-context").value = c.contextWindow || "";
+  document.getElementById("custom-maxtokens").value = c.maxTokens || "";
   const key = document.getElementById("custom-key");
   key.dataset.masked = c.hasKey ? "true" : "false";
   key.value = c.hasKey ? MASKED_API_KEY : "";
@@ -4383,6 +4387,10 @@ function customFormPayload() {
     baseUrl: document.getElementById("custom-baseurl").value,
     api: document.getElementById("custom-protocol").value,
     models: document.getElementById("custom-models").value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean),
+    reasoning: document.getElementById("custom-reasoning").checked,
+    vision: document.getElementById("custom-vision").checked,
+    contextWindow: document.getElementById("custom-context").value || undefined,
+    maxTokens: document.getElementById("custom-maxtokens").value || undefined,
     // 掩码未动 = 不传 key（后端保留已存值）
     apiKey: keyInput.dataset.masked === "true" ? undefined : (keyInput.value || undefined),
     setActive: document.getElementById("custom-active").checked,
