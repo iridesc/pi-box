@@ -10,7 +10,7 @@ process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
 process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 
-const { loadConfig, saveConfig, customProviders, configuredProviders, enabledModelIds } = await import("../src/io.mjs");
+const { loadConfig, saveConfig, customProviders, configuredProviders, enabledModelIds, ensureConfigMigrated } = await import("../src/io.mjs");
 const { validateSourceEntry, buildCustomProvider, resolveApiKey, isBuiltinProvider } = await import("../src/providers.mjs");
 const { initProvider, resolveModelRef, models } = await import("../src/model.mjs");
 
@@ -173,6 +173,29 @@ test("buildCustomProvider：anthropic-messages 协议同样能构建", async () 
   });
   assert.equal(p.id, "anthropic-local");
   assert.equal((await p.getModels())[0].api, "anthropic-messages");
+});
+
+test("ensureConfigMigrated：旧配置启动时一次性落盘成 v4，之后不再改写", async () => {
+  const { writeFile, readFile } = await import("node:fs/promises");
+  const path = join(process.env.PI_BOXD_DATA_DIR, "config.json");
+  await writeFile(path, JSON.stringify({
+    version: 3,
+    activeProvider: "openai",
+    providers: { openai: { apiKey: "sk-x", models: ["gpt-4o"] } },
+    custom: { mylocal: { baseUrl: "http://x/v1", models: ["m"] } },
+  }));
+  const first = await ensureConfigMigrated();
+  assert.equal(first.migrated, true);
+  assert.equal(first.version, 4);
+  const onDisk = JSON.parse(await readFile(path, "utf-8"));
+  assert.equal(onDisk.version, 4);
+  assert.ok(onDisk.providers.openai);
+  assert.ok(onDisk.providers.mylocal, "自定义来源也在迁移后的同一 map 里");
+  assert.deepEqual(onDisk.defaultModel, { provider: "openai", modelId: "gpt-4o" });
+
+  // 已经是 v4 → 不再改写（幂等）。
+  const second = await ensureConfigMigrated();
+  assert.equal(second.migrated, false);
 });
 
 test("isBuiltinProvider：内置目录决定 id 的语义", () => {

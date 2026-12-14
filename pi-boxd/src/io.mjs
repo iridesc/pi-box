@@ -193,6 +193,22 @@ export async function saveConfig(cfg) {
   await chmod(configPath, 0o600);
 }
 
+/**
+ * 启动时把旧版配置落盘成当前版本（幂等）。
+ * 只在版本不是 4 时写一次：迁移后磁盘上就是新结构，之后不再反复解析旧格式。
+ */
+export async function ensureConfigMigrated() {
+  let raw;
+  try {
+    raw = JSON.parse(await readFile(configPath, "utf-8"));
+  } catch {
+    return { migrated: false, version: null };
+  }
+  if (raw?.version === 4) return { migrated: false, version: 4 };
+  await saveConfig(normalizeConfig(raw));
+  return { migrated: true, version: 4 };
+}
+
 /** 某个厂商的完整配置：provider + apiKey/baseUrl/models + 兼容的 modelId（首个模型）。 */
 export function providerConfig(cfg, providerId) {
   const entry = cfg?.providers?.[providerId] ?? {};

@@ -2,6 +2,7 @@
 import { createWebServer } from "pi-durable-web/src/core.mjs";
 import { WORKSPACE, PROJECTS_DIR, GLOBAL_AGENTS_DIR, DATA_DIR, PORT, WEB_DIR, META_DIR, META_PROJECT } from "./paths.mjs";
 import { initProvider, refreshProvider, getUseFaux, currentModel, getHasKey } from "./model.mjs";
+import { ensureConfigMigrated } from "./io.mjs";
 import { boxSnapshot } from "./harness.mjs";
 import { buildExtraRoutes } from "./routes.mjs";
 import { join } from "node:path";
@@ -10,6 +11,10 @@ import { installBasicAuth } from "./auth.mjs";
 import { installStaticOptimizer } from "./static.mjs";
 import { installReportPages, isPublicReportRequest } from "./report-pages.mjs";
 import { installSseHeartbeat } from "./sse.mjs";
+
+// 旧版配置（v1/v2/v3）在启动时一次性落盘成 v4，之后磁盘上就是新结构。
+const migration = await ensureConfigMigrated();
+if (migration.migrated) console.log(`[config] 已把旧版配置迁移到 version ${migration.version}`);
 
 // 初始化 model（用 config.json 或回退到 faux）
 await initProvider();
