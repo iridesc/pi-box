@@ -35,8 +35,8 @@
 `src/index.mjs` 是唯一入口，顺序不可随意调换：
 
 ```
-initProvider()        读 config.json，没有 key 就退到 faux（离线假模型）
-refreshProvider()     把已配置厂商的模型全部加载进 pi-ai 的 Models 集合
+initProvider()        读 config.json 的来源配置，没有可用来源就退到 faux（离线假模型）
+refreshProvider()     把已配置来源（内置 + 自建）的模型全部加载进 pi-ai 的 Models 集合
 bootRuntime()         装配 Harness / Context / MCP 桥 / 调度器
 harness.resume()      恢复上次进程遗留的 generation / tool / reporter 持久任务
 startCleanupScheduler()
@@ -79,8 +79,9 @@ server.listen(PORT)
 | `static.mjs` | 静态资源：gzip + ETag + 缓存头 |
 | `harness.mjs` | Harness 创建、项目主会话管理、配置同步、`boxSnapshot`（前端首屏快照） |
 | `runtime.mjs` | 运行时装配与**同进程重建**：Harness / Context / MCP 桥 / 调度器 |
-| `model.mjs` | 全局模型状态，多厂商加载，无 key 退 faux |
-| `providers.mjs` | 支持的 LLM 厂商列表与默认值 |
+| `model.mjs` | 全局模型状态，多来源加载，无可用来源退 faux |
+| `provider-catalog.mjs` | 内置来源目录（纯数据）：id / 展示名 / 默认地址 / 凭证环境变量 |
+| `providers.mjs` | 来源校验（内置与自建同一套规则）、API Key 解析、自建来源构建 |
 | `agents.mjs` | Agent 定义 / 助理 / 项目扫描。文件即真相 |
 | `skills.mjs` | Skill 库：扫描 / 解析 / 校验 / prompt 渲染 / 上传 |
 | `skills-extension.mjs` | Skill 注入扩展（必须是独立扩展，见第 7 节） |
@@ -131,7 +132,7 @@ server.listen(PORT)
 | 数据 | 位置 | 形态 |
 |---|---|---|
 | 会话（消息、锚点、任务图） | `DATA_DIR/session.sqlite` | SQLite |
-| 全局配置（厂商、模型、key） | `DATA_DIR/config.json` | JSON |
+| 全局配置（来源、模型、key、默认模型） | `DATA_DIR/config.json` | JSON |
 | UI 偏好 | `DATA_DIR/prefs.json` | JSON |
 | 项目 | `PROJECTS_DIR/<name>/` | 目录 |
 | 项目助理 | `<项目>/.pi/assistant.md` | Markdown + frontmatter |

@@ -1,9 +1,24 @@
-// 全局 model 状态：把所有已配置厂商（含各自模型）都加载进 pi-ai 的 Models 集合，
-// 让 agent 可以按 provider/modelId 自由选择模型；无任何 key 时回退 faux。
+// 全局 model 状态：把所有已配置来源（内置 + 自建）及其模型都加载进 pi-ai 的 Models 集合，
+// 让 agent 可以按 provider/modelId 自由选择模型；无任何可用来源时回退 faux。
+//
+// 概念只有两层：来源（provider）与模型（model）。端点不是一层，它只是来源的 baseUrl 属性。
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { loadConfig, providerConfig, configuredProviders, customProviders, customProviderConfig } from "./io.mjs";
-import { PROVIDERS, makeAuthContext, buildCustomProvider } from "./providers.mjs";
+import {
+  loadConfig,
+  providerConfig,
+  configuredProviders,
+  customProviders,
+  customProviderConfig,
+  enabledModelIds,
+} from "./io.mjs";
+import {
+  PROVIDERS,
+  makeAuthContext,
+  buildCustomProvider,
+  resolveApiKey,
+  isBuiltinProvider,
+} from "./providers.mjs";
 
 const models = createModels({ authContext: makeAuthContext() });
 
@@ -11,12 +26,12 @@ let model = { provider: "openai", modelId: "gpt-4o" };
 let useFaux = true;
 let faux = null;
 let hasKey = false;
-// config 里存的厂商 id → 实际 provider 实例 id（minimax-cn 用 minimaxProvider 时是 "minimax"）。
+// config 里的来源 id → 实际 provider 实例 id（minimax-cn 用 minimaxProvider 时是 "minimax"）。
 const instanceByConfig = new Map();
 
 export { models, model as currentModel };
 
-/** 从厂商目录里挑一个确实存在的 modelId（找不到就回退第一个，再不行用默认）。 */
+/** 从来源目录里挑一个确实存在的 modelId（找不到就回退第一个，再不行用默认）。 */
 function pickAvailableModel(providerInstance, preferredIds, def) {
   let available = [];
   try {
@@ -29,10 +44,10 @@ function pickAvailableModel(providerInstance, preferredIds, def) {
     if (available.length === 0 || available.includes(id)) return id;
   }
   if (available.length > 0) return available[0];
-  return def.defaultModel;
+  return def?.defaultModel;
 }
 
-/** 加载单个厂商：创建 provider 实例、应用 baseUrl 覆盖、注册进 models。 */
+/** 加载单个内置来源：创建 provider 实例、应用 baseUrl 覆盖、注册进 models。 */
 async function loadProvider(providerId, saved) {
   const def = PROVIDERS[providerId];
   if (!def) return null;
@@ -47,7 +62,7 @@ async function loadProvider(providerId, saved) {
   return { instance: p, def };
 }
 
-/** 把「config 厂商 id + modelId」解析成 durable 可用的模型引用（实际实例 id）。找不到返回 null。 */
+/** 把「来源 id + modelId」解析成 durable 可用的模型引用（实际实例 id）。找不到返回 null。 */
 export function resolveModelRef(providerId, modelId) {
   if (!providerId || !modelId) return null;
   const instanceId = instanceByConfig.get(providerId) ?? providerId;
@@ -56,65 +71,81 @@ export function resolveModelRef(providerId, modelId) {
   return null;
 }
 
-/** 初始化 providers（读 config.json）：加载所有有 key 的内置厂商 + 全部自定义端点；都没有时用 faux。 */
+/**
+ * 初始化来源（读 config.json）：加载所有有 key 的内置来源 + 全部有效的自建来源；
+ * 都没有时用 faux。
+ *
+ * 统一数据源：来源 id → { instance, enabled（启用/定义的模型 id）, def }，
+ * 内置与自建同构，默认模型的选择才能用同一套逻辑。
+ */
 export async function initProvider() {
   const cfg = await loadConfig();
   for (const p of models.getProviders()) models.deleteProvider(p.id);
   instanceByConfig.clear();
-  // 统一数据源：id → { instance, preferred（首选模型）, def }，内置与自定义同构，默认模型选择才能复用。
   const sources = new Map();
+
+  // 内置来源：有 API Key 才加载。
   for (const id of configuredProviders(cfg)) {
     const saved = providerConfig(cfg, id);
     const result = await loadProvider(id, saved);
     if (result) {
-      sources.set(id, { instance: result.instance, preferred: saved.models, def: result.def });
+      sources.set(id, { instance: result.instance, enabled: enabledModelIds(cfg, id), def: result.def });
       instanceByConfig.set(id, result.instance.id);
     }
   }
-  // 自定义端点不要求 API Key，只要 baseUrl + 模型列表有效就加载。
+  // 自建来源：不要求 API Key，只要 baseUrl + 模型定义有效就加载。
   for (const id of customProviders(cfg)) {
     try {
       const entry = customProviderConfig(cfg, id);
       const p = await buildCustomProvider(id, entry);
       models.setProvider(p);
-      sources.set(id, { instance: p, preferred: entry.models, def: null });
+      sources.set(id, { instance: p, enabled: enabledModelIds(cfg, id), def: null });
       instanceByConfig.set(id, id);
     } catch (error) {
-      console.error(`[model] 自定义端点 ${id} 加载失败：`, error?.message ?? error);
+      console.error(`[model] 自建来源 ${id} 加载失败：`, error?.message ?? error);
     }
   }
   hasKey = sources.size > 0;
 
   if (hasKey) {
-    // 全局默认模型：优先 activeProvider（可以是内置厂商或自定义端点），其次第一个已配置源。
-    let activeId = cfg.activeProvider;
-    if (!sources.has(activeId)) activeId = [...sources.keys()][0];
-    const { instance, preferred, def } = sources.get(activeId);
-    const modelId = pickAvailableModel(instance, preferred, def ?? { defaultModel: preferred[0] });
+    // 全局默认模型：优先 config.defaultModel，其次第一个有 key 的来源。
+    const preferred = cfg.defaultModel;
+    let chosen = null;
+    if (preferred?.provider && sources.has(preferred.provider)) {
+      const src = sources.get(preferred.provider);
+      const modelId = pickAvailableModel(src.instance, [preferred.modelId, ...src.enabled], src.def ?? { defaultModel: preferred.modelId });
+      if (modelId) chosen = { provider: src.instance.id, modelId };
+    }
+    if (!chosen) {
+      const [id, src] = [...sources.entries()][0];
+      const modelId = pickAvailableModel(src.instance, src.enabled, src.def ?? { defaultModel: src.enabled[0] });
+      chosen = { provider: src.instance.id, modelId };
+    }
     // durable 用 models.getModel(provider, modelId) 解析，provider 必须是实际实例 id。
-    model = { provider: instance.id, modelId };
+    model = { provider: chosen.provider, modelId: chosen.modelId };
     useFaux = false;
   } else {
     useFaux = true;
     // 调试用：本地没有真实模型时，让 faux 按固定速度吐字，
     // 这样「运行中 → 完成」的状态跃迁能持续足够久（便于验证 UI 状态与未读标记）。
     const fauxRate = Number(process.env.PI_BOX_FAUX_TOKENS_PER_SEC ?? "");
-    faux = fauxProvider(Number.isFinite(fauxRate) && fauxRate > 0 ? { tokensPerSecond: fauxRate } : {});
+    faux = fauxProvider(Number.isFinite(fauxRate) && fauxRate > 0 ? fauxRate : {});
     model = { provider: "faux", modelId: "faux-1" };
     models.setProvider(faux.provider);
   }
   return hasKey;
 }
 
-/** 用未保存或已保存的单个厂商配置发起最小真实请求。 */
+/** 用未保存或已保存的单个内置来源配置发起最小真实请求。 */
 export async function testProviderConnection({ provider, modelId, apiKey, baseUrl }) {
   const def = PROVIDERS[provider];
-  if (!def) throw new Error(`未知 Provider：${provider}`);
-  if (!apiKey) throw new Error("请先填写或保存 API Key");
+  if (!def) throw new Error(`未知来源：${provider}`);
+  const key = resolveApiKey(apiKey);
+  if (!key) throw new Error("请先填写或保存 API Key");
   const testModels = createModels({
     authContext: {
       async env(name) {
-        if (name === def.keyEnv || (def.keyEnv === "ANTHROPIC_API_KEY" && name === "ANTHROPIC_AUTH_TOKEN")) return apiKey;
+        if (name === def.keyEnv || (def.keyEnv === "ANTHROPIC_API_KEY" && name === "ANTHROPIC_AUTH_TOKEN")) return key;
         return undefined;
       },
       async fileExists() { return false; },
@@ -139,8 +170,8 @@ export async function testProviderConnection({ provider, modelId, apiKey, baseUr
 }
 
 /**
- * 自定义端点的连接测试：未保存的表单也能测（input 覆盖 saved）。
- * 与内置厂商不同：API Key 可空。
+ * 自建来源的连接测试：未保存的表单也能测（input 覆盖 saved）。
+ * 与内置来源不同：API Key 可空。
  */
 export async function testCustomProviderConnection(input) {
   const cfg = await loadConfig();
@@ -151,19 +182,17 @@ export async function testCustomProviderConnection(input) {
     baseUrl: input.baseUrl || saved.baseUrl || "",
     apiKey: input.apiKey || saved.apiKey || "",
     api: input.api || saved.api || "openai-completions",
-    models: Array.isArray(input.models) && input.models.length ? input.models : (saved.models ?? []),
-    reasoning: input.reasoning ?? saved.reasoning ?? false,
-    vision: input.vision ?? saved.vision ?? false,
-    contextWindow: input.contextWindow || saved.contextWindow || 131072,
-    maxTokens: input.maxTokens || saved.maxTokens || 8192,
+    models: Array.isArray(input.models) && input.models.length
+      ? input.models
+      : (saved.models ?? []),
   };
   if (!entry.baseUrl) throw new Error("请先填写 Base URL");
-  if (entry.models.length === 0 && !input.modelId) throw new Error("请先填写模型 ID");
-  const testEntry = { ...entry, models: entry.models.length ? entry.models : [String(input.modelId)] };
-  const p = await buildCustomProvider(id, testEntry);
+  const modelsList = entry.models.length ? entry.models : (input.modelId ? [{ id: String(input.modelId) }] : []);
+  if (modelsList.length === 0) throw new Error("请先填写模型 ID");
+  const p = await buildCustomProvider(id, { ...entry, models: modelsList });
   const testModels = createModels({ authContext: makeAuthContext() });
   testModels.setProvider(p);
-  const selected = input.modelId || testEntry.models[0];
+  const selected = input.modelId || modelsList[0].id;
   const candidate = testModels.getModel(id, selected);
   if (!candidate) throw new Error(`模型不存在：${selected}`);
   const started = Date.now();
@@ -190,3 +219,5 @@ export function getUseFaux() {
 export function getFaux() {
   return faux;
 }
+
+export { isBuiltinProvider };

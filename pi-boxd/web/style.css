@@ -729,7 +729,7 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 }
 .drawer-content .cfg-models-catalog-actions { display: flex; gap: 6px; }
 .cfg-inline { display: inline-flex; align-items: center; gap: 5px; color: #8b949e; font-size: 12px; white-space: nowrap; }
-.cfg-inline input { margin: 0; }
+.cfg-inline input { margin: 0; flex-shrink: 0; }
 
 /* 模型 Tab：左侧提供商二级菜单 + 右侧配置区 */
 .provider-layout { display: flex; gap: 16px; align-items: flex-start; }
@@ -769,6 +769,52 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 .provider-empty { padding: 40px 0; text-align: center; }
 .provider-form.hidden, .provider-add-panel.hidden, .provider-empty.hidden { display: none; }
 .cfg-models-catalog-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+
+/* 模型 Tab：来源树（来源 → 模型） */
+.drawer-content .hidden { display: none !important; }
+.provider-nav-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.provider-nav-title { font-size: 12px; color: #8b949e; }
+.provider-nav-head .provider-add { padding: 3px 8px; font-size: 12px; }
+.source-row { display: flex; flex-direction: column; gap: 2px; }
+.provider-tab.model { padding: 5px 10px 5px 24px; font-size: 12px; color: #8b949e; background: transparent; border-color: transparent; }
+.provider-tab.model:hover { background: #161b22; border-color: #30363d; }
+.provider-tab.model.active { background: #1f2937; border-color: #30363d; color: #c9d1d9; }
+.provider-tab.model .provider-tab-badge { color: #8b949e; }
+
+/* 默认模型：全局唯一入口 */
+.default-model-bar {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 14px;
+  padding-bottom: 12px; border-bottom: 1px solid #30363d;
+}
+.default-model-bar label { font-size: 12px; color: #8b949e; white-space: nowrap; }
+.default-model-bar select { flex: 1; min-width: 260px; max-width: 420px; }
+.default-model-bar .muted { font-size: 11px; white-space: nowrap; }
+
+/* 来源详情：模型定义与能力 */
+.drawer-content .cfg-models-list { display: flex; flex-direction: column; gap: 6px; min-height: 26px; }
+.drawer-content .cfg-chips-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+.drawer-content .form-actions { flex-wrap: wrap; }
+.drawer-content .form-actions .modal-hint { flex: 1 1 100%; margin-right: 0; }
+.cfg-model-item { border: 1px solid #30363d; border-radius: 6px; background: #161b22; padding: 6px 8px; }
+.cfg-model-head { display: flex; align-items: center; gap: 8px; }
+.cfg-model-id { font-family: ui-monospace, monospace; font-size: 12px; color: #c9d1d9; }
+.cfg-model-tags { display: flex; align-items: center; gap: 6px; flex: 1; font-size: 11px; white-space: nowrap; overflow: hidden; }
+.cfg-model-detail {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid #21262d;
+}
+.cfg-model-detail .cfg-inline { white-space: nowrap; gap: 6px; }
+/* 能力编辑里的勾选框不能继承 .form-row input 的 flex:1（否则会被压成 0 宽）。 */
+.drawer-content .cfg-model-detail input[type="checkbox"] {
+  flex: 0 0 auto; min-width: auto; width: auto; background: transparent; border: none; padding: 0;
+}
+.cfg-model-detail .cfg-num { width: 120px; }
+.form-hint { font-size: 11px; margin: -4px 0 8px; }
+.provider-add-title { font-size: 11px; color: #6e7681; margin: 6px 4px 2px; }
+.provider-add-input {
+  background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 4px;
+  padding: 5px 8px; font-family: inherit; font-size: 12px;
+}
 
 /* ── MCP 子表单（弹层） ── */
 .drawer-submodal-backdrop {

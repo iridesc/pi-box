@@ -131,12 +131,7 @@ const DETAIL_POLL_IDLE_MS = 2000;
 const MARKDOWN_CACHE_MAX_ENTRIES = 120;
 const MARKDOWN_CACHE_MAX_CHARS = 200 * 1024;
 
-let cfgProviders = [];
-let cfgSettings = { activeProvider: "openai", providers: {}, currentModel: null };
-let cfgSelectedModels = [];
-let cfgModelsCatalog = [];
-let cfgCurrentProvider = null; // 当前选中的提供商 id
-let cfgProviderTabs = [];      // 左侧二级菜单显示的提供商 id 列表
+let cfgSettings = { version: 4, defaultModel: null, currentModel: null, sources: [], catalog: [], apis: [] };
 const MASKED_API_KEY = "********";
 const MOBILE_PANELS = new Set(["tree", "sessions", "view", "tasks"]);
 let activeMobilePanel = "tree";
@@ -4060,8 +4055,8 @@ async function populateAgentModelSelect(select, selectedValue) {
   select.disabled = true;
   try {
     const settings = await (await fetch("/api/settings")).json();
-    const providersData = await (await fetch("/api/providers")).json();
-    const metaById = Object.fromEntries((providersData.providers ?? []).map((p) => [p.id, p]));
+    const sources = settings.sources ?? [];
+    const catalogById = Object.fromEntries((settings.catalog ?? []).map((p) => [p.id, p]));
     select.innerHTML = "";
     const inherit = document.createElement("option");
     inherit.value = "";
@@ -4070,32 +4065,24 @@ async function populateAgentModelSelect(select, selectedValue) {
       : "（未配置）";
     inherit.textContent = `跟随全局模型（${fallbackLabel}）`;
     select.appendChild(inherit);
-    const groups = Object.entries(settings.providers ?? {}).filter(([, v]) => v.hasKey);
-    const customGroups = Object.entries(settings.custom ?? {});
-    if (groups.length === 0 && customGroups.length === 0) {
+    if (sources.length === 0) {
       const empty = document.createElement("option");
       empty.value = "";
-      empty.textContent = "（尚未配置任何厂商，请先在 ⚙ 设置 → 模型中配置）";
+      empty.textContent = "（尚未配置任何来源，请先在 ⚙ 设置 → 模型中配置）";
       empty.disabled = true;
       select.appendChild(empty);
     }
-    for (const [provider, saved] of groups) {
-      const name = metaById[provider]?.name ?? provider;
-      const models = Array.isArray(saved.models) && saved.models.length > 0 ? saved.models : [];
-      for (const modelId of models) {
+    for (const source of sources) {
+      // 展示成「来源 › 模型」；同名来源额外带 id，避免分不清。
+      const label = source.name || catalogById[source.id]?.name || source.id;
+      const ids = source.builtin
+        ? (source.enabledModels ?? [])
+        : (source.models ?? []).map((m) => m.id);
+      const shown = source.builtin ? label : `${label} (${source.id})`;
+      for (const modelId of ids) {
         const option = document.createElement("option");
-        option.value = `${provider}/${modelId}`;
-        option.textContent = `${name} / ${modelId}`;
-        select.appendChild(option);
-      }
-    }
-    // 自定义端点不要求 key，全部列出。
-    for (const [cid, saved] of customGroups) {
-      const name = saved.name || cid;
-      for (const modelId of Array.isArray(saved.models) ? saved.models : []) {
-        const option = document.createElement("option");
-        option.value = `${cid}/${modelId}`;
-        option.textContent = `${name} / ${modelId}`;
+        option.value = `${source.id}/${modelId}`;
+        option.textContent = `${shown} › ${modelId}`;
         select.appendChild(option);
       }
     }
@@ -4219,35 +4206,298 @@ if (fileRefreshBtn) {
   };
 }
 
-// ─── 设置弹窗（模型）────────────────────────────────────────────────────────
-function renderModelChips() {
-  const box = document.getElementById("cfg-models-chips");
-  box.innerHTML = "";
-  if (cfgSelectedModels.length === 0) {
-    box.appendChild(el("div", "muted", "（还没有配置模型；至少添加一个）"));
+// ─── 设置弹窗（模型）──────────────────────────────────────────────────────────
+// 概念只有两层：来源（provider）与模型（model）。
+// 左侧是来源树（来源 → 模型），右侧是详情；「默认模型」是全局唯一入口。
+let cfgSources = [];         // 已配置的来源
+let cfgCatalog = [];         // 全部内置来源（用于「添加来源」）
+let cfgApis = [];            // 自建来源支持的协议
+let cfgCurrentSource = "";   // 当前选中的来源 id
+let cfgExpanded = new Set(); // 展开的来源 id
+let cfgSourceModels = [];    // 当前来源的模型定义 [{id,name,reasoning,input,contextWindow,maxTokens}]
+let cfgEnabledModels = [];   // 当前来源启用的模型 id
+let cfgModelsCatalog = [];   // 目录缓存（与来源相关，切换时清空）
+let cfgEditingModel = "";    // 正在编辑能力的模型 id
+let cfgNewSource = null;     // 新建中的来源草稿 {id,name,baseUrl,api,builtin}
+
+function sourceById(id) {
+  return cfgSources.find((s) => s.id === id) ?? null;
+}
+function sourceDisplayName(source) {
+  if (!source) return "";
+  if (source.name) return source.name;
+  return cfgCatalog.find((p) => p.id === source.id)?.name ?? source.id;
+}
+/** 该来源可见的模型 id：内置来源看白名单，自建来源看模型定义。 */
+function sourceModelIds(source) {
+  if (!source) return [];
+  if (source.builtin) return source.enabledModels ?? [];
+  return (source.models ?? []).map((m) => m.id);
+}
+function sourceModelDefs(source) {
+  if (!source) return [];
+  if (source.builtin) {
+    return (source.enabledModels ?? []).map((id) => ({ id, builtin: true }));
+  }
+  return (source.models ?? []).map((m) => ({ ...m, builtin: false }));
+}
+function isDefaultSource(id) {
+  return cfgSettings?.defaultModel?.provider === id;
+}
+
+/** 左侧来源树：来源为父节点，模型为子节点。 */
+function renderSourceTree() {
+  const nav = document.getElementById("provider-tabs");
+  nav.innerHTML = "";
+  for (const source of cfgSources) {
+    const row = el("div", "source-row");
+    const btn = el("button", "provider-tab" + (source.id === cfgCurrentSource ? " active" : ""));
+    btn.type = "button";
+    btn.appendChild(el("span", "provider-tab-name", sourceDisplayName(source)));
+    if (source.hasKey) btn.appendChild(el("span", "provider-tab-badge", "✓"));
+    if (isDefaultSource(source.id)) btn.appendChild(el("span", "provider-tab-badge default", "★"));
+    if (!source.builtin) btn.appendChild(el("span", "provider-tab-badge", "自建"));
+    btn.onclick = () => selectSource(source.id);
+    row.appendChild(btn);
+    nav.appendChild(row);
+
+    if (!cfgExpanded.has(source.id)) continue;
+    for (const m of sourceModelDefs(source)) {
+      const mrow = el("div", "source-row model");
+      const mbtn = el("button", "provider-tab model" + (m.id === cfgEditingModel ? " active" : ""));
+      mbtn.type = "button";
+      mbtn.appendChild(el("span", "provider-tab-name", m.id));
+      if (m.reasoning) mbtn.appendChild(el("span", "provider-tab-badge", "推理"));
+      if ((m.input ?? []).includes("image")) mbtn.appendChild(el("span", "provider-tab-badge", "图片"));
+      mbtn.onclick = () => {
+        selectSource(source.id);
+        // 自建来源：点模型节点直接展开该模型的能力编辑。
+        if (!source.builtin) {
+          cfgEditingModel = m.id;
+          renderSourceTree();
+          renderSourceModels();
+        }
+      };
+      mrow.appendChild(mbtn);
+      nav.appendChild(mrow);
+    }
+  }
+  if (cfgSources.length === 0) {
+    nav.appendChild(el("div", "muted", "还没有配置任何来源"));
+  }
+}
+
+/** 默认模型下拉：所有来源 × 其可见模型。 */
+function renderDefaultModelSelect() {
+  const sel = document.getElementById("default-model-select");
+  const current = cfgSettings?.defaultModel ?? null;
+  sel.innerHTML = "";
+  for (const source of cfgSources) {
+    const ids = sourceModelIds(source);
+    if (ids.length === 0) continue;
+    const group = document.createElement("optgroup");
+    group.label = sourceDisplayName(source);
+    for (const id of ids) {
+      const o = document.createElement("option");
+      o.value = `${source.id}/${id}`;
+      o.textContent = `${sourceDisplayName(source)} › ${id}`;
+      group.appendChild(o);
+    }
+    sel.appendChild(group);
+  }
+  if (current) sel.value = `${current.provider}/${current.modelId}`;
+  const hint = document.getElementById("default-model-hint");
+  hint.textContent = current ? `当前：${current.provider}/${current.modelId}` : "未设置（新会话将使用第一个可用来源）";
+}
+
+/** 右侧：来源详情表单。 */
+function renderSourceForm() {
+  const form = document.getElementById("source-form");
+  const empty = document.getElementById("provider-empty");
+  const source = sourceById(cfgCurrentSource);
+  const draft = cfgNewSource;
+  if (!source && !draft) {
+    form.classList.add("hidden");
+    empty.classList.remove("hidden");
     return;
   }
-  cfgSelectedModels.forEach((modelId, index) => {
-    const chip = el("span", "cfg-chip");
-    const label = el("span", "", index === 0 ? `${modelId}（默认）` : modelId);
-    chip.appendChild(label);
+  form.classList.remove("hidden");
+  empty.classList.add("hidden");
+
+  const builtin = draft ? !!draft.builtin : !!source.builtin;
+  const idInput = document.getElementById("source-id");
+  idInput.value = draft ? (draft.id ?? "") : source.id;
+  idInput.readOnly = !!source; // 已存在的来源：ID 不允许改
+  document.getElementById("source-form-title").textContent = draft
+    ? "添加来源"
+    : (source.name || sourceDisplayName(source));
+  document.getElementById("source-form-kind").textContent = builtin
+    ? "内置来源 · 模型目录来自官方，勾选后可用"
+    : "自建来源 · 模型与能力由你定义";
+  document.getElementById("source-name").value = draft ? (draft.name ?? "") : (source.name ?? "");
+  document.getElementById("source-baseurl").value = draft
+    ? (draft.baseUrl ?? "")
+    : (source.baseUrl || cfgCatalog.find((p) => p.id === source?.id)?.defaultBaseUrl || "");
+  document.getElementById("source-api-row").classList.toggle("hidden", builtin);
+  document.getElementById("source-api").value = draft ? (draft.api ?? "openai-completions") : (source.api ?? "openai-completions");
+
+  const key = document.getElementById("source-key");
+  const hasKey = !!(draft ? draft.hasKey : source.hasKey);
+  key.dataset.hasStoredKey = hasKey ? "true" : "false";
+  key.dataset.masked = hasKey ? "true" : "false";
+  key.value = hasKey ? MASKED_API_KEY : "";
+  key.placeholder = hasKey ? "已保存；输入新值可替换" : (builtin ? "填入你的 API Key" : "可选：本地服务通常不需要");
+  const keyHint = document.getElementById("source-key-hint");
+  const envName = draft ? null : source.keyFromEnv;
+  if (envName) {
+    keyHint.classList.remove("hidden");
+    keyHint.textContent = `当前使用环境变量 ${envName}`;
+  } else {
+    keyHint.classList.add("hidden");
+  }
+
+  // 内置来源：模型来自官方目录，只能勾选；自建来源：手填模型定义。
+  document.getElementById("source-model-add-row").classList.toggle("hidden", builtin);
+  document.getElementById("source-catalog-row").classList.toggle("hidden", !builtin);
+  document.getElementById("source-delete").classList.toggle("hidden", !source);
+  document.getElementById("source-status").textContent = "";
+  renderSourceModels();
+}
+
+/** 模型区：内置来源是「勾选目录」，自建来源是「模型定义 + 能力」。 */
+function renderSourceModels() {
+  const box = document.getElementById("source-models-list");
+  box.innerHTML = "";
+  const source = sourceById(cfgCurrentSource);
+  const builtin = source ? !!source.builtin : !!(cfgNewSource?.builtin);
+
+  if (builtin) {
+    if (cfgEnabledModels.length === 0) {
+      box.appendChild(el("div", "muted", "（还没有勾选模型；从下方目录添加）"));
+    }
+    const wrap = el("div", "cfg-chips-wrap");
+    cfgEnabledModels.forEach((id) => {
+      const chip = el("span", "cfg-chip");
+      chip.appendChild(el("span", "", id));
+      const rm = el("button", "cfg-chip-remove", "×");
+      rm.type = "button";
+      rm.title = "移除";
+      rm.onclick = () => {
+        cfgEnabledModels = cfgEnabledModels.filter((m) => m !== id);
+        renderSourceModels();
+        fillModelCatalog();
+      };
+      chip.appendChild(rm);
+      wrap.appendChild(chip);
+    });
+    box.appendChild(wrap);
+    return;
+  }
+
+  if (cfgSourceModels.length === 0) {
+    box.appendChild(el("div", "muted", "（还没有模型；在下方添加模型 ID）"));
+  }
+  for (const m of cfgSourceModels) {
+    const item = el("div", "cfg-model-item");
+    const head = el("div", "cfg-model-head");
+    head.appendChild(el("span", "cfg-model-id", m.id));
+    const tags = el("span", "cfg-model-tags");
+    if (m.reasoning) tags.appendChild(el("span", "provider-tab-badge", "推理"));
+    if ((m.input ?? []).includes("image")) tags.appendChild(el("span", "provider-tab-badge", "图片"));
+    tags.appendChild(el("span", "muted", `${m.contextWindow ?? 128000} / ${m.maxTokens ?? 16384}`));
+    head.appendChild(tags);
+    const edit = el("button", "cfg-chip-remove", "⚙");
+    edit.type = "button";
+    edit.title = "编辑能力";
+    edit.onclick = () => {
+      cfgEditingModel = cfgEditingModel === m.id ? "" : m.id;
+      renderSourceTree();
+      renderSourceModels();
+    };
+    head.appendChild(edit);
     const rm = el("button", "cfg-chip-remove", "×");
     rm.type = "button";
     rm.title = "移除";
     rm.onclick = () => {
-      cfgSelectedModels = cfgSelectedModels.filter((m) => m !== modelId);
-      renderModelChips();
+      cfgSourceModels = cfgSourceModels.filter((x) => x.id !== m.id);
+      if (cfgEditingModel === m.id) cfgEditingModel = "";
+      renderSourceModels();
     };
-    chip.appendChild(rm);
-    box.appendChild(chip);
-  });
+    head.appendChild(rm);
+    item.appendChild(head);
+    if (cfgEditingModel === m.id) item.appendChild(modelCapabilityEditor(m));
+    box.appendChild(item);
+  }
 }
 
+/** 模型能力编辑（推理 / 图片 / 上下文 / 输出上限）——能力是模型级的。 */
+function modelCapabilityEditor(model) {
+  const wrap = el("div", "cfg-model-detail");
+  const reasoning = el("input");
+  reasoning.type = "checkbox";
+  reasoning.checked = !!model.reasoning;
+  const rLabel = el("label", "cfg-inline");
+  rLabel.appendChild(reasoning);
+  rLabel.appendChild(document.createTextNode(" 推理模型（思考块）"));
+  wrap.appendChild(rLabel);
+
+  const vision = el("input");
+  vision.type = "checkbox";
+  vision.checked = (model.input ?? ["text"]).includes("image");
+  const vLabel = el("label", "cfg-inline");
+  vLabel.appendChild(vision);
+  vLabel.appendChild(document.createTextNode(" 支持图片输入"));
+  wrap.appendChild(vLabel);
+
+  const ctx = el("input");
+  ctx.type = "number";
+  ctx.min = "1024";
+  ctx.step = "1024";
+  ctx.placeholder = "上下文窗口";
+  ctx.value = model.contextWindow ?? "";
+  ctx.className = "cfg-num";
+  const max = el("input");
+  max.type = "number";
+  max.min = "256";
+  max.step = "256";
+  max.placeholder = "最大输出";
+  max.value = model.maxTokens ?? "";
+  max.className = "cfg-num";
+  const nums = el("div", "cfg-inline");
+  nums.style.gap = "8px";
+  nums.style.flexWrap = "wrap";
+  nums.appendChild(el("span", "muted", "上下文 / 输出"));
+  nums.appendChild(ctx);
+  nums.appendChild(max);
+  wrap.appendChild(nums);
+
+  const apply = () => {
+    const input = vision.checked ? ["text", "image"] : ["text"];
+    const patch = {
+      id: model.id,
+      name: model.name ?? "",
+      reasoning: reasoning.checked,
+      input,
+      contextWindow: ctx.value || undefined,
+      maxTokens: max.value || undefined,
+    };
+    cfgSourceModels = cfgSourceModels.map((m) => (m.id === model.id ? { ...m, ...patch } : m));
+    renderSourceModels();
+  };
+  reasoning.onchange = apply;
+  vision.onchange = apply;
+  ctx.onchange = apply;
+  max.onchange = apply;
+  return wrap;
+}
+
+/** 目录下拉：过滤掉已选模型。 */
 function fillModelCatalog() {
   const sel = document.getElementById("cfg-model-select");
   sel.innerHTML = "";
-  const available = cfgModelsCatalog.filter((m) => !cfgSelectedModels.includes(m));
-  for (const m of available) {
+  const chosen = new Set(cfgEnabledModels.concat(cfgSourceModels.map((m) => m.id)));
+  for (const m of cfgModelsCatalog) {
+    if (chosen.has(m)) continue;
     const o = document.createElement("option");
     o.value = m;
     o.textContent = m;
@@ -4255,229 +4505,189 @@ function fillModelCatalog() {
   }
 }
 
+/** 添加一个模型：内置来源 → 加入白名单；自建来源 → 加入模型定义。 */
 function addModel(modelId) {
   const id = (modelId || "").trim();
   if (!id) return;
-  if (!cfgSelectedModels.includes(id)) {
-    cfgSelectedModels.push(id);
-    renderModelChips();
-    fillModelCatalog();
+  const source = sourceById(cfgCurrentSource);
+  const builtin = source ? !!source.builtin : !!(cfgNewSource?.builtin);
+  if (builtin) {
+    if (!cfgEnabledModels.includes(id)) cfgEnabledModels.push(id);
+  } else if (!cfgSourceModels.some((m) => m.id === id)) {
+    cfgSourceModels.push({
+      id,
+      name: "",
+      reasoning: false,
+      input: ["text"],
+      contextWindow: 128000,
+      maxTokens: 16384,
+    });
   }
-}
-
-function selectedProviderPayload() {
-  const keyInput = document.getElementById("cfg-key");
-  return {
-    provider: cfgCurrentProvider,
-    models: [...cfgSelectedModels],
-    apiKey: keyInput.dataset.masked === "true" ? undefined : keyInput.value || undefined,
-    baseUrl: document.getElementById("cfg-baseurl").value,
-    setActive: document.getElementById("cfg-active").checked,
-  };
-}
-
-function showStoredKey(key, hasKey) {
-  key.dataset.hasStoredKey = hasKey ? "true" : "false";
-  key.dataset.masked = hasKey ? "true" : "false";
-  key.value = hasKey ? MASKED_API_KEY : "";
-  key.placeholder = hasKey ? "已保存；输入新值可替换" : "填入你的 API Key";
-}
-
-// 左侧二级菜单：一个提供商（含自定义端点）一个 tab
-function renderProviderNav() {
-  const nav = document.getElementById("provider-tabs");
-  nav.innerHTML = "";
-  for (const pid of cfgProviderTabs) {
-    const meta = cfgProviders.find((p) => p.id === pid);
-    const saved = cfgSettings.providers?.[pid];
-    const hasKey = !!saved?.hasKey;
-    const isDefault = cfgSettings.activeProvider === pid
-      || (cfgSettings.currentModel && cfgSettings.currentModel.provider === pid);
-    const tab = el("button", "provider-tab" + (pid === cfgCurrentProvider ? " active" : ""));
-    tab.type = "button";
-    tab.appendChild(el("span", "provider-tab-name", meta?.name ?? pid));
-    if (hasKey) tab.appendChild(el("span", "provider-tab-badge", "✓"));
-    if (isDefault) tab.appendChild(el("span", "provider-tab-badge default", "默认"));
-    tab.onclick = () => selectProvider(pid);
-    nav.appendChild(tab);
-  }
-  // 自定义端点：跟在内置厂商后面，badge 标「自定义」。
-  for (const [cid, c] of Object.entries(cfgSettings.custom ?? {})) {
-    const isDefault = cfgSettings.activeProvider === cid
-      || (cfgSettings.currentModel && cfgSettings.currentModel.provider === cid);
-    const tab = el("button", "provider-tab" + (cid === cfgCurrentProvider ? " active" : ""));
-    tab.type = "button";
-    tab.appendChild(el("span", "provider-tab-name", c.name || cid));
-    tab.appendChild(el("span", "provider-tab-badge", "自定义"));
-    if (c.hasKey) tab.appendChild(el("span", "provider-tab-badge", "✓"));
-    if (isDefault) tab.appendChild(el("span", "provider-tab-badge default", "默认"));
-    tab.onclick = () => selectProvider(cid);
-    nav.appendChild(tab);
-  }
-}
-
-function selectProvider(pid) {
-  cfgCurrentProvider = pid;
-  renderProviderNav();
-  // 自定义端点走独立表单（不拉模型目录，协议/ID/模型手填）。
-  if (cfgSettings.custom?.[pid]) {
-    loadCustomForm(pid);
-    return;
-  }
-  loadProviderForm(pid);
-}
-
-function loadProviderForm(provider) {
-  const meta = cfgProviders.find((p) => p.id === provider);
-  const saved = cfgSettings.providers?.[provider] ?? {};
-  if (!meta) return;
-  document.getElementById("custom-form").classList.add("hidden");
-  document.getElementById("provider-form").classList.remove("hidden");
-  document.getElementById("provider-empty").classList.add("hidden");
-  document.getElementById("provider-form-title").textContent = meta.name;
-  cfgSelectedModels = Array.isArray(saved.models) && saved.models.length > 0
-    ? [...saved.models]
-    : [meta.defaultModel || ""];
-  renderModelChips();
-  document.getElementById("cfg-baseurl").value = saved.baseUrl || meta.defaultBaseUrl || "";
-  const key = document.getElementById("cfg-key");
-  showStoredKey(key, saved.hasKey);
-  document.getElementById("cfg-active").checked = provider === cfgSettings.activeProvider;
-  const isDefault = cfgSettings.currentModel && cfgSettings.currentModel.provider === provider;
-  document.getElementById("cfg-status").textContent = isDefault ? "当前默认" : "";
-  cfgModelsCatalog = []; // 目录与 provider 相关，切换时清空
+  renderSourceModels();
   fillModelCatalog();
 }
 
-// ── 自定义端点表单（新建 / 编辑共用；id 创建后不可改，改 ID 请删除重建）──
-function loadCustomForm(id) {
-  document.getElementById("provider-form").classList.add("hidden");
-  document.getElementById("provider-empty").classList.add("hidden");
-  const form = document.getElementById("custom-form");
-  form.classList.remove("hidden");
-  const c = cfgSettings.custom?.[id] ?? {};
-  document.getElementById("custom-form-title").textContent = id ? `编辑：${c.name || id}` : "新建自定义端点";
-  const idInput = document.getElementById("custom-id");
-  idInput.value = id ?? "";
-  idInput.readOnly = !!id;
-  document.getElementById("custom-name").value = c.name ?? "";
-  document.getElementById("custom-baseurl").value = c.baseUrl ?? "";
-  document.getElementById("custom-protocol").value = c.api ?? "openai-completions";
-  document.getElementById("custom-models").value = (c.models ?? []).join(", ");
-  document.getElementById("custom-reasoning").checked = !!c.reasoning;
-  document.getElementById("custom-vision").checked = !!c.vision;
-  document.getElementById("custom-context").value = c.contextWindow || "";
-  document.getElementById("custom-maxtokens").value = c.maxTokens || "";
-  const key = document.getElementById("custom-key");
-  key.dataset.masked = c.hasKey ? "true" : "false";
-  key.value = c.hasKey ? MASKED_API_KEY : "";
-  key.placeholder = c.hasKey ? "已保存；输入新值可替换" : "可选：本地服务通常不需要";
-  document.getElementById("custom-active").checked = cfgSettings.activeProvider === id
-    || (cfgSettings.currentModel && cfgSettings.currentModel.provider === id);
-  document.getElementById("custom-delete").classList.toggle("hidden", !id);
-  document.getElementById("custom-status").textContent = "";
-  form.dataset.editing = id ?? "";
+/** 选中一个来源：填表单 + 展开它的模型。 */
+function selectSource(id) {
+  cfgCurrentSource = id;
+  cfgNewSource = null;
+  cfgExpanded.add(id);
+  cfgEditingModel = "";
+  const source = sourceById(id);
+  cfgEnabledModels = source ? [...sourceModelIds(source)] : [];
+  cfgSourceModels = source && !source.builtin ? (source.models ?? []).map((m) => ({ ...m })) : [];
+  cfgModelsCatalog = [];
+  renderSourceTree();
+  renderSourceForm();
+  renderDefaultModelSelect();
+  fillModelCatalog();
 }
 
-function customFormPayload() {
-  const keyInput = document.getElementById("custom-key");
-  return {
-    id: document.getElementById("custom-id").value.trim(),
-    name: document.getElementById("custom-name").value,
-    baseUrl: document.getElementById("custom-baseurl").value,
-    api: document.getElementById("custom-protocol").value,
-    models: document.getElementById("custom-models").value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean),
-    reasoning: document.getElementById("custom-reasoning").checked,
-    vision: document.getElementById("custom-vision").checked,
-    contextWindow: document.getElementById("custom-context").value || undefined,
-    maxTokens: document.getElementById("custom-maxtokens").value || undefined,
-    // 掩码未动 = 不传 key（后端保留已存值）
+/** 保存当前来源。 */
+function sourceFormPayload() {
+  const source = sourceById(cfgCurrentSource);
+  const draft = cfgNewSource;
+  const keyInput = document.getElementById("source-key");
+  const builtin = draft ? !!draft.builtin : !!source.builtin;
+  const payload = {
+    id: (draft ? draft.id : source.id) ?? "",
+    name: document.getElementById("source-name").value,
+    baseUrl: document.getElementById("source-baseurl").value,
     apiKey: keyInput.dataset.masked === "true" ? undefined : (keyInput.value || undefined),
-    setActive: document.getElementById("custom-active").checked,
   };
+  if (!builtin) {
+    payload.api = document.getElementById("source-api").value;
+    payload.models = cfgSourceModels.map((m) => ({
+      id: m.id,
+      name: m.name ?? "",
+      reasoning: !!m.reasoning,
+      input: m.input ?? ["text"],
+      contextWindow: m.contextWindow || undefined,
+      maxTokens: m.maxTokens || undefined,
+    }));
+    payload.enabledModels = cfgEnabledModels;
+  } else {
+    payload.enabledModels = cfgEnabledModels;
+  }
+  // 默认模型只由顶部的「默认模型」下拉设置（全局唯一入口），表单不重复提供。
+  payload.setDefault = false;
+  payload.defaultModelId = undefined;
+  return payload;
 }
 
-document.getElementById("add-custom").onclick = () => {
-  document.getElementById("add-provider-panel").classList.add("hidden");
-  cfgCurrentProvider = "";
-  renderProviderNav();
-  loadCustomForm("");
-};
-document.getElementById("custom-save").onclick = async () => {
-  const status = document.getElementById("custom-status");
-  status.className = "form-status";
-  const payload = customFormPayload();
-  if (!payload.id) {
-    status.className = "form-status err";
-    status.textContent = "❌ 请填写端点 ID";
-    return;
+/** 「＋ 添加」面板：内置来源（从目录选）+ 自建来源（手填）。 */
+function renderAddSourcePanel() {
+  const panel = document.getElementById("add-provider-panel");
+  panel.innerHTML = "";
+  const configured = new Set(cfgSources.map((s) => s.id));
+  const candidates = cfgCatalog.filter((p) => !configured.has(p.id));
+  panel.appendChild(el("div", "provider-add-title", "内置来源"));
+  if (candidates.length === 0) {
+    panel.appendChild(el("div", "muted", "全部内置来源都已添加"));
   }
-  if (!payload.models.length) {
-    status.className = "form-status err";
-    status.textContent = "❌ 至少填写一个模型 ID";
-    return;
+  for (const p of candidates) {
+    const b = el("button", "provider-add-item", p.name);
+    b.type = "button";
+    b.onclick = async () => {
+      const r = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: p.id, enabledModels: [] }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        alert(data.error || "添加失败");
+        return;
+      }
+      panel.classList.add("hidden");
+      await reloadModelSettings(p.id);
+    };
+    panel.appendChild(b);
   }
-  status.textContent = "保存中…";
-  const r = await fetch("/api/settings/custom", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const data = await r.json();
-  if (!r.ok) {
-    status.className = "form-status err";
-    status.textContent = `❌ ${data.error || "保存失败"}`;
-    return;
+
+  panel.appendChild(el("div", "provider-add-title", "自建来源"));
+  const idInput = el("input");
+  idInput.type = "text";
+  idInput.placeholder = "来源 ID，如 local-qwen";
+  idInput.className = "provider-add-input";
+  const nameInput = el("input");
+  nameInput.type = "text";
+  nameInput.placeholder = "显示名称（可选）";
+  nameInput.className = "provider-add-input";
+  const urlInput = el("input");
+  urlInput.type = "text";
+  urlInput.placeholder = "Base URL，如 http://192.168.1.10:8000/v1";
+  urlInput.className = "provider-add-input";
+  const modelInput = el("input");
+  modelInput.type = "text";
+  modelInput.placeholder = "模型 ID（逗号分隔，如 qwen3-35b-a3b）";
+  modelInput.className = "provider-add-input";
+  const apiSel = document.createElement("select");
+  apiSel.className = "provider-add-input";
+  for (const api of cfgApis) {
+    const o = document.createElement("option");
+    o.value = api;
+    o.textContent = api === "openai-completions" ? "OpenAI 兼容" : "Anthropic 兼容";
+    apiSel.appendChild(o);
   }
-  status.className = "form-status ok";
-  status.textContent = `✅ 已保存 · ${payload.id}/${payload.models.join(", ")}${payload.setActive ? " · 已设为默认" : ""}`;
+  panel.appendChild(idInput);
+  panel.appendChild(nameInput);
+  panel.appendChild(urlInput);
+  panel.appendChild(apiSel);
+  panel.appendChild(modelInput);
+  const create = el("button", "provider-add-item", "创建自建来源");
+  create.type = "button";
+  create.onclick = async () => {
+    const id = idInput.value.trim();
+    if (!id) {
+      alert("请填写来源 ID（小写字母开头）");
+      return;
+    }
+    const modelIds = modelInput.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+    if (modelIds.length === 0) {
+      alert("请至少填写一个模型 ID");
+      return;
+    }
+    const r = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id,
+        name: nameInput.value.trim(),
+        baseUrl: urlInput.value.trim(),
+        api: apiSel.value,
+        models: modelIds.map((mid) => ({ id: mid })),
+      }),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      alert(data.error || "创建失败");
+      return;
+    }
+    panel.classList.add("hidden");
+    await reloadModelSettings(id);
+  };
+  panel.appendChild(create);
+}
+
+/** 重新拉取模型设置数据（保存/删除后调用）。 */
+async function reloadModelSettings(selectId) {
   cfgSettings = await (await fetch("/api/settings")).json();
-  cfgCurrentProvider = payload.id;
-  renderProviderNav();
-  refresh();
-};
-document.getElementById("custom-test").onclick = async () => {
-  const status = document.getElementById("custom-status");
-  status.className = "form-status";
-  const payload = customFormPayload();
-  if (!payload.models.length) {
-    status.className = "form-status err";
-    status.textContent = "❌ 至少填写一个模型 ID";
-    return;
+  cfgSources = cfgSettings.sources ?? [];
+  cfgCatalog = cfgSettings.catalog ?? [];
+  cfgApis = cfgSettings.apis ?? [];
+  if (selectId) cfgCurrentSource = selectId;
+  if (!cfgSources.some((s) => s.id === cfgCurrentSource)) {
+    cfgCurrentSource = cfgSettings.defaultModel?.provider ?? cfgSources[0]?.id ?? "";
   }
-  status.textContent = "正在发起真实模型请求…";
-  const r = await fetch("/api/settings/test", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ provider: payload.id, modelId: payload.models[0], ...payload }),
-  });
-  const data = await r.json();
-  status.className = `form-status ${r.ok ? "ok" : "err"}`;
-  status.textContent = r.ok ? `✅ 连接成功 · ${data.provider}/${data.modelId} · ${data.latencyMs}ms` : `❌ ${data.error || "连接失败"}`;
-};
-document.getElementById("custom-delete").onclick = async () => {
-  const id = document.getElementById("custom-form").dataset.editing;
-  if (!id) return;
-  if (!confirm(`删除自定义端点 ${id}？引用了它的 agent 会回到「未配置」状态。`)) return;
-  const r = await fetch("/api/settings/custom/delete", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ provider: id }),
-  });
-  const data = await r.json();
-  if (!r.ok) {
-    alert(data.error || "删除失败");
-    return;
+  renderSourceTree();
+  if (cfgCurrentSource) selectSource(cfgCurrentSource);
+  else {
+    document.getElementById("source-form").classList.add("hidden");
+    document.getElementById("provider-empty").classList.remove("hidden");
+    renderDefaultModelSelect();
   }
-  cfgSettings = await (await fetch("/api/settings")).json();
-  cfgCurrentProvider = cfgSettings.activeProvider;
-  renderProviderNav();
-  selectProvider(cfgCurrentProvider);
-  refresh();
-};
-document.getElementById("custom-key").oninput = (ev) => {
-  ev.target.dataset.masked = "false";
-};
+}
 
 async function openSettings() {
   await openSettingsModal("models");
@@ -4497,19 +4707,8 @@ let settingsLoadedTabs = new Set();
 async function openSettingsModal(tab) {
   document.getElementById("settings-modal").classList.remove("hidden");
   await switchSettingsTab(tab);
-  // 模型 Tab 预热数据
-  if (cfgProviders.length === 0) {
-    const d = await (await fetch("/api/providers")).json();
-    cfgProviders = d.providers;
-  }
-  cfgSettings = await (await fetch("/api/settings")).json();
-  // 左侧 tab = 已保存过的提供商；至少包含默认厂商
-  cfgProviderTabs = Object.keys(cfgSettings.providers ?? {});
-  if (!cfgProviderTabs.includes(cfgSettings.activeProvider)) cfgProviderTabs.push(cfgSettings.activeProvider);
-  if (cfgProviderTabs.length === 0 && cfgProviders.length > 0) cfgProviderTabs.push(cfgProviders[0].id);
-  cfgCurrentProvider = cfgSettings.activeProvider || cfgProviderTabs[0] || cfgProviders[0]?.id;
-  renderProviderNav();
-  selectProvider(cfgCurrentProvider);
+  // 模型 Tab：拉取来源树数据（来源 + 模型 + 默认模型）
+  await reloadModelSettings();
 }
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && !document.getElementById("settings-modal").classList.contains("hidden")) closeSettings();
@@ -6308,25 +6507,33 @@ async function renderDrawerSystem(panel) {
   // 应用偏好（标题 / 图标 / 主题 / 密度）
   applyBranding(prefs);
 }
-const cfgKeyInput = document.getElementById("cfg-key");
-cfgKeyInput.onfocus = () => {
-  if (cfgKeyInput.dataset.masked === "true") {
-    cfgKeyInput.value = "";
-    cfgKeyInput.dataset.masked = "false";
+const sourceKeyInput = document.getElementById("source-key");
+sourceKeyInput.onfocus = () => {
+  if (sourceKeyInput.dataset.masked === "true") {
+    sourceKeyInput.value = "";
+    sourceKeyInput.dataset.masked = "false";
   }
 };
-cfgKeyInput.onblur = () => {
-  if (!cfgKeyInput.value && cfgKeyInput.dataset.hasStoredKey === "true") showStoredKey(cfgKeyInput, true);
+sourceKeyInput.onblur = () => {
+  if (!sourceKeyInput.value && sourceKeyInput.dataset.hasStoredKey === "true") {
+    sourceKeyInput.dataset.masked = "true";
+    sourceKeyInput.value = MASKED_API_KEY;
+  }
 };
-cfgKeyInput.oninput = () => {
-  cfgKeyInput.dataset.masked = "false";
+sourceKeyInput.oninput = () => {
+  sourceKeyInput.dataset.masked = "false";
 };
+
+/** 拉取来源的模型目录（内置来源取 SDK 目录；自建来源返回已定义模型）。 */
 async function fetchModelCatalog() {
-  const status = document.getElementById("cfg-status");
+  const status = document.getElementById("source-status");
   status.className = "form-status";
   status.textContent = "正在获取模型目录…";
-  const provider = cfgCurrentProvider;
-  const r = await fetch("/api/models", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider }) });
+  const r = await fetch("/api/models", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: cfgCurrentSource }),
+  });
   const data = await r.json();
   if (!r.ok) {
     status.className = "form-status err";
@@ -6339,8 +6546,8 @@ async function fetchModelCatalog() {
   status.textContent = `✅ 目录包含 ${cfgModelsCatalog.length} 个模型`;
   return true;
 }
-document.getElementById("cfg-model-add-btn").onclick = () => addModel(document.getElementById("cfg-model-add").value);
-document.getElementById("cfg-model-add").onkeydown = (ev) => {
+document.getElementById("source-model-add-btn").onclick = () => addModel(document.getElementById("source-model-add").value);
+document.getElementById("source-model-add").onkeydown = (ev) => {
   if (ev.key === "Enter") { ev.preventDefault(); addModel(ev.target.value); }
 };
 document.getElementById("cfg-model-pick").onclick = () => {
@@ -6348,76 +6555,90 @@ document.getElementById("cfg-model-pick").onclick = () => {
   addModel(sel.value);
 };
 document.getElementById("fetch-models").onclick = fetchModelCatalog;
-// 左侧二级菜单：添加提供商
-function renderAddProviderPanel() {
+
+// 「＋ 添加」：内置来源从目录选，自建来源手填
+document.getElementById("add-source").onclick = () => {
   const panel = document.getElementById("add-provider-panel");
-  panel.innerHTML = "";
-  // 自定义端点不在这里加（走「＋ 自定义端点」按钮），只列未添加的内置厂商。
-  const candidates = cfgProviders.filter((p) => !p.custom && !cfgProviderTabs.includes(p.id));
-  if (candidates.length === 0) {
-    panel.appendChild(el("div", "muted", "所有提供商都已添加"));
-    return;
-  }
-  for (const p of candidates) {
-    const b = el("button", "provider-add-item", p.name);
-    b.type = "button";
-    b.onclick = () => {
-      cfgProviderTabs.push(p.id);
-      panel.classList.add("hidden");
-      selectProvider(p.id);
-    };
-    panel.appendChild(b);
-  }
-}
-document.getElementById("add-provider").onclick = () => {
-  const panel = document.getElementById("add-provider-panel");
-  renderAddProviderPanel();
+  renderAddSourcePanel();
   panel.classList.toggle("hidden");
 };
-document.getElementById("test-settings").onclick = async () => {
-  const status = document.getElementById("cfg-status");
+
+// 默认模型：全局唯一入口
+document.getElementById("default-model-select").onchange = async (ev) => {
+  const value = ev.target.value;
+  if (!value) return;
+  const idx = value.indexOf("/");
+  const provider = value.slice(0, idx);
+  const modelId = value.slice(idx + 1);
+  const r = await fetch("/api/settings/default", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider, modelId }),
+  });
+  const data = await r.json();
+  if (!r.ok) {
+    alert(data.error || "设置默认模型失败");
+    return;
+  }
+  await reloadModelSettings(cfgCurrentSource);
+  refresh();
+};
+
+// 测试连接
+document.getElementById("source-test").onclick = async () => {
+  const status = document.getElementById("source-status");
   status.className = "form-status";
   status.textContent = "正在发起真实模型请求…";
-  const payload = selectedProviderPayload();
-  const testModel = payload.models[0];
+  const payload = sourceFormPayload();
+  const modelId = payload.models?.[0]?.id ?? payload.enabledModels?.[0];
   const r = await fetch("/api/settings/test", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...payload, modelId: testModel }),
+    body: JSON.stringify({ provider: payload.id, modelId, ...payload }),
   });
   const data = await r.json();
   status.className = `form-status ${r.ok ? "ok" : "err"}`;
-  status.textContent = r.ok ? `✅ 连接成功 · ${data.provider}/${data.modelId} · ${data.latencyMs}ms` : `❌ ${data.error || "连接失败"}`;
+  status.textContent = r.ok
+    ? `✅ 连接成功 · ${data.provider}/${data.modelId} · ${data.latencyMs}ms`
+    : `❌ ${data.error || "连接失败"}`;
 };
-document.getElementById("cfg-delete").onclick = async () => {
-  const provider = cfgCurrentProvider;
-  const meta = cfgProviders.find((p) => p.id === provider);
-  if (!confirm(`删除 ${meta?.name ?? provider} 的已保存配置（API Key 等）？`)) return;
+
+// 删除来源
+document.getElementById("source-delete").onclick = async () => {
+  const id = cfgCurrentSource;
+  if (!id) return;
+  const source = sourceById(id);
+  if (!confirm(`删除来源「${sourceDisplayName(source)}」？引用了它的 Agent 会回到「未配置」状态。`)) return;
   const r = await fetch("/api/settings/delete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ provider }),
+    body: JSON.stringify({ provider: id }),
   });
   const data = await r.json();
   if (!r.ok) {
     alert(data.error || "删除失败");
     return;
   }
-  cfgProviderTabs = cfgProviderTabs.filter((id) => id !== provider);
-  cfgSettings = await (await fetch("/api/settings")).json();
-  if (cfgProviderTabs.length === 0) cfgProviderTabs.push(cfgSettings.activeProvider);
-  renderProviderNav();
-  selectProvider(cfgProviderTabs[0] ?? cfgSettings.activeProvider);
+  await reloadModelSettings();
   refresh();
 };
-document.getElementById("save-settings").onclick = async () => {
-  const status = document.getElementById("cfg-status");
+
+// 保存来源
+document.getElementById("source-save").onclick = async () => {
+  const status = document.getElementById("source-status");
   status.className = "form-status";
   status.textContent = "保存中…";
-  const payload = selectedProviderPayload();
-  if (!payload.models.length) {
+  const payload = sourceFormPayload();
+  if (!payload.id) {
     status.className = "form-status err";
-    status.textContent = "❌ 至少需要配置一个模型";
+    status.textContent = "❌ 请填写来源 ID";
+    return;
+  }
+  const isBuiltin = !!(cfgSources.find((s) => s.id === payload.id)?.builtin
+    ?? cfgCatalog.find((p) => p.id === payload.id));
+  if (!isBuiltin && !(payload.models ?? []).length) {
+    status.className = "form-status err";
+    status.textContent = "❌ 至少添加一个模型";
     return;
   }
   const r = await fetch("/api/settings", {
@@ -6426,17 +6647,17 @@ document.getElementById("save-settings").onclick = async () => {
     body: JSON.stringify(payload),
   });
   const data = await r.json();
-  if (r.ok) {
-    status.className = "form-status ok";
-    status.textContent = `✅ 已保存 · ${payload.models.length} 个模型${payload.setActive ? " · 已设为默认" : ""}`;
-    setTimeout(() => {
-      closeSettings();
-      refresh();
-    }, 600);
-  } else {
+  if (!r.ok) {
     status.className = "form-status err";
     status.textContent = `❌ ${data.error || "保存失败"}`;
+    return;
   }
+  await reloadModelSettings(payload.id);
+  // 重绘会清空状态区，所以保存结果放在重绘之后写。
+  const done = document.getElementById("source-status");
+  done.className = "form-status ok";
+  done.textContent = "✅ 已保存";
+  refresh();
 };
 
 // ─── SSE ────────────────────────────────────────────────────────────────────

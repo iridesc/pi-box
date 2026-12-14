@@ -279,7 +279,8 @@ test("legacy model config migrates and multiple providers persist without exposi
     provider: "minimax-cn", modelId: "MiniMax-M2.7", apiKey: "legacy-key", baseUrl: "https://example.test",
   }));
   const migrated = await loadConfig();
-  assert.equal(migrated.activeProvider, "minimax-cn");
+  assert.equal(migrated.defaultModel.provider, "minimax-cn");
+  assert.equal(migrated.defaultModel.modelId, "MiniMax-M2.7");
   assert.equal(migrated.providers["minimax-cn"].apiKey, "legacy-key");
 
   await saveConfig({
@@ -292,10 +293,12 @@ test("legacy model config migrates and multiple providers persist without exposi
   });
   const persisted = await loadConfig();
   assert.deepEqual(Object.keys(persisted.providers).sort(), ["minimax-cn", "openai"]);
+  assert.equal(persisted.providers.openai.apiKey, "openai-key");
+  assert.deepEqual(persisted.providers.openai.enabledModels, ["gpt-4o"]);
   assert.equal((await stat(join(process.env.PI_BOXD_DATA_DIR, "config.json"))).mode & 0o777, 0o600);
 
   // 后续 harness 测试保持离线，避免测试套件发真实请求。
-  await saveConfig({ version: 2, activeProvider: "openai", providers: {} });
+  await saveConfig({ version: 4, defaultModel: null, providers: {} });
 });
 
 test("project schedules validate cron and persist under the project", async () => {

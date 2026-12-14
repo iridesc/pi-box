@@ -1,90 +1,173 @@
-// 支持的 LLM provider 列表（按需动态 import factory）。
-// 每个 entry 含：name（展示）、defaultModel/defaultBaseUrl（前端默认）、keyEnv（pi-ai auth 查的 env 名）、load（动态 import factory）。
-export const PROVIDERS = {
-  openai: { name: "OpenAI", defaultModel: "gpt-4o", defaultBaseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY", load: () => import("@earendil-works/pi-ai/providers/openai").then((m) => m.openaiProvider()) },
-  deepseek: { name: "DeepSeek", defaultModel: "deepseek-flash", defaultBaseUrl: "https://api.deepseek.com/v1", keyEnv: "DEEPSEEK_API_KEY", load: () => import("@earendil-works/pi-ai/providers/deepseek").then((m) => m.deepseekProvider()) },
-  moonshotai: { name: "Moonshot (Kimi)", defaultModel: "kimi-k2.6", defaultBaseUrl: "https://api.moonshot.cn/v1", keyEnv: "MOONSHOT_API_KEY", load: () => import("@earendil-works/pi-ai/providers/moonshotai").then((m) => m.moonshotaiProvider()) },
-  google: { name: "Google Gemini", defaultModel: "gemini-2.5-flash", defaultBaseUrl: "", keyEnv: "GEMINI_API_KEY", load: () => import("@earendil-works/pi-ai/providers/google").then((m) => m.googleProvider()) },
-  groq: { name: "Groq", defaultModel: "llama-3.3-70b-versatile", defaultBaseUrl: "https://api.groq.com/openai/v1", keyEnv: "GROQ_API_KEY", load: () => import("@earendil-works/pi-ai/providers/groq").then((m) => m.groqProvider()) },
-  openrouter: { name: "OpenRouter", defaultModel: "openai/gpt-4o", defaultBaseUrl: "https://openrouter.ai/api/v1", keyEnv: "OPENROUTER_API_KEY", load: () => import("@earendil-works/pi-ai/providers/openrouter").then((m) => m.openrouterProvider()) },
-  mistral: { name: "Mistral", defaultModel: "codestral-latest", defaultBaseUrl: "https://api.mistral.ai/v1", keyEnv: "MISTRAL_API_KEY", load: () => import("@earendil-works/pi-ai/providers/mistral").then((m) => m.mistralProvider()) },
-  xai: { name: "xAI (Grok)", defaultModel: "grok-4.3", defaultBaseUrl: "https://api.x.ai/v1", keyEnv: "XAI_API_KEY", load: () => import("@earendil-works/pi-ai/providers/xai").then((m) => m.xaiProvider()) },
-  anthropic: { name: "Anthropic Claude", defaultModel: "claude-fable-5", defaultBaseUrl: "https://api.anthropic.com", keyEnv: "ANTHROPIC_API_KEY", load: () => import("@earendil-works/pi-ai/providers/anthropic").then((m) => m.anthropicProvider()) },
-  minimax: { name: "MiniMax (国际)", defaultModel: "MiniMax-M2.7", defaultBaseUrl: "https://api.minimax.io/anthropic", keyEnv: "MINIMAX_API_KEY", load: () => import("@earendil-works/pi-ai/providers/minimax").then((m) => m.minimaxProvider()) },
-  "minimax-cn": { name: "MiniMax (中国)", defaultModel: "MiniMax-M2.7", defaultBaseUrl: "https://api.minimaxi.com/anthropic", keyEnv: "MINIMAX_API_KEY", load: () => import("@earendil-works/pi-ai/providers/minimax").then((m) => m.minimaxProvider()) },
+// provider 层：内置来源的加载（按需动态 import factory）+ 自建来源的构建与校验。
+//
+// 概念只有两层：来源（provider）与模型（model）。端点不是一层，它只是来源的一个属性。
+// 无论内置还是自建，最终都变成一个 pi-ai 的 provider 实例，模型按 provider/modelId 引用。
+import { createProvider } from "@earendil-works/pi-ai";
+import {
+  PROVIDERS as CATALOG,
+  PROVIDER_LIST,
+  CUSTOM_API_LIST,
+  isBuiltinProvider,
+  builtinProvider,
+} from "./provider-catalog.mjs";
+
+export { PROVIDER_LIST, CUSTOM_API_LIST, isBuiltinProvider, builtinProvider };
+
+// 内置来源的 factory（动态 import，避免启动时加载全部 SDK）
+const LOADERS = {
+  openai: () => import("@earendil-works/pi-ai/providers/openai").then((m) => m.openaiProvider()),
+  deepseek: () => import("@earendil-works/pi-ai/providers/deepseek").then((m) => m.deepseekProvider()),
+  moonshotai: () => import("@earendil-works/pi-ai/providers/moonshotai").then((m) => m.moonshotaiProvider()),
+  google: () => import("@earendil-works/pi-ai/providers/google").then((m) => m.googleProvider()),
+  groq: () => import("@earendil-works/pi-ai/providers/groq").then((m) => m.groqProvider()),
+  openrouter: () => import("@earendil-works/pi-ai/providers/openrouter").then((m) => m.openrouterProvider()),
+  mistral: () => import("@earendil-works/pi-ai/providers/mistral").then((m) => m.mistralProvider()),
+  xai: () => import("@earendil-works/pi-ai/providers/xai").then((m) => m.xaiProvider()),
+  anthropic: () => import("@earendil-works/pi-ai/providers/anthropic").then((m) => m.anthropicProvider()),
+  minimax: () => import("@earendil-works/pi-ai/providers/minimax").then((m) => m.minimaxProvider()),
+  "minimax-cn": () => import("@earendil-works/pi-ai/providers/minimax").then((m) => m.minimaxProvider()),
 };
 
-// 给前端用的元数据列表（不含 load 函数）
-export const PROVIDER_LIST = Object.entries(PROVIDERS).map(([id, p]) => ({
-  id,
-  name: p.name,
-  defaultModel: p.defaultModel,
-  defaultBaseUrl: p.defaultBaseUrl,
-}));
+/** 内置来源定义（元数据 + 动态 factory）。 */
+export const PROVIDERS = Object.fromEntries(
+  Object.entries(CATALOG).map(([id, meta]) => [id, { ...meta, load: LOADERS[id] }]),
+);
 
-// ── 自定义端点（本地推理服务 / OpenAI・Anthropic 兼容网关）────────────────────
-// 用 pi-ai 官方的 createProvider() 扩展点：模型列表由用户手填（不拉目录），
-// 协议二选一；key 可空（本地服务通常无鉴权），有 key 时作为凭证下发。
-import { createProvider } from "@earendil-works/pi-ai";
-
+// 自建来源用的 API 实现（协议二选一）
 const CUSTOM_API_LOADERS = {
   "openai-completions": () => import("@earendil-works/pi-ai/api/openai-completions.lazy").then((m) => m.openAICompletionsApi()),
   "anthropic-messages": () => import("@earendil-works/pi-ai/api/anthropic-messages.lazy").then((m) => m.anthropicMessagesApi()),
 };
 
-export const CUSTOM_API_LIST = Object.keys(CUSTOM_API_LOADERS);
-
 /**
- * 校验并归一化自定义端点输入。id 是 config.custom 的键，也是 agent frontmatter
- * `model: <id>/<modelId>` 的 provider 段，不能与内置厂商撞名。校验失败抛 Error。
+ * API Key 解析：字面量原样返回；"$NAME" / "${NAME}" 走环境变量插值
+ * （对齐 pi 官方 models.json 的 $NAME 语义，便于容器里用 env 放密钥）。
+ * 不支持 "!command"：那会在服务端执行任意命令，风险与收益不成比例。
  */
-export function validateCustomEntry(id, input) {
-  const cleanId = String(id ?? "").trim();
-  if (!/^[a-z][a-z0-9_-]{0,31}$/.test(cleanId)) {
-    throw new Error("自定义 ID 需以小写字母开头，仅含小写字母/数字/_/-，最长 32 字符");
-  }
-  if (PROVIDERS[cleanId]) throw new Error(`ID 与内置厂商冲突：${cleanId}`);
-  const baseUrl = String(input.baseUrl ?? "").trim();
-  if (!/^https?:\/\/.+/i.test(baseUrl)) throw new Error("Base URL 必须以 http:// 或 https:// 开头");
-  const api = String(input.api ?? "openai-completions");
-  if (!CUSTOM_API_LOADERS[api]) throw new Error(`未知协议：${api}（支持：${CUSTOM_API_LIST.join("、")}）`);
-  const models = [...new Set(
-    (Array.isArray(input.models) ? input.models : String(input.models ?? "").split(/[,，\s]+/))
-      .map((m) => String(m).trim()).filter(Boolean),
-  )];
-  if (models.length === 0) throw new Error("至少填写一个模型 ID");
-  const positiveInt = (value, def) => {
-    const n = Math.round(Number(value));
-    return Number.isFinite(n) && n > 0 ? n : def;
-  };
+export function resolveApiKey(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return "";
+  const m = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$|^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(raw);
+  if (!m) return raw;
+  return process.env[m[1] ?? m[2]] ?? "";
+}
+
+/** apiKey 是否是环境变量引用（前端据此提示「来自环境变量」而不是显示为空）。 */
+export function apiKeyEnvName(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  const m = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$|^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(raw);
+  return m ? (m[1] ?? m[2]) : null;
+}
+
+const ID_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/** providerId 规则：小写字母开头，仅小写字母/数字/_/-，最长 32 字符。 */
+export function isValidProviderId(id) {
+  return ID_PATTERN.test(String(id ?? "").trim());
+}
+
+function positiveInt(value, def) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && n > 0 ? n : def;
+}
+
+/** 模型定义归一化（字段名对齐 pi 官方 models.json）。 */
+function normalizeModelDef(raw) {
+  const id = String(raw?.id ?? "").trim();
+  if (!id) throw new Error("模型缺少 ID");
+  const input = Array.isArray(raw?.input)
+    ? [...new Set(raw.input.filter((x) => x === "text" || x === "image"))]
+    : ["text"];
   return {
-    name: String(input.name ?? "").trim(),
-    baseUrl,
-    apiKey: typeof input.apiKey === "string" ? input.apiKey : "",
-    api,
-    models,
-    // 布尔字段宽容接受 true/"true"/1；默认关。
-    reasoning: input.reasoning === true || input.reasoning === "true" || input.reasoning === 1,
-    vision: input.vision === true || input.vision === "true" || input.vision === 1,
-    contextWindow: positiveInt(input.contextWindow, 131072),
-    maxTokens: positiveInt(input.maxTokens, 8192),
+    ...(raw && typeof raw === "object" ? raw : {}),
+    id,
+    name: typeof raw?.name === "string" ? raw.name : "",
+    reasoning: raw?.reasoning === true || raw?.reasoning === "true" || raw?.reasoning === 1,
+    input: input.length ? input : ["text"],
+    contextWindow: positiveInt(raw?.contextWindow, 128000),
+    maxTokens: positiveInt(raw?.maxTokens, 16384),
   };
 }
 
-/** 按配置构建 pi-ai 自定义 provider 实例（provider.id === 配置里的自定义 id）。 */
+/**
+ * 校验并归一化一个来源条目。
+ *
+ * id 决定语义：
+ *   - id 在内置目录里 → 修改该内置来源（只需 apiKey / baseUrl 覆盖 / enabledModels 白名单）
+ *   - id 不在内置目录 → 自建来源（必须 baseUrl + api + 至少一个模型定义）
+ *
+ * id 不允许改（它被 agent frontmatter 与存量会话的 provider/modelId 引用）。
+ */
+export function validateSourceEntry(id, input, { existing = null } = {}) {
+  const cleanId = String(id ?? "").trim();
+  if (!isValidProviderId(cleanId)) {
+    throw new Error("ID 需以小写字母开头，仅含小写字母/数字/_/-，最长 32 字符");
+  }
+  if (existing && existing.id && existing.id !== cleanId) {
+    throw new Error("ID 不允许修改（它被已有会话与 Agent 引用），只能改显示名称");
+  }
+  const base = existing ?? {};
+  const { id: _ignoredId, ...baseRest } = base;
+  const raw = input && typeof input === "object" ? input : {};
+  const name = typeof raw.name === "string" ? raw.name.trim() : (base.name ?? "");
+  const baseUrl = typeof raw.baseUrl === "string" ? raw.baseUrl.trim() : (base.baseUrl ?? "");
+  const apiKey = typeof raw.apiKey === "string" ? raw.apiKey : (base.apiKey ?? "");
+  const api = typeof raw.api === "string" ? raw.api : (base.api ?? "");
+  const enabledModels = Array.isArray(raw.enabledModels)
+    ? [...new Set(raw.enabledModels.map((m) => String(m).trim()).filter(Boolean))]
+    : (base.enabledModels ?? []);
+
+  // 内置来源：目录来自 SDK，不接受模型定义，只保存差异。
+  if (isBuiltinProvider(cleanId)) {
+    return {
+      ...baseRest,
+      name,
+      baseUrl,
+      apiKey,
+      enabledModels,
+    };
+  }
+
+  // 自建来源：必须自带 baseUrl、协议与模型定义。
+  if (!/^https?:\/\/.+/i.test(baseUrl)) throw new Error("Base URL 必须以 http:// 或 https:// 开头");
+  if (!CUSTOM_API_LOADERS[api]) throw new Error(`未知协议：${api}（支持：${CUSTOM_API_LIST.join("、")}）`);
+  const rawModels = Array.isArray(raw.models)
+    ? raw.models
+    : (base.models ? base.models.map((m) => ({ id: m })) : []);
+  const models = [...new Map(rawModels.map((m) => {
+    const def = normalizeModelDef(m);
+    return [def.id, def];
+  })).values()];
+  if (models.length === 0) throw new Error("至少填写一个模型 ID");
+  return {
+    ...baseRest,
+    name,
+    baseUrl,
+    apiKey,
+    api,
+    models,
+    enabledModels: enabledModels.length ? enabledModels.filter((id) => models.some((m) => m.id === id)) : [],
+  };
+}
+
+/**
+ * 按配置构建自建来源的 pi-ai provider 实例（provider.id === 配置里的来源 id）。
+ * 能力字段（reasoning / input / contextWindow / maxTokens）是模型级的。
+ */
 export async function buildCustomProvider(id, entry) {
   const apiImpl = await CUSTOM_API_LOADERS[entry.api]();
-  const modelDefs = entry.models.map((modelId) => ({
-    id: modelId,
-    name: `${entry.name || id} / ${modelId}`,
+  const apiKey = resolveApiKey(entry.apiKey);
+  const modelDefs = entry.models.map((m) => ({
+    id: m.id,
+    name: m.name || `${entry.name || id} / ${m.id}`,
     api: entry.api,
     provider: id,
     baseUrl: entry.baseUrl,
-    reasoning: !!entry.reasoning,
-    input: entry.vision ? ["text", "image"] : ["text"],
+    reasoning: !!m.reasoning,
+    input: Array.isArray(m.input) && m.input.length ? m.input : ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: entry.contextWindow,
-    maxTokens: entry.maxTokens,
+    contextWindow: m.contextWindow,
+    maxTokens: m.maxTokens,
     // 本地服务（Ollama/vLLM/自建网关）普遍不认 reasoning_effort，默认关掉。
     ...(entry.api === "openai-completions" ? { compat: { supportsReasoningEffort: false } } : {}),
   }));
@@ -97,7 +180,7 @@ export async function buildCustomProvider(id, entry) {
         name: entry.name || id,
         // 无 key 的本地服务：pi-ai 请求层（getClientApiKey）对空凭证会直接报错，
         // 所以下发占位 key「unused」当 Bearer——Ollama/vLLM/自建网关都会忽略它。
-        resolve: async () => ({ auth: { apiKey: entry.apiKey || "unused" } }),
+        resolve: async () => ({ auth: { apiKey: apiKey || "unused" } }),
       },
     },
     models: modelDefs,
@@ -105,7 +188,7 @@ export async function buildCustomProvider(id, entry) {
   });
 }
 
-// 懒加载 + 缓存所有 provider 的真实模型列表
+// 懒加载 + 缓存所有内置来源的真实模型列表
 let providerModelsCache = null;
 export async function getAllProviderModels() {
   if (providerModelsCache) return providerModelsCache;
@@ -123,32 +206,27 @@ export async function getAllProviderModels() {
 }
 
 // 构造 pi-ai 的 authContext：让 auth resolve 从 config.json 读 key（回退到 process.env）
-import { stat } from "node:fs/promises";
 import { loadConfig, providerConfig, configuredProviders } from "./io.mjs";
 
 export function makeAuthContext() {
   return {
     async env(name) {
       const cfg = await loadConfig();
-      // 多个厂商可以同时存在：按 env 名匹配各自保存的 key（回退 process.env）。
+      // 多个来源可以同时存在：按 env 名匹配各自保存的 key（回退 process.env）。
       for (const id of configuredProviders(cfg)) {
         const saved = providerConfig(cfg, id);
-        if (!saved.apiKey) continue;
+        const key = resolveApiKey(saved.apiKey);
+        if (!key) continue;
         const def = PROVIDERS[id];
         if (!def) continue;
-        if (name === def.keyEnv) return saved.apiKey;
+        if (name === def.keyEnv) return key;
         // anthropic 协议还可能查 ANTHROPIC_AUTH_TOKEN
-        if (def.keyEnv === "ANTHROPIC_API_KEY" && name === "ANTHROPIC_AUTH_TOKEN") return saved.apiKey;
+        if (def.keyEnv === "ANTHROPIC_API_KEY" && name === "ANTHROPIC_AUTH_TOKEN") return key;
       }
-      return process.env[name];
+      return undefined;
     },
-    async fileExists(path) {
-      try {
-        await stat(path.replace(/^~/, process.env.HOME ?? ""));
-        return true;
-      } catch {
-        return false;
-      }
+    async fileExists() {
+      return false;
     },
   };
 }

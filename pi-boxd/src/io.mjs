@@ -3,6 +3,7 @@ import { readFile, writeFile, mkdir, chmod } from "node:fs/promises";
 import { DATA_DIR } from "./paths.mjs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
+import { isBuiltinProvider } from "./provider-catalog.mjs";
 
 const configPath = join(DATA_DIR, "config.json");
 // MCP server 配置保存在应用 HOME 下，随 agent-home 持久化。
@@ -11,79 +12,169 @@ const mcpPath = process.env.PI_BOX_MCP_CONFIG || join(homedir(), ".pi", "agent",
 // UI 偏好
 const prefsPath = join(DATA_DIR, "prefs.json");
 
-const DEFAULT_CONFIG = { version: 3, activeProvider: "openai", providers: {}, custom: {} };
+// ── 配置结构（version 4）───────────────────────────────────────────────────────
+// 概念只有两层：来源（provider）与模型（model）。端点不是一层，它只是来源的一个
+// 属性（baseUrl）。所有来源放在同一个 map 里，key 即 providerId：
+//
+//   {
+//     "version": 4,
+//     "defaultModel": { "provider": "local-qwen", "modelId": "qwen3-35b-a3b" },
+//     "providers": {
+//       "deepseek": { "apiKey": "…", "baseUrl": "", "enabledModels": ["deepseek-flash"] },
+//       "local-qwen": {
+//         "name": "本地 Qwen3 35B", "baseUrl": "http://…/v1", "api": "openai-completions",
+//         "apiKey": "$LOCAL_QWEN_KEY",
+//         "models": [ { "id": "qwen3-35b-a3b", "reasoning": true, "input": ["text"], … } ],
+//         "enabledModels": ["qwen3-35b-a3b"]
+//       }
+//     }
+//   }
+//
+// 语义规则：
+//   R1 单一 map：不再有 custom 段，id 天然唯一。
+//   R2 id 决定类型：id 在内置目录里 = 修改该内置来源；否则 = 自建来源。
+//   R3 models 是「模型定义」，enabledModels 是「启用白名单」，两者语义不同、不可混用。
+//   R4 能力（reasoning / input / contextWindow / maxTokens）是模型级，不是来源级。
+//   R5 defaultModel 全局唯一，取代旧的 activeProvider。
+//   R6 未识别的字段原样保留（透传），避免 UI 保存时抹掉用户手写的高级配置。
+const DEFAULT_CONFIG = { version: 4, defaultModel: null, providers: {} };
 
 /** 自定义端点支持的协议（与 pi-ai 的 createProvider API 实现一一对应）。 */
 export const CUSTOM_APIS = ["openai-completions", "anthropic-messages"];
 
-/** 自定义端点条目归一化：缺省协议 openai-completions，上下文/输出 token 给常用默认值。 */
-function normalizeCustomEntry(entry) {
-  if (!entry || typeof entry !== "object") return null;
-  const positiveInt = (value, def) => {
-    const n = Math.round(Number(value));
-    return Number.isFinite(n) && n > 0 ? n : def;
-  };
+/** 正整数归一化：非法值回落到默认值。 */
+function positiveInt(value, def) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && n > 0 ? n : def;
+}
+
+/**
+ * 模型定义归一化。字段名对齐 pi 官方 models.json：
+ * reasoning / input(["text","image"]) / contextWindow / maxTokens。
+ * 未识别字段透传保留。
+ */
+function normalizeModelDef(raw) {
+  if (typeof raw === "string") raw = { id: raw };
+  if (!raw || typeof raw !== "object") return null;
+  const id = String(raw.id ?? "").trim();
+  if (!id) return null;
+  const input = Array.isArray(raw.input)
+    ? [...new Set(raw.input.filter((x) => x === "text" || x === "image"))]
+    : ["text"];
   return {
-    name: typeof entry.name === "string" ? entry.name.trim() : "",
-    baseUrl: typeof entry.baseUrl === "string" ? entry.baseUrl.trim() : "",
-    apiKey: typeof entry.apiKey === "string" ? entry.apiKey : "",
-    api: CUSTOM_APIS.includes(entry.api) ? entry.api : "openai-completions",
-    models: Array.isArray(entry.models)
-      ? [...new Set(entry.models.map((m) => String(m).trim()).filter(Boolean))]
-      : [],
-    // 推理模型（思考块管理）与图片输入能力；默认关闭（保守：不带 reasoning/图片参数）。
-    reasoning: !!entry.reasoning,
-    vision: !!entry.vision,
-    contextWindow: positiveInt(entry.contextWindow, 131072),
-    maxTokens: positiveInt(entry.maxTokens, 8192),
+    ...raw,
+    id,
+    name: typeof raw.name === "string" ? raw.name : "",
+    reasoning: !!raw.reasoning,
+    input: input.length ? input : ["text"],
+    contextWindow: positiveInt(raw.contextWindow, 128000),
+    maxTokens: positiveInt(raw.maxTokens, 16384),
   };
 }
 
-function normalizeCustom(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  return Object.fromEntries(
-    Object.entries(raw).map(([id, entry]) => [id, normalizeCustomEntry(entry)]).filter(([, e]) => e),
-  );
+/**
+ * 来源条目归一化。内置来源与自建来源用同一结构，靠 id 区分语义：
+ * 内置来源的 models 一般留空（目录来自 SDK），只填 enabledModels 白名单。
+ */
+function normalizeSourceEntry(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  // id 就是 map 的键，不在条目里重复存（透传时也剔掉）。
+  const { id: _ignoredId, ...rest } = raw;
+  const entry = { ...rest }; // 透传未知字段
+  entry.name = typeof raw.name === "string" ? raw.name.trim() : "";
+  entry.baseUrl = typeof raw.baseUrl === "string" ? raw.baseUrl.trim() : "";
+  entry.apiKey = typeof raw.apiKey === "string" ? raw.apiKey : "";
+  entry.api = typeof raw.api === "string" ? raw.api : "";
+  entry.models = Array.isArray(raw.models)
+    ? raw.models.map(normalizeModelDef).filter(Boolean)
+    : [];
+  entry.enabledModels = Array.isArray(raw.enabledModels)
+    ? [...new Set(raw.enabledModels.map((m) => String(m).trim()).filter(Boolean))]
+    : [];
+  return entry;
 }
 
-/** 把每个厂商的模型统一成 `models: string[]`（version 3）。旧版本只有单个 modelId。 */
-function normalizeProviderEntry(entry) {
-  if (!entry || typeof entry !== "object") return { apiKey: "", baseUrl: "", models: [] };
-  const models = Array.isArray(entry.models) && entry.models.length > 0
-    ? [...new Set(entry.models.map(String).filter(Boolean))]
-    : (entry.modelId ? [String(entry.modelId)] : []);
-  return { apiKey: entry.apiKey ?? "", baseUrl: entry.baseUrl ?? "", models };
+/**
+ * v3 → v4 迁移。v3 有两段：providers（内置厂商，models 是启用白名单）
+ * 与 custom（自建来源，models 是模型 id 列表，能力是端点级）。
+ * 同一个 id 同时出现在两段时（历史遗留的重复配置），以 custom 为主定义，
+ * legacy providers 段的 apiKey/baseUrl 在缺失时补入，白名单取并集。
+ */
+function migrateV3(raw) {
+  const providers = {};
+  // version 1：只有单个 provider + modelId（还没有 providers map）。
+  if (raw.provider && !raw.providers) {
+    providers[raw.provider] = {
+      apiKey: raw.apiKey ?? "",
+      baseUrl: raw.baseUrl ?? "",
+      enabledModels: raw.modelId ? [String(raw.modelId)] : [],
+    };
+  }
+  for (const [id, value] of Object.entries(raw.providers ?? {})) {
+    if (!value || typeof value !== "object") continue;
+    const legacyModels = Array.isArray(value.models) && value.models.length > 0
+      ? value.models.map(String).filter(Boolean)
+      : (value.modelId ? [String(value.modelId)] : []);
+    providers[id] = {
+      apiKey: value.apiKey ?? "",
+      baseUrl: value.baseUrl ?? "",
+      enabledModels: [...new Set(legacyModels)],
+    };
+  }
+  for (const [id, value] of Object.entries(raw.custom ?? {})) {
+    if (!value || typeof value !== "object") continue;
+    const ids = (Array.isArray(value.models) ? value.models : []).map(String).filter(Boolean);
+    const legacy = providers[id] ?? {};
+    providers[id] = {
+      ...legacy,
+      name: value.name ?? "",
+      baseUrl: value.baseUrl || legacy.baseUrl || "",
+      apiKey: value.apiKey || legacy.apiKey || "",
+      api: value.api ?? "openai-completions",
+      // v3 的能力是端点级：迁移时作为该端点每个模型的初值（v4 才是模型级）。
+      models: ids.map((mid) => ({
+        id: mid,
+        reasoning: !!value.reasoning,
+        input: value.vision ? ["text", "image"] : ["text"],
+        contextWindow: positiveInt(value.contextWindow, 131072),
+        maxTokens: positiveInt(value.maxTokens, 8192),
+      })),
+      enabledModels: [...new Set([...(legacy.enabledModels ?? []), ...ids])],
+    };
+  }
+  const active = raw.activeProvider ?? raw.provider ?? "openai";
+  const entry = providers[active];
+  const modelId = entry?.enabledModels?.[0] ?? entry?.models?.[0]?.id ?? null;
+  const migrated = {
+    version: 4,
+    defaultModel: entry && modelId ? { provider: active, modelId } : null,
+    providers,
+  };
+  // 迁移结果再走一次 v4 归一化，保证字段形状与直接写的 v4 配置一致。
+  return {
+    version: 4,
+    defaultModel: migrated.defaultModel,
+    providers: Object.fromEntries(
+      Object.entries(migrated.providers).map(([id, e]) => [id, normalizeSourceEntry(e)]),
+    ),
+  };
 }
 
 function normalizeConfig(raw) {
-  if (raw?.version === 3 && raw.providers && typeof raw.providers === "object") {
+  if (raw?.version === 4 && raw.providers && typeof raw.providers === "object") {
     return {
-      version: 3,
-      activeProvider: raw.activeProvider ?? "openai",
+      version: 4,
+      defaultModel: raw.defaultModel && typeof raw.defaultModel === "object"
+        ? { provider: String(raw.defaultModel.provider ?? ""), modelId: String(raw.defaultModel.modelId ?? "") }
+        : null,
       providers: Object.fromEntries(
-        Object.entries(raw.providers).map(([id, entry]) => [id, normalizeProviderEntry(entry)]),
+        Object.entries(raw.providers).map(([id, entry]) => [id, normalizeSourceEntry(entry)]).filter(([, e]) => e),
       ),
-      custom: normalizeCustom(raw.custom),
     };
   }
-  // version 2：每个厂商只有单个 modelId；version 1：只有 activeProvider + 单个 modelId。
-  if (raw?.provider) {
-    return {
-      version: 3,
-      activeProvider: raw.provider,
-      providers: { [raw.provider]: normalizeProviderEntry({ modelId: raw.modelId, apiKey: raw.apiKey, baseUrl: raw.baseUrl }) },
-      custom: normalizeCustom(raw.custom),
-    };
-  }
-  if (raw?.providers && typeof raw.providers === "object") {
-    return {
-      version: 3,
-      activeProvider: raw.activeProvider ?? "openai",
-      providers: Object.fromEntries(
-        Object.entries(raw.providers).map(([id, entry]) => [id, normalizeProviderEntry(entry)]),
-      ),
-      custom: normalizeCustom(raw.custom),
-    };
+  // version 3 / 2 / 1：一律按 v3 结构解释后迁移。
+  if (raw && typeof raw === "object" && (raw.providers || raw.provider || raw.custom)) {
+    return migrateV3(raw);
   }
   return structuredClone(DEFAULT_CONFIG);
 }
@@ -111,25 +202,45 @@ export function providerConfig(cfg, providerId) {
 
 /** 当前默认厂商的配置（全局模型的回退来源）。 */
 export function activeProviderConfig(cfg) {
-  return providerConfig(cfg, cfg.activeProvider ?? "openai");
+  return providerConfig(cfg, cfg.defaultModel?.provider ?? "openai");
 }
 
-/** 所有已配置 API Key 的厂商（按 key 是否非空过滤）。自定义端点不要求 key，另走 customProviders。 */
+/**
+ * 某个来源「启用」的模型 id 列表：
+ * 自建来源用 models 定义（未显式给 enabledModels 时全部启用），
+ * 内置来源用 enabledModels 白名单（目录来自 SDK）。
+ */
+export function enabledModelIds(cfg, providerId) {
+  const entry = cfg?.providers?.[providerId];
+  if (!entry) return [];
+  if (Array.isArray(entry.enabledModels) && entry.enabledModels.length > 0) return entry.enabledModels;
+  return (entry.models ?? []).map((m) => m.id);
+}
+
+/** 所有已配置 API Key 的内置来源。自建来源不要求 key，另走 customProviders。 */
 export function configuredProviders(cfg) {
-  return Object.keys(cfg?.providers ?? {}).filter((id) => !!cfg.providers[id]?.apiKey);
+  return Object.keys(cfg?.providers ?? {}).filter(
+    (id) => isBuiltinProvider(id) && !!cfg.providers[id]?.apiKey,
+  );
 }
 
-/** 所有有效的自定义端点 id（baseUrl 与模型列表都非空才可用）。 */
+/** 所有有效的自建来源 id（baseUrl 与模型列表都非空才可用）。 */
 export function customProviders(cfg) {
-  return Object.keys(cfg?.custom ?? {}).filter((id) => {
-    const entry = cfg.custom[id];
+  return Object.keys(cfg?.providers ?? {}).filter((id) => {
+    if (isBuiltinProvider(id)) return false;
+    const entry = cfg.providers[id];
     return !!entry?.baseUrl && Array.isArray(entry.models) && entry.models.length > 0;
   });
 }
 
-/** 单个自定义端点的完整配置；未配置返回 null。 */
+/** 单个来源的完整配置；未配置返回 null。 */
 export function customProviderConfig(cfg, id) {
-  return cfg?.custom?.[id] ?? null;
+  return cfg?.providers?.[id] ?? null;
+}
+
+/** 所有来源 id（内置 + 自建），按配置里的顺序。 */
+export function sourceIds(cfg) {
+  return Object.keys(cfg?.providers ?? {});
 }
 
 /** 读取 HTTP 请求体并 JSON 解析；可选 maxBytes 限制（超出时抛 code=PAYLOAD_TOO_LARGE） */
