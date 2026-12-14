@@ -1,0 +1,21 @@
+pi-boxd/src/index.mjs
+  s_23c643ba5774f7::t_c26d06cf0902a8 5,15-18
+pi-boxd/test/source-config.test.mjs
+  s_23c643ba5774f7::t_9333f4ee2e230c 13,178-200
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7fd6f31bb96655c39fafbbba3943a78f0ec0d55c",
+  "prompts": {},
+  "sessions": {
+    "s_23c643ba5774f7": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a273bd-0b8e-73a2-a584-590f01c28e32",
+        "model": "MiniMax-M3.1-Flash"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
