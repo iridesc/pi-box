@@ -108,6 +108,32 @@ async function saveBrandingIcon(dataUrl) {
   return saved.appIcon;
 }
 
+// pi-durable 1.10 移除了 Conversation.viewState()，历史改由 Conversation.entries() 分页读取。
+// 前端「按需加载会话记录」要全量，这里翻到没有下一页为止；上限防超长会话失控。
+const CONVERSATION_ENTRY_PAGE = 5000;
+const CONVERSATION_ENTRY_MAX = 50000;
+
+export async function loadConversationEntries(harness, id, context) {
+  const conversation = await harness.conversation(id, context);
+  const out = [];
+  let cursor;
+  do {
+    const page = await conversation.entries({ order: "ascending" }, CONVERSATION_ENTRY_PAGE, cursor, context);
+    for (const entry of page.items) {
+      out.push({
+        id: String(entry.id),
+        // 附件缩略图要用它去后端定位 cwd，缺了整个预览链接就是空参数。
+        conversationId: String(id),
+        kind: entry.kind,
+        data: entry.data ?? null,
+        model: entry.model ?? null,
+      });
+    }
+    cursor = page.next;
+  } while (cursor && out.length < CONVERSATION_ENTRY_MAX);
+  return out;
+}
+
 export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
   // 用运行时代理：数据清理会在同进程内重建 Harness，这些路由必须跟随新实例。
   const harness = runtimeHarness;
@@ -139,15 +165,7 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
           res.writeHead(404, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "会话不存在" }));
         }
-        const view = await conversation.viewState(context);
-        const entries = view.value.entries.map((entry) => ({
-          id: String(entry.id),
-          // 附件缩略图要用它去后端定位 cwd，缺了整个预览链接就是空参数。
-          conversationId: String(id),
-          kind: entry.kind,
-          data: entry.data ?? null,
-          model: entry.model ?? null,
-        }));
+        const entries = await loadConversationEntries(harness, id, context);
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(JSON.stringify({ id: String(id), entries }));
       },
