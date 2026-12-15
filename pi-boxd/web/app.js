@@ -3914,6 +3914,7 @@ async function openAssistantEditor(proj) {
         container.appendChild(formRow("名称", el("div", "fixed-field", "助理（系统默认角色，不可修改）")));
         container.appendChild(formRow("存放位置", el("div", "fixed-field", `项目专属（${proj}，不可移动或删除）`)));
         container.appendChild(formRow("模型", modelSelect));
+        container.appendChild(el("div", "muted", "只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
         if (isMeta) {
           // 元项目助理的维护说明放模块里（底部条只留按钮，长文本会挤掉按钮）。
           container.appendChild(el("div", "form-status", "元项目助理由平台维护：工具固定为 read / write / edit / bash，提示词与技能不可修改。如需调整，请在宿主机编辑 /home/agent/.pi/agent/meta/assistant.md。"));
@@ -5338,6 +5339,7 @@ async function openAgentEditor({ scope, project = null, existing = null, onSaved
           isProject ? `项目专属（${project}，创建后始终启用）` : "全局库（由项目助理选择启用）",
         )));
         container.appendChild(formRow("模型", modelSelect));
+        container.appendChild(el("div", "muted", "只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
       },
     },
     {

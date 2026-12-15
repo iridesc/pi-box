@@ -61,10 +61,8 @@ pi-box 只负责 MCP 客户端的连接与工具注入，**不内置任何具体
 - **自建来源**：本地推理服务或兼容网关（Ollama / vLLM / SGLang / 自建代理）。自己填 Base URL、协议（OpenAI 兼容或 Anthropic 兼容）、模型 ID，以及每个模型的能力（推理 / 图片输入 / 上下文 / 输出上限）。
 - 两者在同一个命名空间里，来源 ID 全局唯一（小写字母开头）。内置 ID 表示「修改该内置来源」，非内置 ID 表示「新增来源」。
 - 设置面板左侧是来源树（来源 → 模型），右侧是详情；**默认模型只有一个入口**（面板顶部的下拉），Agent 未指定模型时用它。
-- 助理 / 子 Agent 的 frontmatter 用 `model` 字段指定模型，两种写法都支持：
-  - `model: gpt-4o-mini` —— 纯 modelId，先在全局默认来源里找，再在所有已配置来源里唯一匹配；
-  - `model: anthropic/claude-sonnet-4-5` —— `provider/modelId`，精确指定来源与模型。
-- 解析不到可用模型时回退到默认模型；所有来源会同时加载，互不影响。
+- 助理 / 子 Agent 的 frontmatter 用 `model` 字段指定模型，只支持精确写法：`provider/modelId`，例如 `model: anthropic/claude-sonnet-4-5`；不支持只写 modelId 的简写。
+- 未指定、格式不对或解析不到可用模型时回退到默认模型；所有来源会同时加载，互不影响。管理台中每个子 Agent 的配置弹窗（基本信息 → 模型）可直接选择。
 
 配置持久化到 `agent-home/.pi-boxd/config.json`（`version: 4`）。旧版 `version: 3`（`providers` + `custom` 两段）会自动迁移：两段合并成一个 `providers` map，同 ID 同时存在于两段时以自建来源的定义为主，旧版端点级能力下沉为模型级初值。API Key 支持 `$ENV_NAME` 引用环境变量（容器里放密钥更安全）。
 
@@ -263,7 +261,7 @@ Skill 目录可以带 `scripts/`、`references/` 等附属文件，正文里的�
 
 ```markdown
 ---
-model: gpt-4o
+model: openai/gpt-4o
 tools: [read, bash]        # 启用 skill 必须保留 read
 skills: [pdf-tools]        # 不写 = 不启用任何 skill
 ---
