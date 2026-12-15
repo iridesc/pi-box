@@ -7,16 +7,18 @@
 // 层级纪律：每个会话通过 ConversationMeta.agentPath 知道自己是谁；
 //   只能派发到自己的直属 Agent（assertDirectChild），答案经 Reporter 逐级回流。
 import { bool, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
-import { AssistantEntry, LiveDoc, configure, defineDoc, defineExtension, defineTask, defineTool } from "@earendil-works/pi-durable";
+import { AssistantEntry, LiveDoc, configure, defineDoc, defineExtension, defineTask, defineTool, section } from "@earendil-works/pi-durable";
 import { basename } from "node:path";
 import {
   answerText,
+  listAgentTree,
   loadDirectChildDef,
   resolveAgentModel,
   resolveSessionToolsForAgent,
 } from "./agents.mjs";
 import { AgentPathError, assertDirectChild } from "./agent-paths.mjs";
 import { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
+import { META_DIR, META_PROJECT, PROJECTS_DIR } from "./paths.mjs";
 
 // 每个会话用 document 记录"直属 Agent 名 → 会话 id"（同一会话的直属名互不重复）。
 export const Subagents = defineDoc({
@@ -209,13 +211,60 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
   });
 }
 
-/** 创建派发扩展（工具 + 派发相关任务），供 harness 安装。 */
+/** 从 cwd 反推项目名（兼容没有 ConversationMeta 的历史会话）。 */
+function projectFromCwd(cwd) {
+  if (!cwd) return null;
+  if (cwd === META_DIR) return META_PROJECT;
+  if (cwd.startsWith(PROJECTS_DIR + "/")) return basename(cwd);
+  return null;
+}
+
+/** 直属 Agent 名单（名字 + 一句话说明），与服务端授权同一事实来源。 */
+function describeChildren(children) {
+  if (children.length === 0) return "（当前没有直属 Agent）";
+  const lines = children.map((child) => {
+    const desc = (child.instructions || "（无描述）").replace(/\n/g, " ").slice(0, 80);
+    return `- ${child.name}：${desc}`;
+  });
+  return lines.join("\n");
+}
+
+/** 层级提示词：只给「自己 + 直接上级一层 + 直属 Agent 名单」。
+ *  兄弟、祖先链、整棵树都不进模型视野（票 #7）。 */
+export function renderAgentHierarchyPrompt({ ownPath, parentName, children }) {
+  const lines = [`你的身份：${ownPath}`];
+  // 无上级（项目助理）不出现上级字段。
+  if (parentName) lines.push(`直接上级：${parentName}`);
+  lines.push(`你的直属 Agent：\n${describeChildren(children)}`);
+  return `<agent_hierarchy>\n${lines.join("\n")}\n</agent_hierarchy>`;
+}
+/** 创建派发扩展（工具 + 派发相关任务 + 层级提示词），供 harness 安装。 */
 export function createSubagentExtension(getPiBoxExtension = () => null) {
   const tool = makeSubagentTool(getPiBoxExtension);
   const extension = defineExtension({
     name: "pi-box-subagent",
     tools: [tool],
     tasks: [AnchorTask, ReporterTask],
+    sections: [section("agent-hierarchy", async (input, context) => {
+      const meta = await input.read.snapshot(ConversationMeta, input.conversationId, context);
+      // 助理的提示词已由 assistantInstructions 注入直属 Agent 名单；
+      // 这里只负责 Agent 会话自己的层级视野。
+      if (meta?.actorType !== "agent") return undefined;
+      const project = meta.project ?? projectFromCwd(input.agent?.cwd);
+      if (!project) return undefined;
+      const ownPath = meta.agentPath ?? meta.actorName;
+      if (!ownPath) return undefined;
+      const tree = await listAgentTree(project);
+      const selfNode = tree.find((node) => node.path === ownPath);
+      const parentPath = selfNode?.parentPath
+        ?? (ownPath.includes("/") ? ownPath.split("/").slice(0, -1).join("/") : null);
+      const children = tree
+        .filter((node) => node.parentPath === ownPath)
+        .sort((a, b) => a.name.localeCompare(b.name));
+      // 根层 Agent 的直接上级就是项目助理；更上层祖先不注入。
+      const parentName = parentPath ?? "项目助理";
+      return renderAgentHierarchyPrompt({ ownPath, parentName, children });
+    }, { tag: false })],
   });
   return { tool, extension };
 }
