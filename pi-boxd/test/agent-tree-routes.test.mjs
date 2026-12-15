@@ -1,0 +1,93 @@
+// S2 seam：HTTP 路由的层级行为（列表返回树；保存/删除按路径定位）。
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+const root = await mkdtemp(join(tmpdir(), "pibox-routes-tree-"));
+process.env.PI_BOX_WORKSPACE = join(root, "workspace");
+process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
+process.env.PI_BOX_META_DIR = join(root, "meta");
+process.env.PI_BOXD_DATA_DIR = join(root, "data");
+await mkdir(join(root, "workspace", "demo", ".pi", "agents", "research"), { recursive: true });
+await mkdir(join(root, "meta"), { recursive: true });
+
+const write = async (p, s) => writeFile(p, s, "utf-8");
+await write(join(root, "workspace", "demo", ".pi", "agents", "research.md"), "---\ntools: [read]\n---\n\n研究员\n");
+await write(join(root, "workspace", "demo", ".pi", "agents", "research", "web.md"), "---\ntools: [read]\n---\n\n网页\n");
+
+const { buildExtraRoutes } = await import("../src/routes.mjs");
+const { listAgentTree } = await import("../src/agents.mjs");
+
+function mockRes() {
+  return {
+    status: null, headers: null, body: "", ended: false,
+    writeHead(code, headers) { this.status = code; this.headers = headers; return this; },
+    end(chunk) { if (chunk !== undefined) this.body += chunk; this.ended = true; return this; },
+  };
+}
+
+async function call(route, req) {
+  const res = mockRes();
+  // readBody 用 for await 读请求体 → req 必须是异步可迭代的。
+  if (req.body !== undefined) {
+    const payload = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
+    req[Symbol.asyncIterator] = async function* () { yield payload; };
+  }
+  await route.handler(req, res);
+  return res;
+}
+
+test.after(async () => { await rm(root, { recursive: true, force: true }); });
+
+test("GET /api/agents 返回整棵树，条目带 path / parentPath / depth / children", async () => {
+  const routes = buildExtraRoutes(null, null, null);
+  const res = await call(routes["/api/agents"], {
+    method: "GET", url: "/api/agents?project=demo", headers: { host: "x" },
+  });
+  assert.equal(res.status, 200);
+  const payload = JSON.parse(res.body);
+  const byPath = new Map(payload.agents.map((a) => [a.path, a]));
+  assert.ok(byPath.has("research"));
+  assert.ok(byPath.has("research/web"));
+  assert.deepEqual(byPath.get("research").children, ["research/web"]);
+  assert.equal(byPath.get("research/web").parentPath, "research");
+  assert.equal(byPath.get("research/web").depth, 2);
+});
+
+test("POST /api/agents 传 path 时写到嵌套位置，不落到根层", async () => {
+  const routes = buildExtraRoutes(null, null, null);
+  const res = await call(routes["/api/agents"], {
+    method: "POST",
+    headers: { host: "x" },
+    body: JSON.stringify({
+      project: "demo",
+      name: "seo",
+      path: "research/seo",
+      scope: "project",
+      model: null,
+      tools: ["read"],
+      instructions: "搜索引擎优化",
+    }),
+  });
+  // route 需要 harness 做同步，可能因无 runtime 报错；关键是文件落位。
+  const tree = await listAgentTree("demo");
+  const seo = tree.find((node) => node.path === "research/seo");
+  assert.ok(seo, "嵌套定义应落在 research/seo.md");
+  assert.equal(seo.parentPath, "research");
+});
+
+test("POST /api/agents 拒绝含 .. 的路径", async () => {
+  const routes = buildExtraRoutes(null, null, null);
+  const res = await call(routes["/api/agents"], {
+    method: "POST",
+    headers: { host: "x" },
+    body: JSON.stringify({
+      project: "demo", name: "x", path: "../escape", scope: "project",
+      model: null, tools: ["read"], instructions: "坏路径",
+    }),
+  });
+  assert.equal(res.status, 400);
+  assert.match(res.body, /路径非法/);
+});

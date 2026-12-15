@@ -524,14 +524,15 @@ function renderTree() {
     root.appendChild(reportsNode);
 
 
-    // 子 Agent：一条分割线和「助理 / 文件 / 报告」分开，但不再有文字标签和 ＋ 按钮 ——
-    // 「新建 Agent」是低频操作，入口收进项目设置（项目行右侧的 ⚙）。
+    // Agent（助理的直属 + 更深层级）：按父子树缩进展示。
+    // 身份用 path（相对助理根的路径）：根层 path === name，所以存量行为不变；
+    // 嵌套的同名 Agent 靠 path 区分，不会互相覆盖。
     const agents = agentsCache[proj] ?? [];
     root.appendChild(el("div", "tree-divider"));
     if (agents.length === 0) {
       const hint = el("div", "tree-agent-empty tree-level-1", "暂无 Agent");
       hint.title = isMeta
-        ? "元项目子 agent 请在宿主机编辑 /home/agent/.pi/agent/meta/agents/"
+        ? "元项目 Agent 请在宿主机编辑 /home/agent/.pi/agent/meta/agents/"
         : "打开项目设置可以新建 Agent";
       if (!isMeta) {
         hint.style.cursor = "pointer";
@@ -542,14 +543,17 @@ function renderTree() {
       }
       root.appendChild(hint);
     }
-    for (const a of agents) {
+    const agentsByPath = new Map(agents.map((a) => [a.path, a]));
+    const renderAgentNode = (a, depth) => {
       const n = el("div", "tree-item tree-level-1");
-      const isSel = (selected?.type === "actor" && selected.project === proj && selected.actorType === "agent" && selected.actorName === a.name)
-        || (selectedConversation?.project === proj && selectedConversation.actorType === "agent" && selectedConversation.actorName === a.name);
+      if (depth > 1) n.style.paddingLeft = `${28 + (depth - 1) * 16}px`;
+      const isSel = (selected?.type === "actor" && selected.project === proj && selected.actorType === "agent" && selected.actorName === a.path)
+        || (selectedConversation?.project === proj && selectedConversation.actorType === "agent" && selectedConversation.actorName === a.path);
       if (isSel) n.classList.add("selected");
       n.appendChild(el("span", "tree-arrow", ""));
       const avatarText = a.icon || DEFAULT_ICONS.agent;
       const scopeLabel = a.scope === "global" ? "全局 Agent" : a.scope === "meta" ? "元项目 Agent" : "项目 Agent";
+      const pathHint = a.parentPath ? `上级：${a.parentPath}` : "直属项目助理";
       const avatar = a.scope === "meta"
         ? (() => {
             const s = el("span", `agent-avatar agent-avatar-${a.scope}`, avatarText);
@@ -558,13 +562,15 @@ function renderTree() {
           })()
         : iconButton(avatarText, `${scopeLabel} · 点击修改图标`, () => {
             openIconPicker({
-              title: `Agent 图标 · ${a.name}`,
+              title: `Agent 图标 · ${a.path}`,
               current: a.icon ?? null,
-              onPick: (icon) => saveEntityIcon({ kind: "agent", project: proj, name: a.name, scope: a.scope, icon }),
+              onPick: (icon) => saveEntityIcon({ kind: "agent", project: proj, name: a.path, scope: a.scope, icon }),
             });
           }, `agent-avatar agent-avatar-${a.scope} entity-icon-avatar`);
       n.appendChild(avatar);
-      n.appendChild(el("span", "tree-label", a.name));
+      const label = el("span", "tree-label", a.name);
+      label.title = `${a.path}（${pathHint}）`;
+      n.appendChild(label);
 
       // 配置入口：name 后的 ⚙ 小按钮
       const agentSettings = el("button", "tree-settings", a.locked || a.scope === "meta" ? "🔒" : "⚙");
@@ -572,12 +578,12 @@ function renderTree() {
       agentSettings.title = a.locked
         ? "Agent 已锁定（locked=true），不可删除，可通过 tools:[] 软停用"
         : a.scope === "meta"
-          ? "元项目子 agent 不可通过 UI 编辑；请在宿主机直接编辑 /home/agent/.pi/agent/meta/agents/"
+          ? "元项目 Agent 不可通过 UI 编辑；请在宿主机直接编辑 /home/agent/.pi/agent/meta/agents/"
           : "Agent 配置";
-      agentSettings.setAttribute("aria-label", `配置 Agent ${a.name}`);
+      agentSettings.setAttribute("aria-label", `配置 Agent ${a.path}`);
       // 状态用这个 ⚙ 表达，不再额外插入元素：
       //   在跑 → 转起来；跑完且结果会回到助理/用户 → 蓝色闪烁；纯后台任务跑完 → 静止。
-      const agentState = state?.agentsStatus?.[proj]?.[a.name];
+      const agentState = state?.agentsStatus?.[proj]?.[a.path] ?? state?.agentsStatus?.[proj]?.[a.name];
       if (agentState) {
         const convIds = (agentState.conversationIds ?? (agentState.conversationId ? [agentState.conversationId] : [])).map(String);
         if (isActiveConversationStatus(agentState.status)) {
@@ -604,11 +610,18 @@ function renderTree() {
 
       // 单击角色：第二栏展示该 Agent 的全部会话。
       n.onclick = () => {
-        selected = { type: "actor", project: proj, actorType: "agent", actorName: a.name };
+        selected = { type: "actor", project: proj, actorType: "agent", actorName: a.path };
         setMobilePanel("sessions");
         render();
       };
       root.appendChild(n);
+      for (const childPath of a.children ?? []) {
+        const child = agentsByPath.get(childPath);
+        if (child) renderAgentNode(child, depth + 1);
+      }
+    };
+    for (const a of agents.filter((agent) => agent.parentPath === null)) {
+      renderAgentNode(a, 1);
     }
 
   }
@@ -659,7 +672,9 @@ async function saveEntityIcon({ kind, project, name, scope, icon }) {
     state.assistantByProject[project].icon = data.icon ?? null;
   } else if (kind === "agent") {
     const list = agentsCache?.[project];
-    const target = list?.find((agent) => agent.name === name && agent.scope === (scope ?? "project"));
+    // 身份是路径；根层 path === name，所以两种都匹配（存量会话用 name）。
+    const target = list?.find((agent) => (agent.path ?? agent.name) === name && agent.scope === (scope ?? "project"))
+      ?? list?.find((agent) => agent.name === name && agent.scope === (scope ?? "project"));
     if (target) target.icon = data.icon ?? null;
   }
 }
@@ -737,10 +752,13 @@ function openIconPicker({ title, current, onPick }) {
   input.select();
 }
 
-/** 取 actor（助理 / 子 Agent）的显示图标，用于会话区标题与列表头像。 */
+/** 取 actor（助理 / Agent）的显示图标，用于会话区标题与列表头像。 */
 function actorIcon(project, actorType, actorName) {
   if (actorType === "assistant") return iconOf("assistant", project);
-  const found = (agentsCache?.[project] ?? []).find((agent) => agent.name === actorName);
+  const list = agentsCache?.[project] ?? [];
+  // 身份是路径；存量会话用 name，根层 path === name，两者都匹配。
+  const found = list.find((agent) => (agent.path ?? agent.name) === actorName)
+    ?? list.find((agent) => agent.name === actorName);
   return found?.icon || DEFAULT_ICONS.agent;
 }
 
@@ -2637,10 +2655,11 @@ function openScheduleEditor(project, existing = null) {
   fetch(`/api/agents?project=${encodeURIComponent(project)}`)
     .then((response) => (response.ok ? response.json() : { agents: [] }))
     .then((data) => {
-      for (const agent of data.agents ?? []) {
+      // 定时任务只认助理的直属 Agent：嵌套 Agent 由它自己的上级去派（见 ADR-0001）。
+      for (const agent of (data.agents ?? []).filter((a) => a.parentPath === null)) {
         const option = document.createElement("option");
         option.value = `agent:${agent.name}`;
-        option.textContent = `${agent.name}（项目子 Agent）`;
+        option.textContent = `${agent.name}（项目直属 Agent）`;
         agentSelect.appendChild(option);
       }
       agentSelect.value = existing?.llm?.agent && existing.llm.agent !== "assistant" ? String(existing.llm.agent) : "assistant";
@@ -2920,12 +2939,16 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
       agentSection.appendChild(el("div", "project-agents-empty", "还没有 Agent。"));
     } else {
       const list = el("div", "project-agents-list");
-      for (const agent of agents) {
+      const byPath = new Map(agents.map((a) => [a.path, a]));
+      // 按层级缩进展示：先直属，再各自的下级。
+      const renderRow = (agent, depth) => {
         const row = el("div", "project-agent-row");
+        if (depth > 1) row.style.paddingLeft = `${(depth - 1) * 18}px`;
         row.appendChild(el("span", "project-agent-icon", agent.icon || DEFAULT_ICONS.agent));
         const info = el("div", "project-agent-info");
         info.appendChild(el("div", "project-agent-name", agent.name));
         const meta = [agent.scope === "global" ? "全局 Agent" : "项目 Agent"];
+        if (depth > 1) meta.push(`上级 ${agent.parentPath}`);
         if (agent.model) meta.push(agent.model);
         if ((agent.reports ?? []).length) meta.push(`报告组 ${agent.reports.join("、")}`);
         info.appendChild(el("div", "project-agent-meta", meta.join(" · ")));
@@ -2946,7 +2969,7 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
             const res = await fetch("/api/agents/delete", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ project: oldName, name: agent.name, scope: agent.scope }),
+              body: JSON.stringify({ project: oldName, name: agent.name, path: agent.path, scope: agent.scope }),
             });
             if (!res.ok) {
               alert((await res.json()).error || "删除失败");
@@ -2957,6 +2980,13 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
           row.appendChild(remove);
         }
         list.appendChild(row);
+        for (const childPath of agent.children ?? []) {
+          const child = byPath.get(childPath);
+          if (child) renderRow(child, depth + 1);
+        }
+      };
+      for (const agent of agents.filter((a) => a.parentPath === null)) {
+        renderRow(agent, 1);
       }
       agentSection.appendChild(list);
     }
@@ -5417,7 +5447,7 @@ async function openAgentEditor({ scope, project = null, existing = null, onSaved
       const response = await fetch("/api/agents/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ project, name: existing.name, scope }),
+        body: JSON.stringify({ project, name: existing.name, path: existing.path ?? null, scope }),
       });
       if (!response.ok) {
         status.className = "form-status err";
@@ -5455,6 +5485,7 @@ async function openAgentEditor({ scope, project = null, existing = null, onSaved
         project,
         name,
         oldName: existing?.name,
+        path: existing?.path ?? null,
         scope,
         model: modelSelect.value || null,
         tools: [...selectedTools],

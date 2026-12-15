@@ -8,7 +8,7 @@ import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, res
 import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR } from "./paths.mjs";
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
-import { listProjects, listAgents, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentFile, renameAgentFile, deleteAgentFile, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { listProjects, listAgents, listAgentTree, listDirectAgents, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentFile, renameAgentFile, deleteAgentFile, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameSubagentRecords, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
@@ -1004,14 +1004,35 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
             return;
           }
           res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ project, agents: await listAgents(project) }));
+          // 返回整棵树：每个条目带 path / parentPath / depth / children。
+          res.end(JSON.stringify({ project, agents: await listAgentTree(project) }));
           return;
         }
-        const { project, name, oldName, scope = "project", model: m, tools, mcps, mcpTools, skills, reports, instructions, icon } = await readBody(req);
+        const { project, name, oldName, path: agentPath, scope = "project", model: m, tools, mcps, mcpTools, skills, reports, instructions, icon } = await readBody(req);
         if (!name || !AGENT_NAME_RE.test(name)) {
           res.writeHead(400);
           res.end(JSON.stringify({ error: "Agent 名只能含中文或其他语言的字母、数字、-、_" }));
           return;
+        }
+        // 路径逃逸防护：只接受单层名或以 / 分隔的层级路径，不允许 .. / 绝对路径 / 空段。
+        if (agentPath !== undefined && agentPath !== null) {
+          const raw = String(agentPath);
+          const segments = raw.split("/");
+          const bad = raw.startsWith("/") || raw.includes("..") || segments.some((s) => !s || !AGENT_NAME_RE.test(s));
+          if (bad) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Agent 路径非法：只允许「名字」或「上级/名字」形式的相对路径" }));
+            return;
+          }
+        }
+        // 嵌套 Agent 的身份是路径；改名（连带下级迁移）由专门的流程处理。
+        if (agentPath && agentPath.includes("/")) {
+          const leaf = agentPath.split("/").pop();
+          if (leaf !== name) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "嵌套 Agent 暂不支持改名（重命名需连同下级一起迁移）" }));
+            return;
+          }
         }
         if (scope === "project" && !project) {
           res.writeHead(400);
@@ -1065,8 +1086,7 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
           if (oldName && oldName !== name) {
             await renameAgentFile(project, oldName, name, scope);
             await renameSubagentRecords(harness, { scope, projectName: project, oldName, newName: name });
-          }
-          // 报告组绑定：必须是已存在的组，避免 agent 写了拼错的 slug 才发现。
+          }          // 报告组绑定：必须是已存在的组，避免 agent 写了拼错的 slug 才发现。
           let resolvedReports = null;
           if (Array.isArray(reports)) {
             const known = new Set((await listReportGroups(project)).map((group) => group.slug));
@@ -1088,7 +1108,7 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
             reports: resolvedReports,
             icon: icon === undefined ? undefined : normalizeIcon(icon),
             instructions,
-          });
+          }, agentPath ?? null);
           await syncAfterConfigChange(harness, { scope, projectName: project, agentName: name });
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, name, scope, file }));
@@ -1144,11 +1164,22 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
     "/api/agents/delete": {
       method: "POST",
       async handler(req, res) {
-        const { project, name, scope = "project" } = await readBody(req);
+        const { project, name, path: agentPath, scope = "project" } = await readBody(req);
         if (!name) {
           res.writeHead(400);
           res.end(JSON.stringify({ error: "缺少 name" }));
           return;
+        }
+        // 路径逃逸防护：只接受单层名或以 / 分隔的层级路径。
+        if (agentPath !== undefined && agentPath !== null) {
+          const raw = String(agentPath);
+          const segments = raw.split("/");
+          const bad = raw.startsWith("/") || raw.includes("..") || segments.some((s) => !s || !AGENT_NAME_RE.test(s));
+          if (bad) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Agent 路径非法：只允许「名字」或「上级/名字」形式的相对路径" }));
+            return;
+          }
         }
         if (scope === "meta") {
           res.writeHead(400, { "Content-Type": "application/json" });
@@ -1157,7 +1188,7 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
         try {
           // 先实际查文件在哪里：拒绝刪除不在请求指定 scope 目录下的 Agent
           const { stat, realpath } = await import("node:fs/promises");
-          const targetPath = agentFilePath(project, name, scope);
+          const targetPath = agentFilePath(project, agentPath ?? name, scope);
           let realTarget;
           try {
             realTarget = await realpath(targetPath);
@@ -1169,7 +1200,7 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
             res.writeHead(400, { "Content-Type": "application/json" });
             return res.end(JSON.stringify({ error: "该 Agent 位于元项目目录，不能通过 API 删除。" }));
           }
-          await deleteAgentFile(project, name, scope);
+          await deleteAgentFile(project, name, scope, agentPath ?? null);
         } catch (error) {
           res.writeHead(400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: error.message }));

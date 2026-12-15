@@ -125,12 +125,15 @@ services:
 └── <项目>/
     └── .pi/
         ├── assistant.md       # 项目助理配置
-        ├── agents/*.md        # 项目 Agent
+        ├── agents/*.md        # 项目 Agent（助理的直属 Agent）
+        ├── agents/<上级>/*.md # 嵌套 Agent：某 Agent 的直属 Agent（目录名 = 上级名）
         ├── skills/*/SKILL.md  # 项目私有 Skill（可选，同名覆盖用户/内置）
         └── schedules.json     # 项目定时任务及运行记录
 ```
 
 项目助理可以通过 `subagent` 工具启动持久子会话。项目 Agent 创建后始终可用；全局 Agent 需要在项目助理配置中显式启用。
+
+**Agent 层级由目录结构决定**：项目助理是第一层，某个 Agent 的直属 Agent 放在与它同名的子目录里（`.pi/agents/<上级>/<name>.md`）。Agent 的身份是它相对于助理根的**路径**而不是名字，所以同名 Agent 在不同路径下互不覆盖。第一层平铺文件天然就是助理的直属 Agent，存量定义无需搬家即可继续工作。详见 `docs/adr/0001-agent-hierarchy-from-directory-layout.md`。
 
 删除项目时，目录会先移动到 `/workspace/.pi-box-trash`，便于人工恢复。
 

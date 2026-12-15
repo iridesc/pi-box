@@ -17,6 +17,8 @@ import { models, currentModel, getUseFaux, getHasKey } from "./model.mjs";
 import {
   listProjects,
   listAgents,
+  listAgentTree,
+  listDirectAgents,
   listGlobalAgents,
   listMetaAgents,
   loadAssistant,
@@ -192,7 +194,13 @@ export async function createRoleConversation(harness, projectName, actorType, ac
     resolvedActorName = "助理";
   } else if (actorType === "agent") {
     const def = await loadEnabledAgentDef(projectName, actorName);
-    if (!def) throw new Error(`Agent“${actorName || ""}”不存在或未在当前项目启用`);
+    if (!def) {
+      // 区分两种失败：压根没这个 Agent，还是有但不在助理的直属层。
+      const nested = (await listAgentTree(projectName)).find((node) => node.path === actorName);
+      throw new Error(nested
+        ? `Agent“${actorName}”是嵌套 Agent，暂不能直接作为会话角色；请等它的上级派发`
+        : `Agent“${actorName || ""}”不存在或未在当前项目启用`);
+    }
     config = {
       model: resolveAgentModel(def.model),
       instructions: def.instructions,
@@ -338,12 +346,13 @@ export async function renameSubagentRecords(harness, { scope, projectName, oldNa
 export async function syncAllConfig(harness) {
   for (const projectName of await listProjects()) {
     await syncProjectAssistant(harness, projectName);
-    for (const agent of await listAgents(projectName)) {
+    // 整棵树：嵌套 Agent 也要同步配置（否则改了它的提示词不会生效）。
+    for (const agent of await listAgentTree(projectName)) {
       try {
-        await syncSubagentInstances(harness, projectName, agent.name);
+        await syncSubagentInstances(harness, projectName, agent.path ?? agent.name);
       } catch (error) {
         // 单个历史配置有误不应阻止守护进程启动；下一次保存时 API 会拒绝非法工具名。
-        console.error(`[sync] 跳过无效 agent 配置 ${projectName}/${agent.name}: ${error.message}`);
+        console.error(`[sync] 跳过无效 agent 配置 ${projectName}/${agent.path ?? agent.name}: ${error.message}`);
       }
     }
   }
@@ -509,7 +518,8 @@ export async function boxSnapshot(harness) {
   const assistantStatus = {}; // { [project]: { status, conversationId, conversationIds } }
   const projectIcons = {}; // { [project]: emoji } —— 只有自定义过的项目才有键
   for (const p of projects) {
-    agentsByProject[p] = await listAgents(p);
+    // 左侧树按层级展示 → 用整棵树（含嵌套）；每个条目带 path / parentPath / depth。
+    agentsByProject[p] = await listAgentTree(p);
     const icon = await loadProjectIcon(p);
     if (icon) projectIcons[p] = icon;
     // 助理授权页的完整 agent 目录（含全局候选）只在打开编辑器时需要，
@@ -574,7 +584,7 @@ export async function boxSnapshot(harness) {
     globalAgents: await listGlobalAgents(),
     metaProject: META_PROJECT,
     metaDir: META_DIR,
-    metaAgents: await listMetaAgents(),
+    metaAgents: await listAgentTree(META_PROJECT),
     assistantByProject,
     schedulesByProject,
     agentsStatus,

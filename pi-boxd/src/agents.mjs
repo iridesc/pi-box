@@ -300,20 +300,23 @@ export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, age
   return fm.length ? `---\n${fm.join("\n")}\n---\n\n${body}\n` : `${body}\n`;
 }
 
-/** agent 定义路径候选：项目优先、全局兜底 */
-function agentDefCandidates(projectName, agentName) {
+/** agent 定义路径候选：项目优先、全局兜底。
+ *  含路径分隔符的路径（嵌套）只查项目目录 —— 全局库是平铺的，不会有嵌套定义。 */
+function agentDefCandidates(projectName, agentPath) {
   const list = [];
-  if (projectName) list.push(join(PROJECTS_DIR, projectName, ".pi", "agents", `${agentName}.md`));
-  list.push(join(GLOBAL_AGENTS_DIR, `${agentName}.md`));
+  const nested = String(agentPath).includes("/");
+  if (projectName) list.push(agentFilePath(projectName, agentPath, "project"));
+  if (!nested) list.push(agentFilePath(projectName, agentPath, "global"));
   return list;
 }
 
 /** 读 agent 定义（项目优先 → 全局兜底）。找不到返回 null。 */
-export async function loadAgentDef(projectName, agentName) {
-  for (const p of agentDefCandidates(projectName, agentName)) {
+export async function loadAgentDef(projectName, agentPath) {
+  for (const p of agentDefCandidates(projectName, agentPath)) {
     try {
       return {
-        name: agentName,
+        name: String(agentPath).split("/").pop(),
+        path: agentPath,
         source: p,
         scope: p.startsWith(GLOBAL_AGENTS_DIR) ? "global" : "project",
         ...parseAgentDef(await readFile(p, "utf-8")),
@@ -359,7 +362,7 @@ export async function listGlobalAgents() {
   return listAgentsInDir(GLOBAL_AGENTS_DIR, "global", null);
 }
 
-/** 项目自身的 Agent；创建后始终启用。 */
+/** 项目自身的 Agent（仅根层 = 助理的直属 Agent）；创建后始终启用。 */
 export async function listProjectAgents(projectName) {
   return listAgentsInDir(join(PROJECTS_DIR, projectName, ".pi", "agents"), "project", projectName);
 }
@@ -367,6 +370,137 @@ export async function listProjectAgents(projectName) {
 /** 元项目（meta）自身的 Agent 库；业务项目助理看不到这里。 */
 export async function listMetaAgents() {
   return listAgentsInDir(META_AGENTS_DIR, "meta", META_PROJECT);
+}
+
+// ── 层级树（目录结构 = 层级的唯一事实来源，见 ADR-0001） ────────────────────
+//
+// 布局：<agents>/<name>.md 是助理的直属 Agent；<agents>/<name>/<child>.md 是
+// <name> 的直属 Agent；依此类推。目录名 = 上级 Agent 的路径末段。
+//
+// 身份 = 相对路径（path）：根层 path 就是名字，嵌套 path 是 "上级/自己"。
+// 同名不同路径是两个不同的 Agent，互不覆盖。
+//
+// 目录扫描只认真实目录（readdir 的 dirent 对符号链接给 isSymbolicLink 而不是
+// isDirectory），所以符号链接目录不会被跟进 —— 层级边界不能被链接绕过。
+
+/** 路径段数 = 深度；根层直属 Agent 深度为 1。 */
+function depthOfPath(path) {
+  return path.split("/").length;
+}
+
+/**
+ * 递归扫描 Agent 目录，返回带层级信息的节点（扁平数组，按路径排序）。
+ *
+ * parentPath = null 表示是助理的直属 Agent。子目录 X 里的定义属于 Agent X，
+ * 但 X 自己可能没有对应的 .md（上级被删）—— 此时它的直属 Agent 标记
+ * parentMissing，界面据此提示"上级已失效"而不是静默当作项目根。
+ */
+async function readAgentTree(dir, scope, parentPath = null) {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const nodes = [];
+  const childDirs = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
+    if (entry.isFile() && entry.name.endsWith(".md")) {
+      const name = entry.name.replace(/\.md$/, "");
+      const source = join(dir, entry.name);
+      let def;
+      try {
+        def = parseAgentDef(await readFile(source, "utf-8"));
+      } catch {
+        continue;
+      }
+      const path = parentPath ? `${parentPath}/${name}` : name;
+      nodes.push({
+        name,
+        path,
+        parentPath,
+        depth: depthOfPath(path),
+        parentMissing: false,
+        children: [],
+        source,
+        scope,
+        model: def.model ?? null,
+        tools: def.tools ?? null,
+        mcps: def.mcps ?? null,
+        mcpTools: def.mcpTools ?? null,
+        skills: def.skills ?? null,
+        reports: def.reports ?? null,
+        locked: !!def.locked,
+        icon: def.icon ?? null,
+        instructions: def.instructions ?? "",
+      });
+    } else if (entry.isDirectory()) {
+      childDirs.push(entry.name);
+    }
+  }
+  for (const dirName of childDirs.sort()) {
+    const childParentPath = parentPath ? `${parentPath}/${dirName}` : dirName;
+    const children = await readAgentTree(join(dir, dirName), scope, childParentPath);
+    // 上级 Agent 的定义文件不在了 → 它的直属 Agent 是孤儿。
+    const parentExists = nodes.some((node) => node.path === childParentPath);
+    for (const child of children) {
+      if (!parentExists) child.parentMissing = true;
+    }
+    nodes.push(...children);
+  }
+  return nodes.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** 把扁平节点补上 children（直属 Agent 的 path 列表）。 */
+function withChildren(nodes) {
+  const known = new Set(nodes.map((node) => node.path));
+  for (const node of nodes) {
+    const prefix = node.path + "/";
+    node.children = nodes
+      .filter((other) => other.parentPath === node.path)
+      .map((other) => other.path)
+      .sort();
+    node.parentMissing = node.parentPath !== null && !known.has(node.parentPath);
+  }
+  return nodes;
+}
+
+/**
+ * Agent 列表接口返回整棵树（含嵌套）；每个条目带 path / parentPath / depth / children。
+ *
+ * 全局 Agent 库保持扁平（ADR-0002）：被启用的全局 Agent 表现为助理的直属 Agent，
+ * 但自身没有直属 Agent。
+ */
+export async function listAgentTree(projectName) {
+  if (projectName === META_PROJECT) {
+    return withChildren(await readAgentTree(META_AGENTS_DIR, "meta"));
+  }
+  const projectNodes = await readAgentTree(
+    join(PROJECTS_DIR, projectName, ".pi", "agents"),
+    "project",
+  );
+  const assistant = await loadAssistant(projectName);
+  const enabledGlobals = new Set(assistant.agents ?? []);
+  // 全局 Agent 表现为助理的直属 Agent → 只有根层同名才算冲突；
+  // 嵌套里的同名 Agent 路径不同，是另一个 Agent。
+  const rootNames = new Set(projectNodes.filter((node) => node.parentPath === null).map((node) => node.name));
+  const globalNodes = (await listGlobalAgents())
+    .filter((agent) => enabledGlobals.has(agent.name) && !rootNames.has(agent.name))
+    .map((agent) => ({
+      ...agent,
+      path: agent.name,
+      parentPath: null,
+      depth: 1,
+      parentMissing: false,
+      children: [],
+    }));
+  return withChildren([...projectNodes, ...globalNodes]);
+}
+
+/** 按路径找节点。找不到返回 null。 */
+export function findAgentNode(nodes, path) {
+  return nodes.find((node) => node.path === path) ?? null;
 }
 
 /** 元项目助理的强制工具：平台管理员要读项目源码、写项目配置、跑脚本、调后端 API。
@@ -377,45 +511,60 @@ export async function listMetaAgents() {
  *  放这里而不是只写在 seed 里，是为了保证「不可关闭」是运行时语义，不是文件约定。 */
 export const META_ASSISTANT_REQUIRED_TOOLS = ["read", "write", "edit", "bash"];
 
-/** 助理实际可派发的 Agent = 全部项目 Agent + 助理显式选择的全局 Agent。
- * 元项目：返回它自己目录下的全部子 agent（业务项目不会调用元项目助理，所以无需"授权"概念）。 */
+/**
+ * 助理的直属 Agent = 项目根层定义 + 助理显式启用的全局 Agent。
+ * 派发只认这一层（嵌套 Agent 由它自己的上级去派），所以运行时解析走这里。
+ * 元项目：返回它自己目录下的根层定义（业务项目不会调用元项目助理，无需"授权"概念）。
+ */
+export async function listDirectAgents(projectName) {
+  const tree = await listAgentTree(projectName);
+  return tree
+    .filter((node) => node.parentPath === null)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * 助理当前可派发的 Agent 集合（= 直属 Agent）。
+ * 保留旧名 listAgents：调用方（助理提示词、技能引用、定时任务角色）关心的都是
+ * "助理能派发谁"，而不是整棵树。
+ */
 export async function listAgents(projectName) {
-  if (projectName === META_PROJECT) {
-    return await listMetaAgents();
-  }
-  const projectAgents = await listProjectAgents(projectName);
-  const projectNames = new Set(projectAgents.map((agent) => agent.name));
-  const assistant = await loadAssistant(projectName);
-  const enabledGlobals = new Set(assistant.agents ?? []);
-  const globalAgents = (await listGlobalAgents()).filter(
-    (agent) => enabledGlobals.has(agent.name) && !projectNames.has(agent.name),
-  );
-  return [...projectAgents, ...globalAgents].sort((a, b) => a.name.localeCompare(b.name));
+  return await listDirectAgents(projectName);
 }
 
 /** 助理配置页所需的完整目录，区分项目内置与全局可选项。
- * 业务项目查不到 meta agent；元项目只看到自己的子 agent。 */
+ *  业务项目查不到 meta agent；元项目只看到自己的子 agent。
+ *  project 只含项目内定义（scope=project/meta）：启用的全局 agent 在 global 侧单列。 */
 export async function listAgentCatalog(projectName) {
   if (projectName === META_PROJECT) {
-    return { project: await listMetaAgents(), global: [] };
+    return { project: await listAgentTree(META_PROJECT), global: [] };
   }
+  const tree = await listAgentTree(projectName);
   return {
-    project: await listProjectAgents(projectName),
+    project: tree.filter((node) => node.scope === "project"),
     global: await listGlobalAgents(),
   };
 }
 
 /** 后端派发时再次检查授权，避免仅靠前端隐藏全局 Agent。
  * 业务项目永远不能加载 meta 目录下的 agent；元项目只能加载自己目录下的子 agent。 */
-export async function loadEnabledAgentDef(projectName, agentName) {
-  if (projectName !== META_PROJECT) {
-    const projectAgent = (await listProjectAgents(projectName)).find((agent) => agent.name === agentName);
-    if (projectAgent) return projectAgent;
+/**
+ * 后端派发时再次检查授权，避免仅靠前端隐藏全局 Agent。
+ * 业务项目永远不能加载 meta 目录下的 agent；元项目只能加载自己目录下的 Agent。
+ *
+ * 入参是**路径**（根层就是名字）。当前只允许助理的直属 Agent（嵌套派发见后续实现）。
+ */
+export async function loadEnabledAgentDef(projectName, agentPath) {
+  const tree = await listAgentTree(projectName);
+  const node = tree.find((item) => item.path === agentPath);
+  if (!node) return null;
+  if (projectName === META_PROJECT) return node;
+  if (node.scope === "global") {
     const assistant = await loadAssistant(projectName);
-    if (!(assistant.agents ?? []).includes(agentName)) return null;
-    return (await listGlobalAgents()).find((agent) => agent.name === agentName) ?? null;
+    if (!(assistant.agents ?? []).includes(node.name)) return null;
+    return node;
   }
-  return (await listMetaAgents()).find((agent) => agent.name === agentName) ?? null;
+  return node.parentPath === null ? node : null;
 }
 
 /** 助理在「配置文件根本不存在」时的默认工具集。
@@ -462,15 +611,16 @@ export async function loadAssistant(projectName) {
   }
 }
 
-/** 拼出主会话（助理）的 instructions：用户 prompt + 可派发子 agent 清单（用真实定义） */
+/** 拼出主会话（助理）的 instructions：用户 prompt + 可派发直属 Agent 清单（用真实定义） */
 export function assistantInstructions(projectName, assistant, agents) {
   const isMeta = projectName === META_PROJECT;
   const parts = [
     assistant.instructions?.trim() ||
       (isMeta
         ? `你是 pi-box 元项目助理。管理所有业务项目、Agent、调度与配置；不允许修改业务项目会话，只能读写它们的文件。`
-        : `你是项目「${projectName}」的助理。理解客户意图，必要时用 subagent 工具把任务派发给合适的子 agent，并汇总结果。`),
+        : `你是项目「${projectName}」的助理。理解客户意图，必要时用 subagent 工具把任务派发给合适的直属 Agent，并汇总结果。`),
   ];
+  // agents 传的是直属 Agent 集合（listDirectAgents）；名字即派发时的目标名。
   const available = agents.map((a) => a.name);
   if (available.length > 0) {
     const lines = available.map((n) => {
@@ -478,11 +628,11 @@ export function assistantInstructions(projectName, assistant, agents) {
       const lock = a?.locked ? " 🔒(不可删)" : "";
       return `- ${n}${lock}：${(a?.instructions || "（无描述）").replace(/\n/g, " ").slice(0, 80)}`;
     });
-    parts.push(`\n你可派发的子 agent：\n${lines.join("\n")}\n用 subagent 工具（spawn/send/stop/status）管理它们。`);
+    parts.push(`\n你可派发的直属 Agent：\n${lines.join("\n")}\n用 subagent 工具（spawn/send/stop/status）管理它们。`);
   } else if (isMeta) {
-    parts.push(`\n当前还没有元项目私有子 agent。可在 /home/agent/.pi/agent/meta/agents/ 下添加定义。`);
+    parts.push(`\n当前还没有元项目私有 Agent。可在 /home/agent/.pi/agent/meta/agents/ 下添加定义。`);
   } else {
-    parts.push(`\n当前项目还没有可派发的子 agent。可在 .pi/agents/ 下添加定义。`);
+    parts.push(`\n当前项目还没有可派发的直属 Agent。可在 .pi/agents/ 下添加定义。`);
   }
   return parts.join("\n");
 }
@@ -547,16 +697,28 @@ export async function listProjects() {
   });
 }
 
-/** agent 定义文件路径（按 scope）。scope=meta 永远指向 META_AGENTS_DIR。 */
-export function agentFilePath(projectName, agentName, scope) {
-  if (scope === "meta") return join(META_AGENTS_DIR, `${agentName}.md`);
-  if (scope === "global") return join(GLOBAL_AGENTS_DIR, `${agentName}.md`);
-  return join(PROJECTS_DIR, projectName, ".pi", "agents", `${agentName}.md`);
+/**
+ * agent 定义文件路径（按 scope）。
+ *
+ * 身份 = 路径：项目内用相对路径（如 "research/web"），落在
+ * <project>/.pi/agents/research/web.md。全局库与元项目同规则（全局库保持扁平，
+ * 但路径规则一致，将来嵌套也不用改接口）。
+ */
+export function agentFilePath(projectName, agentPath, scope) {
+  const segments = String(agentPath).split("/").filter(Boolean);
+  const file = `${segments.pop()}.md`;
+  const dir = scope === "meta"
+    ? META_AGENTS_DIR
+    : scope === "global"
+      ? GLOBAL_AGENTS_DIR
+      : join(PROJECTS_DIR, projectName, ".pi", "agents");
+  return join(dir, ...segments, file);
 }
 
-/** 保存 agent 定义到文件。未传 icon / reports 时保留文件里已有的值，避免在编辑器里改配置时把它们冲掉。 */
-export async function saveAgentFile(projectName, name, scope, def) {
-  const file = agentFilePath(projectName, name, scope);
+/** 保存 agent 定义到文件。agentPath 是相对路径（如 "research/web"）；未传时用 name。
+ *  未传 icon / reports 时保留文件里已有的值，避免在编辑器里改配置时把它们冲掉。 */
+export async function saveAgentFile(projectName, name, scope, def, agentPath = null) {
+  const file = agentFilePath(projectName, agentPath ?? name, scope);
   let icon = def.icon;
   let reports = def.reports;
   let mcpTools = def.mcpTools;
@@ -598,9 +760,10 @@ export async function renameAgentFile(projectName, oldName, newName, scope) {
   return newFile;
 }
 
-/** 删除 agent 定义文件。locked=true 拒绝。 */
-export async function deleteAgentFile(projectName, name, scope) {
-  const file = agentFilePath(projectName, name, scope);
+/** 删除 agent 定义文件。locked=true 拒绝。
+ *  agentPath 给出时按路径定位（嵌套 Agent 的身份是路径）。 */
+export async function deleteAgentFile(projectName, name, scope, agentPath = null) {
+  const file = agentFilePath(projectName, agentPath ?? name, scope);
   let current;
   try {
     current = parseAgentDef(await readFile(file, "utf-8"));
@@ -714,6 +877,11 @@ export async function setAssistantIcon(projectName, icon) {
 /** 只改子 Agent 图标；同理保留其余 frontmatter 字段。 */
 export async function setAgentIcon(projectName, name, scope, icon) {
   if (scope === "meta") throw new Error("元项目子 agent 图标固定，不可修改");
+  // name 可能是嵌套路径（如 "research/web"）：路径逃逸防护。
+  const segments = String(name).split("/");
+  if (segments.some((s) => !s || s === "." || s === "..")) {
+    throw new Error(`Agent 路径非法：${name}`);
+  }
   const file = agentFilePath(projectName, name, scope);
   const def = await readFile(file, "utf-8").then((md) => parseAgentDef(md)).catch(() => null);
   if (!def) throw new Error(`Agent 定义不存在：${name}`);

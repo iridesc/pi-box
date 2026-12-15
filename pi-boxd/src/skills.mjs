@@ -374,7 +374,7 @@ export async function removeSkill(name) {
 
 /** 哪些角色引用了哪些 skill（删除前提示用）。返回 { [skillName]: [{ scope, name }] } */
 export async function skillUsage(project) {
-  const { listAgents, loadAssistant } = await import("./agents.mjs");
+  const { listAgentTree, loadAssistant } = await import("./agents.mjs");
   const usage = {};
   const note = (names, actor) => {
     for (const name of names ?? []) (usage[name] ??= []).push(actor);
@@ -382,8 +382,9 @@ export async function skillUsage(project) {
   if (!project) return usage;
   try {
     note((await loadAssistant(project)).skills, { scope: "assistant", name: "助理" });
-    for (const agent of await listAgents(project)) {
-      note(agent.skills, { scope: agent.scope, name: agent.name });
+    // 整棵树：嵌套 Agent 也可能引用 skill。
+    for (const agent of await listAgentTree(project)) {
+      note(agent.skills, { scope: agent.scope, name: agent.path ?? agent.name });
     }
   } catch {
     /* 项目不可读时忽略 */

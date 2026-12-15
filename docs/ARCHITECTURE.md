@@ -82,7 +82,7 @@ server.listen(PORT)
 | `model.mjs` | 全局模型状态，多来源加载，无可用来源退 faux |
 | `provider-catalog.mjs` | 内置来源目录（纯数据）：id / 展示名 / 默认地址 / 凭证环境变量 |
 | `providers.mjs` | 来源校验（内置与自建同一套规则）、API Key 解析、自建来源构建 |
-| `agents.mjs` | Agent 定义 / 助理 / 项目扫描。文件即真相 |
+| `agents.mjs` | Agent 定义 / 助理 / 项目扫描 / 层级树。文件即真相 |
 | `skills.mjs` | Skill 库：扫描 / 解析 / 校验 / prompt 渲染 / 上传 |
 | `skills-extension.mjs` | Skill 注入扩展（必须是独立扩展，见第 7 节） |
 | `extension.mjs` | 主扩展：`subagent` 工具 + Anchor + Reporter |
@@ -136,7 +136,7 @@ server.listen(PORT)
 | UI 偏好 | `DATA_DIR/prefs.json` | JSON |
 | 项目 | `PROJECTS_DIR/<name>/` | 目录 |
 | 项目助理 | `<项目>/.pi/assistant.md` | Markdown + frontmatter |
-| 项目子 Agent | `<项目>/.pi/agents/<name>.md` | Markdown + frontmatter |
+| 项目子 Agent | `<项目>/.pi/agents/<name>.md`（嵌套：`<项目>/.pi/agents/<上级>/<name>.md`） | Markdown + frontmatter |
 | 全局 Agent | `GLOBAL_AGENTS_DIR/<name>.md` | 同上 |
 | 定时任务 | `<项目>/.pi/schedules.json` | JSON |
 | 定时任务日志 | `<项目>/.pi/schedule-logs/<id>/` | 文本 |
@@ -156,6 +156,18 @@ server.listen(PORT)
 原因：spawn 子 agent 时会执行 `extensions.remove(PiBoxExtension)`，把主扩展拿掉。如果报告工具或 skill 注入塞在同一个扩展里，子 agent 就丢工具、丢 skill。
 
 **推论**：任何「子 agent 也要用」的能力，都不能挂在 `extension.mjs` 里。
+
+### 为什么 Agent 层级由目录结构决定
+
+项目内 Agent 的层级（谁是谁的直属 Agent）**只由磁盘目录结构决定**：项目助理是第一层，某个 Agent 的直属 Agent 放在与它同名的子目录里。
+
+理由：声明式配置（frontmatter 里列引用）要额外引入路径语法、环检测与冲突校验；而目录结构天然表达层级，也天然不可能成环。代价是磁盘布局成为公共契约 —— 移动文件即改变层级，重命名要连带迁移子目录。见 `docs/adr/0001-agent-hierarchy-from-directory-layout.md`。
+
+推论：
+
+- **身份 = 路径**（相对助理根），不是名字。同名不同路径是两个不同的 Agent。
+- **全局 Agent 库保持扁平**，不参与嵌套（见 ADR-0002）；被启用的全局 Agent 表现为助理的直属 Agent，但自身没有下级。
+- **助理只能派发给直属 Agent**，不能跨层。派发目标不在直属目录内一律拒绝。
 
 ### 为什么报告组是「容器」不是「版本」
 
