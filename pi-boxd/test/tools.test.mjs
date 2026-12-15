@@ -139,8 +139,9 @@ test("validate: 启用 skill 但没 read/bash → 拒绝", () => {
   assert.doesNotThrow(() => validateAgentConfig({ tools: ["read"], skills: ["x"] }));
 });
 
-test("validate: 子 agent 勾 subagent → 拒绝", () => {
-  assert.throws(() => validateAgentConfig({ tools: ["subagent"], role: "agent" }), /子 Agent 不能勾选 subagent/);
+test("validate: 派发工具不再按角色拒绝（由层级自动装配）", () => {
+  assert.doesNotThrow(() => validateAgentConfig({ tools: ["read"], role: "agent" }));
+  assert.doesNotThrow(() => validateAgentConfig({ tools: ["subagent"], role: "agent" }));
   assert.doesNotThrow(() => validateAgentConfig({ tools: ["subagent"], role: "assistant" }));
 });
 
@@ -173,13 +174,22 @@ test("tools: [] 落盘后仍是空列表（不等于缺失语义）", () => {
 });
 
 // ── 前端目录 ──
-test("toolCatalog: 子 agent 角色下 subagent 不可用且有原因", () => {
-  const groups = toolCatalog({ role: "agent" });
-  const all = groups.flatMap((g) => g.tools);
+test("toolCatalog: 没有直属 Agent 的 Agent，subagent 不可用且有如实原因", () => {
+  const all = toolCatalog({ role: "agent" }).flatMap((g) => g.tools);
   const sub = all.find((t) => t.name === "subagent");
   assert.equal(sub.available, false);
-  assert.match(sub.reason, /不能派发子 Agent/);
+  assert.equal(sub.locked, false);
+  assert.match(sub.reason, /没有直属 Agent/);
+  assert.doesNotMatch(sub.reason, /递归/);
   assert.equal(all.find((t) => t.name === "read").available, true);
+});
+
+test("toolCatalog: 有直属 Agent 的 Agent，subagent 可用且锁定不可取消", () => {
+  const all = toolCatalog({ role: "agent", hasChildren: true }).flatMap((g) => g.tools);
+  const sub = all.find((t) => t.name === "subagent");
+  assert.equal(sub.available, true);
+  assert.equal(sub.locked, true);
+  assert.equal(sub.reason, null);
 });
 
 test("toolCatalog: 助理角色下 subagent 可用且锁定", () => {

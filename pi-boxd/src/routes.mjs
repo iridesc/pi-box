@@ -8,7 +8,7 @@ import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, res
 import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR } from "./paths.mjs";
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
-import { AgentPathError, normalizeAgentPath } from "./agent-paths.mjs";
+import { AgentPathError, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 import { listProjects, listAgents, listAgentTree, listDirectAgents, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentFile, renameAgentFile, moveAgentFile, deleteAgentFile, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameSubagentRecords, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
@@ -1009,7 +1009,10 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
           res.end(JSON.stringify({ project, agents: await listAgentTree(project) }));
           return;
         }
-        const { project, name, oldName, oldPath, path: agentPath, scope = "project", model: m, tools, mcps, mcpTools, skills, reports, instructions, icon } = await readBody(req);
+        const { project, name, oldName, oldPath, path: agentPath, scope = "project", model: m, tools: rawTools, mcps, mcpTools, skills, reports, instructions, icon } = await readBody(req);
+        // 派发工具由系统按“有无直属 Agent”自动装配（票 #8），不写进角色配置；
+        // 旧文件/前端锁定项里带 subagent 时落盘前统一剔除。
+        const tools = Array.isArray(rawTools) ? rawTools.filter((toolName) => toolName !== "subagent") : rawTools;
         if (!name || !AGENT_NAME_RE.test(name)) {
           res.writeHead(400);
           res.end(JSON.stringify({ error: "Agent 名只能含中文或其他语言的字母、数字、-、_" }));
@@ -1061,9 +1064,8 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
         }
         try {
           validateModelRef(m);
-          // scope=global 的模板可能被任何项目使用，按 assistant 规则放宽（允许 subagent）。
-          resolveAgentTools(tools, [], null, { role: scope === "global" ? "assistant" : "agent" });
-          validateAgentConfig({ tools, mcps, mcpTools, reports, skills, role: scope === "global" ? "assistant" : "agent" });
+          resolveAgentTools(tools, [], null, { role: "agent" });
+          validateAgentConfig({ tools, mcps, mcpTools, reports, skills, role: "agent" });
         } catch (error) {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: error.message }));
@@ -1091,7 +1093,7 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
             throw new Error(`Skill 定义非法：${invalid.map((item) => `${item.name}（${item.error}）`).join("; ")}`);
           }
           ensureSkillReadTool(
-            resolveAgentTools(tools, Array.isArray(mcps) ? mcps : [], mcpTools, { role: scope === "global" ? "assistant" : "agent" }),
+            resolveAgentTools(tools, Array.isArray(mcps) ? mcps : [], mcpTools, { role: "agent" }),
             resolvedSkills.length,
           );
           if (oldName && oldName !== name) {
@@ -1169,12 +1171,24 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
         const project = url.searchParams.get("project");
         // 元项目助理：read/write/edit/bash 是平台级强制工具，界面锁定不可取消。
         const required = project === META_PROJECT ? META_ASSISTANT_REQUIRED_TOOLS : [];
+        // 派发工具按「有无直属 Agent」判定：传入 path 时查它的直属下级。
+        let hasChildren = false;
+        const path = url.searchParams.get("path");
+        if (role === "agent" && project && path) {
+          try {
+            const canonical = canonicalAgentPath(path);
+            const tree = await listAgentTree(project);
+            hasChildren = tree.some((node) => node.parentPath === canonical);
+          } catch {
+            hasChildren = false;
+          }
+        }
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
         // mcp = 已连接的 server（可勾选）；mcpStatus = 全部配置过的 server 及其连接状态。
         // 两者分开给：前者是能力目录，后者是「配了却没连上」的可见性。
         res.end(JSON.stringify({
           role,
-          groups: toolCatalog({ role, required }),
+          groups: toolCatalog({ role, required, hasChildren }),
           mcp: mcpCatalog(),
           mcpStatus: await mcpBridge.statusCatalog(),
         }));

@@ -195,9 +195,6 @@ export function validateAgentConfig({ tools, mcps, mcpTools, reports, skills, ro
   if (Array.isArray(skills) && skills.length > 0 && !has("read") && !has("bash")) {
     throw new Error("启用了 Skill 但没有 read/bash 工具：Skill 正文只能靠 read 读取");
   }
-  if (role === "agent" && has("subagent")) {
-    throw new Error("子 Agent 不能勾选 subagent：它只属于项目助理（防止递归派发）");
-  }
   if (Array.isArray(mcpTools) && mcpTools.length > 0) {
     const known = new Set([...mcpToolsByServer.values()].flat().map((tool) => tool.name));
     const unknown = mcpTools.filter((name) => !known.has(name));
@@ -211,9 +208,11 @@ export function validateAgentConfig({ tools, mcps, mcpTools, reports, skills, ro
 }
 
 /** 前端工具目录：分组 + 可用性 + 锁定原因。
- *  role 决定哪些项可勾选（子 agent 不能拿 subagent）。 */
-export function toolCatalog({ role = "agent", required = [] } = {}) {
+ *  派发工具按「有无直属 Agent」判定（票 #8）：
+ *  助理与有直属 Agent 的 Agent 自动获得且锁定；没有直属 Agent 的 Agent 不可用。 */
+export function toolCatalog({ role = "agent", required = [], hasChildren = false } = {}) {
   const isAssistant = role === "assistant";
+  const dispatchAllowed = isAssistant || hasChildren;
   const requiredSet = new Set(required);
   const groups = [];
 
@@ -228,9 +227,9 @@ export function toolCatalog({ role = "agent", required = [] } = {}) {
       return {
         name,
         label: name,
-        available: isSubagent ? isAssistant : true,
-        locked: isSubagent && isAssistant,
-        reason: isSubagent && !isAssistant ? "子 Agent 不能派发子 Agent（防止递归）" : null,
+        available: isSubagent ? dispatchAllowed : true,
+        locked: isSubagent ? dispatchAllowed : false,
+        reason: isSubagent && !dispatchAllowed ? "该 Agent 没有直属 Agent，不装配派发工具" : null,
       };
     });
     groups.push({ name: group.name, tools });
@@ -626,17 +625,19 @@ export async function loadDirectChildDef(projectName, parentPath, name) {
 }
 
 /** 某个 Agent 会话应该装配的工具。
- *  角色自身声明的工具 + 有直属 Agent 时系统注入 subagent（否则它无法派发）。 */
+ *  角色自身声明的工具 + 有直属 Agent 时系统注入 subagent（否则它无法派发）。
+ *  派发工具是系统按层级装配的，不从角色配置里读（写进配置也会被忽略）。 */
 export async function resolveSessionToolsForAgent(projectName, agentPath, def = null) {
   const resolved = def ?? await loadAgentDef(projectName, agentPath);
   if (!resolved) return [];
-  const tools = resolveAgentTools(resolved.tools, resolved.mcps, resolved.mcpTools, { role: "agent" });
+  const declared = resolveAgentTools(resolved.tools, resolved.mcps, resolved.mcpTools, { role: "agent" })
+    .filter((tool) => tool.name !== "subagent");
   const tree = await listAgentTree(projectName);
   const path = resolved.path ?? canonicalAgentPath(agentPath);
   const hasChildren = tree.some((node) => node.parentPath === path);
-  if (!hasChildren) return tools;
+  if (!hasChildren) return declared;
   const subagentTool = extensionToolByName.get("subagent")?.tool;
-  return subagentTool ? dedupeTools([...tools, subagentTool]) : tools;
+  return subagentTool ? dedupeTools([...declared, subagentTool]) : declared;
 }
 
 /** 助理在「配置文件根本不存在」时的默认工具集。

@@ -5078,11 +5078,13 @@ function appendAgentCheckboxGroup(container, {
 
 /** 拉取工具目录：分组 + 可用性 + 锁定原因。role=assistant|agent 决定 subagent 是否可勾。
  *  同时带回 MCP 的连接状态（mcpStatus），供弹窗显示“配了却没连上”的服务。 */
-async function fetchToolCatalog(role = "agent", project = null) {
+async function fetchToolCatalog(role = "agent", project = null, agentPath = null) {
   try {
     const params = new URLSearchParams({ role });
     // 项目维度决定哪些工具是平台强制项（元项目助理的 read/write/edit/bash）。
     if (project) params.set("project", project);
+    // 派发工具按「有无直属 Agent」判定：带 path 时后端会查它的直属下级。
+    if (agentPath) params.set("path", agentPath);
     const res = await fetch(`/api/tool-catalog?${params.toString()}`);
     if (!res.ok) return { role, groups: [], mcp: [], mcpStatus: [] };
     return await res.json();
@@ -5368,8 +5370,9 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
 
 
   // 显式模型：已有 agent 按文件显示（缺 tools = 零工具）；新建默认给 4 个内置工具。
-  const editorRole = scope === "global" ? "assistant" : "agent";
-  const toolCatalogData = await fetchToolCatalog(editorRole);
+  // 派发工具由后端按「有无直属 Agent」自动装配（票 #8），所以这里角色固定传 agent。
+  const editorRole = "agent";
+  const toolCatalogData = await fetchToolCatalog(editorRole, project, existing?.path ?? null);
   const selectedTools = new Set(existing ? (existing.tools ?? []) : ["read", "write", "edit", "bash"]);
   const enabledMcpNames = new Set(mcpServers.filter(([, config]) => config.enabled !== false).map(([name]) => name));
   const selectedMcps = new Set((existing?.mcps ?? []).filter((name) => enabledMcpNames.has(name)));

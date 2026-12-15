@@ -123,10 +123,11 @@ test("工具装配按有无直属 Agent 判定", async () => {
   const project = "tools-by-children";
   await mkdir(join(process.env.PI_BOX_WORKSPACE, project), { recursive: true });
   await saveAgentFile(project, "research", "project", { tools: ["read"], instructions: "研究" });
-  await saveAgentFile(project, "web", "project", { tools: ["read"], instructions: "抓取" }, "research/web");
-  await saveAgentFile(project, "leaf", "project", { tools: ["read"], instructions: "末端" });
+  await saveAgentFile(project, "web", "project", { tools: ["read", "subagent"], instructions: "抓取" }, "research/web");
+  await saveAgentFile(project, "leaf", "project", { tools: ["read", "subagent"], instructions: "末端" });
 
   assert.deepEqual((await resolveSessionToolsForAgent(project, "research")).map((t) => t.name), ["read", "subagent"]);
+  // 配置里写了 subagent 但无直属 Agent → 不装配（派发工具由层级决定）
   assert.deepEqual((await resolveSessionToolsForAgent(project, "research/web")).map((t) => t.name), ["read"]);
   assert.deepEqual((await resolveSessionToolsForAgent(project, "leaf")).map((t) => t.name), ["read"]);
 });
