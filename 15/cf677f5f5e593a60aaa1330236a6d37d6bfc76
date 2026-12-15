@@ -1,0 +1,19 @@
+pi-boxd/src/routes.mjs
+  s_7039e7b3c3b497::t_a8c9ebdddfb65d 12-13,1090-1096,1098
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "15cf677f5f5e593a60aaa1330236a6d37d6bfc76",
+  "prompts": {},
+  "sessions": {
+    "s_7039e7b3c3b497": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a277bb-d2fc-7412-9557-3225f90472b1",
+        "model": "deepseek-flash"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
