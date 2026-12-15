@@ -9,7 +9,7 @@ import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR } from "./paths
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
 import { AgentPathError, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { listProjects, listAgents, listAgentTree, listDirectAgents, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentFile, renameAgentFile, moveAgentFile, deleteAgentFile, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { listProjects, listAgents, listAgentTree, listDirectAgents, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentFile, renameAgentFile, moveAgentFile, deleteAgentFile, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameSubagentRecords, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
@@ -1198,7 +1198,7 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
     "/api/agents/delete": {
       method: "POST",
       async handler(req, res) {
-        const { project, name, path: agentPath, scope = "project" } = await readBody(req);
+        const { project, name, path: agentPath, scope = "project", recursive = false } = await readBody(req);
         if (!name) {
           res.writeHead(400);
           res.end(JSON.stringify({ error: "缺少 name" }));
@@ -1233,14 +1233,35 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
             res.writeHead(400, { "Content-Type": "application/json" });
             return res.end(JSON.stringify({ error: "该 Agent 位于元项目目录，不能通过 API 删除。" }));
           }
-          await deleteAgentFile(project, name, scope, agentPath ?? null);
+          // 删除前先算影响面（只读）：带后代的 Agent 必须显式确认才递归删除；子子树里有 locked 后代则整次拒绝。
+          const plan = await planAgentDeletion(project, agentPath ?? name, scope);
+          if (plan.locked.length > 0) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({
+              error: `删除被拒绝：子树中存在被锁定的 Agent（locked=true）：${plan.locked.join("、")}。可通过 tools:[] 软停用。`,
+              locked: plan.locked,
+            }));
+          }
+          const hasDescendants = plan.targets.length > 1;
+          if (hasDescendants && recursive !== true) {
+            // 只读查询：不改动任何文件，把完整子树清单返回给界面确认。
+            res.writeHead(200, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ ok: false, needsConfirm: true, affected: plan.targets, locked: [] }));
+          }
+          const deleted = await deleteAgentSubtree(project, agentPath ?? name, scope);
+          try {
+            await syncAfterConfigChange(harness, { scope, projectName: project, agentName: null });
+          } catch (error) {
+            // 文件已经删除了；同步失败不能把删除结果报成失败。
+            console.error(`[agents] 删除后同步配置失败 ${scope}/${agentPath ?? name}: ${error.message}`);
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, deleted }));
+          return;
         } catch (error) {
           res.writeHead(400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: error.message }));
         }
-        await syncAfterConfigChange(harness, { scope, projectName: project, agentName: null });
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true }));
       },
     },
     // 助理：GET 读 / POST 保存

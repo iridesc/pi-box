@@ -6,7 +6,7 @@
 //   元项目（meta）   <META_DIR>/assistant.md + <META_DIR>/agents/<name>.md
 //                   —— 平台管理员，身份特殊，业务项目助理看不到这里的子 agent
 // 加载链：项目内同名优先 → 全局库兜底
-import { readdir, readFile, writeFile, mkdir, unlink, rename, stat, realpath } from "node:fs/promises";
+import { readdir, readFile, writeFile, mkdir, unlink, rename, rm, stat, realpath } from "node:fs/promises";
 import { basename, join, dirname, resolve, sep } from "node:path";
 import { PROJECTS_DIR, GLOBAL_AGENTS_DIR, META_PROJECT, META_DIR, META_AGENTS_DIR } from "./paths.mjs";
 import { models, currentModel, resolveModelRef } from "./model.mjs";
@@ -915,8 +915,64 @@ export async function moveAgentFile(projectName, oldPath, newPath, scope) {
   return newFile;
 }
 
+/** 删除前的只读影响面：目标本体 + 它的整棵子树（不修改任何文件）。
+ *  locked 列出子树（含目标自身）里被锁定的节点，上层据此拒绝整次删除。 */
+export async function planAgentDeletion(projectName, agentPath, scope) {
+  const canonical = canonicalAgentPath(agentPath);
+  const targets = [];
+  if (scope === "project") {
+    const tree = await listAgentTree(projectName);
+    for (const node of tree) {
+      if (node.path === canonical || node.path.startsWith(`${canonical}/`)) {
+        targets.push({ path: node.path, name: node.name, depth: node.depth, locked: !!node.locked });
+      }
+    }
+  }
+  if (targets.length === 0) {
+    // 全局/元项目库是扁平的；或项目树里没有（例如定义文件已被移走）→ 只看目标自身。
+    const file = agentFilePath(projectName, canonical, scope);
+    await assertWithinAgentRoot(agentRootDir(projectName, scope), file);
+    try {
+      const def = parseAgentDef(await readFile(file, "utf-8"));
+      targets.push({
+        path: canonical,
+        name: canonical.split("/").pop(),
+        depth: canonical.split("/").length,
+        locked: !!def.locked,
+      });
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+  }
+  targets.sort((a, b) => a.path.localeCompare(b.path));
+  return { path: canonical, targets, locked: targets.filter((t) => t.locked).map((t) => t.path) };
+}
+
+/** 递归删除 Agent 及其整棵子树（先确认无 locked 后代）。
+ *  磁盘上不留孤儿目录；符号链接跑出根目录会被 assertWithinAgentRoot 拒绝。 */
+export async function deleteAgentSubtree(projectName, agentPath, scope) {
+  const canonical = canonicalAgentPath(agentPath);
+  const plan = await planAgentDeletion(projectName, canonical, scope);
+  if (plan.locked.length > 0) {
+    throw new Error(`删除被拒绝：子树中存在被锁定的 Agent（locked=true）：${plan.locked.join("、")}。可通过 tools:[] 软停用。`);
+  }
+  const rootDir = agentRootDir(projectName, scope);
+  const file = agentFilePath(projectName, canonical, scope);
+  await assertWithinAgentRoot(rootDir, file);
+  try {
+    await unlink(file);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const childDir = file.replace(/\.md$/, "");
+  await assertWithinAgentRoot(rootDir, childDir);
+  await rm(childDir, { recursive: true, force: true });
+  return plan.targets.map((t) => t.path);
+}
+
 /** 删除 agent 定义文件。locked=true 拒绝。
- *  agentPath 给出时按路径定位（嵌套 Agent 的身份是路径）。 */
+ *  agentPath 给出时按路径定位（嵌套 Agent 的身份是路径）。
+ *  只删单个定义文件；带后代的递归删除走 deleteAgentSubtree（票 #10）。 */
 export async function deleteAgentFile(projectName, name, scope, agentPath = null) {
   const file = agentFilePath(projectName, agentPath ?? name, scope);
   // 删除同样要确认落点在 agent 根目录内（防符号链接把删除引到外部）。

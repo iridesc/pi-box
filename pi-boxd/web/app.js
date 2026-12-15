@@ -2981,15 +2981,14 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
           remove.title = agent.locked ? "已锁定（locked=true），不可删除" : "删除这个 Agent 定义文件";
           remove.onclick = async () => {
             if (!confirm(`确认删除 Agent「${agent.name}」？定义文件会被删除，已创建的会话仍保留。`)) return;
-            const res = await fetch("/api/agents/delete", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ project: oldName, name: agent.name, path: agent.path, scope: agent.scope }),
+            const result = await deleteAgentWithSubtreeConfirm({
+              project: oldName, name: agent.name, path: agent.path, scope: agent.scope,
             });
-            if (!res.ok) {
-              alert((await res.json()).error || "删除失败");
+            if (result.error) {
+              alert(result.error);
               return;
             }
+            if (result.cancelled) return;
             await refresh();
           };
           row.appendChild(remove);
@@ -4968,12 +4967,9 @@ async function renderDrawerAgents(panel) {
     del.title = `删除全局 Agent ${agent.name}`;
     del.onclick = async () => {
       if (!confirm(`确认删除全局 Agent "${agent.name}"？`)) return;
-      const response = await fetch("/api/agents/delete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: agent.name, scope: "global" }),
-      });
-      if (!response.ok) return alert((await response.json()).error || "删除失败");
+      const result = await deleteAgentWithSubtreeConfirm({ name: agent.name, scope: "global" });
+      if (result.error) return alert(result.error);
+      if (result.cancelled) return;
       await refresh();
       await renderDrawerAgents(panel);
     };
@@ -5078,6 +5074,40 @@ function appendAgentCheckboxGroup(container, {
 
 /** 拉取工具目录：分组 + 可用性 + 锁定原因。role=assistant|agent 决定 subagent 是否可勾。
  *  同时带回 MCP 的连接状态（mcpStatus），供弹窗显示“配了却没连上”的服务。 */
+/** 删除 Agent（带子树确认）。
+ *  第一次请求不带 recursive：无后代时与改造前一致直接删除；
+ *  有后代时后端只返回影响面清单（不改文件），界面展示完整子树并要求确认，
+ *  确认后再带 recursive:true 递归删除。 */
+async function deleteAgentWithSubtreeConfirm({ project, name, path = null, scope }) {
+  const post = async (recursive) => {
+    const response = await fetch("/api/agents/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        project,
+        name,
+        path: path ?? null,
+        scope,
+        ...(recursive ? { recursive: true } : {}),
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    return { response, data };
+  };
+  const first = await post(false);
+  if (!first.response.ok) return { error: first.data.error || "删除失败" };
+  if (first.data.needsConfirm) {
+    const affected = first.data.affected ?? [];
+    const lines = affected.map((item) => `- ${item.path}`).join("\n");
+    if (!confirm(`删除「${path ?? name}」会一并删除以下 ${affected.length} 个 Agent：\n${lines}\n\n确认继续？`)) {
+      return { cancelled: true };
+    }
+    const second = await post(true);
+    if (!second.response.ok) return { error: second.data.error || "删除失败" };
+  }
+  return { ok: true };
+}
+
 async function fetchToolCatalog(role = "agent", project = null, agentPath = null) {
   try {
     const params = new URLSearchParams({ role });
@@ -5493,16 +5523,15 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
     remove.type = "button";
     remove.onclick = async () => {
       if (!confirm(`确认删除 ${kind} "${existing.name}"？`)) return;
-      const response = await fetch("/api/agents/delete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ project, name: existing.name, path: existing.path ?? null, scope }),
+      const result = await deleteAgentWithSubtreeConfirm({
+        project, name: existing.name, path: existing.path ?? null, scope,
       });
-      if (!response.ok) {
+      if (result.error) {
         status.className = "form-status err";
-        status.textContent = `❌ ${(await response.json()).error || "删除失败"}`;
+        status.textContent = `❌ ${result.error}`;
         return;
       }
+      if (result.cancelled) return;
       close();
       await refresh();
       if (onSaved) await onSaved();
