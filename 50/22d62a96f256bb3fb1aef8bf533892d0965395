@@ -1,0 +1,28 @@
+AGENTS.md
+  h_facba083e036bd 1-24
+GLOSSARY.md
+  h_facba083e036bd 1-57
+docs/adr/0001-agent-hierarchy-from-directory-layout.md
+  h_facba083e036bd 1-20
+docs/adr/0002-global-agent-library-stays-flat.md
+  h_facba083e036bd 1-19
+docs/agents/domain.md
+  h_facba083e036bd 1-51
+docs/agents/issue-tracker.md
+  h_facba083e036bd 1-50
+docs/agents/triage-labels.md
+  h_facba083e036bd 1-15
+docs/specs/agent-hierarchy.md
+  h_facba083e036bd 1-175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5022d62a96f256bb3fb1aef8bf533892d0965395",
+  "prompts": {},
+  "humans": {
+    "h_facba083e036bd": {
+      "author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
