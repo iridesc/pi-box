@@ -1035,7 +1035,7 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
         }
         if (scope === "meta") {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "元项目子 agent 不可通过 API 创建/修改。请在宿主机直接编辑 /home/agent/.pi/agent/meta/agents/ 下的 .md 文件。" }));
+          return res.end(JSON.stringify({ error: "元项目 Agent 不可通过 API 创建/修改。请在宿主机直接编辑 /home/agent/.pi/agent/meta/agents/ 下的 .md 文件。" }));
         }
         // 上级必须真实存在：落点目录是层级的唯一事实来源，写进一个不存在的上级
         // 只会造出孤儿定义（树会标 parentMissing）。新建嵌套 Agent 时当场拒绝。
@@ -1203,7 +1203,7 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
         }
         if (scope === "meta") {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "元项目子 agent 不可通过 API 删除。请在宿主机直接编辑 /home/agent/.pi/agent/meta/agents/ 下的 .md 文件。" }));
+          return res.end(JSON.stringify({ error: "元项目 Agent 不可通过 API 删除。请在宿主机直接编辑 /home/agent/.pi/agent/meta/agents/ 下的 .md 文件。" }));
         }
         try {
           // 先实际查文件在哪里：拒绝刪除不在请求指定 scope 目录下的 Agent

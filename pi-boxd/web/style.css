@@ -418,7 +418,7 @@ section:last-child { border-right: none; }
 }
 button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
 
-/* ── 项目树：子 Agent 分隔小标题（与 tree-level-1 同行级） ── */
+/* ── 项目树：Agent 分隔小标题（与 tree-level-1 同行级） ── */
 .tree-sep {
   display: flex;
   align-items: center;
@@ -654,7 +654,7 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 .tag-ok { background: rgba(63,185,80,0.15); color: #3fb950; }
 .tag-warn { background: rgba(210,153,34,0.15); color: #d29922; }
 
-/* ── 两栏弹窗（子 Agent 编辑器复用系统设置骨架） ── */
+/* ── 两栏弹窗（Agent 编辑器复用系统设置骨架） ── */
 .sectioned-modal { width: 900px; max-width: min(96vw, 900px); height: min(88vh, 820px); }
 .sectioned-modal .modal-settings-body { min-height: 0; }
 .sectioned-modal .drawer-content { display: flex; flex-direction: column; }
@@ -1008,7 +1008,7 @@ body.density-compact .tree-item { padding-top: 3px; padding-bottom: 3px; font-si
   .drawer-submodal .form-actions { flex-wrap: wrap; }
   .drawer-submodal .form-actions button { min-height: 42px; }
   .agent-option-grid { grid-template-columns: 1fr; }
-  /* 两栏弹窗（子 Agent 编辑器）：底部操作条在窄屏换行铺开 */
+  /* 两栏弹窗（Agent 编辑器）：底部操作条在窄屏换行铺开 */
   .sectioned-modal-foot { flex-wrap: wrap; padding: 10px 12px max(10px, env(safe-area-inset-bottom)); }
   .sectioned-modal-foot .form-status { flex: 1 0 100%; margin: 0; }
   .sectioned-modal-foot button { min-height: 42px; }
@@ -1354,7 +1354,7 @@ body.mode-reports #file-upload-btn { display: none; }
 .report-item-open { flex: 0 0 auto; font-size: 10px; color: #484f58; }
 .report-item-row:hover .report-item-open { color: #58a6ff; }
 
-/* 项目设置里的子 Agent 管理（新建入口从左侧树搬过来：低频操作） */
+/* 项目设置里的直属 Agent 管理（新建入口从左侧树搬过来：低频操作） */
 .project-agents-section {
   margin-top: 22px; padding-top: 18px; border-top: 1px solid #21262d;
 }

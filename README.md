@@ -1,6 +1,6 @@
 # pi-box：持久化多 Agent 管理台
 
-`pi-boxd` 基于 `pi-durable` 提供按项目隔离的持久会话、后台子 Agent、MCP、项目级定时任务和 Web 管理台。会话、任务、模型配置与 Agent 配置在容器重启后恢复。
+`pi-boxd` 基于 `pi-durable` 提供按项目隔离的持久会话、后台Agent、MCP、项目级定时任务和 Web 管理台。会话、任务、模型配置与 Agent 配置在容器重启后恢复。
 
 ## 架构
 
@@ -61,8 +61,8 @@ pi-box 只负责 MCP 客户端的连接与工具注入，**不内置任何具体
 - **自建来源**：本地推理服务或兼容网关（Ollama / vLLM / SGLang / 自建代理）。自己填 Base URL、协议（OpenAI 兼容或 Anthropic 兼容）、模型 ID，以及每个模型的能力（推理 / 图片输入 / 上下文 / 输出上限）。
 - 两者在同一个命名空间里，来源 ID 全局唯一（小写字母开头）。内置 ID 表示「修改该内置来源」，非内置 ID 表示「新增来源」。
 - 设置面板左侧是来源树（来源 → 模型），右侧是详情；**默认模型只有一个入口**（面板顶部的下拉），Agent 未指定模型时用它。
-- 助理 / 子 Agent 的 frontmatter 用 `model` 字段指定模型，只支持精确写法：`provider/modelId`，例如 `model: anthropic/claude-sonnet-4-5`；不支持只写 modelId 的简写。
-- 未指定、格式不对或解析不到可用模型时回退到默认模型；所有来源会同时加载，互不影响。管理台中每个子 Agent 的配置弹窗（基本信息 → 模型）可直接选择。
+- 助理 / Agent 的 frontmatter 用 `model` 字段指定模型，只支持精确写法：`provider/modelId`，例如 `model: anthropic/claude-sonnet-4-5`；不支持只写 modelId 的简写。
+- 未指定、格式不对或解析不到可用模型时回退到默认模型；所有来源会同时加载，互不影响。管理台中每个Agent 的配置弹窗（基本信息 → 模型）可直接选择。
 
 配置持久化到 `agent-home/.pi-boxd/config.json`（`version: 4`）。旧版 `version: 3`（`providers` + `custom` 两段）会自动迁移：两段合并成一个 `providers` map，同 ID 同时存在于两段时以自建来源的定义为主，旧版端点级能力下沉为模型级初值。API Key 支持 `$ENV_NAME` 引用环境变量（容器里放密钥更安全）。
 
@@ -176,8 +176,8 @@ pi-box 启动时会在 `agent-home/.pi/agent/meta/` 下安装一个**身份特�
 | 创建方式 | UI “+ 新建项目” | 镜像内置，首启自动安装 |
 | 项目助理提示词 | 业务定位、可改 | 写死为管理员身份，UI 不可编辑 |
 | 助理文件权限 | 可改 | `chmod 444`、API 拒绝改写 |
-| 子 Agent | 项目级 + 全局 | 独立库 `meta/agents/*.md`，业务项目助理看不到 |
-| 子 Agent 创建 | UI / API 可创建 | 宿主机直接 `write` `.md` |
+| Agent | 项目级 + 全局 | 独立库 `meta/agents/*.md`，业务项目助理看不到 |
+| Agent 创建 | UI / API 可创建 | 宿主机直接 `write` `.md` |
 | 面向客户 | 交互主题 | 平台管理 |
 | `name === "meta"` | 拒绝 | 占位名 |
 
@@ -190,7 +190,7 @@ pi-box 启动时会在 `agent-home/.pi/agent/meta/` 下安装一个**身份特�
 ### 元项目能做什么
 
 - **读**：所有业务项目的源码、`.pi/assistant.md`、`.pi/agents/*.md`、`.pi/schedules.json`、项目任意文件；业务项目助理的 Durable 会话（只读 snapshot）。
-- **读写**：业务项目的助理提示词、Agent 定义、定时任务；全局 `config.json` / `prefs.json` / `mcp.json`；自己目录下的子 Agent。
+- **读写**：业务项目的助理提示词、Agent 定义、定时任务；全局 `config.json` / `prefs.json` / `mcp.json`；自己目录下的直属 Agent。
 - **不能做**：给业务项目助理的会话发消息 / reset / abort；调用 `/api/schedules/run` 触发业务项目的 schedule；删除自己目录下的预置 Agent。
 
 ### 怎么使用
@@ -228,7 +228,7 @@ chmod 444 agent-home/.pi/agent/meta/assistant.md
 podman compose restart
 ```
 
-### 元项目子 Agent 怎么加
+### 元项目 Agent 怎么加
 
 ```bash
 cat > agent-home/.pi/agent/meta/agents/<name>.md <<'EOF'
@@ -242,7 +242,7 @@ chmod 444 agent-home/.pi/agent/meta/agents/<name>.md
 podman compose restart
 ```
 
-`locked: true` 只能宿主机改；被锁定的 Agent 在 UI 中显示 🔒、不能编辑、不能删除、不能通过 API 改写。“软停用”只需将其 frontmatter `tools:` 改为空数组 `[]`，助理仍然在但子 agent 不会被 spawn。
+`locked: true` 只能宿主机改；被锁定的 Agent 在 UI 中显示 🔒、不能编辑、不能删除、不能通过 API 改写。“软停用”只需将其 frontmatter `tools:` 改为空数组 `[]`，助理仍然在但Agent 不会被 spawn。
 
 ## Skill 管理
 
@@ -270,7 +270,7 @@ skills: [pdf-tools]        # 不写 = 不启用任何 skill
 ---
 ```
 
-- 助理写 `.pi/assistant.md`，子 Agent 写 `.pi/agents/<name>.md`；主会话与子会话各自按自己的清单注入。
+- 助理写 `.pi/assistant.md`，Agent 写 `.pi/agents/<name>.md`；主会话与子会话各自按自己的清单注入。
 - 系统设置 → Skills 里的开关是**全局闸门**：关掉后任何角色都无法使用（用户库里写一个 `.disabled` 标记）。
 - 最终生效 = 全局启用 ∧ 属于该角色的清单。上传一个 skill 不会自动对所有角色生效。
 - 引用不存在的 skill 会在保存配置时被拒绝；skill 被删除后，其他角色会跳过它并记录日志。
@@ -282,7 +282,7 @@ Skill 正文靠 `read` 工具加载，因此配置了 skill 就必须启用 `rea
 
 ### 注入机制
 
-Skill 由独立的 Durable 扩展 `pi-box-skills` 的 prompt section 注入，**每次请求现算**：改 frontmatter、改全局开关、重新上传，下一轮对话立即生效，不需要重启，也不需要同步已有会话（包括已 spawn 的子 Agent 和定时任务的隔离会话）。子 Agent spawn 时只移除 `pi-box` 扩展（防递归），不影响 skill 注入。
+Skill 由独立的 Durable 扩展 `pi-box-skills` 的 prompt section 注入，**每次请求现算**：改 frontmatter、改全局开关、重新上传，下一轮对话立即生效，不需要重启，也不需要同步已有会话（包括已 spawn 的直属 Agent 和定时任务的隔离会话）。Agent 会话创建时只移除 `pi-box` 扩展（防递归），不影响 skill 注入。
 
 ### 上传与管理
 
@@ -311,7 +311,7 @@ curl -s -X POST http://127.0.0.1:8790/api/skills/upload \
 | 命令 + 模型 | 两者 | 先跑命令，再把输出（`{{stdout}}` / `{{exitCode}}` / `{{logPath}}` / `{{durationMs}}`）交给模型出结论 |
 
 - 命令段可配 `timeoutSec`（默认 900）与 `concurrency`（`skip` 重叠跳过 / `queue` 允许并行），由 `bash -c` 在项目目录执行，环境变量沿用容器全局配置。
-- 模型段可配 `agent`（`assistant` 或 `agent:<项目内子 Agent>`）、`session`（`ephemeral` 每次新建 / `persistent` 沿用会话）、`onCommandFailure`（命令失败时是否继续交给模型）与 `reportTo`（`none` / `main`）。
+- 模型段可配 `agent`（`assistant` 或 `agent:<项目内Agent>`）、`session`（`ephemeral` 每次新建 / `persistent` 沿用会话）、`onCommandFailure`（命令失败时是否继续交给模型）与 `reportTo`（`none` / `main`）。
 - 每次运行都是一个 Durable 任务（`pibox.schedule.command` + 子任务 `pibox.schedule.llm`），带 `abandonOnRestart`：进程重启时中断而不重跑，避免重复执行有副作用的命令。
 - 运行日志：`<项目>/.pi/schedule-logs/<任务 id>/<YYYYmmdd-HHMMSS>.log`（含命令输出与模型回答，`latest.log` 指向最近一次），单次输出上限可配（默认 20 MB）。
 - 任务定义与最近运行记录保存在 `<项目>/.pi/schedules.json`，Durable 执行状态与完整会话历史保存在 SQLite 中。没有 `command` / `llm` 字段的旧任务（只有 `prompt`）继续按「纯模型」执行，以保持兼容。

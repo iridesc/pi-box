@@ -82,14 +82,14 @@ export async function createHarness() {
   piBoxExt = defineExtension({ name: "pi-box", tools: [], tasks: ScheduleTasks });
   setPiBoxExtensionGetter(() => piBoxExt);
   registry.install(piBoxExt);
-  // 派发能力单独一个扩展：子 agent 会话只移除 pi-box 主扩展，自身仍能派发给直属 Agent。
+  // 派发能力单独一个扩展：Agent 会话只移除 pi-box 主扩展，自身仍能派发给直属 Agent。
   registry.install(SubagentExtension);
-  // 报告工具单独一个扩展：子 agent spawn 时会 remove pi-box 防递归，
-  // 而写报告的主力正是子 agent，挂在 pi-box 上会让它们失去报告能力。
+  // 报告工具单独一个扩展：Agent 会话创建时会 remove pi-box 防递归，
+  // 而写报告的主力正是 Agent，挂在 pi-box 上会让它们失去报告能力。
   registry.install(ReportExtension);
-  // skill 注入单独一个扩展：子 agent spawn 时只 remove pi-box（防递归），skill 能力得以保留。
+  // skill 注入单独一个扩展：Agent 会话创建时只 remove pi-box（防递归），skill 能力得以保留。
   registry.install(SkillsExtension);
-  // 缺工具必须报错的硬约束；同样不能挂在 pi-box 扩展上，否则子 agent 拿不到。
+  // 缺工具必须报错的硬约束；同样不能挂在 pi-box 扩展上，否则Agent 拿不到。
   registry.install(ToolGuardExtension);
 
   // MCP 工具先注册为独立 extension（每个 server 自己声明 codemode namespace，连不上的由
@@ -309,16 +309,16 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
     );
     if (resetContext) {
       const conversation = await harness.conversation(conversationId, context);
-      if (!conversation) throw new Error(`找不到子 agent ${agentName} 的会话 #${conversationId}`);
+      if (!conversation) throw new Error(`找不到Agent ${agentName} 的会话 #${conversationId}`);
       // Durable reset 只切换活跃模型上下文；历史条目仍保留供页面查看。
       // 如果会话正在执行，reset 会在当前运行边界安全落位，下一项任务使用新配置。
       await conversation.reset(undefined, context);
     }
-    console.log(`[sync] 刷新子 agent ${agentName} 会话 #${conversationId}${resetContext ? "，已重置活跃上下文" : ""}`);
+    console.log(`[sync] 刷新Agent ${agentName} 会话 #${conversationId}${resetContext ? "，已重置活跃上下文" : ""}`);
   }
 }
 
-/** 保存 agent/assistant 后调用：刷新相关主会话 + 已 spawn 的子 agent */
+/** 保存 agent/assistant 后调用：刷新相关主会话 + 已 spawn 的直属 Agent */
 export async function syncAfterConfigChange(harness, { scope, projectName, agentName }) {
   const projects = scope === "global" ? await listProjects() : [projectName];
   for (const p of projects) {
@@ -328,7 +328,7 @@ export async function syncAfterConfigChange(harness, { scope, projectName, agent
         await syncSubagentInstances(harness, p, agentName, { resetContext: true });
       } catch (error) {
         // 配置先落盘；暂时不可达的 MCP 恢复后会在 reload/startup 时重新同步。
-        console.error(`[sync] 暂未刷新子 agent ${p}/${agentName}: ${error.message}`);
+        console.error(`[sync] 暂未刷新Agent ${p}/${agentName}: ${error.message}`);
       }
     }
   }
@@ -375,7 +375,7 @@ export async function renameAgentReferences(harness, { scope, projectName, oldPa
   }
 }
 
-/** 对账所有项目助理和已经创建的子 agent；启动及全局模型变更后调用。 */
+/** 对账所有项目助理和已经创建的直属 Agent；启动及全局模型变更后调用。 */
 export async function syncAllConfig(harness) {
   for (const projectName of await listProjects()) {
     await syncProjectAssistant(harness, projectName);
@@ -408,7 +408,7 @@ const ACTOR_STATUS_RANK = { running: 4, "waiting-tool": 3, pending: 2, idle: 1 }
  * 把某个项目的会话聚合成左栏要的两份状态：
  *   agents    —— { [agentName]: { status, conversationId, conversationIds } }，只收 actorType=agent；
  *   assistant —— { status, conversationId, conversationIds }，收 actorType=assistant 的全部会话。
- * 助理不在 agents 目录里（那是子 Agent 的清单），但左栏「助理」行的 ⚙ 也要表达状态，所以单算一份。
+ * 助理不在 agents 目录里（那是Agent 的清单），但左栏「助理」行的 ⚙ 也要表达状态，所以单算一份。
  * 同名 Actor 常有多个会话（手动新建、定时任务派生、spawn 出来的），状态取最活跃的，id 全留。
  */
 export function aggregateActorStatus(projectConversations) {

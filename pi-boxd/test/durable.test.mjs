@@ -618,15 +618,15 @@ test("skills section renders per role from conversation meta", async () => {
   // 完全没有读取手段 → 不渲染，避免广告无法完成的操作
   assert.equal(await call({ project, actorType: "assistant", actorName: "助理" }, [{ name: "write" }]), undefined);
 
-  // 子 agent 走自己的定义：未配置 skills → 不注入
+  // Agent 走自己的定义：未配置 skills → 不注入
   await saveAgentFile(project, "plain-agent", "project", {
-    model: null, tools: ["read"], mcps: [], skills: null, instructions: "你是子 agent。",
+    model: null, tools: ["read"], mcps: [], skills: null, instructions: "你是Agent。",
   });
   assert.equal(await call({ project, actorType: "agent", actorName: "plain-agent" }, [{ name: "read" }]), undefined);
 
-  // 子 agent 配置了 skills → 注入自己的清单
+  // Agent 配置了 skills → 注入自己的清单
   await saveAgentFile(project, "skill-agent", "project", {
-    model: null, tools: ["read"], mcps: [], skills: ["demo-skill"], instructions: "你是子 agent。",
+    model: null, tools: ["read"], mcps: [], skills: ["demo-skill"], instructions: "你是Agent。",
   });
   assert.match(await call({ project, actorType: "agent", actorName: "skill-agent" }, [{ name: "read" }]), /demo-skill/);
 

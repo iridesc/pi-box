@@ -12,7 +12,7 @@
 
 ## 1. 这是什么
 
-单进程 Node 服务（包名 pi-boxd）。它把 `pi-durable-web` 的持久化会话能力，包装成一个多 Agent 管理台：项目管理、助理、子 Agent、定时任务、报告、文件浏览。
+单进程 Node 服务（包名 pi-boxd）。它把 `pi-durable-web` 的持久化会话能力，包装成一个多 Agent 管理台：项目管理、助理、Agent、定时任务、报告、文件浏览。
 
 同一个进程里跑着五样东西：
 
@@ -136,7 +136,7 @@ server.listen(PORT)
 | UI 偏好 | `DATA_DIR/prefs.json` | JSON |
 | 项目 | `PROJECTS_DIR/<name>/` | 目录 |
 | 项目助理 | `<项目>/.pi/assistant.md` | Markdown + frontmatter |
-| 项目子 Agent | `<项目>/.pi/agents/<name>.md`（嵌套：`<项目>/.pi/agents/<上级>/<name>.md`） | Markdown + frontmatter |
+| 项目 Agent | `<项目>/.pi/agents/<name>.md`（嵌套：`<项目>/.pi/agents/<上级>/<name>.md`） | Markdown + frontmatter |
 | 全局 Agent | `GLOBAL_AGENTS_DIR/<name>.md` | 同上 |
 | 定时任务 | `<项目>/.pi/schedules.json` | JSON |
 | 定时任务日志 | `<项目>/.pi/schedule-logs/<id>/` | 文本 |
@@ -153,9 +153,9 @@ server.listen(PORT)
 
 `extension.mjs` / `report-tools.mjs` / `skills-extension.mjs` 必须各自独立。
 
-原因：spawn 子 agent 时会执行 `extensions.remove(PiBoxExtension)`，把主扩展拿掉。如果报告工具或 skill 注入塞在同一个扩展里，子 agent 就丢工具、丢 skill。
+原因：创建 Agent 会话时会执行 `extensions.remove(PiBoxExtension)`，把主扩展拿掉。如果报告工具或 skill 注入塞在同一个扩展里，Agent 就丢工具、丢 skill。
 
-**推论**：任何「子 agent 也要用」的能力，都不能挂在 `extension.mjs` 里。
+**推论**：任何「Agent 也要用」的能力，都不能挂在 `extension.mjs` 里。
 
 ### 为什么 Agent 层级由目录结构决定
 

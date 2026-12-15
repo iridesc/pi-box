@@ -5,8 +5,8 @@
 //   抄一遍 —— 抄了会漂移，不抄就失效。
 //
 // 为什么独立扩展（而不是塞进 pi-box 扩展）：
-//   子 agent spawn 时会 `extensions: { remove: [pi-box] }` 防递归，
-//   挂在那里会让最需要这条规则的子 agent 反而拿不到。
+//   Agent 会话创建时会 `extensions: { remove: [pi-box] }` 防递归，
+//   挂在那里会让最需要这条规则的直属 Agent 反而拿不到。
 import { defineExtension, section } from "@earendil-works/pi-durable";
 
 const TEXT = `<tool_guard>
@@ -16,7 +16,7 @@ const TEXT = `<tool_guard>
 3. 用一句话说明缺哪个工具、需要谁去修，然后结束本轮回答。
    示例：「缺少 report_publish 工具，请在 agent 配置里勾选报告工具后重试。」
 
-对应关系：发布报告 → report_publish；派发子 agent → subagent；外部服务 → mcp__* 工具。
+对应关系：发布报告 → report_publish；派发直属 Agent → subagent；外部服务 → mcp__* 工具。
 </tool_guard>`;
 
 export const ToolGuardExtension = defineExtension({

@@ -54,14 +54,14 @@ faux.appendResponses(
     const spawned = lastTool.includes("已启动") || lastTool.includes("已复用");
     if (who === "worker") return fauxAssistantMessage("第二层原始答案-秘密标记");
     if (who === "lead") {
-      if (all.includes("[子 agent worker 回复]")) return fauxAssistantMessage("第一层汇总答案");
+      if (all.includes("[Agent worker 回复]")) return fauxAssistantMessage("第一层汇总答案");
       if (spawned) return fauxAssistantMessage("已派发给 worker，等待结果。");
       return fauxAssistantMessage(
         [fauxToolCall("subagent", { action: "spawn", name: "worker", message: "请干第二层的活" })],
         { stopReason: "toolUse" },
       );
     }
-    if (all.includes("[子 agent lead 回复] 第一层汇总答案")) return fauxAssistantMessage("助理最终回复");
+    if (all.includes("[Agent lead 回复] 第一层汇总答案")) return fauxAssistantMessage("助理最终回复");
     if (spawned) return fauxAssistantMessage("已派发给 lead，等待结果。");
     return fauxAssistantMessage(
       [fauxToolCall("subagent", { action: "spawn", name: "lead", message: "请安排工作" })],

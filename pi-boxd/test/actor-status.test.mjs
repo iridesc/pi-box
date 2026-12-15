@@ -1,4 +1,4 @@
-// 左栏状态聚合：子 Agent 与助理两份状态，同名多会话取最活跃的那一个。
+// 左栏状态聚合：Agent 与助理两份状态，同名多会话取最活跃的那一个。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { aggregateActorStatus } from "../src/harness.mjs";
@@ -17,7 +17,7 @@ test("助理状态单独聚合，包含主会话/手动会话/定时任务派生
   assert.deepEqual(assistant.conversationIds, ["1", "2", "3"]);
 });
 
-test("子 Agent 按名字分组，助理不混进 agents", () => {
+test("Agent 按名字分组，助理不混进 agents", () => {
   const { agents, assistant } = aggregateActorStatus([
     conv("10", "agent", "分镜", "pending"),
     conv("11", "agent", "分镜", "running"),

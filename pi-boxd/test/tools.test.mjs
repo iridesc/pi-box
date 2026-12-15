@@ -117,7 +117,7 @@ test("助理强制注入 subagent（即使 tools 里没写）", () => {
   assert.deepEqual(names(resolveAssistantTools(["read"])), ["read", "subagent"]);
 });
 
-test("子 agent 不会被注入 subagent", () => {
+test("Agent 不会被注入 subagent", () => {
   assert.deepEqual(names(resolveAgentTools(["read"], [], null, { role: "agent" })), ["read"]);
 });
 

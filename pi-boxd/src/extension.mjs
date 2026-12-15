@@ -130,7 +130,7 @@ function renderPrompt(template, vars) {
   );
 }
 
-/** 按 llm.agent 解析出会话配置：assistant（项目助理）或 agent:<name>（项目子 agent）。 */
+/** 按 llm.agent 解析出会话配置：assistant（项目助理）或 agent:<name>（项目 Agent）。 */
 async function resolveScheduleRole(project, agentRef) {
   if (!agentRef || agentRef === "assistant") {
     const assistant = await loadAssistant(project);
@@ -353,7 +353,7 @@ export const ScheduleCommandTask = defineTask({
           let createdId = null;
           await runtime.commit(async (tx) => {
             const child = await tx.createConversation({ ownership: { kind: "task", taskId: task.id } });
-            // 子 agent 角色同样要移除 pi-box 扩展：否则定时会话能拿到 subagent 工具而递归派发。
+            // Agent 角色同样要移除 pi-box 扩展：否则定时会话能拿到 subagent 工具而递归派发。
             const piBoxExtension = piBoxExtensionGetter();
             await configure(tx, child.id, role.actorType === "agent" && piBoxExtension
               ? { ...role.config, cwd, extensions: { remove: [piBoxExtension] } }

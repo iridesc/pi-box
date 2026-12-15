@@ -1,8 +1,8 @@
 // 报告工具：agent 把报告写进「报告组」。
 //
 // 为什么是独立扩展（而不是挂到 PiBoxExtension）：
-//   extension.mjs 在 spawn 子 agent 时执行 `extensions: { remove: [PiBoxExtension] }` 防递归，
-//   而写报告的主力恰恰是子 agent（audit-agent 之类）。挂在那里会让它们失去报告能力。
+//   extension.mjs 在 创建 Agent 会话时执行 `extensions: { remove: [PiBoxExtension] }` 防递归，
+//   而写报告的主力恰恰是 Agent（audit-agent 之类）。挂在那里会让它们失去报告能力。
 //
 // 「绑定即授权」：agent 定义里的 `reports: [slug, ...]` 是白名单。
 //   没绑定时工具仍然存在（工具列表是全局的），但调用会返回明确的拒绝提示；

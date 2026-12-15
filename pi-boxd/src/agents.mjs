@@ -4,7 +4,7 @@
 //   项目覆盖        <PROJECTS_DIR>/<project>/.pi/agents/<name>.md
 //   项目助理        <PROJECTS_DIR>/<project>/.pi/assistant.md   —— prompt + agents:[引用列表]
 //   元项目（meta）   <META_DIR>/assistant.md + <META_DIR>/agents/<name>.md
-//                   —— 平台管理员，身份特殊，业务项目助理看不到这里的子 agent
+//                   —— 平台管理员，身份特殊，业务项目助理看不到这里的直属 Agent
 // 加载链：项目内同名优先 → 全局库兜底
 import { readdir, readFile, writeFile, mkdir, unlink, rename, rm, stat, realpath } from "node:fs/promises";
 import { basename, join, dirname, resolve, sep } from "node:path";
@@ -302,11 +302,15 @@ export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, age
 }
 
 /** agent 定义路径候选：项目优先、全局兜底。
- *  含路径分隔符的路径（嵌套）只查项目目录 —— 全局库是平铺的，不会有嵌套定义。 */
+ *  元项目（meta）复用完全相同的嵌套规则（票 #13）：定义在 META_AGENTS_DIR 下。
+ *  含路径分隔符的路径（嵌套）只查项目/元项目目录 —— 全局库是平铺的，不会有嵌套定义。 */
 function agentDefCandidates(projectName, agentPath) {
   const list = [];
   const nested = String(agentPath).includes("/");
-  if (projectName) list.push(agentFilePath(projectName, agentPath, "project"));
+  if (projectName) {
+    const scope = projectName === META_PROJECT ? "meta" : "project";
+    list.push(agentFilePath(projectName, agentPath, scope));
+  }
   if (!nested) list.push(agentFilePath(projectName, agentPath, "global"));
   return list;
 }
@@ -544,7 +548,7 @@ export async function listAgents(projectName) {
 }
 
 /** 助理配置页所需的完整目录，区分项目内置与全局可选项。
- *  业务项目查不到 meta agent；元项目只看到自己的子 agent。
+ *  业务项目查不到 meta agent；元项目只看到自己的直属 Agent。
  *  project 只含项目内定义（scope=project/meta）：启用的全局 agent 在 global 侧单列。 */
 export async function listAgentCatalog(projectName) {
   if (projectName === META_PROJECT) {
@@ -558,7 +562,7 @@ export async function listAgentCatalog(projectName) {
 }
 
 /** 后端派发时再次检查授权，避免仅靠前端隐藏全局 Agent。
- * 业务项目永远不能加载 meta 目录下的 agent；元项目只能加载自己目录下的子 agent。 */
+ * 业务项目永远不能加载 meta 目录下的 agent；元项目只能加载自己目录下的直属 Agent。 */
 /**
  * 后端派发时再次检查授权，避免仅靠前端隐藏全局 Agent。
  * 业务项目永远不能加载 meta 目录下的 agent；元项目只能加载自己目录下的 Agent。
@@ -1088,8 +1092,8 @@ export async function saveAssistantFile(projectName, def, { force = false } = {}
   return file;
 }
 
-// ─── 实体图标（项目 / 助理 / 子 Agent） ──────────────────────────────
-// 图标是纯展示用的 emoji：项目存 <project>/.pi/project.json，助理与子 Agent
+// ─── 实体图标（项目 / 助理 / Agent） ──────────────────────────────
+// 图标是纯展示用的 emoji：项目存 <project>/.pi/project.json，助理与 Agent
 // 存各自 .md 的 frontmatter。元项目图标固定，不提供读写入口。
 const ICON_MAX_CODE_POINTS = 8;
 
@@ -1157,9 +1161,9 @@ export async function setAssistantIcon(projectName, icon) {
   return normalizeIcon(icon);
 }
 
-/** 只改子 Agent 图标；同理保留其余 frontmatter 字段。 */
+/** 只改 Agent 图标；同理保留其余 frontmatter 字段。 */
 export async function setAgentIcon(projectName, name, scope, icon) {
-  if (scope === "meta") throw new Error("元项目子 agent 图标固定，不可修改");
+  if (scope === "meta") throw new Error("元项目 Agent 图标固定，不可修改");
   // name 可能是嵌套路径（如 "research/web"）：路径规范化与其它入口同一处实现。
   const file = agentFilePath(projectName, name, scope);
   await assertWithinAgentRoot(agentRootDir(projectName, scope), file);

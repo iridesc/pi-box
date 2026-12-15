@@ -438,7 +438,7 @@ export function stripImagesFromRecords(records, { keepBytes = 2 * MIB, dedupeByH
 
 /**
  * 图片相关的行为约定。写进系统提示词而不是拼在工具结果里：它适用于所有来源
- * （read / MCP 截图 / 子 agent 汇报），也适用于我们的裁剪占位。
+ * （read / MCP 截图 / Agent 汇报），也适用于我们的裁剪占位。
  */
 export const IMAGE_PROMPT_SECTION = [
   "图片以附件形式随工具结果返回：read 一张图时图片本身就在这条结果里，你现在就能看到它，",

@@ -1,4 +1,4 @@
-// 子 Agent 独立模型配置单测：只接受精确 provider/modelId，不支持简写。
+// Agent 独立模型配置单测：只接受精确 provider/modelId，不支持简写。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";

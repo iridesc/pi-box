@@ -1,12 +1,12 @@
 // pi-box 的 skill 注入扩展。
 //
 // 为什么必须是独立扩展（而不是塞进 pi-box 扩展）：
-//   extension.mjs 在 spawn 子 agent 时执行 `extensions: { remove: [PiBoxExtension] }` 防递归，
-//   若 skill section 挂在 pi-box 扩展上，子 agent 会连带失去 skill 能力。
+//   extension.mjs 在 创建 Agent 会话时执行 `extensions: { remove: [PiBoxExtension] }` 防递归，
+//   若 skill section 挂在 pi-box 扩展上，Agent 会话会连带失去 skill 能力。
 //
 // 为什么用 section（而不是把 XML 拼进 instructions）：
 //   section 每次请求现算，改 skill 白名单 / 全局启停后下一轮立即生效，
-//   已经 spawn 的子 agent 会话与定时任务的隔离会话都会自动跟随，无需 configure + sync。
+//   已经 spawn 的直属 Agent 会话与定时任务的隔离会话都会自动跟随，无需 configure + sync。
 import { defineExtension, section } from "@earendil-works/pi-durable";
 import { basename } from "node:path";
 

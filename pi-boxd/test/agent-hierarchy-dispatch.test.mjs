@@ -1,6 +1,6 @@
 // S3 seam：多层级派发（票 #6）。
 // 验证：会话层级身份（agentPath/agentDepth）落到子会话、按当前会话的层级校验直属关系、
-// 子 Agent 会话保留派发能力（工具装配）、跨层/跨父派发被拒。
+// Agent 会话保留派发能力（工具装配）、跨层/跨父派发被拒。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, mkdir } from "node:fs/promises";

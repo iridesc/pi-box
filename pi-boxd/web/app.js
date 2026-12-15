@@ -437,7 +437,7 @@ function renderTree() {
     if (!isMeta) {
       const projectSettings = el("button", "tree-settings", "⚙");
       projectSettings.type = "button";
-      projectSettings.title = "项目设置（名称 / 子 Agent / 定时任务）";
+      projectSettings.title = "项目设置（名称 / Agent / 定时任务）";
       projectSettings.setAttribute("aria-label", `设置项目 ${proj}`);
       projectSettings.onclick = (ev) => {
         ev.stopPropagation();
@@ -475,7 +475,7 @@ function renderTree() {
       ev.stopPropagation();
       openAssistantEditor(proj);
     };
-    // 和子 Agent 同一套表达：在跑 → ⚙ 转起来；跑完且有未读结果 → ⚙ 蓝色闪烁。
+    // 和 Agent 同一套表达：在跑 → ⚙ 转起来；跑完且有未读结果 → ⚙ 蓝色闪烁。
     // 助理会话不止主会话一个（手动新建、定时任务派生），所以看全量 conversationIds。
     const assistantState = state?.assistantStatus?.[proj];
     if (assistantState) {
@@ -636,8 +636,8 @@ function renderTree() {
 }
 
 // ─── 实体图标（emoji，可自定义） ───────────────────────────────────────────
-// 项目 / 助理 / 子 Agent 的图标都是 emoji，默认值分别为 📁 / 🤖 / 🤖。
-// 自定义不落库、不写全局配置：项目存 <project>/.pi/project.json，助理与子 Agent
+// 项目 / 助理 / Agent 的图标都是 emoji，默认值分别为 📁 / 🤖 / 🤖。
+// 自定义不落库、不写全局配置：项目存 <project>/.pi/project.json，助理与 Agent
 // 存各自 .md 的 frontmatter，所以换机器、git 备份都能带走。
 const DEFAULT_ICONS = { project: "📁", meta: "🔧", assistant: "🤖", agent: "🤖" };
 const ICON_EMOJI_GROUPS = [
@@ -2700,7 +2700,7 @@ function openScheduleEditor(project, existing = null) {
   prompt.rows = 7;
   prompt.value = existing?.llm?.prompt ?? existing?.prompt ?? "请检查当前项目的状态，完成需要处理的工作，并汇报结果。";
   llmWrap.appendChild(prompt);
-  llmWrap.appendChild(el("div", "muted", "模型可以派发当前项目中已启用的子 Agent；结果写入运行日志，需要回流主会话时可在任务里配置 reportTo。"));
+  llmWrap.appendChild(el("div", "muted", "模型可以派发当前项目中已启用的直属 Agent；结果写入运行日志，需要回流主会话时可在任务里配置 reportTo。"));
   modal.appendChild(llmWrap);
 
   const logRetention = document.createElement("input");
@@ -2823,7 +2823,7 @@ function renderProjectForm(view) {
   });
 }
 
-/** 项目设置弹窗：和助理 / 子 Agent 的设置保持一致的交互。 */
+/** 项目设置弹窗：和助理 / Agent 的设置保持一致的交互。 */
 function openProjectSettings(project) {
   const overlay = el("div", "drawer-submodal-backdrop");
   const modal = el("div", "drawer-submodal project-settings-modal");
@@ -2864,8 +2864,8 @@ function openProjectSettings(project) {
 }
 
 /**
- * 项目设置面板内容（改名 / 删除 / 子 Agent / 定时任务）。
- * 抽成独立函数是因为它现在主要作为弹窗使用（和助理、子 Agent 的设置一致），
+ * 项目设置面板内容（改名 / 删除 / Agent / 定时任务）。
+ * 抽成独立函数是因为它现在主要作为弹窗使用（和助理、Agent 的设置一致），
  * 第三栏的 renderProjectForm 只是复用同一份内容。
  */
 function buildProjectSettings(container, oldName, { onRenamed } = {}) {
@@ -2905,7 +2905,7 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
       status.textContent = `❌ ${data.error || "重命名失败"}`;
       return;
     }
-    // agents-* 标记已废弃（子 Agent 始终展开），仅迁移项目本身。
+    // agents-* 标记已废弃（Agent 始终展开），仅迁移项目本身。
     expandedProjects.delete(oldName);
     expandedProjects.delete(`agents-${oldName}`);
     expandedProjects.add(newName);
@@ -2923,12 +2923,12 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
   bar.appendChild(status);
   form.appendChild(bar);
 
-  // ── 子 Agent 管理（新建入口从左侧树的 ＋ 搬到这里：低频操作） ──
+  // ── Agent 管理（新建入口从左侧树的 ＋ 搬到这里：低频操作） ──
   if (oldName !== state.metaProject) {
     const agentSection = el("section", "project-agents-section");
     const agentHead = el("div", "project-agents-head");
     const agents = agentsCache[oldName] ?? [];
-    agentHead.appendChild(el("div", "project-agents-title", "子 Agent"));
+    agentHead.appendChild(el("div", "project-agents-title", "Agent"));
     agentHead.appendChild(el("div", "project-agents-count", `${agents.length} 个`));
     const addAgent = el("button", "btn-primary project-agents-add", "＋ 新建 Agent");
     addAgent.type = "button";
@@ -3246,7 +3246,7 @@ function messageRoleLabel(msg, entry) {
     const thinking = Array.isArray(msg.content) && msg.content.some((part) => part?.type === "thinking");
     return thinking ? "思考与阶段回复" : "阶段回复";
   }
-  if (msg.role === "user" && String(entry.kind).startsWith("pibox.")) return "子 Agent 回传";
+  if (msg.role === "user" && String(entry.kind).startsWith("pibox.")) return "Agent 回传";
   // 带附件的用户消息用自定义 kind，界面上别把内部标识露出来
   if (msg.role === "user" && String(entry.kind).startsWith("app.")) return "你";
   return entry.kind;
@@ -3268,7 +3268,7 @@ function conversationTurns(entries) {
   for (const entry of entries) {
     const messages = entry.model ?? [];
     const userMessages = messages.filter((msg) => msg.role === "user");
-    const synthetic = userMessages.length > 0 && userMessages.every((msg) => /^\[子 agent .+ 回复\]/.test(messageText(msg).trim()));
+    const synthetic = userMessages.length > 0 && userMessages.every((msg) => /^\[Agent .+ 回复\]/.test(messageText(msg).trim()));
     if (userMessages.length > 0 && !synthetic) {
       // 附件元信息只存在 entry.data 里（库里不存 base64），渲染缩略图靠它。
       current = {
@@ -3557,7 +3557,7 @@ function renderConversation(view) {
   const displayTitle = conversationDisplayTitle(conv);
   const convIcon = actorIcon(conv.project, conv.actorType, conv.actorName);
   const title = isAgentView
-    ? `${convIcon} 子 Agent · ${displayTitle}（#${conv.id}）`
+    ? `${convIcon} Agent · ${displayTitle}（#${conv.id}）`
     : `${convIcon} ${displayTitle}（#${conv.id}）`;
   const sub = `${conv.project} · ${sessionSourceLabel(conv)}`;
   // 输入框若已挂在视图里，新内容插到它前面，避免 append 移动节点导致失焦。
@@ -3885,7 +3885,7 @@ function getComposer(convKey, conv) {
   }
   composer.conv = conv;
   composer.input.placeholder = conv.actorType === "agent"
-    ? `和子 Agent ${conv.actorName || ""} 对话…`
+    ? `和 Agent ${conv.actorName || ""} 对话…`
     : "和项目助理对话…";
   composer.input.disabled = !state.hasKey;
   composer.btn.disabled = !state.hasKey;
@@ -3905,8 +3905,8 @@ function formRow(label, control) {
 }
 
 /**
- * 项目助理编辑器：与子 Agent 编辑器同一套两栏弹窗（左侧模块导航 + 右侧内容）。
- * 模块：基本信息 / 工具 / Skills / MCP / 子 Agent / 报告组 / 提示词。
+ * 项目助理编辑器：与Agent 编辑器同一套两栏弹窗（左侧模块导航 + 右侧内容）。
+ * 模块：基本信息 / 工具 / Skills / MCP / Agent / 报告组 / 提示词。
  */
 async function openAssistantEditor(proj) {
   const asst = state.assistantByProject?.[proj] ?? { agents: [], instructions: "", model: null };
@@ -3943,7 +3943,7 @@ async function openAssistantEditor(proj) {
   const selectedReports = new Set(asst.reports ?? []);
 
   const promptEditor = createPromptEditor({
-    value: asst.instructions || `你是项目「${proj}」的助理。理解用户意图，必要时将任务派发给合适的子 Agent，并汇总结果。`,
+    value: asst.instructions || `你是项目「${proj}」的助理。理解用户意图，必要时将任务派发给合适的直属 Agent，并汇总结果。`,
   });
   const instructions = promptEditor.textarea;
   // toolsGroup / mcpPicker 由各模块的 render 回调填充；Skills 模块依赖 toolsGroup.refresh()，
@@ -4003,10 +4003,10 @@ async function openAssistantEditor(proj) {
     },
     {
       id: "agents",
-      label: "🤖 子 Agent",
+      label: "🤖 Agent",
       render(container) {
         appendAgentCheckboxGroup(container, {
-          title: "可派发的子 Agent",
+          title: "可派发的直属 Agent",
           description: "项目 Agent 创建后始终启用；全局 Agent 可按需授权给当前助理。",
           choices: [
             ...catalog.project.map((agent) => ({ value: `project:${agent.name}`, label: `${agent.name}（项目内置，不可关闭）`, required: true })),
@@ -4207,7 +4207,7 @@ document.getElementById("new-project").onclick = async () => {
   }
   expandedProjects.add(name);
   saveExpandedProjects();
-  // 子 Agent 永远展开，无需 agents-${name} 标记。
+  // Agent 永远展开，无需 agents-${name} 标记。
   selected = { type: "conversation", project: name, id: String(data.conversationId) };
   setMobilePanel("view");
   refresh();
@@ -4977,12 +4977,12 @@ async function renderDrawerAgents(panel) {
     row.appendChild(actions);
     panel.appendChild(row);
   }
-  // 元项目子 Agent（只读，由宿主机直接管理 .md 文件）
+  // 元项目 Agent（只读，由宿主机直接管理 .md 文件）
   if (metaAgents.length > 0) {
     const metaHead = el("div", "drawer-section-head");
     const metaTitle = el("div");
-    metaTitle.appendChild(el("h3", "", "🔧 元项目子 Agents"));
-    metaTitle.appendChild(el("div", "muted", `属于元项目「${metaName}」，业务项目助理看不到这里的子 Agent。文件受保护，仅在宿主机管理。`));
+    metaTitle.appendChild(el("h3", "", "🔧 元项目 Agents"));
+    metaTitle.appendChild(el("div", "muted", `属于元项目「${metaName}」，业务项目助理看不到这里的直属 Agent。文件受保护，仅在宿主机管理。`));
     metaHead.appendChild(metaTitle);
     panel.appendChild(metaHead);
     for (const agent of metaAgents) {
@@ -5356,14 +5356,14 @@ function skillReadLinkage(selectedSkills, selectedTools) {
 }
 
 /**
- * 子 Agent 编辑器：两栏弹窗（左侧模块导航 + 右侧内容），骨架复用系统设置。
+ * Agent 编辑器：两栏弹窗（左侧模块导航 + 右侧内容），骨架复用系统设置。
  * 模块：基本信息 / 工具 / Skills / MCP / 报告组 / 提示词。
  * 提示词单独占一个模块并铺满右侧，编辑长提示词时不用在小弹窗里挤。
  */
 async function openAgentEditor({ scope, project = null, existing = null, parentPath = null, onSaved = null }) {
   if (scope === "meta" || existing?.locked) {
     alert(scope === "meta"
-      ? "元项目子 agent 不可通过 UI 编辑；请在宿主机直接编辑 /home/agent/.pi/agent/meta/agents/ 下的 .md 文件。"
+      ? "元项目 Agent 不可通过 UI 编辑；请在宿主机直接编辑 /home/agent/.pi/agent/meta/agents/ 下的 .md 文件。"
       : "该 Agent 已锁定（locked=true），不可编辑。可通过 tools:[] 软停用。");
     return;
   }
