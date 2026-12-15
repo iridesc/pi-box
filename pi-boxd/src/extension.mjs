@@ -14,6 +14,7 @@ import {
   resolveAssistantTools,
 } from "./agents.mjs";
 import { runCommand } from "./exec.mjs";
+import { AgentPathError, assertDirectChild } from "./agent-paths.mjs";
 import { acquireScheduleLock, logLine, markOccurrence, openRunLog, writeSkippedLog } from "./schedule-log.mjs";
 import { scheduleOutcome } from "./schedule-outcome.mjs";
 
@@ -155,19 +156,27 @@ export function makeSubagentTool(getPiBoxExtension) {
         return reply(lines.length === 0 ? "（没有子 agent）" : lines.join("\n"));
       }
       if (!name) return reply(`${action} 需要 name`);
+      // 层级纪律：只能派给自己的直属 Agent。跨层路径在这里就被拒，
+      // 不给模型"拼一个 a/b 试试"的机会。
+      let directName;
+      try {
+        directName = assertDirectChild(null, name);
+      } catch (error) {
+        return reply(error instanceof AgentPathError ? error.message : `Agent 路径非法：${name}`);
+      }
       const enabledDef = action === "spawn" || action === "send"
-        ? await loadEnabledAgentDef(projectName, name)
+        ? await loadEnabledAgentDef(projectName, directName)
         : null;
       if ((action === "spawn" || action === "send") && !enabledDef) {
-        return reply(`Agent "${name}" 未在当前项目启用`);
+        return reply(`Agent "${directName}" 未在当前项目启用`);
       }
-      const agent = Object.hasOwn(state.agents, name) ? state.agents[name] : undefined;
-      if (action !== "spawn" && agent === undefined) return reply(`没有名为 ${name} 的子 agent`);
+      const agent = Object.hasOwn(state.agents, directName) ? state.agents[directName] : undefined;
+      if (action !== "spawn" && agent === undefined) return reply(`没有名为 ${directName} 的子 agent`);
 
       if (action === "stop") {
         const handle = await api.conversation(agent.conversationId, ctx);
         await handle.abort(ctx);
-        return reply(`已停止 ${name}`, agent.conversationId);
+        return reply(`已停止 ${directName}`, agent.conversationId);
       }
       if (!message) return reply(`${action} 需要 message`);
 
@@ -176,7 +185,7 @@ export function makeSubagentTool(getPiBoxExtension) {
         const background = { ownership: { kind: "conversation" }, background: true };
         let reused = false;
         if (action === "spawn") {
-          if (Object.hasOwn(s.agents, name)) {
+          if (Object.hasOwn(s.agents, directName)) {
             // Agent 是持久会话；重复 spawn（包括改名后的第一次派发）应复用并排队，而不是静默丢弃任务。
             reused = true;
           } else {
@@ -194,17 +203,17 @@ export function makeSubagentTool(getPiBoxExtension) {
             await setConversationMeta(tx, child.id, {
               project: projectName,
               actorType: "agent",
-              actorName: name,
+              actorName: directName,
               source: "subagent",
-              title: name,
+              title: directName,
               parentConversationId: String(api.conversationId),
               createdAt: new Date().toISOString(),
             });
-            s.agents[name] = { conversationId: child.id, reported: [] };
+            s.agents[directName] = { conversationId: child.id, reported: [] };
           }
         }
-        const conversationId = s.agents[name].conversationId;
-        const input = { name, conversationId, message, followUp: reused || (action === "send" && followUp === true) };
+        const conversationId = s.agents[directName].conversationId;
+        const input = { name: directName, conversationId, message, followUp: reused || (action === "send" && followUp === true) };
         s.reporters = s.reporters ?? {};
         const reporterId = await tx.createTask(ReporterTask, input, background);
         s.reporters[String(reporterId)] = reporterId;

@@ -6,11 +6,12 @@
 //   元项目（meta）   <META_DIR>/assistant.md + <META_DIR>/agents/<name>.md
 //                   —— 平台管理员，身份特殊，业务项目助理看不到这里的子 agent
 // 加载链：项目内同名优先 → 全局库兜底
-import { readdir, readFile, writeFile, mkdir, unlink, rename, stat } from "node:fs/promises";
-import { basename, join, dirname } from "node:path";
+import { readdir, readFile, writeFile, mkdir, unlink, rename, stat, realpath } from "node:fs/promises";
+import { basename, join, dirname, resolve, sep } from "node:path";
 import { PROJECTS_DIR, GLOBAL_AGENTS_DIR, META_PROJECT, META_DIR, META_AGENTS_DIR } from "./paths.mjs";
 import { models, currentModel, resolveModelRef } from "./model.mjs";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { AgentPathError, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 
 /** 内置工具（CodingTools）：名字允许写进 tools，且严格校验，写错即报错。 */
 const BUILTIN_TOOL_BY_NAME = new Map((CodingTools.tools ?? []).map((tool) => [tool.name, tool]));
@@ -310,13 +311,15 @@ function agentDefCandidates(projectName, agentPath) {
   return list;
 }
 
-/** 读 agent 定义（项目优先 → 全局兜底）。找不到返回 null。 */
+/** 读 agent 定义（项目优先 → 全局兜底）。找不到返回 null。
+ *  路径规范化与写入路径完全一致（都走 agentFilePath）。 */
 export async function loadAgentDef(projectName, agentPath) {
-  for (const p of agentDefCandidates(projectName, agentPath)) {
+  const canonical = canonicalAgentPath(agentPath);
+  for (const p of agentDefCandidates(projectName, canonical)) {
     try {
       return {
-        name: String(agentPath).split("/").pop(),
-        path: agentPath,
+        name: canonical.split("/").pop(),
+        path: canonical,
         source: p,
         scope: p.startsWith(GLOBAL_AGENTS_DIR) ? "global" : "project",
         ...parseAgentDef(await readFile(p, "utf-8")),
@@ -552,11 +555,13 @@ export async function listAgentCatalog(projectName) {
  * 后端派发时再次检查授权，避免仅靠前端隐藏全局 Agent。
  * 业务项目永远不能加载 meta 目录下的 agent；元项目只能加载自己目录下的 Agent。
  *
- * 入参是**路径**（根层就是名字）。当前只允许助理的直属 Agent（嵌套派发见后续实现）。
+ * 入参是**路径**（根层就是名字）。只允许助理的直属 Agent —— 嵌套 Agent
+ * 由它自己的上级去派（跨层派发由 assertDirectChild 拒绝）。
  */
 export async function loadEnabledAgentDef(projectName, agentPath) {
+  const canonical = canonicalAgentPath(agentPath);
   const tree = await listAgentTree(projectName);
-  const node = tree.find((item) => item.path === agentPath);
+  const node = tree.find((item) => item.path === canonical);
   if (!node) return null;
   if (projectName === META_PROJECT) return node;
   if (node.scope === "global") {
@@ -697,28 +702,77 @@ export async function listProjects() {
   });
 }
 
+/** agent 根目录（某个 scope 下所有 Agent 定义所在目录）。 */
+export function agentRootDir(projectName, scope) {
+  if (scope === "meta") return META_AGENTS_DIR;
+  if (scope === "global") return GLOBAL_AGENTS_DIR;
+  return join(PROJECTS_DIR, projectName, ".pi", "agents");
+}
+
 /**
- * agent 定义文件路径（按 scope）。
+ * agent 定义文件路径（按 scope）—— **路径解析的唯一实现**。
  *
  * 身份 = 路径：项目内用相对路径（如 "research/web"），落在
- * <project>/.pi/agents/research/web.md。全局库与元项目同规则（全局库保持扁平，
- * 但路径规则一致，将来嵌套也不用改接口）。
+ * <project>/.pi/agents/research/web.md。全局库与元项目同规则。
+ *
+ * 路径规范化统一走 agent-paths.mjs：拒绝 ..、绝对路径、空段、非法字符。
+ * 读定义、写定义、派发查找三条路径都调这里 → 答案必然一致。
  */
 export function agentFilePath(projectName, agentPath, scope) {
-  const segments = String(agentPath).split("/").filter(Boolean);
+  const segments = normalizeAgentPath(agentPath);
   const file = `${segments.pop()}.md`;
-  const dir = scope === "meta"
-    ? META_AGENTS_DIR
-    : scope === "global"
-      ? GLOBAL_AGENTS_DIR
-      : join(PROJECTS_DIR, projectName, ".pi", "agents");
-  return join(dir, ...segments, file);
+  return join(agentRootDir(projectName, scope), ...segments, file);
+}
+
+/**
+ * 解析后的真实路径必须落在 agent 根目录内（防符号链接逃逸）。
+ *
+ * 为什么需要：目录树是层级边界；一个指向外部的符号链接会让"层级"变成谎言
+ * —— 模型能通过派发读到根目录之外的文件。检查的是 realpath（解引用后），
+ * 不是字面路径。
+ *
+ * 文件不存在时 realpath 会失败 → 退回到字面路径的规范化检查
+ * （新建文件走这条路）。
+ */
+export async function assertWithinAgentRoot(rootDir, filePath) {
+  const root = await realpath(rootDir).catch(() => resolve(rootDir));
+  let target;
+  try {
+    target = await realpath(filePath);
+  } catch {
+    // 还不存在：检查将要创建的父目录（最近的已存在祖先）。
+    let dir = dirname(filePath);
+    for (;;) {
+      try {
+        target = await realpath(dir);
+        break;
+      } catch {
+        const parent = dirname(dir);
+        if (parent === dir) {
+          target = resolve(dir);
+          break;
+        }
+        dir = parent;
+      }
+    }
+  }
+  const normalizedRoot = root.endsWith(sep) ? root : root + sep;
+  if (target !== root && !target.startsWith(normalizedRoot)) {
+    throw new AgentPathError(
+      `Agent 路径越出了 Agent 根目录（可能是符号链接指向外部）：${filePath}`,
+    );
+  }
+  return target;
 }
 
 /** 保存 agent 定义到文件。agentPath 是相对路径（如 "research/web"）；未传时用 name。
  *  未传 icon / reports 时保留文件里已有的值，避免在编辑器里改配置时把它们冲掉。 */
 export async function saveAgentFile(projectName, name, scope, def, agentPath = null) {
   const file = agentFilePath(projectName, agentPath ?? name, scope);
+  // 先建目录（根目录本身可能还不存在），再确认落点仍在 agent 根目录内
+  // （防符号链接把写操作引到外部）。
+  await mkdir(dirname(file), { recursive: true });
+  await assertWithinAgentRoot(agentRootDir(projectName, scope), file);
   let icon = def.icon;
   let reports = def.reports;
   let mcpTools = def.mcpTools;
@@ -730,16 +784,19 @@ export async function saveAgentFile(projectName, name, scope, def, agentPath = n
     if (reports === undefined) reports = existing?.reports ?? null;
     if (mcpTools === undefined) mcpTools = existing?.mcpTools ?? null;
   }
-  await mkdir(dirname(file), { recursive: true });
   await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools }), "utf-8");
   return file;
 }
 
-/** 重命名 Agent 定义；全局 Agent 同时迁移各项目助理中的授权引用。 */
+/** 重命名 Agent 定义；全局 Agent 同时迁移各项目助理中的授权引用。
+ *  嵌套 Agent 的重命名（连带下级迁移）由专门的流程处理，不走这里。 */
 export async function renameAgentFile(projectName, oldName, newName, scope) {
   if (oldName === newName) return agentFilePath(projectName, newName, scope);
   const oldFile = agentFilePath(projectName, oldName, scope);
   const newFile = agentFilePath(projectName, newName, scope);
+  // 源与目标都要落在 agent 根目录内（防符号链接把改名引到外部）。
+  await assertWithinAgentRoot(agentRootDir(projectName, scope), oldFile);
+  await assertWithinAgentRoot(agentRootDir(projectName, scope), newFile);
   try {
     await readFile(newFile, "utf-8");
     throw new Error(`Agent “${newName}”已存在`);
@@ -764,6 +821,8 @@ export async function renameAgentFile(projectName, oldName, newName, scope) {
  *  agentPath 给出时按路径定位（嵌套 Agent 的身份是路径）。 */
 export async function deleteAgentFile(projectName, name, scope, agentPath = null) {
   const file = agentFilePath(projectName, agentPath ?? name, scope);
+  // 删除同样要确认落点在 agent 根目录内（防符号链接把删除引到外部）。
+  await assertWithinAgentRoot(agentRootDir(projectName, scope), file);
   let current;
   try {
     current = parseAgentDef(await readFile(file, "utf-8"));
@@ -877,12 +936,9 @@ export async function setAssistantIcon(projectName, icon) {
 /** 只改子 Agent 图标；同理保留其余 frontmatter 字段。 */
 export async function setAgentIcon(projectName, name, scope, icon) {
   if (scope === "meta") throw new Error("元项目子 agent 图标固定，不可修改");
-  // name 可能是嵌套路径（如 "research/web"）：路径逃逸防护。
-  const segments = String(name).split("/");
-  if (segments.some((s) => !s || s === "." || s === "..")) {
-    throw new Error(`Agent 路径非法：${name}`);
-  }
+  // name 可能是嵌套路径（如 "research/web"）：路径规范化与其它入口同一处实现。
   const file = agentFilePath(projectName, name, scope);
+  await assertWithinAgentRoot(agentRootDir(projectName, scope), file);
   const def = await readFile(file, "utf-8").then((md) => parseAgentDef(md)).catch(() => null);
   if (!def) throw new Error(`Agent 定义不存在：${name}`);
   await writeFile(file, serializeAgentDef({ ...def, icon: normalizeIcon(icon) }), "utf-8");

@@ -8,6 +8,7 @@ import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, res
 import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR } from "./paths.mjs";
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
+import { AgentPathError, normalizeAgentPath } from "./agent-paths.mjs";
 import { listProjects, listAgents, listAgentTree, listDirectAgents, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentFile, renameAgentFile, deleteAgentFile, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameSubagentRecords, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
@@ -1014,14 +1015,13 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
           res.end(JSON.stringify({ error: "Agent 名只能含中文或其他语言的字母、数字、-、_" }));
           return;
         }
-        // 路径逃逸防护：只接受单层名或以 / 分隔的层级路径，不允许 .. / 绝对路径 / 空段。
+        // 路径合法性统一走 agent-paths.mjs（与读/写/派发同一处实现）。
         if (agentPath !== undefined && agentPath !== null) {
-          const raw = String(agentPath);
-          const segments = raw.split("/");
-          const bad = raw.startsWith("/") || raw.includes("..") || segments.some((s) => !s || !AGENT_NAME_RE.test(s));
-          if (bad) {
+          try {
+            normalizeAgentPath(agentPath);
+          } catch (error) {
             res.writeHead(400, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ error: "Agent 路径非法：只允许「名字」或「上级/名字」形式的相对路径" }));
+            res.end(JSON.stringify({ error: error.message }));
             return;
           }
         }
@@ -1170,14 +1170,13 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
           res.end(JSON.stringify({ error: "缺少 name" }));
           return;
         }
-        // 路径逃逸防护：只接受单层名或以 / 分隔的层级路径。
+        // 路径合法性统一走 agent-paths.mjs（与读/写/派发同一处实现）。
         if (agentPath !== undefined && agentPath !== null) {
-          const raw = String(agentPath);
-          const segments = raw.split("/");
-          const bad = raw.startsWith("/") || raw.includes("..") || segments.some((s) => !s || !AGENT_NAME_RE.test(s));
-          if (bad) {
+          try {
+            normalizeAgentPath(agentPath);
+          } catch (error) {
             res.writeHead(400, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ error: "Agent 路径非法：只允许「名字」或「上级/名字」形式的相对路径" }));
+            res.end(JSON.stringify({ error: error.message }));
             return;
           }
         }

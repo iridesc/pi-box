@@ -89,5 +89,5 @@ test("POST /api/agents 拒绝含 .. 的路径", async () => {
     }),
   });
   assert.equal(res.status, 400);
-  assert.match(res.body, /路径非法/);
+  assert.match(res.body, /路径逃逸/);
 });
