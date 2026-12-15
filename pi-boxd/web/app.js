@@ -547,8 +547,10 @@ function renderTree() {
     const renderAgentNode = (a, depth) => {
       const n = el("div", "tree-item tree-level-1");
       if (depth > 1) n.style.paddingLeft = `${28 + (depth - 1) * 16}px`;
-      const isSel = (selected?.type === "actor" && selected.project === proj && selected.actorType === "agent" && selected.actorName === a.path)
-        || (selectedConversation?.project === proj && selectedConversation.actorType === "agent" && selectedConversation.actorName === a.path);
+      const isSel = (selected?.type === "actor" && selected.project === proj && selected.actorType === "agent"
+        && (selected.actorName === a.path || selected.agentPath === a.path))
+        || (selectedConversation?.project === proj && selectedConversation.actorType === "agent"
+          && (selectedConversation.agentPath ?? selectedConversation.actorName) === a.path);
       if (isSel) n.classList.add("selected");
       n.appendChild(el("span", "tree-arrow", ""));
       const avatarText = a.icon || DEFAULT_ICONS.agent;
@@ -578,6 +580,11 @@ function renderTree() {
         const orphan = el("span", "tree-tag tree-tag-warn", "上级失效");
         orphan.title = `上级 Agent “${a.parentPath}” 的定义文件已不存在；请在编辑里重新选择上级`;
         n.appendChild(orphan);
+      }
+      if (a.shadowsGlobal) {
+        const shadow = el("span", "tree-tag tree-tag-warn", "遮蔽全局同名");
+        shadow.title = "项目内已有同名 Agent，已启用的全局同名 Agent 按项目定义优先被遮蔽；派发按名字只会到达项目内定义";
+        n.appendChild(shadow);
       }
 
       // 配置入口：name 后的 ⚙ 小按钮
@@ -618,7 +625,7 @@ function renderTree() {
 
       // 单击角色：第二栏展示该 Agent 的全部会话。
       n.onclick = () => {
-        selected = { type: "actor", project: proj, actorType: "agent", actorName: a.path };
+        selected = { type: "actor", project: proj, actorType: "agent", actorName: a.path, agentPath: a.path, agentDepth: a.depth };
         setMobilePanel("sessions");
         render();
       };
@@ -1907,7 +1914,16 @@ function paintUploadProgress(fb, dir, percent) {
 function sessionSourceLabel(conversation) {
   if (conversation.source === "main") return "项目主会话";
   if (conversation.source === "schedule") return "定时任务";
-  if (conversation.source === "subagent") return `由助理会话 #${conversation.parentConversationId ?? "—"} 派发`;
+  if (conversation.source === "subagent") {
+    const parentId = conversation.parentConversationId ?? "—";
+    const parent = (state?.conversations ?? []).find((item) => item.id === String(conversation.parentConversationId));
+    // 父会话不在当前快照（例如超出扫描上限）时，用元数据记录的上级路径兜底。
+    const parentPath = (parent?.actorType === "agent" ? (parent.agentPath ?? parent.actorName) : null)
+      ?? conversation.parentAgentPath
+      ?? null;
+    if (parentPath) return `由上级 ${parentPath}（会话 #${parentId}）派发`;
+    return `由助理会话 #${parentId} 派发`;
+  }
   if (conversation.source === "manual") return "手动创建";
   return conversation.owner ? "后台会话" : "项目会话";
 }
@@ -1917,7 +1933,23 @@ function actorFromSelection() {
   if (selected?.type !== "conversation") return null;
   const conversation = state.conversations.find((item) => item.id === selected.id);
   if (!conversation?.actorType) return null;
-  return { project: conversation.project, actorType: conversation.actorType, actorName: conversation.actorName };
+  const identity = conversation.agentPath ?? conversation.actorName;
+  return {
+    project: conversation.project,
+    actorType: conversation.actorType,
+    actorName: identity,
+    agentPath: identity,
+    agentDepth: conversation.agentDepth ?? null,
+  };
+}
+
+/** 当前选中的是否是嵌套 Agent（深度 > 1）：只能由上级派发，不能直接建会话。 */
+function isNestedActor(actor) {
+  if (!actor || actor.actorType !== "agent") return false;
+  if (Number(actor.agentDepth ?? 0) > 1) return true;
+  const identity = actor.agentPath ?? actor.actorName;
+  const node = (agentsCache?.[actor.project] ?? []).find((item) => (item.path ?? item.name) === identity);
+  return Number(node?.depth ?? 1) > 1;
 }
 
 // ─── 上下文占用 ─────────────────────────────────────────────────────────────
@@ -2165,10 +2197,13 @@ function renderSessions() {
   const body = document.getElementById("session-list");
   const createButton = document.getElementById("new-conversation");
   const actor = actorFromSelection();
-  createButton.disabled = !actor;
-  createButton.title = actor
-    ? `为${actor.actorType === "assistant" ? "助理" : ` Agent ${actor.actorName}`}新建独立会话`
-    : "请先选择助理或 Agent";
+  const nestedActor = isNestedActor(actor);
+  createButton.disabled = !actor || nestedActor;
+  createButton.title = !actor
+    ? "请先选择助理或 Agent"
+    : nestedActor
+      ? "嵌套 Agent 不能直接新建会话，必须由它的上级派发"
+      : `为${actor.actorType === "assistant" ? "助理" : ` Agent ${actor.actorName}`}新建独立会话`;
   if (!actor) {
     body.replaceChildren(el("div", "session-empty", "请在第一栏选择一个助理或 Agent，这里会显示它的全部会话。"));
     sessionItemNodes.clear();
@@ -2178,10 +2213,12 @@ function renderSessions() {
   const heading = el("div", "session-context");
   heading.appendChild(el("strong", "", `${actorIcon(actor.project, actor.actorType, actor.actorName)} ${actor.actorType === "assistant" ? "助理" : actor.actorName}`));
   heading.appendChild(el("span", "", actor.project));
+  if (nestedActor) heading.appendChild(el("span", "muted", "嵌套 Agent 只能由上级派发，不能直接建会话"));
   body.replaceChildren(heading);
+  const actorIdentity = actor.agentPath ?? actor.actorName;
   const conversations = (state?.conversations ?? [])
     .filter((item) => item.project === actor.project && item.actorType === actor.actorType
-      && (actor.actorType !== "agent" || item.actorName === actor.actorName))
+      && (actor.actorType !== "agent" || (item.agentPath ?? item.actorName) === actorIdentity))
     .sort((a, b) => {
       const active = (value) => value.status === "running" || value.status === "waiting-tool" ? 1 : 0;
       return active(b) - active(a) || String(b.createdAt ?? b.id).localeCompare(String(a.createdAt ?? b.id));
@@ -2957,12 +2994,15 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
         info.appendChild(el("div", "project-agent-name", agent.name));
         const meta = [agent.scope === "global" ? "全局 Agent" : "项目 Agent"];
         if (depth > 1) meta.push(`上级 ${agent.parentPath}`);
+        if (agent.shadowsGlobal) meta.push("已启用全局同名但被项目定义遮蔽");
         if (agent.model) meta.push(agent.model);
         if ((agent.reports ?? []).length) meta.push(`报告组 ${agent.reports.join("、")}`);
         info.appendChild(el("div", "project-agent-meta", meta.join(" · ")));
         row.appendChild(info);
 
-        if (agent.scope !== "meta") {
+        // 项目设置里只对项目 Agent 提供写操作；全局 Agent 在系统设置 → 全局 Agents 里管理，
+        // 元项目 Agent 仅展示（定义只能在宿主机维护）。
+        if (agent.scope === "project") {
           // 在这个 Agent 下面新建直属 Agent（层级 = 目录结构）。
           const add = el("button", "btn-secondary project-agent-btn", "＋ 下级");
           add.type = "button";
@@ -3885,7 +3925,7 @@ function getComposer(convKey, conv) {
   }
   composer.conv = conv;
   composer.input.placeholder = conv.actorType === "agent"
-    ? `和 Agent ${conv.actorName || ""} 对话…`
+    ? `和 Agent ${conv.agentPath || conv.actorName || ""} 对话…`
     : "和项目助理对话…";
   composer.input.disabled = !state.hasKey;
   composer.btn.disabled = !state.hasKey;
@@ -4010,7 +4050,13 @@ async function openAssistantEditor(proj) {
           description: "项目 Agent 创建后始终启用；全局 Agent 可按需授权给当前助理。",
           choices: [
             ...catalog.project.map((agent) => ({ value: `project:${agent.name}`, label: `${agent.name}（项目内置，不可关闭）`, required: true })),
-            ...catalog.global.map((agent) => ({ value: agent.name, label: `${agent.name}（全局）` })),
+            ...(() => {
+              const projectNames = new Set(catalog.project.map((agent) => agent.name));
+              return catalog.global.map((agent) => ({
+                value: agent.name,
+                label: `${agent.name}（全局${projectNames.has(agent.name) ? "，与项目同名时被项目定义遮蔽" : ""}）`,
+              }));
+            })(),
           ],
           selectedValues: selectedGlobals,
           disabledWhen: (choice) => choice.required === true,
@@ -4985,12 +5031,16 @@ async function renderDrawerAgents(panel) {
     metaTitle.appendChild(el("div", "muted", `属于元项目「${metaName}」，业务项目助理看不到这里的直属 Agent。文件受保护，仅在宿主机管理。`));
     metaHead.appendChild(metaTitle);
     panel.appendChild(metaHead);
-    for (const agent of metaAgents) {
+    const metaByPath = new Map(metaAgents.map((agent) => [agent.path, agent]));
+    const renderedMeta = new Set();
+    const renderMetaAgent = (agent, depth) => {
+      renderedMeta.add(agent.path);
       const row = el("div", "drawer-row");
       const left = el("div", "drawer-row-main");
+      if (depth > 1) left.style.paddingLeft = `${(depth - 1) * 16}px`;
       const rowTitle = el("div", "drawer-row-title");
       rowTitle.appendChild(el("span", "agent-avatar agent-avatar-meta", "🤖"));
-      rowTitle.appendChild(el("span", "", agent.name));
+      rowTitle.appendChild(el("span", "", agent.path ?? agent.name));
       if (agent.locked) rowTitle.appendChild(el("span", "tree-tag", "🔒锁"));
       left.appendChild(rowTitle);
       left.appendChild(el("div", "muted drawer-row-desc", agent.instructions || "（无描述）"));
@@ -5000,6 +5050,14 @@ async function renderDrawerAgents(panel) {
       actions.appendChild(lock);
       row.appendChild(actions);
       panel.appendChild(row);
+      for (const childPath of agent.children ?? []) {
+        const child = metaByPath.get(childPath);
+        if (child) renderMetaAgent(child, depth + 1);
+      }
+    };
+    for (const agent of metaAgents.filter((item) => item.parentPath === null)) renderMetaAgent(agent, 1);
+    for (const agent of metaAgents.filter((item) => !renderedMeta.has(item.path))) {
+      renderMetaAgent(agent, Math.max(1, String(agent.path ?? "").split("/").length));
     }
   }
 }
@@ -5390,6 +5448,8 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
     parentSelect = document.createElement("select");
     parentSelect.appendChild(new Option("项目助理（根）", ""));
     for (const node of agentsCache?.[project] ?? []) {
+      // 全局 Agent 库保持扁平，不能作为任何 Agent 的上级；上级失效的节点也不能再被选择。
+      if (node.scope === "global" || node.parentMissing) continue;
       // 编辑自己时，不能把自己（或自己的后代）当上级 —— 那会形成环。
       const isSelfOrDescendant = existing?.path && (node.path === existing.path || node.path.startsWith(`${existing.path}/`));
       if (isSelfOrDescendant) continue;

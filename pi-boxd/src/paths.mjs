@@ -36,6 +36,25 @@ export const PORT = Number(process.env.PORT ?? 8787);
 export function publicUrl() {
   return String(process.env.PI_BOX_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
 }
+
+/** 项目名 → 项目工作目录。元项目独立于 PROJECTS_DIR。 */
+export function projectCwd(project) {
+  return project === META_PROJECT ? META_DIR : join(PROJECTS_DIR, project);
+}
+
+/**
+ * 工作目录 → 项目名（兼容没有 ConversationMeta 的历史会话）。
+ *
+ * 只认元项目目录本身与 PROJECTS_DIR 的直接子目录；不做字符串前缀匹配，
+ * 避免元项目目录被 PI_BOX_META_DIR 覆盖成任意路径时解析错项目。
+ */
+export function projectFromCwd(cwd) {
+  if (!cwd) return null;
+  const abs = resolve(cwd);
+  if (abs === META_DIR) return META_PROJECT;
+  if (dirname(abs) === resolve(PROJECTS_DIR)) return basename(abs);
+  return null;
+}
 // 静态页面目录
 export const WEB_DIR = process.env.PI_BOXD_WEB_DIR
   ? resolve(process.env.PI_BOXD_WEB_DIR)

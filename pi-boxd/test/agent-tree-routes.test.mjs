@@ -18,7 +18,20 @@ await write(join(root, "workspace", "demo", ".pi", "agents", "research.md"), "--
 await write(join(root, "workspace", "demo", ".pi", "agents", "research", "web.md"), "---\ntools: [read]\n---\n\n网页\n");
 
 const { buildExtraRoutes } = await import("../src/routes.mjs");
-const { listAgentTree } = await import("../src/agents.mjs");
+const { listAgentTree, saveAgentFile, saveAssistantFile, setToolCatalog } = await import("../src/agents.mjs");
+setToolCatalog([{ extension: { name: "pi-box-reports" }, tool: { name: "report_publish", parameters: {}, execute: async () => ({}) } }]);
+
+function fakeHarness({ failOn = null } = {}) {
+  let calls = 0;
+  return {
+    async commit(fn) {
+      calls += 1;
+      if (failOn !== null && calls === failOn) throw new Error("模拟会话同步失败");
+      return fn({ scanConversations: () => ({ items: [] }) });
+    },
+    async snapshot() { return null; },
+  };
+}
 
 function mockRes() {
   return {
@@ -42,7 +55,7 @@ async function call(route, req) {
 test.after(async () => { await rm(root, { recursive: true, force: true }); });
 
 test("GET /api/agents 返回整棵树，条目带 path / parentPath / depth / children", async () => {
-  const routes = buildExtraRoutes(null, null, null);
+  const routes = buildExtraRoutes(fakeHarness(), {}, null);
   const res = await call(routes["/api/agents"], {
     method: "GET", url: "/api/agents?project=demo", headers: { host: "x" },
   });
@@ -57,7 +70,7 @@ test("GET /api/agents 返回整棵树，条目带 path / parentPath / depth / ch
 });
 
 test("POST /api/agents 传 path 时写到嵌套位置，不落到根层", async () => {
-  const routes = buildExtraRoutes(null, null, null);
+  const routes = buildExtraRoutes(fakeHarness(), {}, null);
   const res = await call(routes["/api/agents"], {
     method: "POST",
     headers: { host: "x" },
@@ -79,7 +92,7 @@ test("POST /api/agents 传 path 时写到嵌套位置，不落到根层", async 
 });
 
 test("POST /api/agents 拒绝含 .. 的路径", async () => {
-  const routes = buildExtraRoutes(null, null, null);
+  const routes = buildExtraRoutes(fakeHarness(), {}, null);
   const res = await call(routes["/api/agents"], {
     method: "POST",
     headers: { host: "x" },
@@ -93,7 +106,7 @@ test("POST /api/agents 拒绝含 .. 的路径", async () => {
 });
 
 test("POST /api/agents 指定不存在的上级时拒绝，不产生孤儿定义", async () => {
-  const routes = buildExtraRoutes(null, null, null);
+  const routes = buildExtraRoutes(fakeHarness(), {}, null);
   const res = await call(routes["/api/agents"], {
     method: "POST",
     headers: { host: "x" },
@@ -111,7 +124,7 @@ test("POST /api/agents 指定不存在的上级时拒绝，不产生孤儿定义
 test("POST /api/agents 带 oldPath 改上级时，文件搬进新上级目录并清理旧位置", async () => {
   // 准备第二个上级 ops 和它的目录。
   await write(join(root, "workspace", "demo", ".pi", "agents", "ops.md"), "---\ntools: [read]\n---\n\n运维\n");
-  const routes = buildExtraRoutes(null, null, null);
+  const routes = buildExtraRoutes(fakeHarness(), {}, null);
   await call(routes["/api/agents"], {
     method: "POST",
     headers: { host: "x" },
@@ -125,4 +138,79 @@ test("POST /api/agents 带 oldPath 改上级时，文件搬进新上级目录并
   const moved = tree.find((node) => node.path === "ops/web");
   assert.ok(moved, "应落到新上级目录");
   assert.equal(moved.parentPath, "ops");
+});
+
+test("POST /api/agents 拒绝把全局 Agent 当作上级（全局库保持扁平）", async () => {
+  await saveAgentFile(null, "shared-global", "global", { tools: ["read"], instructions: "全局" });
+  await saveAssistantFile("demo", { agents: ["shared-global"], instructions: "main" });
+  const routes = buildExtraRoutes(fakeHarness(), {}, null);
+  const res = await call(routes["/api/agents"], {
+    method: "POST",
+    headers: { host: "x" },
+    body: JSON.stringify({
+      project: "demo", name: "child", path: "shared-global/child", scope: "project",
+      model: null, tools: ["read"], instructions: "不应落盘",
+    }),
+  });
+  assert.equal(res.status, 400);
+  assert.match(res.body, /全局 Agent 不参与嵌套/);
+  const tree = await listAgentTree("demo");
+  assert.equal(tree.find((node) => node.path === "shared-global/child"), undefined);
+});
+
+test("保存校验失败时不迁移子树也不更新会话引用", async () => {
+  await saveAgentFile("demo", "move-src", "project", { tools: ["read"], instructions: "源" }, "research/move-src");
+  const routes = buildExtraRoutes(fakeHarness(), {}, null);
+  const res = await call(routes["/api/agents"], {
+    method: "POST",
+    headers: { host: "x" },
+    body: JSON.stringify({
+      project: "demo", name: "move-dst", oldName: "move-src", oldPath: "research/move-src",
+      path: "research/move-dst", scope: "project", model: null, tools: ["read", "report_publish"],
+      reports: ["不存在的报告组"], instructions: "目标",
+    }),
+  });
+  assert.equal(res.status, 400);
+  assert.match(res.body, /报告组不存在/);
+  const tree = await listAgentTree("demo");
+  assert.ok(tree.find((node) => node.path === "research/move-src"), "校验失败时源定义应保持原位");
+  assert.equal(tree.find((node) => node.path === "research/move-dst"), undefined, "不应产生迁移后的定义");
+});
+
+test("配置同步失败时回滚定义迁移、下级目录与会话引用", async () => {
+  await write(join(root, "workspace", "demo", ".pi", "agents", "rollback.md"), "---\ntools: [read]\n---\n\n上级\n");
+  await saveAgentFile("demo", "mv-src", "project", { tools: ["read"], instructions: "源" }, "research/mv-src");
+  await saveAgentFile("demo", "kid", "project", { tools: ["read"], instructions: "下级" }, "research/mv-src/kid");
+  const routes = buildExtraRoutes(fakeHarness({ failOn: 2 }), {}, null);
+  const res = await call(routes["/api/agents"], {
+    method: "POST",
+    headers: { host: "x" },
+    body: JSON.stringify({
+      project: "demo", name: "mv-src", oldName: "mv-src", oldPath: "research/mv-src",
+      path: "rollback/mv-src", scope: "project", model: null, tools: ["read"], instructions: "目标",
+    }),
+  });
+  assert.equal(res.status, 400);
+  assert.match(res.body, /模拟会话同步失败/);
+  const tree = await listAgentTree("demo");
+  const restored = tree.find((node) => node.path === "research/mv-src");
+  assert.ok(restored, "定义应回到旧位置");
+  assert.equal(restored.instructions.trim(), "源", "旧定义内容应保持不变");
+  assert.ok(tree.find((node) => node.path === "research/mv-src/kid"), "下级目录应随定义一起回滚");
+  assert.equal(tree.find((node) => node.path === "rollback/mv-src"), undefined, "不应残留迁移后的定义");
+});
+
+test("新建 Agent 同步失败时删除刚落盘的定义文件", async () => {
+  const routes = buildExtraRoutes(fakeHarness({ failOn: 1 }), {}, null);
+  const res = await call(routes["/api/agents"], {
+    method: "POST",
+    headers: { host: "x" },
+    body: JSON.stringify({
+      project: "demo", name: "failing-new", scope: "project", model: null,
+      tools: ["read"], instructions: "新建失败",
+    }),
+  });
+  assert.equal(res.status, 400);
+  const tree = await listAgentTree("demo");
+  assert.equal(tree.find((node) => node.path === "failing-new"), undefined);
 });

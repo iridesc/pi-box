@@ -5,7 +5,7 @@
 //   抄一遍 —— 抄了会漂移，不抄就失效。
 //
 // 为什么独立扩展（而不是塞进 pi-box 扩展）：
-//   Agent 会话创建时会 `extensions: { remove: [pi-box] }` 防递归，
+//   Agent 会话创建时会 `extensions: { remove: [pi-box] }` 隔离主会话能力，
 //   挂在那里会让最需要这条规则的直属 Agent 反而拿不到。
 import { defineExtension, section } from "@earendil-works/pi-durable";
 

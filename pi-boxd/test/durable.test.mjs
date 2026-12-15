@@ -26,7 +26,7 @@ const {
   parseAgentDef,
   serializeAgentDef,
   saveAgentFile,
-  renameAgentFile,
+  renameAgentSubtree,
   saveAssistantFile,
   loadAssistant,
   listAgents,
@@ -154,12 +154,12 @@ test("agent definitions can be renamed and global assistant references follow", 
   const project = "agent-rename-test";
   await mkdir(join(process.env.PI_BOX_WORKSPACE, project), { recursive: true });
   await saveAgentFile(project, "旧项目Agent", "project", { tools: ["read"], instructions: "project rename" });
-  await renameAgentFile(project, "旧项目Agent", "新项目Agent", "project");
+  await renameAgentSubtree(project, "旧项目Agent", "新项目Agent", "project");
   assert.deepEqual((await listAgents(project)).map((agent) => agent.name), ["新项目Agent"]);
 
   await saveAgentFile(null, "旧全局Agent", "global", { tools: ["read"], instructions: "global rename" });
   await saveAssistantFile(project, { agents: ["旧全局Agent"], instructions: "main" });
-  await renameAgentFile(null, "旧全局Agent", "新全局Agent", "global");
+  await renameAgentSubtree(null, "旧全局Agent", "新全局Agent", "global");
   assert.deepEqual((await loadAssistant(project)).agents, ["新全局Agent"]);
   assert.ok((await listAgents(project)).some((agent) => agent.name === "新全局Agent"));
 });

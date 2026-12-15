@@ -1,9 +1,20 @@
 // 左栏状态聚合：Agent 与助理两份状态，同名多会话取最活跃的那一个。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { aggregateActorStatus } from "../src/harness.mjs";
+import { aggregateActorStatus, backfillLegacySpawnedSessions } from "../src/harness.mjs";
 
 const conv = (id, actorType, actorName, status, source = "subagent") => ({ id, actorType, actorName, status, source });
+
+test("不同路径的同名 Agent 按 agentPath 聚合，不串状态", () => {
+  const { agents } = aggregateActorStatus([
+    { ...conv("40", "agent", "web", "running"), agentPath: "lead/web" },
+    { ...conv("41", "agent", "web", "idle"), agentPath: "ops/web" },
+  ]);
+  assert.equal(agents["lead/web"].status, "running");
+  assert.equal(agents["ops/web"].status, "idle");
+  assert.deepEqual(agents["lead/web"].conversationIds, ["40"]);
+  assert.deepEqual(agents["ops/web"].conversationIds, ["41"]);
+});
 
 test("助理状态单独聚合，包含主会话/手动会话/定时任务派生的会话", () => {
   const { agents, assistant } = aggregateActorStatus([
@@ -46,4 +57,45 @@ test("未知状态当作最低优先级，不覆盖已有状态", () => {
   ]);
   assert.equal(assistant.status, "waiting-tool");
   assert.deepEqual(assistant.conversationIds, ["30", "31"]);
+});
+
+test("历史派发会话按 Subagents 记录回填嵌套 Agent 路径与直接上级路径", async () => {
+  const conversations = [
+    { id: "1", project: "demo", actorType: "assistant", actorName: "助理" },
+    { id: "2", project: "demo", actorType: null, actorName: null },
+    { id: "3", project: "demo", actorType: null, actorName: null },
+  ];
+  const subDocs = {
+    "1": { agents: { lead: { conversationId: 2, path: "lead" } } },
+    "2": { agents: { web: { conversationId: 3, path: "lead/web" } } },
+  };
+  await backfillLegacySpawnedSessions(conversations, "demo", async (id) => subDocs[id]);
+  const lead = conversations[1];
+  assert.equal(lead.actorType, "agent");
+  assert.equal(lead.actorName, "lead");
+  assert.equal(lead.agentPath, "lead");
+  assert.equal(lead.agentDepth, 1);
+  assert.equal(lead.parentConversationId, "1");
+  assert.equal(lead.parentAgentPath, null);
+  const web = conversations[2];
+  assert.equal(web.actorName, "web");
+  assert.equal(web.agentPath, "lead/web");
+  assert.equal(web.agentDepth, 2);
+  assert.equal(web.parentConversationId, "2");
+  assert.equal(web.parentAgentPath, "lead");
+});
+
+test("历史派发会话已有元数据时只补全后代，不覆盖自身归属", async () => {
+  const conversations = [
+    { id: "1", project: "demo", actorType: "assistant", actorName: "助理" },
+    { id: "2", project: "demo", actorType: "agent", actorName: "lead", agentPath: "lead", agentDepth: 1 },
+    { id: "3", project: "demo", actorType: null, actorName: null },
+  ];
+  const subDocs = {
+    "1": { agents: { lead: { conversationId: 2, path: "lead" } } },
+    "2": { agents: { web: { conversationId: 3, path: "lead/web" } } },
+  };
+  await backfillLegacySpawnedSessions(conversations, "demo", async (id) => subDocs[id]);
+  assert.equal(conversations[2].agentPath, "lead/web");
+  assert.equal(conversations[2].parentAgentPath, "lead");
 });

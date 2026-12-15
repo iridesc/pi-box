@@ -19,6 +19,7 @@ export const ConversationMeta = defineDoc({
     source: null,
     title: null,
     parentConversationId: null,
+    parentAgentPath: null,
     scheduleId: null,
     scheduleRunId: null,
     createdAt: null,

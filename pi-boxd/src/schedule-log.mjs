@@ -10,14 +10,14 @@ import { createWriteStream } from "node:fs";
 import { mkdir, open, readFile, readdir, rm, stat, symlink, unlink } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { META_DIR, META_PROJECT, PROJECTS_DIR } from "./paths.mjs";
+import { projectCwd } from "./paths.mjs";
 
 const DEFAULT_RETENTION_DAYS = 7;
 const TAIL_READ_BYTES = 512 * 1024;
 
-/** 项目工作目录（与 schedules.mjs 的 projectCwd 保持一致）。 */
+/** 项目工作目录（统一走 paths.mjs，避免与定时任务模块漂移）。 */
 export function scheduleProjectCwd(project) {
-  return project === META_PROJECT ? META_DIR : join(PROJECTS_DIR, project);
+  return projectCwd(project);
 }
 
 export function scheduleLogRoot(project) {

@@ -1,7 +1,7 @@
 // 报告工具：agent 把报告写进「报告组」。
 //
 // 为什么是独立扩展（而不是挂到 PiBoxExtension）：
-//   extension.mjs 在 创建 Agent 会话时执行 `extensions: { remove: [PiBoxExtension] }` 防递归，
+//   extension.mjs 在 创建 Agent 会话时执行 `extensions: { remove: [PiBoxExtension] }` 隔离主会话能力，
 //   而写报告的主力恰恰是 Agent（audit-agent 之类）。挂在那里会让它们失去报告能力。
 //
 // 「绑定即授权」：agent 定义里的 `reports: [slug, ...]` 是白名单。
@@ -10,8 +10,8 @@
 import { lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { basename, isAbsolute, relative, resolve } from "node:path";
-import { META_DIR, META_PROJECT, PROJECTS_DIR, publicUrl } from "./paths.mjs";
+import { isAbsolute, relative, resolve } from "node:path";
+import { projectFromCwd, publicUrl } from "./paths.mjs";
 import { loadActorAgentDef, loadAssistant } from "./agents.mjs";
 import { ConversationMeta } from "./extension.mjs";
 import { projectRoot } from "./files.mjs";
@@ -27,14 +27,6 @@ import {
 
 /** 工具返回给模型的正文上限，避免一份大报告把上下文挤爆。 */
 const READ_CLAMP = 20_000;
-
-/** 从 cwd 反推项目名（兼容没有 ConversationMeta 的历史会话）。 */
-function projectFromCwd(cwd) {
-  if (!cwd) return null;
-  if (cwd === META_DIR) return META_PROJECT;
-  if (cwd.startsWith(PROJECTS_DIR + "/")) return basename(cwd);
-  return null;
-}
 
 /** 当前会话的「项目 + 角色 + 绑定的报告组白名单」。 */
 async function actorOf(api, ctx) {

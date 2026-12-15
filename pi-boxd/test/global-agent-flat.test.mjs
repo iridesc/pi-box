@@ -108,4 +108,5 @@ test("项目内 Agent 与全局 Agent 同名时各自独立，不互相覆盖", 
   const matches = (await listAgentTree(project)).filter((node) => node.path === "dup");
   assert.equal(matches.length, 1);
   assert.equal(matches[0].scope, "project");
+  assert.equal(matches[0].shadowsGlobal, true, "项目定义优先遮蔽同名全局 Agent 时应显式标记");
 });

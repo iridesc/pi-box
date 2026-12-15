@@ -6,7 +6,7 @@ import { Cron } from "croner";
 import { loadEnabledAgentDef } from "./agents.mjs";
 import { loadCleanupConfig } from "./cleanup.mjs";
 import { ScheduleCommandTask } from "./extension.mjs";
-import { META_DIR, META_PROJECT, PROJECTS_DIR } from "./paths.mjs";
+import { projectCwd } from "./paths.mjs";
 
 const DEFAULT_MAX_RUNS = 300;
 const DEFAULT_TIMEZONE = process.env.TZ || "Asia/Shanghai";
@@ -15,10 +15,6 @@ const SESSION_MODES = new Set(["assistant", "isolated"]);
 const DEFAULT_LOG_RETENTION_DAYS = 7;
 const MAX_LOG_RETENTION_DAYS = 365;
 const MAX_COMMAND_TIMEOUT_SEC = 86_400;
-
-function projectCwd(project) {
-  return project === META_PROJECT ? META_DIR : join(PROJECTS_DIR, project);
-}
 
 function schedulePath(project) {
   // 元项目不在 PROJECTS_DIR 下，必须和日志/助理一样走 projectCwd。

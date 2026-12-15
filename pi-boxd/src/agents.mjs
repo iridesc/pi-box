@@ -7,9 +7,9 @@
 //                   —— 平台管理员，身份特殊，业务项目助理看不到这里的直属 Agent
 // 加载链：项目内同名优先 → 全局库兜底
 import { readdir, readFile, writeFile, mkdir, unlink, rename, rm, stat, realpath } from "node:fs/promises";
-import { basename, join, dirname, resolve, sep } from "node:path";
+import { join, dirname, resolve, sep } from "node:path";
 import { PROJECTS_DIR, GLOBAL_AGENTS_DIR, META_PROJECT, META_DIR, META_AGENTS_DIR } from "./paths.mjs";
-import { models, currentModel, resolveModelRef } from "./model.mjs";
+import { currentModel, resolveModelRef } from "./model.mjs";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { AgentPathError, assertDirectChild, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 
@@ -369,16 +369,6 @@ export async function listGlobalAgents() {
   return listAgentsInDir(GLOBAL_AGENTS_DIR, "global", null);
 }
 
-/** 项目自身的 Agent（仅根层 = 助理的直属 Agent）；创建后始终启用。 */
-export async function listProjectAgents(projectName) {
-  return listAgentsInDir(join(PROJECTS_DIR, projectName, ".pi", "agents"), "project", projectName);
-}
-
-/** 元项目（meta）自身的 Agent 库；业务项目助理看不到这里。 */
-export async function listMetaAgents() {
-  return listAgentsInDir(META_AGENTS_DIR, "meta", META_PROJECT);
-}
-
 // ── 层级树（目录结构 = 层级的唯一事实来源，见 ADR-0001） ────────────────────
 //
 // 布局：<agents>/<name>.md 是助理的直属 Agent；<agents>/<name>/<child>.md 是
@@ -500,6 +490,10 @@ export async function listAgentTree(projectName) {
   // 全局 Agent 表现为助理的直属 Agent → 只有根层同名才算冲突；
   // 嵌套里的同名 Agent 路径不同，是另一个 Agent。
   const rootNames = new Set(projectNodes.filter((node) => node.parentPath === null).map((node) => node.name));
+  // 同名时项目定义优先，且明确标记被遮蔽的全局 Agent 启用项。
+  for (const node of projectNodes) {
+    if (node.parentPath === null && enabledGlobals.has(node.name)) node.shadowsGlobal = true;
+  }
   const globalNodes = (await listGlobalAgents())
     .filter((agent) => enabledGlobals.has(agent.name) && !rootNames.has(agent.name))
     .map((agent) => ({
@@ -511,11 +505,6 @@ export async function listAgentTree(projectName) {
       children: [],
     }));
   return withChildren([...projectNodes, ...globalNodes]);
-}
-
-/** 按路径找节点。找不到返回 null。 */
-export function findAgentNode(nodes, path) {
-  return nodes.find((node) => node.path === path) ?? null;
 }
 
 /** 元项目助理的强制工具：平台管理员要读项目源码、写项目配置、跑脚本、调后端 API。
@@ -575,13 +564,13 @@ export async function loadEnabledAgentDef(projectName, agentPath) {
   const tree = await listAgentTree(projectName);
   const node = tree.find((item) => item.path === canonical);
   if (!node) return null;
-  if (projectName === META_PROJECT) return node;
-  if (node.scope === "global") {
+  // 元项目与业务项目统一：可直接作为会话/定时任务角色的只有助理直属 Agent。
+  if (node.parentPath !== null) return null;
+  if (projectName !== META_PROJECT && node.scope === "global") {
     const assistant = await loadAssistant(projectName);
     if (!(assistant.agents ?? []).includes(node.name)) return null;
-    return node;
   }
-  return node.parentPath === null ? node : null;
+  return node;
 }
 
 /** 按会话的层级身份（ConversationMeta）加载这个会话所属 Agent 的定义。
@@ -885,6 +874,17 @@ async function pathExists(target) {
   }
 }
 
+/** 全局 Agent 改名后，迁移各项目助理里的授权引用。 */
+async function migrateGlobalAgentReferences(oldName, newName) {
+  for (const project of await listProjects()) {
+    if (project === META_PROJECT) continue;
+    const assistant = await loadAssistant(project);
+    if (!(assistant.agents ?? []).includes(oldName)) continue;
+    const agents = assistant.agents.map((name) => name === oldName ? newName : name);
+    await saveAssistantFile(project, { ...assistant, agents: [...new Set(agents)] });
+  }
+}
+
 /** 重命名 / 移动一个 Agent：定义文件与整个下级目录一起搬家（层级关系不变，票 #11）。
  *  目标位置已存在（文件或下级目录）→ 拒绝，不覆盖别人的配置。
  *  不能移到自己或自己的后代之下（会造环）。全局库保持扁平，同时迁移各项目助理引用。 */
@@ -916,76 +916,7 @@ export async function renameAgentSubtree(projectName, oldPath, newPath, scope) {
     await assertWithinAgentRoot(rootDir, newChildDir);
     await rename(oldChildDir, newChildDir);
   }
-  if (scope === "global") {
-    const oldName = oldCanonical;
-    const newName = newCanonical;
-    for (const project of await listProjects()) {
-      if (project === META_PROJECT) continue;
-      const assistant = await loadAssistant(project);
-      if (!(assistant.agents ?? []).includes(oldName)) continue;
-      const agents = assistant.agents.map((name) => name === oldName ? newName : name);
-      await saveAssistantFile(project, { ...assistant, agents: [...new Set(agents)] });
-    }
-  }
-  return newFile;
-}
-
-/** 重命名 Agent 定义；全局 Agent 同时迁移各项目助理中的授权引用。
- *  嵌套 Agent 的重命名（连带下级迁移）走 renameAgentSubtree（票 #11）。 */
-export async function renameAgentFile(projectName, oldName, newName, scope) {
-  if (oldName === newName) return agentFilePath(projectName, newName, scope);
-  const oldFile = agentFilePath(projectName, oldName, scope);
-  const newFile = agentFilePath(projectName, newName, scope);
-  // 源与目标都要落在 agent 根目录内（防符号链接把改名引到外部）。
-  await assertWithinAgentRoot(agentRootDir(projectName, scope), oldFile);
-  await assertWithinAgentRoot(agentRootDir(projectName, scope), newFile);
-  try {
-    await readFile(newFile, "utf-8");
-    throw new Error(`Agent “${newName}”已存在`);
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  await mkdir(dirname(newFile), { recursive: true });
-  await rename(oldFile, newFile);
-  if (scope === "global") {
-    for (const project of await listProjects()) {
-      if (project === META_PROJECT) continue;
-      const assistant = await loadAssistant(project);
-      if (!(assistant.agents ?? []).includes(oldName)) continue;
-      const agents = assistant.agents.map((name) => name === oldName ? newName : name);
-      await saveAssistantFile(project, { ...assistant, agents: [...new Set(agents)] });
-    }
-  }
-  return newFile;
-}
-
-/** 把 Agent 定义连同它的直属下级目录一起搬到新的上级下（改上级）。
- *  路径里的末段名字必须一致，只换父级。 */
-export async function moveAgentFile(projectName, oldPath, newPath, scope) {
-  const oldFile = agentFilePath(projectName, oldPath, scope);
-  const newFile = agentFilePath(projectName, newPath, scope);
-  const rootDir = agentRootDir(projectName, scope);
-  await assertWithinAgentRoot(rootDir, oldFile);
-  await assertWithinAgentRoot(rootDir, newFile);
-  if (oldFile === newFile) return newFile;
-  try {
-    await readFile(newFile, "utf-8");
-    throw new Error(`目标位置已存在 Agent “${newPath}”`);
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  await mkdir(dirname(newFile), { recursive: true });
-  // 定义文件搬走，同时它的下级（同名目录）跟着搬，否则下级会变成孤儿。
-  await rename(oldFile, newFile);
-  const oldChildDir = oldFile.replace(/\.md$/, "");
-  const newChildDir = newFile.replace(/\.md$/, "");
-  try {
-    await stat(oldChildDir);
-    await mkdir(dirname(newChildDir), { recursive: true });
-    await rename(oldChildDir, newChildDir);
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
+  if (scope === "global") await migrateGlobalAgentReferences(oldCanonical, newCanonical);
   return newFile;
 }
 

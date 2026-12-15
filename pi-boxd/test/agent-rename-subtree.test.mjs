@@ -122,7 +122,12 @@ test("迁移后已有会话中记录的下级引用同步更新", async () => {
 });
 
 test("HTTP 保存接口按路径迁移（子树一起搬家）", async () => {
-  const routes = buildExtraRoutes(null, null, null);
+  // 路由需要 harness 做会话引用迁移与配置同步；这里注入最小替身。
+  const fakeHarness = {
+    async commit(fn) { return fn({ scanConversations: () => ({ items: [] }) }); },
+    async snapshot() { return null; },
+  };
+  const routes = buildExtraRoutes(fakeHarness, {}, null);
   const makeReq = (body) => {
     const req = { method: "POST", headers: { host: "x" }, body: JSON.stringify(body) };
     req[Symbol.asyncIterator] = async function* () { yield req.body; };

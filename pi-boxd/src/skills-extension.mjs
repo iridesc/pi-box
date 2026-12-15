@@ -1,27 +1,18 @@
 // pi-box 的 skill 注入扩展。
 //
 // 为什么必须是独立扩展（而不是塞进 pi-box 扩展）：
-//   extension.mjs 在 创建 Agent 会话时执行 `extensions: { remove: [PiBoxExtension] }` 防递归，
+//   extension.mjs 在 创建 Agent 会话时执行 `extensions: { remove: [PiBoxExtension] }` 隔离主会话能力，
 //   若 skill section 挂在 pi-box 扩展上，Agent 会话会连带失去 skill 能力。
 //
 // 为什么用 section（而不是把 XML 拼进 instructions）：
 //   section 每次请求现算，改 skill 白名单 / 全局启停后下一轮立即生效，
 //   已经 spawn 的直属 Agent 会话与定时任务的隔离会话都会自动跟随，无需 configure + sync。
 import { defineExtension, section } from "@earendil-works/pi-durable";
-import { basename } from "node:path";
 
-import { PROJECTS_DIR, META_PROJECT, META_DIR } from "./paths.mjs";
+import { projectFromCwd } from "./paths.mjs";
 import { loadActorAgentDef, loadAssistant } from "./agents.mjs";
 import { resolveSkills, formatSkillsForPrompt, skillReaderOf } from "./skills.mjs";
 import { ConversationMeta } from "./extension.mjs";
-
-/** 从 cwd 反推项目名（兼容没有 ConversationMeta 的历史会话）。 */
-function projectFromCwd(cwd) {
-  if (!cwd) return null;
-  if (cwd === META_DIR) return META_PROJECT;
-  if (cwd.startsWith(PROJECTS_DIR + "/")) return basename(cwd);
-  return null;
-}
 
 /** 该角色在 frontmatter 里声明的 skill 名单；未配置返回 null（= 不启用任何 skill）。 */
 async function roleSkillNames(project, meta) {

@@ -9,7 +9,6 @@ import {
   resolveAgentModel,
   resolveAgentTools,
   resolveAssistantTools,
-  resolveSessionToolsForAgent,
 } from "./agents.mjs";
 import { runCommand } from "./exec.mjs";
 import { acquireScheduleLock, logLine, markOccurrence, openRunLog, writeSkippedLog } from "./schedule-log.mjs";
@@ -130,14 +129,17 @@ function renderPrompt(template, vars) {
   );
 }
 
-/** 按 llm.agent 解析出会话配置：assistant（项目助理）或 agent:<name>（项目 Agent）。 */
-async function resolveScheduleRole(project, agentRef) {
+/** 按 llm.agent 解析出会话配置：assistant（项目助理）或 agent:<name>（项目 Agent）。
+ *  定时任务保持改造前的单层能力：Agent 角色不因有直属 Agent 而获得派发工具。 */
+export async function resolveScheduleRole(project, agentRef) {
   if (!agentRef || agentRef === "assistant") {
     const assistant = await loadAssistant(project);
     const agents = await listAgents(project);
     return {
       actorType: "assistant",
       actorName: "助理",
+      agentPath: null,
+      agentDepth: 0,
       config: {
         model: resolveAgentModel(assistant.model),
         instructions: assistantInstructions(project, assistant, agents),
@@ -147,14 +149,18 @@ async function resolveScheduleRole(project, agentRef) {
   }
   const name = String(agentRef).replace(/^agent:/, "");
   const def = await loadEnabledAgentDef(project, name);
-  if (!def) throw new Error(`定时任务指定的 Agent“${name}”不存在或未在当前项目启用`);
+  if (!def) throw new Error(`定时任务指定的 Agent“${name}”不存在或未在当前项目中启用`);
+  const agentPath = def.path ?? name;
   return {
     actorType: "agent",
     actorName: def.name,
+    agentPath,
+    agentDepth: agentPath.split("/").length,
     config: {
       model: resolveAgentModel(def.model),
       instructions: def.instructions,
-      tools: await resolveSessionToolsForAgent(project, def.path, def),
+      tools: resolveAgentTools(def.tools, def.mcps, def.mcpTools, { role: "agent" })
+        .filter((tool) => tool.name !== "subagent"),
     },
   };
 }
@@ -353,7 +359,7 @@ export const ScheduleCommandTask = defineTask({
           let createdId = null;
           await runtime.commit(async (tx) => {
             const child = await tx.createConversation({ ownership: { kind: "task", taskId: task.id } });
-            // Agent 角色同样要移除 pi-box 扩展：否则定时会话能拿到 subagent 工具而递归派发。
+            // Agent 角色保持改造前的单层能力：移除 pi-box 主扩展，不装配派发工具。
             const piBoxExtension = piBoxExtensionGetter();
             await configure(tx, child.id, role.actorType === "agent" && piBoxExtension
               ? { ...role.config, cwd, extensions: { remove: [piBoxExtension] } }
@@ -362,8 +368,8 @@ export const ScheduleCommandTask = defineTask({
               project: input.project,
               actorType: role.actorType,
               actorName: role.actorName,
-              agentPath: role.actorType === "agent" ? role.actorName : null,
-              agentDepth: role.actorType === "agent" ? 1 : 0,
+              agentPath: role.agentPath ?? null,
+              agentDepth: role.agentDepth ?? 0,
               source: "schedule",
               title: input.scheduleName,
               parentConversationId: String(input.mainConversationId),

@@ -7,7 +7,7 @@
 import { mkdir, readdir, readFile, rename, stat, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { DATA_DIR, META_DIR, META_PROJECT, PROJECTS_DIR } from "./paths.mjs";
+import { DATA_DIR, projectCwd } from "./paths.mjs";
 import { listProjects } from "./agents.mjs";
 import { pruneScheduleLogs, scheduleLogDir } from "./schedule-log.mjs";
 import { pruneProjectReports } from "./reports.mjs";
@@ -117,10 +117,6 @@ export async function saveCleanupConfig(patch) {
 export async function recordCleanupRun(kind, result) {
   const current = await loadCleanupConfig();
   await saveCleanupConfig({ lastRuns: { ...current.lastRuns, [kind]: result } });
-}
-
-function projectCwd(project) {
-  return project === META_PROJECT ? META_DIR : join(PROJECTS_DIR, project);
 }
 
 /** 读项目的 schedules.json（只取任务定义，避免和 schedules.mjs 互相 import）。 */

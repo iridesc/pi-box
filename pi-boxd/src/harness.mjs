@@ -1,6 +1,6 @@
 // Harness 创建 + 项目主会话管理 + 配置同步 + 快照
 import { mkdir } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { createRegistry, defineExtension, Harness, configure, LiveDoc } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -12,22 +12,19 @@ import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 
-import { DATA_DIR, GLOBAL_AGENTS_DIR, PROJECTS_DIR, META_PROJECT, META_DIR } from "./paths.mjs";
-import { models, currentModel, getUseFaux, getHasKey } from "./model.mjs";
+import { DATA_DIR, GLOBAL_AGENTS_DIR, META_PROJECT, META_DIR, projectCwd, projectFromCwd } from "./paths.mjs";
+import { models, currentModel, getHasKey } from "./model.mjs";
 import {
   listProjects,
   listAgents,
   listAgentTree,
-  listDirectAgents,
   listGlobalAgents,
-  listMetaAgents,
   loadAssistant,
   loadProjectIcon,
   loadEnabledAgentDef,
   assistantInstructions,
   resolveAgentModel,
   loadAgentDef,
-  resolveAgentTools,
   resolveAssistantTools,
   resolveSessionToolsForAgent,
   setAssistantRequiredTools,
@@ -84,10 +81,10 @@ export async function createHarness() {
   registry.install(piBoxExt);
   // 派发能力单独一个扩展：Agent 会话只移除 pi-box 主扩展，自身仍能派发给直属 Agent。
   registry.install(SubagentExtension);
-  // 报告工具单独一个扩展：Agent 会话创建时会 remove pi-box 防递归，
+  // 报告工具单独一个扩展：Agent 会话创建时会 remove pi-box 主扩展，
   // 而写报告的主力正是 Agent，挂在 pi-box 上会让它们失去报告能力。
   registry.install(ReportExtension);
-  // skill 注入单独一个扩展：Agent 会话创建时只 remove pi-box（防递归），skill 能力得以保留。
+  // skill 注入单独一个扩展：Agent 会话创建时只 remove pi-box 主扩展，skill 能力得以保留。
   registry.install(SkillsExtension);
   // 缺工具必须报错的硬约束；同样不能挂在 pi-box 扩展上，否则Agent 拿不到。
   registry.install(ToolGuardExtension);
@@ -140,7 +137,7 @@ export async function ensureProjectConversations(harness) {
     if (agent?.cwd) cwdToId.set(agent.cwd, rec.id);
   }
   for (const name of projects) {
-    const cwd = name === META_PROJECT ? META_DIR : join(PROJECTS_DIR, name);
+    const cwd = projectCwd(name);
     if (cwdToId.has(cwd)) continue;
     if (name !== META_PROJECT) await mkdir(cwd, { recursive: true });
     const assistant = await loadAssistant(name);
@@ -171,7 +168,7 @@ export async function ensureProjectConversations(harness) {
 
 /** 从页面为某个角色创建独立持久会话；以项目主会话为根，但不读写主会话历史。 */
 export async function createRoleConversation(harness, projectName, actorType, actorName = null) {
-  const cwd = projectName === META_PROJECT ? META_DIR : join(PROJECTS_DIR, projectName);
+  const cwd = projectCwd(projectName);
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
   let mainId = null;
   for (const record of records) {
@@ -247,7 +244,7 @@ export async function createRoleConversation(harness, projectName, actorType, ac
 
 /** 同步：durable 的 instructions/model 持久化在会话上，改文件不会自动更新。保存配置后调用。 */
 async function syncProjectAssistant(harness, projectName) {
-  const cwd = projectName === META_PROJECT ? META_DIR : join(PROJECTS_DIR, projectName);
+  const cwd = projectCwd(projectName);
   const assistant = await loadAssistant(projectName);
   const agents = await listAgents(projectName);
   const instructions = assistantInstructions(projectName, assistant, agents);
@@ -274,7 +271,7 @@ async function syncProjectAssistant(harness, projectName) {
 export async function syncSubagentInstances(harness, projectName, agentName, { resetContext = false } = {}) {
   const def = await loadAgentDef(projectName, agentName);
   if (!def) return;
-  const cwd = projectName === META_PROJECT ? META_DIR : join(PROJECTS_DIR, projectName);
+  const cwd = projectCwd(projectName);
   const tools = await resolveSessionToolsForAgent(projectName, agentName, def);
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
 
@@ -338,7 +335,7 @@ export async function syncAfterConfigChange(harness, { scope, projectName, agent
  *  直接下级条目（key 与 record.path），保留原会话和历史（票 #11）。 */
 export async function renameAgentReferences(harness, { scope, projectName, oldPath, newPath }) {
   const projects = scope === "global" ? await listProjects() : [projectName];
-  const projectCwds = new Set(projects.map((name) => name === META_PROJECT ? META_DIR : join(PROJECTS_DIR, name)));
+  const projectCwds = new Set(projects.map((name) => projectCwd(name)));
   const inSubtree = (path) => path === oldPath || (typeof path === "string" && path.startsWith(`${oldPath}/`));
   const remap = (path) => newPath + path.slice(oldPath.length);
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
@@ -355,6 +352,9 @@ export async function renameAgentReferences(harness, { scope, projectName, oldPa
           meta.agentPath = next;
           meta.actorName = next.split("/").pop();
           if (meta.title === path) meta.title = next;
+        }
+        if (typeof meta.parentAgentPath === "string" && inSubtree(meta.parentAgentPath)) {
+          meta.parentAgentPath = remap(meta.parentAgentPath);
         }
       }
       // 2) 任意会话的 Subagents 引用（直属 Agent 用本地名做 key，record.path 带完整路径）。
@@ -406,10 +406,10 @@ const ACTOR_STATUS_RANK = { running: 4, "waiting-tool": 3, pending: 2, idle: 1 }
 
 /**
  * 把某个项目的会话聚合成左栏要的两份状态：
- *   agents    —— { [agentName]: { status, conversationId, conversationIds } }，只收 actorType=agent；
+ *   agents    —— { [agentPath]: { status, conversationId, conversationIds } }，只收 actorType=agent；
  *   assistant —— { status, conversationId, conversationIds }，收 actorType=assistant 的全部会话。
  * 助理不在 agents 目录里（那是Agent 的清单），但左栏「助理」行的 ⚙ 也要表达状态，所以单算一份。
- * 同名 Actor 常有多个会话（手动新建、定时任务派生、spawn 出来的），状态取最活跃的，id 全留。
+ * 状态按 Agent 路径聚合，不同层级的同名 Agent 不互相串状态；同一路径多个会话取最活跃的，id 全留。
  */
 export function aggregateActorStatus(projectConversations) {
   const agents = {};
@@ -422,10 +422,11 @@ export function aggregateActorStatus(projectConversations) {
     }
   };
   for (const conv of projectConversations) {
-    if (conv.actorType === "agent" && conv.actorName) {
-      const entry = agents[conv.actorName] ?? { status: "idle", conversationId: conv.id, conversationIds: [] };
+    const identity = conv.agentPath ?? conv.actorName;
+    if (conv.actorType === "agent" && identity) {
+      const entry = agents[identity] ?? { status: "idle", conversationId: conv.id, conversationIds: [] };
       bump(entry, conv);
-      agents[conv.actorName] = entry;
+      agents[identity] = entry;
     } else if (conv.actorType === "assistant") {
       bump(assistant, conv);
     }
@@ -494,6 +495,39 @@ export async function conversationContextSummary(harness, conversation) {
   };
 }
 
+/** 给没有 ConversationMeta 的历史派发会话补齐归属（兼容旧数据；新会话由 spawn 直接写入元数据）。
+ *  从助理会话出发沿 Subagents 文档逐层遍历，父在 Agent 层时一并记录直接上级的 Agent 路径。 */
+export async function backfillLegacySpawnedSessions(conversations, project, loadSubagents) {
+  const byId = new Map(conversations.map((item) => [item.id, item]));
+  const queue = conversations.filter((item) => item.project === project && item.actorType === "assistant");
+  const visited = new Set();
+  while (queue.length > 0) {
+    const parent = queue.shift();
+    if (visited.has(parent.id)) continue;
+    visited.add(parent.id);
+    const spawned = (await loadSubagents(parent.id))?.agents ?? {};
+    const parentPath = parent.actorType === "agent" ? (parent.agentPath ?? parent.actorName) : null;
+    for (const [name, record] of Object.entries(spawned)) {
+      const child = byId.get(String(record.conversationId));
+      if (!child) continue;
+      if (!child.actorType) {
+        const childPath = record.path ?? name;
+        child.project = project;
+        child.actorType = "agent";
+        child.actorName = childPath.split("/").pop() || name;
+        child.agentPath = childPath;
+        child.agentDepth = childPath.split("/").length;
+        child.parentAgentPath = parentPath;
+        child.source = "subagent";
+        child.title = childPath;
+        child.parentConversationId = parent.id;
+      }
+      if (child.actorType === "agent") queue.push(child);
+    }
+  }
+  return conversations;
+}
+
 /** 完整快照：会话 + cwd/project + agentsByProject + assistantByProject + agentsStatus + assistantStatus + 全局 model */
 export async function boxSnapshot(harness) {
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
@@ -524,11 +558,7 @@ export async function boxSnapshot(harness) {
     };
     const info = infoById.get(c.id) ?? {};
     const cwd = info.cwd ?? null;
-    let project = null;
-    if (cwd) {
-      if (cwd === META_DIR) project = META_PROJECT;
-      else if (cwd.startsWith(PROJECTS_DIR + "/")) project = basename(cwd);
-    }
+    const project = projectFromCwd(cwd);
     const meta = info.meta ?? {};
     return {
       ...c,
@@ -540,6 +570,7 @@ export async function boxSnapshot(harness) {
       source: meta.source ?? null,
       title: meta.title ?? null,
       parentConversationId: meta.parentConversationId ?? null,
+      parentAgentPath: meta.parentAgentPath ?? null,
       scheduleId: meta.scheduleId ?? null,
       createdAt: meta.createdAt ?? null,
       status: info.status ?? "idle",
@@ -585,23 +616,12 @@ export async function boxSnapshot(harness) {
       mainConv.source = "main";
       mainConv.title = "项目主会话";
     }
-    // 每一个助理会话都有自己的 Subagents 文档；遍历全部会话才能覆盖独立定时任务。
-    for (const assistantConversation of conversations.filter((c) => c.project === p && c.actorType === "assistant")) {
-      const subDoc = await harness.snapshot(Subagents, Number(assistantConversation.id), context);
-      const spawned = subDoc?.agents ?? {};
-      for (const [name, record] of Object.entries(spawned)) {
-        const childId = String(record.conversationId);
-        const child = conversations.find((item) => item.id === childId);
-        if (child && !child.actorType) {
-          child.project = p;
-          child.actorType = "agent";
-          child.actorName = name;
-          child.source = "subagent";
-          child.title = name;
-          child.parentConversationId = assistantConversation.id;
-        }
-      }
-    }
+    // 历史派发会话没有 ConversationMeta：从助理/Agent 会话的 Subagents 文档逐层回填归属。
+    await backfillLegacySpawnedSessions(
+      conversations,
+      p,
+      (id) => harness.snapshot(Subagents, Number(id), context),
+    );
     // 统一聚合（含手动创建、定时任务派生的 agent 会话，不只是 spawn 出来的）：
     // 同名 Agent 可能有多个会话，状态取最活跃的那个，并保留全部会话 id 供未读判断。
     const aggregated = aggregateActorStatus(conversations.filter((conv) => conv.project === p));

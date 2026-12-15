@@ -282,7 +282,7 @@ Skill 正文靠 `read` 工具加载，因此配置了 skill 就必须启用 `rea
 
 ### 注入机制
 
-Skill 由独立的 Durable 扩展 `pi-box-skills` 的 prompt section 注入，**每次请求现算**：改 frontmatter、改全局开关、重新上传，下一轮对话立即生效，不需要重启，也不需要同步已有会话（包括已 spawn 的直属 Agent 和定时任务的隔离会话）。Agent 会话创建时只移除 `pi-box` 扩展（防递归），不影响 skill 注入。
+Skill 由独立的 Durable 扩展 `pi-box-skills` 的 prompt section 注入，**每次请求现算**：改 frontmatter、改全局开关、重新上传，下一轮对话立即生效，不需要重启，也不需要同步已有会话（包括已 spawn 的直属 Agent 和定时任务的隔离会话）。Agent 会话创建时只移除 `pi-box` 主扩展（隔离定时任务等主会话能力），不影响 skill 注入。
 
 ### 上传与管理
 

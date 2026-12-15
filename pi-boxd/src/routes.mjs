@@ -3,19 +3,19 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { AgentDoc, configure } from "@earendil-works/pi-durable";
-import { readBody, loadConfig, saveConfig, providerConfig, customProviderConfig, enabledModelIds, loadMcpConfig, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME } from "./io.mjs";
+import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME } from "./io.mjs";
 import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, resolveSkills, projectSkillsDir, USER_SKILLS_DIR, BUILTIN_SKILLS_DIR } from "./skills.mjs";
 import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR } from "./paths.mjs";
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
-import { AgentPathError, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { listProjects, listAgents, listAgentTree, listDirectAgents, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentFile, renameAgentFile, renameAgentSubtree, moveAgentFile, deleteAgentFile, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
+import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentFile, renameAgentSubtree, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
 import { deleteSchedule, listSchedules, loadScheduleStore, triggerSchedule, upsertSchedule } from "./schedules.mjs";
 import { readLogTail, scheduleLogDir, scheduleLogRoot } from "./schedule-log.mjs";
-import { harness as runtimeHarness, context as runtimeContext, mcpBridge as runtimeMcpBridge, getMaintenance, getRuntime, isMaintenance, restartRuntime } from "./runtime.mjs";
+import { harness as runtimeHarness, context as runtimeContext, mcpBridge as runtimeMcpBridge, getMaintenance, isMaintenance, restartRuntime } from "./runtime.mjs";
 import { cleanupStatus, pruneAllLogs, saveCleanupConfig } from "./cleanup.mjs";
 import { createProjectDir, deleteProjectPath, listDirectory, readFilePreview, renameProjectPath, resolveProjectPath, sendProjectFile, uploadProjectFile } from "./files.mjs";
 import { buildAttachmentContent, deleteAttachment, readAttachment, saveAttachment } from "./attachments.mjs";
@@ -135,11 +135,12 @@ export async function loadConversationEntries(harness, id, context) {
   return out;
 }
 
-export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
-  // 用运行时代理：数据清理会在同进程内重建 Harness，这些路由必须跟随新实例。
-  const harness = runtimeHarness;
-  const context = runtimeContext;
-  const mcpBridge = runtimeMcpBridge;
+export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
+  // 生产环境由 index.mjs 传入运行时代理（数据清理会在同进程内重建 Harness，代理始终指向新实例）；
+  // 未传入时回退到代理，测试可注入替身。
+  const harness = harnessArg ?? runtimeHarness;
+  const context = contextArg ?? runtimeContext;
+  const mcpBridge = mcpBridgeArg ?? runtimeMcpBridge;
   return guardErrors(guardMaintenance({
     // 浏览器标签页图标（index.html 里的 <link rel="icon"> 指向这里）。
     "/favicon.svg": {
@@ -1042,9 +1043,15 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
         if (scope === "project" && agentPath?.includes("/")) {
           const parentPath = agentPath.slice(0, agentPath.lastIndexOf("/"));
           const tree = await listAgentTree(project);
-          if (!tree.some((node) => node.path === parentPath)) {
+          const parent = tree.find((node) => node.path === parentPath);
+          if (!parent || parent.parentMissing) {
             res.writeHead(400, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ error: `上级 Agent “${parentPath}”不存在；请先创建它，或选择其它上级` }));
+            return;
+          }
+          if (parent.scope === "global") {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: `上级 Agent “${parentPath}”是全局 Agent，全局 Agent 不参与嵌套` }));
             return;
           }
         }
@@ -1087,15 +1094,8 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
             resolveAgentTools(tools, Array.isArray(mcps) ? mcps : [], mcpTools, { role: "agent" }),
             resolvedSkills.length,
           );
-          // 改名 / 改上级统一走子树迁移：定义文件 + 整个下级目录一起搬家，层级关系不变。
-          // 目标已存在时 renameAgentSubtree 直接拒绝，不覆盖既有定义。
-          const fromPath = oldPath ?? (oldName && oldName !== name ? oldName : null);
-          const toPath = agentPath ?? (oldName && oldName !== name ? name : null);
-          if (fromPath && toPath && fromPath !== toPath) {
-            await renameAgentSubtree(project, fromPath, toPath, scope);
-            await renameAgentReferences(harness, { scope, projectName: project, oldPath: fromPath, newPath: toPath });
-          }
           // 报告组绑定：必须是已存在的组，避免 agent 写了拼错的 slug 才发现。
+          // 所有校验必须在任何迁移/落盘之前完成，避免失败时留下半提交状态。
           let resolvedReports = null;
           if (Array.isArray(reports)) {
             const known = new Set((await listReportGroups(project)).map((group) => group.slug));
@@ -1107,18 +1107,57 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
           } else if (reports === null) {
             resolvedReports = null;
           }
-          const file = await saveAgentFile(project, name, scope, {
-            model: m,
-            // tools 缺失 → 空数组落盘（显式模型：没有就是没有）
-            tools: Array.isArray(tools) ? tools : [],
-            mcps: Array.isArray(mcps) ? mcps : [],
-            mcpTools: Array.isArray(mcpTools) && mcpTools.length > 0 ? mcpTools : null,
-            skills: Array.isArray(skills) ? skills : null,
-            reports: resolvedReports,
-            icon: icon === undefined ? undefined : normalizeIcon(icon),
-            instructions,
-          }, agentPath ?? null);
-          await syncAfterConfigChange(harness, { scope, projectName: project, agentName: agentPath ?? name });
+          // 改名 / 改上级统一走子树迁移：定义文件 + 整个下级目录一起搬家，层级关系不变。
+          // 目标已存在时 renameAgentSubtree 直接拒绝，不覆盖既有定义。
+          const normalizedIcon = icon === undefined ? undefined : normalizeIcon(icon);
+          const fromPath = oldPath ?? (oldName && oldName !== name ? oldName : null);
+          const toPath = agentPath ?? (oldName && oldName !== name ? name : null);
+          const targetPath = agentPath ?? name;
+          const migration = fromPath && toPath && fromPath !== toPath
+            ? { from: fromPath, to: toPath }
+            : null;
+          // 副作用阶段开始前备份旧定义内容：任一落盘/迁移/同步失败时恢复磁盘与会话引用。
+          const originalFile = agentFilePath(project, migration ? migration.from : targetPath, scope);
+          const backup = await readFile(originalFile, "utf-8").catch((error) => {
+            if (error?.code === "ENOENT") return null;
+            throw error;
+          });
+          let file;
+          try {
+            if (migration) {
+              await renameAgentSubtree(project, migration.from, migration.to, scope);
+              await renameAgentReferences(harness, { scope, projectName: project, oldPath: migration.from, newPath: migration.to });
+            }
+            file = await saveAgentFile(project, name, scope, {
+              model: m,
+              // tools 缺失 → 空数组落盘（显式模型：没有就是没有）
+              tools: Array.isArray(tools) ? tools : [],
+              mcps: Array.isArray(mcps) ? mcps : [],
+              mcpTools: Array.isArray(mcpTools) && mcpTools.length > 0 ? mcpTools : null,
+              skills: Array.isArray(skills) ? skills : null,
+              reports: resolvedReports,
+              icon: normalizedIcon,
+              instructions,
+            }, agentPath ?? null);
+            await syncAfterConfigChange(harness, { scope, projectName: project, agentName: agentPath ?? name });
+          } catch (error) {
+            try {
+              if (migration) {
+                await renameAgentSubtree(project, migration.to, migration.from, scope);
+                await renameAgentReferences(harness, { scope, projectName: project, oldPath: migration.to, newPath: migration.from });
+              }
+              if (backup !== null) {
+                await writeFile(originalFile, backup, "utf-8");
+              } else {
+                await unlink(agentFilePath(project, targetPath, scope)).catch((unlinkError) => {
+                  if (unlinkError?.code !== "ENOENT") throw unlinkError;
+                });
+              }
+            } catch (rollbackError) {
+              console.error(`[agents] 保存失败后回滚未完成 ${project}/${targetPath}: ${rollbackError.message}`);
+            }
+            throw error;
+          }
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, name, scope, file }));
         } catch (error) {

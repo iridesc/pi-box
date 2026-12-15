@@ -17,6 +17,7 @@ const {
   listAgentTree,
   loadDirectChildDef,
   loadActorAgentDef,
+  loadEnabledAgentDef,
   resolveSessionToolsForAgent,
   setToolCatalog,
   META_ASSISTANT_REQUIRED_TOOLS,
@@ -61,6 +62,9 @@ test("元项目支持与业务项目一致的嵌套读取与路径规则", async
     actorType: "agent", actorName: "web", agentPath: "lead/web",
   });
   assert.equal(actor?.path, "lead/web");
+  // 元项目与业务项目同一套规则：只有助理直属 Agent 可直接作为会话/定时任务角色。
+  assert.equal(await loadEnabledAgentDef("meta", "lead/web"), null);
+  assert.equal((await loadEnabledAgentDef("meta", "lead"))?.path, "lead");
 });
 
 test("元项目有直属 Agent 的 Agent 同样获得派发工具", async () => {

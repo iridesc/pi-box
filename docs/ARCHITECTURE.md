@@ -68,7 +68,7 @@ server.listen(PORT)
 
 ## 4. 后端模块表
 
-`src/` 下 29 个模块。一句话职责，细节读文件头注释。
+`src/` 下 33 个模块。一句话职责，细节读文件头注释。
 
 | 模块 | 职责 |
 |---|---|
@@ -83,9 +83,12 @@ server.listen(PORT)
 | `provider-catalog.mjs` | 内置来源目录（纯数据）：id / 展示名 / 默认地址 / 凭证环境变量 |
 | `providers.mjs` | 来源校验（内置与自建同一套规则）、API Key 解析、自建来源构建 |
 | `agents.mjs` | Agent 定义 / 助理 / 项目扫描 / 层级树。文件即真相 |
+| `agent-paths.mjs` | Agent 路径规范化与直属层级校验（拒绝越界与非法路径） |
 | `skills.mjs` | Skill 库：扫描 / 解析 / 校验 / prompt 渲染 / 上传 |
 | `skills-extension.mjs` | Skill 注入扩展（必须是独立扩展，见第 7 节） |
-| `extension.mjs` | 主扩展：`subagent` 工具 + Anchor + Reporter |
+| `extension.mjs` | 主扩展：定时任务（ScheduleCommandTask / ScheduleLlmTask）；派发能力已拆到 `subagent-extension.mjs` |
+| `subagent-extension.mjs` | 派发扩展：`subagent` 工具 + Anchor + Reporter + 层级提示词 |
+| `conversation-meta.mjs` | 会话元数据 doc：项目、角色、Agent 路径与深度 |
 | `report-tools.mjs` | 报告工具扩展：`report_publish/list/read/delete` |
 | `reports.mjs` | 报告组存储层：CRUD、publish、敏感扫描、保留期清理 |
 | `report-pages.mjs` | 报告阅读页 `/reports` 与公开访问 `/r/*`，含 CSP |
@@ -149,11 +152,11 @@ server.listen(PORT)
 
 这些决策的理由**在源码里读不出来**（代码只写怎么做），下面是要点，细节看对应文件头。
 
-### 为什么扩展要拆成三个
+### 为什么扩展要拆成多个
 
-`extension.mjs` / `report-tools.mjs` / `skills-extension.mjs` 必须各自独立。
+`extension.mjs` / `subagent-extension.mjs` / `report-tools.mjs` / `skills-extension.mjs` 必须各自独立。
 
-原因：创建 Agent 会话时会执行 `extensions.remove(PiBoxExtension)`，把主扩展拿掉。如果报告工具或 skill 注入塞在同一个扩展里，Agent 就丢工具、丢 skill。
+原因：创建 Agent 会话时会执行 `extensions.remove(PiBoxExtension)`，把主扩展拿掉（隔离定时任务等主会话能力）。如果派发、报告工具或 skill 注入塞在同一个扩展里，Agent 就会丢工具、丢 skill。
 
 **推论**：任何「Agent 也要用」的能力，都不能挂在 `extension.mjs` 里。
 

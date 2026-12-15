@@ -8,7 +8,6 @@
 //   只能派发到自己的直属 Agent（assertDirectChild），答案经 Reporter 逐级回流。
 import { bool, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { AssistantEntry, LiveDoc, configure, defineDoc, defineExtension, defineTask, defineTool, section } from "@earendil-works/pi-durable";
-import { basename } from "node:path";
 import {
   answerText,
   listAgentTree,
@@ -18,7 +17,7 @@ import {
 } from "./agents.mjs";
 import { AgentPathError, assertDirectChild } from "./agent-paths.mjs";
 import { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
-import { META_DIR, META_PROJECT, PROJECTS_DIR } from "./paths.mjs";
+import { projectFromCwd } from "./paths.mjs";
 
 // 每个会话用 document 记录"直属 Agent 名 → 会话 id"（同一会话的直属名互不重复）。
 export const Subagents = defineDoc({
@@ -112,7 +111,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       });
       const state = (await api.snapshot(Subagents, api.conversationId, ctx)) ?? { agents: {} };
       const cwd = api.env?.cwd;
-      const projectName = cwd ? basename(cwd) : null;
+      const projectName = projectFromCwd(cwd);
       // 当前会话在 Agent 树里的身份：助理为 null；历史 Agent 会话退回到 actorName（根层）。
       const meta = await api.snapshot(ConversationMeta, api.conversationId, ctx);
       const ownPath = meta?.agentPath
@@ -220,6 +219,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
               source: "subagent",
               title: childPath,
               parentConversationId: String(api.conversationId),
+              parentAgentPath: ownPath,
               createdAt: new Date().toISOString(),
             });
             s.agents[directName] = { conversationId: child.id, reported: [], path: childPath };
@@ -236,14 +236,6 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       return reply(result, current?.conversationId);
     },
   });
-}
-
-/** 从 cwd 反推项目名（兼容没有 ConversationMeta 的历史会话）。 */
-function projectFromCwd(cwd) {
-  if (!cwd) return null;
-  if (cwd === META_DIR) return META_PROJECT;
-  if (cwd.startsWith(PROJECTS_DIR + "/")) return basename(cwd);
-  return null;
 }
 
 /** 直属 Agent 名单（名字 + 一句话说明），与服务端授权同一事实来源。 */
