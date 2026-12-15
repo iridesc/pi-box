@@ -119,14 +119,29 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
         ?? (meta?.actorType === "agent" ? meta.actorName : null)
         ?? null;
 
+      const liveStatus = async (conversationId) => {
+        const live = await api.snapshot(LiveDoc, conversationId, ctx);
+        return live?.run !== undefined ? "工作中" : "空闲";
+      };
+
       if (action === "status") {
-        const names = name === undefined ? Object.keys(state.agents) : [name];
+        // 递归展示目标及其所有后代的忙闲状态；标签用路径以区分不同层级的同名 Agent。
         const lines = [];
+        const visit = async (key, record, depth) => {
+          const prefix = "  ".repeat(depth);
+          const label = record.path ?? key;
+          lines.push(`${prefix}${label}: ${await liveStatus(record.conversationId)}（会话 #${record.conversationId}）`);
+          const childState = await api.snapshot(Subagents, record.conversationId, ctx);
+          const children = Object.entries(childState?.agents ?? {}).sort(([a], [b]) => a.localeCompare(b));
+          for (const [childName, childRecord] of children) {
+            await visit(childName, childRecord, depth + 1);
+          }
+        };
+        const names = name === undefined ? Object.keys(state.agents).sort() : [name];
         for (const each of names) {
           const found = state.agents[each];
           if (!found) continue;
-          const live = await api.snapshot(LiveDoc, found.conversationId, ctx);
-          lines.push(`${each}: ${live?.run !== undefined ? "工作中" : "空闲"}（会话 #${found.conversationId}）`);
+          await visit(each, found, 0);
         }
         return reply(lines.length === 0 ? "（没有子 agent）" : lines.join("\n"));
       }
@@ -153,9 +168,21 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       if (action !== "spawn" && agent === undefined) return reply(`没有名为 ${directName} 的子 agent`);
 
       if (action === "stop") {
-        const handle = await api.conversation(agent.conversationId, ctx);
-        await handle.abort(ctx);
-        return reply(`已停止 ${directName}`, agent.conversationId);
+        // 级联停止：目标自身 + 后代中正在运行的会话（已结束的后代不受影响）。
+        const targetId = agent.conversationId;
+        const abortTree = async (conversationId, isTarget) => {
+          const running = (await api.snapshot(LiveDoc, conversationId, ctx))?.run !== undefined;
+          if (isTarget || running) {
+            const handle = await api.conversation(conversationId, ctx);
+            if (handle) await handle.abort(ctx);
+          }
+          const childState = await api.snapshot(Subagents, conversationId, ctx);
+          for (const childRecord of Object.values(childState?.agents ?? {})) {
+            await abortTree(childRecord.conversationId, false);
+          }
+        };
+        await abortTree(targetId, true);
+        return reply(`已停止 ${directName}`, targetId);
       }
       if (!message) return reply(`${action} 需要 message`);
 
