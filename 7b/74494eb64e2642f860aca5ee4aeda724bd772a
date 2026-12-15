@@ -1,0 +1,16 @@
+pi-boxd/src/agents.mjs
+  h_facba083e036bd 461,463-469,474-475,643-644,801-804
+pi-boxd/test/global-agent-flat.test.mjs
+  h_facba083e036bd 1-111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7b74494eb64e2642f860aca5ee4aeda724bd772a",
+  "prompts": {},
+  "humans": {
+    "h_facba083e036bd": {
+      "author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
