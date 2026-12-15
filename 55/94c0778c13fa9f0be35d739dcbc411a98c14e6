@@ -1,0 +1,16 @@
+pi-boxd/src/subagent-extension.mjs
+  h_facba083e036bd 10,14,21,214-241,248-267
+pi-boxd/test/agent-hierarchy-prompt.test.mjs
+  h_facba083e036bd 1-73
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5594c0778c13fa9f0be35d739dcbc411a98c14e6",
+  "prompts": {},
+  "humans": {
+    "h_facba083e036bd": {
+      "author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
