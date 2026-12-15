@@ -1,0 +1,34 @@
+pi-boxd/src/agents.mjs
+  h_facba083e036bd 14,33,576-641
+pi-boxd/src/conversation-meta.mjs
+  h_facba083e036bd 1-31
+pi-boxd/src/extension.mjs
+  h_facba083e036bd 1-2,12,17-18,20-21,23,157,365-366,525-528
+pi-boxd/src/harness.mjs
+  h_facba083e036bd 32,40-41,78-80,82,85-86,129,158-159,189-190,213,217-218,236-237,278,286-287,296,298,516-517
+pi-boxd/src/report-tools.mjs
+  h_facba083e036bd 15,46-48,50
+pi-boxd/src/routes.mjs
+  h_facba083e036bd 1132
+pi-boxd/src/skills-extension.mjs
+  h_facba083e036bd 14,27-30,50
+pi-boxd/src/subagent-extension.mjs
+  h_facba083e036bd 1-221
+pi-boxd/test/agent-hierarchy-dispatch.test.mjs
+  h_facba083e036bd 1-166
+pi-boxd/test/agent-hierarchy-e2e.test.mjs
+  h_facba083e036bd 1-119
+pi-boxd/test/durable.test.mjs
+  h_facba083e036bd 422-423,426-430,432
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "603b5c580940327a1d41139bbc523de3be4b6fe6",
+  "prompts": {},
+  "humans": {
+    "h_facba083e036bd": {
+      "author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
