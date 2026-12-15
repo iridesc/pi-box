@@ -1,0 +1,35 @@
+pi-boxd/src/agents.mjs
+  s_0608a0ddd23376::t_268f5977a8da5d 9-10,14,314-315,317-318,321-322,558-559,562,564,705-711,713,716-719,722,724-765,772-775,791-792,797-799,824-825,939,941
+pi-boxd/src/extension.mjs
+  s_0608a0ddd23376::t_3056d495e7582f 17,159-166,168,171,173-174,179,188,206,208,212,215-216
+pi-boxd/test/agent-dispatch-paths.test.mjs
+  s_0608a0ddd23376::t_40ad478fa43a0b 1-95
+pi-boxd/test/agent-paths.test.mjs
+  s_0608a0ddd23376::t_214e840ca311f0 1-141
+pi-boxd/test/agent-tree-routes.test.mjs
+  s_7039e7b3c3b497::t_76125c8bf68c57 92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1e0625dff0a89fb60d831c1d52e98166ced780ba",
+  "prompts": {},
+  "sessions": {
+    "s_0608a0ddd23376": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a2789c-a046-72f4-a40c-b4e0ad11829f",
+        "model": "deepseek-flash"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    },
+    "s_7039e7b3c3b497": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a277bb-d2fc-7412-9557-3225f90472b1",
+        "model": "MiniMax-M3.1-Flash"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
