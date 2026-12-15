@@ -1917,15 +1917,9 @@ function sessionSourceLabel(conversation) {
   if (conversation.source === "subagent") {
     const parentId = conversation.parentConversationId ?? "—";
     const parent = (state?.conversations ?? []).find((item) => item.id === String(conversation.parentConversationId));
-    const ownPath = conversation.agentPath ?? (conversation.actorType === "agent" ? conversation.actorName : null);
-    // 父会话不在当前快照（例如超出扫描上限）时，用元数据记录的上级路径兜底；
-    // 旧会话缺该字段时由自身的嵌套 Agent 路径推导出直接上级。
-    const derivedParent = typeof ownPath === "string" && ownPath.includes("/")
-      ? ownPath.slice(0, ownPath.lastIndexOf("/"))
-      : null;
+    // 父会话不在当前快照（例如超出扫描上限）时，用快照已统一推导好的直接上级路径兜底。
     const parentPath = (parent?.actorType === "agent" ? (parent.agentPath ?? parent.actorName) : null)
       ?? conversation.parentAgentPath
-      ?? derivedParent
       ?? null;
     if (parentPath) return `由上级 ${parentPath}（会话 #${parentId}）派发`;
     return `由助理会话 #${parentId} 派发`;

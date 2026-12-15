@@ -889,28 +889,35 @@ export async function saveAgentWithRollback(projectName, {
     if (error?.code === "ENOENT") return null;
     throw error;
   });
+  // 只有迁移实际成功、或落盘阶段已开始，才需要/能够回滚对应副作用；
+  // 不能靠「目标路径是否存在」推断，因为目标位置可能是迁移前就已有的无关文件。
+  let migrationApplied = false;
+  let saveAttempted = false;
   try {
     if (migration) {
       await renameAgentSubtree(projectName, migration.from, migration.to, scope);
+      migrationApplied = true;
       if (migrateReferences) await migrateReferences(migration.from, migration.to);
     }
+    saveAttempted = true;
     const file = await saveAgentFile(projectName, name, scope, fields, agentPath);
     if (sync) await sync({ agentName: agentPath ?? name });
     return file;
   } catch (error) {
     let rollbackFailure = null;
     try {
-      // 目标文件存在才说明迁移已落地，需要反向迁移；否则避免对不存在的源做无谓回滚。
-      if (migration && await pathExists(agentFilePath(projectName, migration.to, scope))) {
+      if (migrationApplied) {
         await renameAgentSubtree(projectName, migration.to, migration.from, scope);
         if (migrateReferences) await migrateReferences(migration.to, migration.from);
       }
-      if (backup !== null) {
-        await writeFile(originalFile, backup, "utf-8");
-      } else {
-        await unlink(agentFilePath(projectName, targetPath, scope)).catch((unlinkError) => {
-          if (unlinkError?.code !== "ENOENT") throw unlinkError;
-        });
+      if (saveAttempted) {
+        if (backup !== null) {
+          await writeFile(originalFile, backup, "utf-8");
+        } else {
+          await unlink(agentFilePath(projectName, targetPath, scope)).catch((unlinkError) => {
+            if (unlinkError?.code !== "ENOENT") throw unlinkError;
+          });
+        }
       }
     } catch (rollbackError) {
       console.error(`[agents] 保存失败且回滚未完成 ${projectName}/${targetPath}: ${rollbackError.message}`);
@@ -963,8 +970,6 @@ export async function renameAgentSubtree(projectName, oldPath, newPath, scope) {
   if (await pathExists(newFile)) throw new Error(`目标位置已存在 Agent “${newCanonical}”`);
   const newChildDir = newFile.replace(/\.md$/, "");
   if (await pathExists(newChildDir)) throw new Error(`目标位置已存在 Agent 目录 “${newCanonical}”`);
-  await mkdir(dirname(newFile), { recursive: true });
-  await rename(oldFile, newFile);
   const oldChildDir = oldFile.replace(/\.md$/, "");
   let hasChildDir = false;
   try {
@@ -972,11 +977,31 @@ export async function renameAgentSubtree(projectName, oldPath, newPath, scope) {
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }
-  if (hasChildDir) {
-    await assertWithinAgentRoot(rootDir, newChildDir);
-    await rename(oldChildDir, newChildDir);
+  if (hasChildDir) await assertWithinAgentRoot(rootDir, newChildDir);
+  await mkdir(dirname(newFile), { recursive: true });
+  let fileMoved = false;
+  let dirMoved = false;
+  try {
+    await rename(oldFile, newFile);
+    fileMoved = true;
+    if (hasChildDir) {
+      await rename(oldChildDir, newChildDir);
+      dirMoved = true;
+    }
+    if (scope === "global") await migrateGlobalAgentReferences(oldCanonical, newCanonical);
+  } catch (error) {
+    // 迁移自身分多步（定义文件 → 下级目录 → 全局授权引用）；任一步失败立即逆序回滚，
+    // 避免留下「文件已搬、目录还在原地」的半提交状态。
+    try {
+      if (scope === "global") await migrateGlobalAgentReferences(newCanonical, oldCanonical);
+      if (dirMoved) await rename(newChildDir, oldChildDir);
+      if (fileMoved) await rename(newFile, oldFile);
+    } catch (rollbackError) {
+      console.error(`[agents] Agent 迁移失败且回滚未完成 ${projectName || scope}/${oldCanonical} → ${newCanonical}: ${rollbackError.message}`);
+      throw new Error(`Agent 迁移失败且回滚未完成：${error.message}（回滚错误：${rollbackError.message}）`, { cause: error });
+    }
+    throw error;
   }
-  if (scope === "global") await migrateGlobalAgentReferences(oldCanonical, newCanonical);
   return newFile;
 }
 
