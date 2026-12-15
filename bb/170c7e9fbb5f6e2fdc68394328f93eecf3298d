@@ -1,0 +1,29 @@
+pi-boxd/src/agents.mjs
+  s_d163ec680bb196::t_d8b875cd29e3f2 820-849
+pi-boxd/test/agent-tree-routes.test.mjs
+  s_7039e7b3c3b497::t_5e2f627c8d2363 94-128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "bb170c7e9fbb5f6e2fdc68394328f93eecf3298d",
+  "prompts": {},
+  "sessions": {
+    "s_7039e7b3c3b497": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a277bb-d2fc-7412-9557-3225f90472b1",
+        "model": "deepseek-flash"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    },
+    "s_d163ec680bb196": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a278ae-a860-72f4-a40c-b4e35ea68683",
+        "model": "qwen4-35b-a3b-ud-iq4_xs"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
