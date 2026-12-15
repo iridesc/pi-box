@@ -1,0 +1,21 @@
+pi-boxd/test/agent-tree-routes.test.mjs
+  s_7039e7b3c3b497::t_68faf7e9200036 1-93
+pi-boxd/web/app.js
+  s_7039e7b3c3b497::t_49f0177743b345 527-529,535,546-547,549-551,556,565,567,571-573,581,583,586,613,618-624,675-677,755,758-761,2658-2659,2662,2942-2944,2946,2951,2972,2983-2989,5450,5488
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "09377237b915667a6aeadd99ee4de1502835eb34",
+  "prompts": {},
+  "sessions": {
+    "s_7039e7b3c3b497": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a277bb-d2fc-7412-9557-3225f90472b1",
+        "model": "MiniMax-M3.1-Flash"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
