@@ -1,0 +1,59 @@
+README.md
+  s_7039e7b3c3b497::t_dd44fb09ff5a39 3,64-65,179-180,193,231,245,273,285,314
+docs/ARCHITECTURE.md
+  s_7039e7b3c3b497::t_28d28aaacfcc8c 15,139,156,158
+pi-boxd/seed/meta/assistant.md
+  s_7039e7b3c3b497::t_2149243543942a 15,20,22,136,147,152-153,166,169,186,198
+pi-boxd/src/extension.mjs
+  s_7039e7b3c3b497::t_9c5575e0c6bac6 133,356
+pi-boxd/src/harness.mjs
+  s_7039e7b3c3b497::t_43d868c8c56748 85,87-88,90,92,312,317,321,331,378,411
+pi-boxd/src/image-budget.mjs
+  s_7039e7b3c3b497::t_30b15ff31d1549 441
+pi-boxd/src/paths.mjs
+  s_7039e7b3c3b497::t_7c1d806fd1218e 15
+pi-boxd/src/report-tools.mjs
+  s_7039e7b3c3b497::t_7060d3aeff324e 4-5
+pi-boxd/src/routes.mjs
+  s_7039e7b3c3b497::t_3b9a85636aa7d6 1038,1206
+pi-boxd/src/skills-extension.mjs
+  s_7039e7b3c3b497::t_cb3ffacd584437 4-5,9
+pi-boxd/src/subagent-extension.mjs
+  s_7039e7b3c3b497::t_c6eaad65f8d7c5 4-5,35,47,62,70,99,146,168,201
+pi-boxd/src/tool-guard-extension.mjs
+  s_7039e7b3c3b497::t_91757bec93448f 8-9,19
+pi-boxd/test/actor-status.test.mjs
+  s_7039e7b3c3b497::t_faa68b01899bf9 1,20
+pi-boxd/test/agent-hierarchy-dispatch.test.mjs
+  s_7039e7b3c3b497::t_4d9a6630fed7eb 3
+pi-boxd/test/agent-hierarchy-e2e.test.mjs
+  s_7039e7b3c3b497::t_60a3dc19ca6970 57,64
+pi-boxd/test/agent-model.test.mjs
+  s_7039e7b3c3b497::t_523f0cb13901a4 1
+pi-boxd/test/durable.test.mjs
+  s_7039e7b3c3b497::t_db2c3280f74422 621,623,627,629
+pi-boxd/test/icons.test.mjs
+  s_7039e7b3c3b497::t_d2ab75622f6816 1
+pi-boxd/test/tools.test.mjs
+  s_7039e7b3c3b497::t_1ce46cca05beeb 120
+pi-boxd/web/app.js
+  s_7039e7b3c3b497::t_f48af8b3f1411e 440,478,639-640,2703,2826,2867-2868,2908,2926,2931,3249,3271,3560,3888,3908-3909,3946,4006,4009,4210,4980,4984-4985,5359,5366
+pi-boxd/web/style.css
+  s_7039e7b3c3b497::t_7c14ab9022c048 421,657,1011,1357
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ac5a2e8323ab553bf3c045ad62e4c03fab9f71a2",
+  "prompts": {},
+  "sessions": {
+    "s_7039e7b3c3b497": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a277bb-d2fc-7412-9557-3225f90472b1",
+        "model": "deepseek-flash"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
