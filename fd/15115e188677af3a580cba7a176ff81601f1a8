@@ -1,0 +1,51 @@
+README.md
+  s_73a2e426eecb4c::t_93c07e42fef181 285
+docs/adr/0002-global-agent-library-stays-flat.md
+  s_73a2e426eecb4c::t_9263a41232485a 20-21
+docs/specs/agent-hierarchy.md
+  s_73a2e426eecb4c::t_7f2b89e4396981 176-177
+pi-boxd/src/report-tools.mjs
+  s_73a2e426eecb4c::t_592cf96c3b2b78 4,13-14
+pi-boxd/src/skills-extension.mjs
+  s_73a2e426eecb4c::t_ae95ba55616d02 4,12
+pi-boxd/src/tool-guard-extension.mjs
+  s_73a2e426eecb4c::t_7fce63627f6964 8
+pi-boxd/test/actor-status.test.mjs
+  s_176bafae92b72e::t_dacf5d8ddeefad 4,8-18,61-101
+pi-boxd/test/agent-rename-subtree.test.mjs
+  s_176bafae92b72e::t_166e905534d1bc 125-130
+pi-boxd/test/agent-tree-routes.test.mjs
+  s_176bafae92b72e::t_c854d69a408d94 21-34,58,73,95,109,127,142-216
+pi-boxd/test/global-agent-flat.test.mjs
+  s_73a2e426eecb4c::t_ea7d4a06409acb 111
+pi-boxd/test/meta-nested.test.mjs
+  s_73a2e426eecb4c::t_055b3e7be3b2a0 20,65-67
+pi-boxd/test/schedule-agent-tools.test.mjs
+  s_73a2e426eecb4c::t_14444b4002a7d7 1-32
+pi-boxd/web/style.css
+  s_176bafae92b72e::t_bdd36f6cf38d1e 1-7,96,141-142,145,179,187,268,293,372,397,496,594,637,650,662,1057
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "fd15115e188677af3a580cba7a176ff81601f1a8",
+  "prompts": {},
+  "sessions": {
+    "s_176bafae92b72e": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a27919-092d-72f4-a40c-b4f49fcb10dc",
+        "model": "deepseek-flash"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    },
+    "s_73a2e426eecb4c": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a278ff-2770-72f4-a40c-b4f2e45da1a7",
+        "model": "deepseek-flash"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
