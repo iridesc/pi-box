@@ -458,13 +458,21 @@ async function readAgentTree(dir, scope, parentPath = null) {
 /** 把扁平节点补上 children（直属 Agent 的 path 列表）。 */
 function withChildren(nodes) {
   const known = new Set(nodes.map((node) => node.path));
+  const globalPaths = new Set(nodes.filter((node) => node.scope === "global").map((node) => node.path));
   for (const node of nodes) {
-    const prefix = node.path + "/";
+    if (node.scope === "global") {
+      // 全局库保持扁平（ADR-0002）：全局 Agent 永远没有直属 Agent，
+      // 也不抳项目里同名的孤儿目录。
+      node.children = [];
+      node.parentMissing = false;
+      continue;
+    }
     node.children = nodes
       .filter((other) => other.parentPath === node.path)
       .map((other) => other.path)
       .sort();
-    node.parentMissing = node.parentPath !== null && !known.has(node.parentPath);
+    node.parentMissing = node.parentPath !== null
+      && (!known.has(node.parentPath) || globalPaths.has(node.parentPath));
   }
   return nodes;
 }
@@ -632,6 +640,8 @@ export async function resolveSessionToolsForAgent(projectName, agentPath, def = 
   if (!resolved) return [];
   const declared = resolveAgentTools(resolved.tools, resolved.mcps, resolved.mcpTools, { role: "agent" })
     .filter((tool) => tool.name !== "subagent");
+  // 全局 Agent 永远没有直属 Agent，不获得派发工具（ADR-0002）。
+  if (resolved.scope === "global") return declared;
   const tree = await listAgentTree(projectName);
   const path = resolved.path ?? canonicalAgentPath(agentPath);
   const hasChildren = tree.some((node) => node.parentPath === path);
@@ -788,6 +798,10 @@ export function agentRootDir(projectName, scope) {
  */
 export function agentFilePath(projectName, agentPath, scope) {
   const segments = normalizeAgentPath(agentPath);
+  // 全局 Agent 库保持扁平（ADR-0002）：不参与嵌套。
+  if (scope === "global" && segments.length > 1) {
+    throw new AgentPathError(`全局 Agent 库保持扁平，不支持嵌套路径：${segments.join("/")}`);
+  }
   const file = `${segments.pop()}.md`;
   return join(agentRootDir(projectName, scope), ...segments, file);
 }
