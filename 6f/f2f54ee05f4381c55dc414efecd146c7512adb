@@ -1,0 +1,19 @@
+pi-boxd/test/agent-hierarchy-control.test.mjs
+  s_26521aa7b49be0::t_2b6ffce347eee8 1-124
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6ff2f54ee05f4381c55dc414efecd146c7512adb",
+  "prompts": {},
+  "sessions": {
+    "s_26521aa7b49be0": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a278e1-7aad-72f4-a40c-b4f056a48f58",
+        "model": "qwen4-35b-a3b-ud-iq4_xs"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
