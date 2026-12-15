@@ -29,6 +29,7 @@ import {
   loadAgentDef,
   resolveAgentTools,
   resolveAssistantTools,
+  resolveSessionToolsForAgent,
   setAssistantRequiredTools,
   setMcpToolsByServer,
   setToolCatalog,
@@ -36,7 +37,8 @@ import {
   toolCatalog,
   mcpCatalog,
 } from "./agents.mjs";
-import { AnchorTask, ConversationMeta, makeSubagentTool, PiBoxTasks, Subagents, setConversationMeta, setPiBoxExtensionGetter } from "./extension.mjs";
+import { AnchorTask, ConversationMeta, ScheduleTasks, Subagents, setConversationMeta, setPiBoxExtensionGetter } from "./extension.mjs";
+import { createSubagentExtension } from "./subagent-extension.mjs";
 import { ReportExtension } from "./report-tools.mjs";
 import { McpDurableBridge } from "./mcp-bridge.mjs";
 import { boundImages, createImageBudgetExtension, imageBudgetLimits, sumInlineImages } from "./image-budget.mjs";
@@ -73,13 +75,15 @@ export async function createHarness() {
     createImageBudgetExtension(imageBudgetLimits()),
   );
 
-  // 先建一个占位扩展，工具里通过 getter 拿到它（解决循环引用）
-  let piBoxExt = defineExtension({ name: "pi-box", tools: [], tasks: PiBoxTasks });
-  const SubagentTool = makeSubagentTool(() => piBoxExt);
+  // 先建一个占位主扩展，派发扩展通过 getter 拿到它（解决循环引用）
+  let piBoxExt = defineExtension({ name: "pi-box", tools: [], tasks: ScheduleTasks });
+  const { tool: SubagentTool, extension: SubagentExtension } = createSubagentExtension(() => piBoxExt);
   setAssistantRequiredTools([SubagentTool]);
-  piBoxExt = defineExtension({ name: "pi-box", tools: [SubagentTool], tasks: PiBoxTasks });
+  piBoxExt = defineExtension({ name: "pi-box", tools: [], tasks: ScheduleTasks });
   setPiBoxExtensionGetter(() => piBoxExt);
   registry.install(piBoxExt);
+  // 派发能力单独一个扩展：子 agent 会话只移除 pi-box 主扩展，自身仍能派发给直属 Agent。
+  registry.install(SubagentExtension);
   // 报告工具单独一个扩展：子 agent spawn 时会 remove pi-box 防递归，
   // 而写报告的主力正是子 agent，挂在 pi-box 上会让它们失去报告能力。
   registry.install(ReportExtension);
@@ -122,7 +126,7 @@ export async function createHarness() {
     context,
   );
 
-  return { harness, context, PiBoxExtension: piBoxExt, mcpBridge };
+  return { harness, context, PiBoxExtension: piBoxExt, SubagentExtension, mcpBridge };
 }
 
 /** 给定 harness，为项目目录里的每个项目确保有一个主会话（项目助理） */
@@ -151,8 +155,8 @@ export async function ensureProjectConversations(harness) {
           cwd,
         },
         init: (tx, conversationId) => setConversationMeta(tx, conversationId, {
-          project: name, actorType: "assistant", actorName: "助理", source: "main",
-          title: "项目主会话", createdAt: new Date().toISOString(),
+          project: name, actorType: "assistant", actorName: "助理", agentPath: null, agentDepth: 0,
+          source: "main", title: "项目主会话", createdAt: new Date().toISOString(),
         }),
       },
       context,
@@ -182,6 +186,8 @@ export async function createRoleConversation(harness, projectName, actorType, ac
 
   let config;
   let resolvedActorName;
+  let agentPath = null;
+  let agentDepth = 0;
   if (actorType === "assistant") {
     const assistant = await loadAssistant(projectName);
     const agents = await listAgents(projectName);
@@ -204,10 +210,12 @@ export async function createRoleConversation(harness, projectName, actorType, ac
     config = {
       model: resolveAgentModel(def.model),
       instructions: def.instructions,
-      tools: resolveAgentTools(def.tools, def.mcps, def.mcpTools, { role: "agent" }),
+      tools: await resolveSessionToolsForAgent(projectName, def.path, def),
       cwd,
     };
     resolvedActorName = def.name;
+    agentPath = def.path ?? def.name;
+    agentDepth = agentPath.split("/").length;
   } else {
     throw new Error("会话角色必须是 assistant 或 agent");
   }
@@ -225,6 +233,8 @@ export async function createRoleConversation(harness, projectName, actorType, ac
       project: projectName,
       actorType,
       actorName: resolvedActorName,
+      agentPath,
+      agentDepth,
       source: "manual",
       title: "手动会话",
       parentConversationId: String(mainId),
@@ -265,7 +275,7 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
   const def = await loadAgentDef(projectName, agentName);
   if (!def) return;
   const cwd = projectName === META_PROJECT ? META_DIR : join(PROJECTS_DIR, projectName);
-  const tools = resolveAgentTools(def.tools, def.mcps, def.mcpTools, { role: "agent" });
+  const tools = await resolveSessionToolsForAgent(projectName, agentName, def);
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
 
   const targets = [];
@@ -273,7 +283,8 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
     // 情况一：会话本身就是这个 agent 角色（手动新建的会话、定时任务会话）。
     // 这类会话不在 Subagents 注册表里，以前两头都管不到 → 配置永远停在创建时的快照。
     const meta = await harness.snapshot(ConversationMeta, rec.id, context);
-    if (meta?.actorType === "agent" && meta?.actorName === agentName && meta?.project === projectName) {
+    const metaPath = meta?.agentPath ?? meta?.actorName;
+    if (meta?.actorType === "agent" && metaPath === agentName && meta?.project === projectName) {
       targets.push(rec.id);
       continue;
     }
@@ -282,9 +293,9 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
     const a = await harness.snapshot(AgentDoc, rec.id, context);
     if (a?.cwd !== cwd) continue;
     const st = await harness.snapshot(Subagents, rec.id, context);
-    const found = st?.agents?.[agentName];
+    const found = Object.entries(st?.agents ?? {}).find(([name, record]) => (record.path ?? name) === agentName);
     if (!found) continue;
-    targets.push(found.conversationId);
+    targets.push(found[1].conversationId);
   }
 
   for (const conversationId of [...new Set(targets)]) {
@@ -502,6 +513,8 @@ export async function boxSnapshot(harness) {
       project: meta.project ?? project,
       actorType: meta.actorType ?? null,
       actorName: meta.actorName ?? null,
+      agentPath: meta.agentPath ?? null,
+      agentDepth: meta.agentDepth ?? null,
       source: meta.source ?? null,
       title: meta.title ?? null,
       parentConversationId: meta.parentConversationId ?? null,

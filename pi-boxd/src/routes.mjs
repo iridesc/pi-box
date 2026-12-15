@@ -1129,7 +1129,7 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
             icon: icon === undefined ? undefined : normalizeIcon(icon),
             instructions,
           }, agentPath ?? null);
-          await syncAfterConfigChange(harness, { scope, projectName: project, agentName: name });
+          await syncAfterConfigChange(harness, { scope, projectName: project, agentName: agentPath ?? name });
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, name, scope, file }));
         } catch (error) {

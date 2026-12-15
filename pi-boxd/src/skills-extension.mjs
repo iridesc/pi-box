@@ -11,7 +11,7 @@ import { defineExtension, section } from "@earendil-works/pi-durable";
 import { basename } from "node:path";
 
 import { PROJECTS_DIR, META_PROJECT, META_DIR } from "./paths.mjs";
-import { loadAssistant, loadEnabledAgentDef } from "./agents.mjs";
+import { loadActorAgentDef, loadAssistant } from "./agents.mjs";
 import { resolveSkills, formatSkillsForPrompt, skillReaderOf } from "./skills.mjs";
 import { ConversationMeta } from "./extension.mjs";
 
@@ -24,10 +24,10 @@ function projectFromCwd(cwd) {
 }
 
 /** 该角色在 frontmatter 里声明的 skill 名单；未配置返回 null（= 不启用任何 skill）。 */
-async function roleSkillNames(project, actorType, actorName) {
-  if (actorType === "agent" && actorName) {
-    // loadEnabledAgentDef 同时覆盖项目 agent、被授权的全局 agent 与元项目私有 agent。
-    const def = await loadEnabledAgentDef(project, actorName);
+async function roleSkillNames(project, meta) {
+  if (meta?.actorType === "agent") {
+    // 按会话的层级身份（agentPath）解析，嵌套 Agent 也能拿到自己的 skill 配置。
+    const def = await loadActorAgentDef(project, meta);
     return def?.skills ?? null;
   }
   // 助理：含 actorType 为空的历史主会话。
@@ -47,7 +47,7 @@ export const SkillsExtension = defineExtension({
       const project = meta?.project ?? projectFromCwd(input.agent.cwd);
       if (!project) return undefined;
 
-      const names = await roleSkillNames(project, meta?.actorType ?? null, meta?.actorName ?? null);
+      const names = await roleSkillNames(project, meta);
       if (!names || names.length === 0) return undefined;
 
       const reader = skillReaderOf(input.agent.tools);

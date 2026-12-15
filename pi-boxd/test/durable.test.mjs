@@ -419,11 +419,17 @@ test("an isolated schedule occurrence runs with an ephemeral assistant session",
 
 test("harness installs custom tasks and can start its recovery scheduler", async () => {
   await initProvider();
-  const { harness, context, PiBoxExtension, mcpBridge } = await createHarness();
+  const { harness, context, PiBoxExtension, SubagentExtension, mcpBridge } = await createHarness();
+  // 派发能力（anchor/reporter）已拆为独立扩展（票 #6），主扩展只留定时任务。
   assert.deepEqual(
     PiBoxExtension.tasks.map((task) => task.definition.name),
-    ["pibox.anchor", "pibox.reporter", "pibox.schedule.command", "pibox.schedule.llm"],
+    ["pibox.schedule.command", "pibox.schedule.llm"],
   );
+  assert.deepEqual(
+    SubagentExtension.tasks.map((task) => task.definition.name),
+    ["pibox.anchor", "pibox.reporter"],
+  );
+  assert.deepEqual(SubagentExtension.tools.map((tool) => tool.name), ["subagent"]);
   harness.resume();
   await harness.close(context);
   await mcpBridge.close();

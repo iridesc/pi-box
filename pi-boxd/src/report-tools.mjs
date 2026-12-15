@@ -12,7 +12,7 @@ import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve } from "node:path";
 import { META_DIR, META_PROJECT, PROJECTS_DIR, publicUrl } from "./paths.mjs";
-import { loadAssistant, loadEnabledAgentDef } from "./agents.mjs";
+import { loadActorAgentDef, loadAssistant } from "./agents.mjs";
 import { ConversationMeta } from "./extension.mjs";
 import { projectRoot } from "./files.mjs";
 import {
@@ -43,10 +43,11 @@ async function actorOf(api, ctx) {
   if (!project) throw new Error("无法确定当前项目，报告功能不可用");
   const actorType = meta?.actorType ?? null;
   const actorName = meta?.actorName ?? null;
-  if (actorType === "agent" && actorName) {
-    const def = await loadEnabledAgentDef(project, actorName);
+  if (actorType === "agent" && (meta?.agentPath ?? actorName)) {
+    // 按会话的层级身份解析（嵌套 Agent 的 actorName 会重名）。
+    const def = await loadActorAgentDef(project, meta);
     const reports = (def?.reports ?? []).filter(Boolean);
-    return { project, actor: actorName, reports };
+    return { project, actor: meta?.agentPath ?? actorName, reports };
   }
   // 助理（含 actorType 为空的历史主会话）
   const assistant = await loadAssistant(project);

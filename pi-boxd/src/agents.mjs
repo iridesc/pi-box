@@ -11,7 +11,7 @@ import { basename, join, dirname, resolve, sep } from "node:path";
 import { PROJECTS_DIR, GLOBAL_AGENTS_DIR, META_PROJECT, META_DIR, META_AGENTS_DIR } from "./paths.mjs";
 import { models, currentModel, resolveModelRef } from "./model.mjs";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import { AgentPathError, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
+import { AgentPathError, assertDirectChild, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 
 /** 内置工具（CodingTools）：名字允许写进 tools，且严格校验，写错即报错。 */
 const BUILTIN_TOOL_BY_NAME = new Map((CodingTools.tools ?? []).map((tool) => [tool.name, tool]));
@@ -30,6 +30,7 @@ const MCP_PREFIX = "mcp__";
 /** 扩展名 → 前端分组名。未知扩展回落到扩展名本身。 */
 const GROUP_LABELS = {
   "pi-box": "系统",
+  "pi-box-subagent": "系统",
   "pi-box-reports": "报告",
   codemode: "高级",
   "tool-search": "高级",
@@ -570,6 +571,72 @@ export async function loadEnabledAgentDef(projectName, agentPath) {
     return node;
   }
   return node.parentPath === null ? node : null;
+}
+
+/** 按会话的层级身份（ConversationMeta）加载这个会话所属 Agent 的定义。
+ *  助理（无 agentPath / actorType 不是 agent）返回 null。
+ *  嵌套 Agent 按 path 查，根层全局 Agent 仍需助理显式启用。 */
+export async function loadActorAgentDef(projectName, meta) {
+  if (!meta) return null;
+  const path = meta.agentPath ?? (meta.actorType === "agent" ? meta.actorName : null);
+  if (!path) return null;
+  let canonical;
+  try {
+    canonical = canonicalAgentPath(path);
+  } catch {
+    return null;
+  }
+  const tree = await listAgentTree(projectName);
+  const node = tree.find((item) => item.path === canonical);
+  if (!node || node.parentMissing) return null;
+  if (projectName !== META_PROJECT && node.scope === "global") {
+    const assistant = await loadAssistant(projectName);
+    if (!(assistant.agents ?? []).includes(node.name)) return null;
+  }
+  return node;
+}
+
+/** 解析某 Agent 的直属 Agent 定义（给派发用）。
+ *  parentPath = null 表示助理：直属 Agent = 根层（全局 Agent 需已启用）。
+ *  嵌套层只认项目/元项目内的真实定义，且上级必须存在（无孤儿）。 */
+export async function loadDirectChildDef(projectName, parentPath, name) {
+  let childPath;
+  try {
+    let parent = null;
+    if (parentPath) parent = canonicalAgentPath(parentPath);
+    const candidate = parent ? `${parent}/${String(name).trim()}` : name;
+    const directName = assertDirectChild(parent, candidate);
+    childPath = parent ? `${parent}/${directName}` : directName;
+  } catch {
+    return null;
+  }
+  const tree = await listAgentTree(projectName);
+  const node = tree.find((item) => item.path === childPath);
+  if (!node) return null;
+  if (node.parentMissing) return null;
+  if (parentPath === null) {
+    if (projectName !== META_PROJECT && node.scope === "global") {
+      const assistant = await loadAssistant(projectName);
+      if (!(assistant.agents ?? []).includes(node.name)) return null;
+    }
+    return node;
+  }
+  // 嵌套层：全局库扁平，不会有嵌套定义。
+  return node.scope === "global" ? null : node;
+}
+
+/** 某个 Agent 会话应该装配的工具。
+ *  角色自身声明的工具 + 有直属 Agent 时系统注入 subagent（否则它无法派发）。 */
+export async function resolveSessionToolsForAgent(projectName, agentPath, def = null) {
+  const resolved = def ?? await loadAgentDef(projectName, agentPath);
+  if (!resolved) return [];
+  const tools = resolveAgentTools(resolved.tools, resolved.mcps, resolved.mcpTools, { role: "agent" });
+  const tree = await listAgentTree(projectName);
+  const path = resolved.path ?? canonicalAgentPath(agentPath);
+  const hasChildren = tree.some((node) => node.parentPath === path);
+  if (!hasChildren) return tools;
+  const subagentTool = extensionToolByName.get("subagent")?.tool;
+  return subagentTool ? dedupeTools([...tools, subagentTool]) : tools;
 }
 
 /** 助理在「配置文件根本不存在」时的默认工具集。
