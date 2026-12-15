@@ -130,7 +130,9 @@ function renderPrompt(template, vars) {
 }
 
 /** 按 llm.agent 解析出会话配置：assistant（项目助理）或 agent:<name>（项目 Agent）。
- *  定时任务保持改造前的单层能力：Agent 角色不因有直属 Agent 而获得派发工具。 */
+ *  定时任务保持改造前的单层能力：Agent 角色不因有直属 Agent 而获得派发工具。
+ *  导出说明：仅导出给 schedule-agent-tools.test.mjs 直接断言角色工具装配规则；
+ *  生产调用都在本模块内部，保留导出是为了让定时任务装配规则有独立回归保护。 */
 export async function resolveScheduleRole(project, agentRef) {
   if (!agentRef || agentRef === "assistant") {
     const assistant = await loadAssistant(project);

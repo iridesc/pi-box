@@ -863,6 +863,66 @@ export async function saveAgentFile(projectName, name, scope, def, agentPath = n
   return file;
 }
 
+/**
+ * 保存 Agent 定义：可选地先做子树迁移与引用迁移，任何一步失败都回滚定义文件、下级目录、
+ * 会话引用与旧内容，避免半提交。
+ *
+ * 回滚未完成时不再只打日志：抛出同时包含原始错误与回滚错误的错误，接口层可观测。
+ */
+export async function saveAgentWithRollback(projectName, {
+  name,
+  scope,
+  fields,
+  agentPath = null,
+  oldName = null,
+  oldPath = null,
+  migrateReferences = null,
+  sync = null,
+}) {
+  const fromPath = oldPath ?? (oldName && oldName !== name ? oldName : null);
+  const toPath = agentPath ?? (oldName && oldName !== name ? name : null);
+  const targetPath = agentPath ?? name;
+  const migration = fromPath && toPath && fromPath !== toPath ? { from: fromPath, to: toPath } : null;
+  // 副作用阶段开始前备份旧定义内容：任一落盘/迁移/同步失败时恢复磁盘与会话引用。
+  const originalFile = agentFilePath(projectName, migration ? migration.from : targetPath, scope);
+  const backup = await readFile(originalFile, "utf-8").catch((error) => {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  });
+  try {
+    if (migration) {
+      await renameAgentSubtree(projectName, migration.from, migration.to, scope);
+      if (migrateReferences) await migrateReferences(migration.from, migration.to);
+    }
+    const file = await saveAgentFile(projectName, name, scope, fields, agentPath);
+    if (sync) await sync({ agentName: agentPath ?? name });
+    return file;
+  } catch (error) {
+    let rollbackFailure = null;
+    try {
+      // 目标文件存在才说明迁移已落地，需要反向迁移；否则避免对不存在的源做无谓回滚。
+      if (migration && await pathExists(agentFilePath(projectName, migration.to, scope))) {
+        await renameAgentSubtree(projectName, migration.to, migration.from, scope);
+        if (migrateReferences) await migrateReferences(migration.to, migration.from);
+      }
+      if (backup !== null) {
+        await writeFile(originalFile, backup, "utf-8");
+      } else {
+        await unlink(agentFilePath(projectName, targetPath, scope)).catch((unlinkError) => {
+          if (unlinkError?.code !== "ENOENT") throw unlinkError;
+        });
+      }
+    } catch (rollbackError) {
+      console.error(`[agents] 保存失败且回滚未完成 ${projectName}/${targetPath}: ${rollbackError.message}`);
+      rollbackFailure = rollbackError;
+    }
+    if (rollbackFailure) {
+      throw new Error(`保存失败且回滚未完成：${error.message}（回滚错误：${rollbackFailure.message}）`, { cause: error });
+    }
+    throw error;
+  }
+}
+
 /** 路径是否存在（文件或目录）。 */
 async function pathExists(target) {
   try {

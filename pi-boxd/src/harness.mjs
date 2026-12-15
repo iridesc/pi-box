@@ -315,19 +315,74 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
   }
 }
 
+/** 配置同步前记录受影响会话的现有配置，失败时据此整体回滚，避免留下部分刷新的状态。 */
+async function snapshotConversationConfigs(harness, projects) {
+  const cwds = new Set(projects.map(projectCwd));
+  const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+  const snapshots = [];
+  for (const rec of records) {
+    const agent = await harness.snapshot(AgentDoc, rec.id, context);
+    if (!cwds.has(agent?.cwd)) continue;
+    snapshots.push({
+      id: rec.id,
+      config: {
+        instructions: agent.instructions ?? null,
+        model: agent.model ?? null,
+        tools: agent.tools ?? null,
+      },
+    });
+  }
+  return snapshots;
+}
+
+/** 把配置同步前记录下来的会话配置恢复回去。
+ *  注意 AgentDoc 存的是工具名数组（或 { remove: 工具名[] }），configure 接收的是工具对象数组。 */
+async function restoreConversationConfigs(harness, snapshots) {
+  const toToolChange = (tools) => {
+    if (tools === null || tools === undefined) return tools;
+    if (Array.isArray(tools)) return tools.map((name) => ({ name }));
+    if (Array.isArray(tools.remove)) return { remove: tools.remove.map((name) => ({ name })) };
+    return tools;
+  };
+  for (const { id, config } of snapshots) {
+    await harness.commit((tx) => configure(tx, id, {
+      ...config,
+      tools: toToolChange(config.tools),
+    }), context);
+  }
+}
+
+/** 会话元数据缺直接上级路径时，从 Agent 路径推导（嵌套路径的最后一段是自身）。 */
+export function parentAgentPathOf({ actorType, actorName, agentPath, parentAgentPath } = {}) {
+  if (parentAgentPath) return parentAgentPath;
+  const own = agentPath ?? (actorType === "agent" ? actorName : null);
+  if (typeof own !== "string" || !own.includes("/")) return null;
+  return own.slice(0, own.lastIndexOf("/"));
+}
+
 /** 保存 agent/assistant 后调用：刷新相关主会话 + 已 spawn 的直属 Agent */
 export async function syncAfterConfigChange(harness, { scope, projectName, agentName }) {
   const projects = scope === "global" ? await listProjects() : [projectName];
-  for (const p of projects) {
-    await syncProjectAssistant(harness, p);
-    if (agentName) {
-      try {
-        await syncSubagentInstances(harness, p, agentName, { resetContext: true });
-      } catch (error) {
-        // 配置先落盘；暂时不可达的 MCP 恢复后会在 reload/startup 时重新同步。
-        console.error(`[sync] 暂未刷新Agent ${p}/${agentName}: ${error.message}`);
+  const snapshots = await snapshotConversationConfigs(harness, projects);
+  try {
+    for (const p of projects) {
+      await syncProjectAssistant(harness, p);
+      if (agentName) {
+        try {
+          await syncSubagentInstances(harness, p, agentName, { resetContext: true });
+        } catch (error) {
+          // 配置先落盘；暂时不可达的 MCP 恢复后会在 reload/startup 时重新同步。
+          console.error(`[sync] 暂未刷新Agent ${p}/${agentName}: ${error.message}`);
+        }
       }
     }
+  } catch (error) {
+    try {
+      await restoreConversationConfigs(harness, snapshots);
+    } catch (rollbackError) {
+      throw new Error(`配置同步失败且回滚会话配置未完成：${error.message}（回滚错误：${rollbackError.message}）`, { cause: error });
+    }
+    throw error;
   }
 }
 
@@ -521,6 +576,9 @@ export async function backfillLegacySpawnedSessions(conversations, project, load
         child.source = "subagent";
         child.title = childPath;
         child.parentConversationId = parent.id;
+      } else if (child.actorType === "agent" && !child.parentAgentPath) {
+        // 已有会话元数据但缺直接上级路径（本字段加入前产生的嵌套会话）：从父会话或自身路径补齐。
+        child.parentAgentPath = parentPath ?? parentAgentPathOf(child);
       }
       if (child.actorType === "agent") queue.push(child);
     }
@@ -570,7 +628,7 @@ export async function boxSnapshot(harness) {
       source: meta.source ?? null,
       title: meta.title ?? null,
       parentConversationId: meta.parentConversationId ?? null,
-      parentAgentPath: meta.parentAgentPath ?? null,
+      parentAgentPath: parentAgentPathOf(meta),
       scheduleId: meta.scheduleId ?? null,
       createdAt: meta.createdAt ?? null,
       status: info.status ?? "idle",

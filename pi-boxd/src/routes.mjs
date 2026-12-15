@@ -9,7 +9,7 @@ import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR } from "./paths
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentFile, renameAgentSubtree, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
@@ -1110,25 +1110,14 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           // 改名 / 改上级统一走子树迁移：定义文件 + 整个下级目录一起搬家，层级关系不变。
           // 目标已存在时 renameAgentSubtree 直接拒绝，不覆盖既有定义。
           const normalizedIcon = icon === undefined ? undefined : normalizeIcon(icon);
-          const fromPath = oldPath ?? (oldName && oldName !== name ? oldName : null);
-          const toPath = agentPath ?? (oldName && oldName !== name ? name : null);
-          const targetPath = agentPath ?? name;
-          const migration = fromPath && toPath && fromPath !== toPath
-            ? { from: fromPath, to: toPath }
-            : null;
-          // 副作用阶段开始前备份旧定义内容：任一落盘/迁移/同步失败时恢复磁盘与会话引用。
-          const originalFile = agentFilePath(project, migration ? migration.from : targetPath, scope);
-          const backup = await readFile(originalFile, "utf-8").catch((error) => {
-            if (error?.code === "ENOENT") return null;
-            throw error;
-          });
-          let file;
-          try {
-            if (migration) {
-              await renameAgentSubtree(project, migration.from, migration.to, scope);
-              await renameAgentReferences(harness, { scope, projectName: project, oldPath: migration.from, newPath: migration.to });
-            }
-            file = await saveAgentFile(project, name, scope, {
+          // 改名 / 改上级、落盘、会话引用迁移、配置同步与失败回滚统一由 agents 模块负责。
+          const file = await saveAgentWithRollback(project, {
+            name,
+            scope,
+            agentPath: agentPath ?? null,
+            oldName,
+            oldPath,
+            fields: {
               model: m,
               // tools 缺失 → 空数组落盘（显式模型：没有就是没有）
               tools: Array.isArray(tools) ? tools : [],
@@ -1138,26 +1127,10 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
               reports: resolvedReports,
               icon: normalizedIcon,
               instructions,
-            }, agentPath ?? null);
-            await syncAfterConfigChange(harness, { scope, projectName: project, agentName: agentPath ?? name });
-          } catch (error) {
-            try {
-              if (migration) {
-                await renameAgentSubtree(project, migration.to, migration.from, scope);
-                await renameAgentReferences(harness, { scope, projectName: project, oldPath: migration.to, newPath: migration.from });
-              }
-              if (backup !== null) {
-                await writeFile(originalFile, backup, "utf-8");
-              } else {
-                await unlink(agentFilePath(project, targetPath, scope)).catch((unlinkError) => {
-                  if (unlinkError?.code !== "ENOENT") throw unlinkError;
-                });
-              }
-            } catch (rollbackError) {
-              console.error(`[agents] 保存失败后回滚未完成 ${project}/${targetPath}: ${rollbackError.message}`);
-            }
-            throw error;
-          }
+            },
+            migrateReferences: (from, to) => renameAgentReferences(harness, { scope, projectName: project, oldPath: from, newPath: to }),
+            sync: ({ agentName }) => syncAfterConfigChange(harness, { scope, projectName: project, agentName }),
+          });
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, name, scope, file }));
         } catch (error) {

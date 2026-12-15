@@ -1,7 +1,7 @@
 // 左栏状态聚合：Agent 与助理两份状态，同名多会话取最活跃的那一个。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { aggregateActorStatus, backfillLegacySpawnedSessions } from "../src/harness.mjs";
+import { aggregateActorStatus, backfillLegacySpawnedSessions, parentAgentPathOf } from "../src/harness.mjs";
 
 const conv = (id, actorType, actorName, status, source = "subagent") => ({ id, actorType, actorName, status, source });
 
@@ -98,4 +98,27 @@ test("历史派发会话已有元数据时只补全后代，不覆盖自身归�
   await backfillLegacySpawnedSessions(conversations, "demo", async (id) => subDocs[id]);
   assert.equal(conversations[2].agentPath, "lead/web");
   assert.equal(conversations[2].parentAgentPath, "lead");
+});
+
+test("已有元数据但缺直接上级路径的嵌套会话被补齐，父会话及其它归属不被覆盖", async () => {
+  const conversations = [
+    { id: "1", project: "demo", actorType: "assistant", actorName: "助理" },
+    { id: "2", project: "demo", actorType: "agent", actorName: "lead", agentPath: "lead", agentDepth: 1, title: "lead" },
+    { id: "3", project: "demo", actorType: "agent", actorName: "web", agentPath: "lead/web", agentDepth: 2, title: "lead/web" },
+  ];
+  const subDocs = {
+    "1": { agents: { lead: { conversationId: 2, path: "lead" } } },
+    "2": { agents: { web: { conversationId: 3, path: "lead/web" } } },
+  };
+  await backfillLegacySpawnedSessions(conversations, "demo", async (id) => subDocs[id]);
+  assert.equal(conversations[2].parentAgentPath, "lead");
+  assert.equal(conversations[2].title, "lead/web");
+  assert.equal(conversations[1].parentAgentPath ?? null, null, "根层 Agent 的直接上级是助理，不写 Agent 路径");
+});
+
+test("父会话不在快照时，缺 parentAgentPath 的嵌套会话仍能由自身 Agent 路径推导直接上级", () => {
+  assert.equal(parentAgentPathOf({ actorType: "agent", actorName: "web", agentPath: "lead/web" }), "lead");
+  assert.equal(parentAgentPathOf({ actorType: "agent", actorName: "web", agentPath: "a/b/web", agentDepth: 3 }), "a/b");
+  assert.equal(parentAgentPathOf({ actorType: "agent", actorName: "lead", agentPath: "lead" }), null);
+  assert.equal(parentAgentPathOf({ actorType: "agent", actorName: "web", agentPath: "lead/web", parentAgentPath: "ops" }), "ops");
 });
