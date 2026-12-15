@@ -1,0 +1,22 @@
+README.md
+  h_facba083e036bd 64-65,264
+pi-boxd/src/agents.mjs
+  h_facba083e036bd 490-502,504-506,512-516
+pi-boxd/src/routes.mjs
+  h_facba083e036bd 11,1031,1211
+pi-boxd/test/agent-model.test.mjs
+  h_facba083e036bd 1-41
+pi-boxd/web/app.js
+  h_facba083e036bd 3917,5342
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "99332316084dd06df5d7326015ef78ff8c61a235",
+  "prompts": {},
+  "humans": {
+    "h_facba083e036bd": {
+      "author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
