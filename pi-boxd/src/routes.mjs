@@ -9,8 +9,8 @@ import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR } from "./paths
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
 import { AgentPathError, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { listProjects, listAgents, listAgentTree, listDirectAgents, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentFile, renameAgentFile, moveAgentFile, deleteAgentFile, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
-import { conversationContextSummary, createRoleConversation, renameSubagentRecords, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
+import { listProjects, listAgents, listAgentTree, listDirectAgents, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentFile, renameAgentFile, renameAgentSubtree, moveAgentFile, deleteAgentFile, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
 import { deleteSchedule, listSchedules, loadScheduleStore, triggerSchedule, upsertSchedule } from "./schedules.mjs";
@@ -1028,15 +1028,6 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
             return;
           }
         }
-        // 嵌套 Agent 的身份是路径；改名（连带下级迁移）由专门的流程处理。
-        if (agentPath && agentPath.includes("/")) {
-          const leaf = agentPath.split("/").pop();
-          if (leaf !== name) {
-            res.writeHead(400, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ error: "嵌套 Agent 暂不支持改名（重命名需连同下级一起迁移）" }));
-            return;
-          }
-        }
         if (scope === "project" && !project) {
           res.writeHead(400);
           res.end(JSON.stringify({ error: "项目级 agent 需要 project 参数" }));
@@ -1096,19 +1087,15 @@ export function buildExtraRoutes(_harnessArg, _contextArg, _mcpBridgeArg) {
             resolveAgentTools(tools, Array.isArray(mcps) ? mcps : [], mcpTools, { role: "agent" }),
             resolvedSkills.length,
           );
-          if (oldName && oldName !== name) {
-            await renameAgentFile(project, oldName, name, scope);
-            await renameSubagentRecords(harness, { scope, projectName: project, oldName, newName: name });
+          // 改名 / 改上级统一走子树迁移：定义文件 + 整个下级目录一起搬家，层级关系不变。
+          // 目标已存在时 renameAgentSubtree 直接拒绝，不覆盖既有定义。
+          const fromPath = oldPath ?? (oldName && oldName !== name ? oldName : null);
+          const toPath = agentPath ?? (oldName && oldName !== name ? name : null);
+          if (fromPath && toPath && fromPath !== toPath) {
+            await renameAgentSubtree(project, fromPath, toPath, scope);
+            await renameAgentReferences(harness, { scope, projectName: project, oldPath: fromPath, newPath: toPath });
           }
-          // 改上级 = 换父目录（leaf 名不变）。只有在旧路径给出来且确实变了才搬。
-          if (scope === "project" && oldPath && agentPath && oldPath !== agentPath) {
-            const oldLeaf = oldPath.split("/").pop();
-            const newLeaf = agentPath.split("/").pop();
-            if (oldLeaf !== newLeaf) {
-              throw new Error("改上级时不能同时改名，请分两步操作");
-            }
-            await moveAgentFile(project, oldPath, agentPath, scope);
-          }          // 报告组绑定：必须是已存在的组，避免 agent 写了拼错的 slug 才发现。
+          // 报告组绑定：必须是已存在的组，避免 agent 写了拼错的 slug 才发现。
           let resolvedReports = null;
           if (Array.isArray(reports)) {
             const known = new Set((await listReportGroups(project)).map((group) => group.slug));

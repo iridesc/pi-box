@@ -334,21 +334,43 @@ export async function syncAfterConfigChange(harness, { scope, projectName, agent
   }
 }
 
-/** Agent 改名后迁移已经创建的子会话索引，保留原会话和历史。 */
-export async function renameSubagentRecords(harness, { scope, projectName, oldName, newName }) {
+/** Agent 改名 / 移动后迁移会话引用：ConversationMeta 的层级身份与各会话 Subagents 的
+ *  直接下级条目（key 与 record.path），保留原会话和历史（票 #11）。 */
+export async function renameAgentReferences(harness, { scope, projectName, oldPath, newPath }) {
   const projects = scope === "global" ? await listProjects() : [projectName];
-  const projectCwds = new Set(projects.map((name) => join(PROJECTS_DIR, name)));
+  const projectCwds = new Set(projects.map((name) => name === META_PROJECT ? META_DIR : join(PROJECTS_DIR, name)));
+  const inSubtree = (path) => path === oldPath || (typeof path === "string" && path.startsWith(`${oldPath}/`));
+  const remap = (path) => newPath + path.slice(oldPath.length);
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
   for (const record of records) {
-    if (record.owner != null) continue;
     const agent = await harness.snapshot(AgentDoc, record.id, context);
     if (!projectCwds.has(agent?.cwd)) continue;
     await harness.commit(async (tx) => {
+      // 1) 会话元数据里的层级身份。
+      const meta = await tx.doc(ConversationMeta, record.id);
+      if (meta?.actorType === "agent") {
+        const path = meta.agentPath ?? meta.actorName;
+        if (inSubtree(path)) {
+          const next = remap(path);
+          meta.agentPath = next;
+          meta.actorName = next.split("/").pop();
+          if (meta.title === path) meta.title = next;
+        }
+      }
+      // 2) 任意会话的 Subagents 引用（直属 Agent 用本地名做 key，record.path 带完整路径）。
       const state = await tx.doc(Subagents, record.id);
-      if (!state.agents?.[oldName]) return;
-      if (state.agents[newName]) throw new Error(`已存在运行中的 Agent “${newName}”`);
-      state.agents[newName] = state.agents[oldName];
-      delete state.agents[oldName];
+      const agents = state.agents ?? {};
+      for (const [key, entry] of Object.entries({ ...agents })) {
+        const path = entry?.path ?? key;
+        if (!inSubtree(path)) continue;
+        const nextPath = remap(path);
+        const nextKey = nextPath.split("/").pop();
+        if (nextKey !== key && Object.hasOwn(agents, nextKey)) {
+          throw new Error(`已存在运行中的 Agent “${nextKey}”`);
+        }
+        if (nextKey !== key) delete agents[key];
+        agents[nextKey] = { ...entry, path: nextPath };
+      }
     }, context);
   }
 }

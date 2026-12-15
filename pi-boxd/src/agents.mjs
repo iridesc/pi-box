@@ -856,8 +856,64 @@ export async function saveAgentFile(projectName, name, scope, def, agentPath = n
   return file;
 }
 
+/** 路径是否存在（文件或目录）。 */
+async function pathExists(target) {
+  try {
+    await stat(target);
+    return true;
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/** 重命名 / 移动一个 Agent：定义文件与整个下级目录一起搬家（层级关系不变，票 #11）。
+ *  目标位置已存在（文件或下级目录）→ 拒绝，不覆盖别人的配置。
+ *  不能移到自己或自己的后代之下（会造环）。全局库保持扁平，同时迁移各项目助理引用。 */
+export async function renameAgentSubtree(projectName, oldPath, newPath, scope) {
+  const oldCanonical = canonicalAgentPath(oldPath);
+  const newCanonical = canonicalAgentPath(newPath);
+  if (oldCanonical === newCanonical) return agentFilePath(projectName, newCanonical, scope);
+  if (newCanonical.startsWith(`${oldCanonical}/`)) {
+    throw new Error(`不能把 Agent 移到自己或自己的后代之下：${oldCanonical} → ${newCanonical}`);
+  }
+  const rootDir = agentRootDir(projectName, scope);
+  const oldFile = agentFilePath(projectName, oldCanonical, scope);
+  const newFile = agentFilePath(projectName, newCanonical, scope);
+  await assertWithinAgentRoot(rootDir, oldFile);
+  await assertWithinAgentRoot(rootDir, newFile);
+  if (await pathExists(newFile)) throw new Error(`目标位置已存在 Agent “${newCanonical}”`);
+  const newChildDir = newFile.replace(/\.md$/, "");
+  if (await pathExists(newChildDir)) throw new Error(`目标位置已存在 Agent 目录 “${newCanonical}”`);
+  await mkdir(dirname(newFile), { recursive: true });
+  await rename(oldFile, newFile);
+  const oldChildDir = oldFile.replace(/\.md$/, "");
+  let hasChildDir = false;
+  try {
+    hasChildDir = (await stat(oldChildDir)).isDirectory();
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  if (hasChildDir) {
+    await assertWithinAgentRoot(rootDir, newChildDir);
+    await rename(oldChildDir, newChildDir);
+  }
+  if (scope === "global") {
+    const oldName = oldCanonical;
+    const newName = newCanonical;
+    for (const project of await listProjects()) {
+      if (project === META_PROJECT) continue;
+      const assistant = await loadAssistant(project);
+      if (!(assistant.agents ?? []).includes(oldName)) continue;
+      const agents = assistant.agents.map((name) => name === oldName ? newName : name);
+      await saveAssistantFile(project, { ...assistant, agents: [...new Set(agents)] });
+    }
+  }
+  return newFile;
+}
+
 /** 重命名 Agent 定义；全局 Agent 同时迁移各项目助理中的授权引用。
- *  嵌套 Agent 的重命名（连带下级迁移）由专门的流程处理，不走这里。 */
+ *  嵌套 Agent 的重命名（连带下级迁移）走 renameAgentSubtree（票 #11）。 */
 export async function renameAgentFile(projectName, oldName, newName, scope) {
   if (oldName === newName) return agentFilePath(projectName, newName, scope);
   const oldFile = agentFilePath(projectName, oldName, scope);
