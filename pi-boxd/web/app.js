@@ -553,7 +553,9 @@ function renderTree() {
       n.appendChild(el("span", "tree-arrow", ""));
       const avatarText = a.icon || DEFAULT_ICONS.agent;
       const scopeLabel = a.scope === "global" ? "全局 Agent" : a.scope === "meta" ? "元项目 Agent" : "项目 Agent";
-      const pathHint = a.parentPath ? `上级：${a.parentPath}` : "直属项目助理";
+      const pathHint = a.parentPath
+        ? (a.parentMissing ? `上级：${a.parentPath}（已失效）` : `上级：${a.parentPath}`)
+        : "直属项目助理";
       const avatar = a.scope === "meta"
         ? (() => {
             const s = el("span", `agent-avatar agent-avatar-${a.scope}`, avatarText);
@@ -571,6 +573,12 @@ function renderTree() {
       const label = el("span", "tree-label", a.name);
       label.title = `${a.path}（${pathHint}）`;
       n.appendChild(label);
+      if (a.parentMissing) {
+        // 上级定义文件不在了 —— 明确提示，不静默当作项目根。
+        const orphan = el("span", "tree-tag tree-tag-warn", "上级失效");
+        orphan.title = `上级 Agent “${a.parentPath}” 的定义文件已不存在；请在编辑里重新选择上级`;
+        n.appendChild(orphan);
+      }
 
       // 配置入口：name 后的 ⚙ 小按钮
       const agentSettings = el("button", "tree-settings", a.locked || a.scope === "meta" ? "🔒" : "⚙");
@@ -2955,6 +2963,13 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
         row.appendChild(info);
 
         if (agent.scope !== "meta") {
+          // 在这个 Agent 下面新建直属 Agent（层级 = 目录结构）。
+          const add = el("button", "btn-secondary project-agent-btn", "＋ 下级");
+          add.type = "button";
+          add.title = `在「${agent.name}」下面新建直属 Agent`;
+          add.onclick = () => openAgentEditor({ scope: "project", project: oldName, parentPath: agent.path });
+          row.appendChild(add);
+
           const edit = el("button", "btn-secondary project-agent-btn", "编辑");
           edit.type = "button";
           edit.onclick = () => openAgentEditor({ scope: agent.scope, project: oldName, existing: agent });
@@ -5313,7 +5328,7 @@ function skillReadLinkage(selectedSkills, selectedTools) {
  * 模块：基本信息 / 工具 / Skills / MCP / 报告组 / 提示词。
  * 提示词单独占一个模块并铺满右侧，编辑长提示词时不用在小弹窗里挤。
  */
-async function openAgentEditor({ scope, project = null, existing = null, onSaved = null }) {
+async function openAgentEditor({ scope, project = null, existing = null, parentPath = null, onSaved = null }) {
   if (scope === "meta" || existing?.locked) {
     alert(scope === "meta"
       ? "元项目子 agent 不可通过 UI 编辑；请在宿主机直接编辑 /home/agent/.pi/agent/meta/agents/ 下的 .md 文件。"
@@ -5333,6 +5348,24 @@ async function openAgentEditor({ scope, project = null, existing = null, onSaved
   nameInput.value = existing?.name ?? "";
   const modelSelect = document.createElement("select");
   populateAgentModelSelect(modelSelect, existing?.model ?? "");
+
+  // 上级选择：只有项目 Agent 有层级（全局库保持扁平，见 ADR-0002）。
+  // 候选 = 项目根 + 项目内全部已有 Agent；编辑时默认选中当前上级；
+  // 从某个 Agent 行点「＋ 下级」进入时，默认选中那个 Agent。
+  let parentSelect = null;
+  const currentParent = existing?.parentPath ?? parentPath ?? "";
+  if (isProject) {
+    parentSelect = document.createElement("select");
+    parentSelect.appendChild(new Option("项目助理（根）", ""));
+    for (const node of agentsCache?.[project] ?? []) {
+      // 编辑自己时，不能把自己（或自己的后代）当上级 —— 那会形成环。
+      const isSelfOrDescendant = existing?.path && (node.path === existing.path || node.path.startsWith(`${existing.path}/`));
+      if (isSelfOrDescendant) continue;
+      parentSelect.appendChild(new Option(`  ${node.name}（${node.path}）`, node.path));
+    }
+    parentSelect.value = currentParent;
+  }
+
 
   // 显式模型：已有 agent 按文件显示（缺 tools = 零工具）；新建默认给 4 个内置工具。
   const editorRole = scope === "global" ? "assistant" : "agent";
@@ -5363,10 +5396,23 @@ async function openAgentEditor({ scope, project = null, existing = null, onSaved
       label: "⚙ 基本信息",
       render(container) {
         container.appendChild(formRow("名称", nameInput));
+        if (parentSelect) {
+          // 上级决定定义文件落在哪个目录。空值 = 项目根（助理的直属 Agent）。
+          const parentWrap = el("div", "agent-parent-wrap");
+          parentWrap.appendChild(parentSelect);
+          if (existing?.parentMissing) {
+            const hint = el("div", "muted agent-parent-hint", "⚠ 上级已不存在（可能是上级定义文件被移走）；保存前请重新选择上级。");
+            parentWrap.appendChild(hint);
+          }
+          parentWrap.appendChild(el("div", "muted", "选择上级后，定义文件会落到对应的子目录；层级由磁盘目录结构决定（ADR-0001）。"));
+          container.appendChild(formRow("上级", parentWrap));
+        }
         container.appendChild(formRow("存放位置", el(
           "div",
           "fixed-field",
-          isProject ? `项目专属（${project}，创建后始终启用）` : "全局库（由项目助理选择启用）",
+          isProject
+            ? `项目专属（${project}${parentSelect && parentSelect.value ? `，上级 ${parentSelect.value}` : "，直属项目助理"}）`
+            : "全局库（由项目助理选择启用）",
         )));
         container.appendChild(formRow("模型", modelSelect));
         container.appendChild(el("div", "muted", "只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
@@ -5478,6 +5524,9 @@ async function openAgentEditor({ scope, project = null, existing = null, onSaved
       return;
     }
     save.disabled = true;
+    // 身份是路径：上级为空 → 根层（助理的直属 Agent）；否则落到上级对应的子目录。
+    const parentPath = parentSelect?.value ?? "";
+    const agentPath = parentPath ? `${parentPath}/${name}` : name;
     const response = await fetch("/api/agents", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -5485,7 +5534,8 @@ async function openAgentEditor({ scope, project = null, existing = null, onSaved
         project,
         name,
         oldName: existing?.name,
-        path: existing?.path ?? null,
+        oldPath: existing?.path ?? null,
+        path: agentPath,
         scope,
         model: modelSelect.value || null,
         tools: [...selectedTools],

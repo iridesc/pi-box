@@ -91,3 +91,38 @@ test("POST /api/agents 拒绝含 .. 的路径", async () => {
   assert.equal(res.status, 400);
   assert.match(res.body, /路径逃逸/);
 });
+
+test("POST /api/agents 指定不存在的上级时拒绝，不产生孤儿定义", async () => {
+  const routes = buildExtraRoutes(null, null, null);
+  const res = await call(routes["/api/agents"], {
+    method: "POST",
+    headers: { host: "x" },
+    body: JSON.stringify({
+      project: "demo", name: "seo", path: "ghost/seo", scope: "project",
+      model: null, tools: ["read"], instructions: "上级不存在",
+    }),
+  });
+  assert.equal(res.status, 400);
+  assert.match(res.body, /上级 Agent/);
+  const tree = await listAgentTree("demo");
+  assert.equal(tree.find((node) => node.path === "ghost/seo"), undefined);
+});
+
+test("POST /api/agents 带 oldPath 改上级时，文件搬进新上级目录并清理旧位置", async () => {
+  // 准备第二个上级 ops 和它的目录。
+  await write(join(root, "workspace", "demo", ".pi", "agents", "ops.md"), "---\ntools: [read]\n---\n\n运维\n");
+  const routes = buildExtraRoutes(null, null, null);
+  await call(routes["/api/agents"], {
+    method: "POST",
+    headers: { host: "x" },
+    body: JSON.stringify({
+      project: "demo", name: "web", oldName: "web", oldPath: "research/web", path: "ops/web",
+      scope: "project", model: null, tools: ["read"], instructions: "网页抓取",
+    }),
+  });
+  const tree = await listAgentTree("demo");
+  assert.equal(tree.find((node) => node.path === "research/web"), undefined, "旧位置应已搬走");
+  const moved = tree.find((node) => node.path === "ops/web");
+  assert.ok(moved, "应落到新上级目录");
+  assert.equal(moved.parentPath, "ops");
+});

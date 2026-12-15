@@ -817,6 +817,36 @@ export async function renameAgentFile(projectName, oldName, newName, scope) {
   return newFile;
 }
 
+/** 把 Agent 定义连同它的直属下级目录一起搬到新的上级下（改上级）。
+ *  路径里的末段名字必须一致，只换父级。 */
+export async function moveAgentFile(projectName, oldPath, newPath, scope) {
+  const oldFile = agentFilePath(projectName, oldPath, scope);
+  const newFile = agentFilePath(projectName, newPath, scope);
+  const rootDir = agentRootDir(projectName, scope);
+  await assertWithinAgentRoot(rootDir, oldFile);
+  await assertWithinAgentRoot(rootDir, newFile);
+  if (oldFile === newFile) return newFile;
+  try {
+    await readFile(newFile, "utf-8");
+    throw new Error(`目标位置已存在 Agent “${newPath}”`);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  await mkdir(dirname(newFile), { recursive: true });
+  // 定义文件搬走，同时它的下级（同名目录）跟着搬，否则下级会变成孤儿。
+  await rename(oldFile, newFile);
+  const oldChildDir = oldFile.replace(/\.md$/, "");
+  const newChildDir = newFile.replace(/\.md$/, "");
+  try {
+    await stat(oldChildDir);
+    await mkdir(dirname(newChildDir), { recursive: true });
+    await rename(oldChildDir, newChildDir);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  return newFile;
+}
+
 /** 删除 agent 定义文件。locked=true 拒绝。
  *  agentPath 给出时按路径定位（嵌套 Agent 的身份是路径）。 */
 export async function deleteAgentFile(projectName, name, scope, agentPath = null) {
