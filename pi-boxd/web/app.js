@@ -94,7 +94,15 @@ const REPORT_CACHE_TTL = 15_000;
 // 展开的报告组（key = `${project}/${slug}`），只存内存，不需要跨刷新持久化。
 let expandedReportGroups = new Set();
 let scheduleRunsCache = {}; // project -> 最近运行记录
-const conversationDetailCache = new Map(); // conversation id -> 按需加载的完整 entries
+// conversation id -> 会话详情（ADR 0006 尾部优先分页协议）：
+// { entries, hasOlder, olderCursor, afterCursor, latestId }
+// entries 只含已加载的那一段（尾部一批 + 已向前翻的批次），不是全量历史。
+const conversationDetailCache = new Map();
+// 会话详情请求的合并键：普通加载 / 增量 / 向更早翻页各用各的 key，互不吞并。
+const conversationDetailRequests = new Map();
+// 会话详情已加载状态的初始标记：老版本缓存（带全量 entries）在页面加载时会被丢弃，
+// 强制刷新一次即可切到新协议（旧全量语义已下线）。
+const DETAIL_PROTOCOL_VERSION = 2;
 // 每个会话独立的输入框节点与草稿：SSE 全局刷新时复用节点，避免清空输入、打断输入法。
 // 一条消息最多几个附件。后端也有一份（attachments.mjs），这里是提前拦住，别等服务器报错。
 const ATTACH_MAX_COUNT = 10;
@@ -103,7 +111,6 @@ const composerCache = new Map(); // conversation id -> { form, input, btn }
 const draftCache = new Map(); // conversation id -> 未发送的输入文本
 let viewScrollState = { top: 0, atBottom: true }; // 当前视图的滚动位置
 let lastViewKey = "";
-const conversationDetailRequests = new Map();
 
 // ── 增量渲染基础设施 ────────────────────────────────────────────────────────
 // SSE 每 300ms 推送一次快照，变更才推。此前每条消息都会把四栏全量重建，
@@ -2092,19 +2099,86 @@ function pollContextUntilIdle(id, attempt = 0) {
   setTimeout(tick, 800);
 }
 
+/** 调一次会话详情接口（新协议：尾部优先分页 + 游标）。 */
+async function fetchConversationDetailPage(key, query = "") {
+  const response = await fetch(`/api/conversation?id=${encodeURIComponent(key)}${query}`);
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "加载会话失败");
+  return result;
+}
+
+/** 把一页响应（尾部 / 更早 / 新增）合进已加载的详情缓存。 */
+function mergeConversationDetail(key, current, page, { direction = "tail" } = {}) {
+  const incoming = Array.isArray(page?.entries) ? page.entries : [];
+  const known = current?.entries ?? [];
+  if (direction === "older") {
+    // 向更早翻页：把更早的一批插到前面（都在已加载条目之前）。
+    const ids = new Set(incoming.map((entry) => String(entry.id)));
+    const merged = [...incoming, ...known.filter((entry) => !ids.has(String(entry.id)))];
+    return {
+      entries: merged,
+      hasOlder: Boolean(page?.hasOlder),
+      olderCursor: page?.olderCursor ?? null,
+      afterCursor: current?.afterCursor ?? page?.afterCursor ?? null,
+      latestId: current?.latestId ?? page?.latestId ?? null,
+    };
+  }
+  // 尾部 / 增量：按 id 合并（append-only，id 升序），保留已加载的更早部分。
+  const byId = new Map(known.map((entry) => [String(entry.id), entry]));
+  for (const entry of incoming) byId.set(String(entry.id), entry);
+  const merged = [...byId.values()].sort((a, b) => Number(a.id) - Number(b.id));
+  const base = current ?? {};
+  return {
+    entries: merged,
+    hasOlder: direction === "tail" ? Boolean(page?.hasOlder) : Boolean(base.hasOlder ?? page?.hasOlder),
+    olderCursor: direction === "tail" ? (page?.olderCursor ?? null) : (base.olderCursor ?? page?.olderCursor ?? null),
+    afterCursor: page?.afterCursor ?? base.afterCursor ?? null,
+    latestId: page?.latestId ?? base.latestId ?? null,
+  };
+}
+
+/**
+ * 加载会话详情（ADR 0006 新协议）。
+ * - 首次 / force：取尾部一批（≤200 条且 ≤512KB，必含最后一个完整对话轮次），带 hasOlder + olderCursor；
+ * - 已有缓存且 force：按 afterCursor 只取新增（增量）；
+ * - 向更早翻页：用 olderCursor 调 loadOlderConversationDetail。
+ */
 async function loadConversationDetail(id, { force = false } = {}) {
   const key = String(id);
   if (!force && conversationDetailCache.has(key)) return conversationDetailCache.get(key);
-  if (conversationDetailRequests.has(key)) return conversationDetailRequests.get(key);
-  const request = fetch(`/api/conversation?id=${encodeURIComponent(key)}`)
-    .then(async (response) => {
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "加载会话失败");
-      conversationDetailCache.set(key, result);
-      return result;
-    })
-    .finally(() => conversationDetailRequests.delete(key));
-  conversationDetailRequests.set(key, request);
+  const requestKey = `detail:${key}`;
+  if (conversationDetailRequests.has(requestKey)) return conversationDetailRequests.get(requestKey);
+  const cached = conversationDetailCache.get(key);
+  // 有缓存时走增量：带上 afterCursor，只取它之后的新增条目。
+  const query = cached?.afterCursor && cached.entries?.length
+    ? `&after=${encodeURIComponent(cached.afterCursor)}`
+    : "";
+  const request = (async () => {
+    const page = await fetchConversationDetailPage(key, query);
+    const merged = mergeConversationDetail(key, cached, page, { direction: cached ? "newer" : "tail" });
+    merged.protocolVersion = DETAIL_PROTOCOL_VERSION;
+    conversationDetailCache.set(key, merged);
+    return merged;
+  })().finally(() => conversationDetailRequests.delete(requestKey));
+  conversationDetailRequests.set(requestKey, request);
+  return request;
+}
+
+/** 向更早翻页：用当前详情的 olderCursor 取更早的一批，前插进已加载条目。 */
+async function loadOlderConversationDetail(id) {
+  const key = String(id);
+  const cached = conversationDetailCache.get(key);
+  if (!cached?.hasOlder || !cached.olderCursor) return cached;
+  const requestKey = `older:${key}`;
+  if (conversationDetailRequests.has(requestKey)) return conversationDetailRequests.get(requestKey);
+  const request = (async () => {
+    const page = await fetchConversationDetailPage(key, `&before=${encodeURIComponent(cached.olderCursor)}`);
+    const merged = mergeConversationDetail(key, conversationDetailCache.get(key) ?? cached, page, { direction: "older" });
+    merged.protocolVersion = DETAIL_PROTOCOL_VERSION;
+    conversationDetailCache.set(key, merged);
+    return merged;
+  })().finally(() => conversationDetailRequests.delete(requestKey));
+  conversationDetailRequests.set(requestKey, request);
   return request;
 }
 
@@ -3398,6 +3472,45 @@ function renderConversationTurn(turn) {
   return fragment;
 }
 
+/** 正文顶部的「加载更早一批」入口（ADR 0006：向更早翻页的前端调用点）。 */
+function renderOlderEntryButton(convKey, hasOlder) {
+  const wrap = el("div", "conversation-older");
+  if (!hasOlder) {
+    wrap.appendChild(el("span", "conversation-older-done", "已经是最早的记录了"));
+    return wrap;
+  }
+  const btn = el("button", "conversation-older-btn", "加载更早的会话记录");
+  btn.type = "button";
+  btn.onclick = async () => {
+    btn.disabled = true;
+    btn.textContent = "正在加载更早的记录…";
+    try {
+      const before = viewScrollState.top;
+      const scrollHeightBefore = document.getElementById("view")?.querySelector(".view-body")?.scrollHeight ?? 0;
+      await loadOlderConversationDetail(convKey);
+      if (selected?.type === "conversation" && String(selected.id) === convKey) {
+        renderView();
+        // 前插后把滚动位置补回用户原本看的地方，内容不跳动。
+        const bodyEl = document.getElementById("view")?.querySelector(".view-body");
+        if (bodyEl) bodyEl.scrollTop = before + (bodyEl.scrollHeight - scrollHeightBefore);
+      }
+    } catch (error) {
+      btn.disabled = false;
+      btn.textContent = `加载失败：${error.message}（点击重试）`;
+    }
+  };
+  wrap.appendChild(btn);
+  return wrap;
+}
+
+/** 把「加载更早」入口同步到正文顶部（每次渲染都对齐，加载完自动消失）。 */
+function mountOlderEntryButton(body, convKey, hasOlder) {
+  const existing = body.querySelector(":scope > .conversation-older");
+  const next = renderOlderEntryButton(convKey, hasOlder);
+  if (existing) existing.replaceWith(next);
+  else body.insertBefore(next, body.firstChild);
+}
+
 /**
  * 构建/增量更新会话正文（P0-3）。
  * 返回 { body, rebuilt }：rebuilt=true 表示整体重建，需要恢复滚动位置；
@@ -3413,6 +3526,7 @@ function renderConversationBody(convKey, detail) {
   if (!cache || mounted !== cache.body || mounted.dataset.convId !== convKey) {
     const body = el("div", "view-body");
     body.dataset.convId = convKey;
+    mountOlderEntryButton(body, convKey, Boolean(detail.hasOlder));
     const rendered = [];
     for (const turn of turns) {
       const id = turnIdentity(turn);
@@ -3455,6 +3569,7 @@ function renderConversationBody(convKey, detail) {
       body.appendChild(node);
       cached.push({ key: id.key, count: id.count, sig: id.sig, nodes });
     }
+    mountOlderEntryButton(body, convKey, Boolean(detail.hasOlder));
     return { body, rebuilt: true };
   }
 
@@ -3491,6 +3606,7 @@ function renderConversationBody(convKey, detail) {
     body.appendChild(node);
     cached.push({ key: id.key, count: id.count, sig: id.sig, nodes });
   }
+  mountOlderEntryButton(body, convKey, Boolean(detail.hasOlder));
   return { body, rebuilt: false };
 }
 

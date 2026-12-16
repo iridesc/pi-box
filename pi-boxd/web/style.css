@@ -271,6 +271,16 @@ section:last-child { border-right: none; }
 .view-input button.view-steer:hover:not(:disabled) { background: var(--warn-bg-hover); border-color: var(--warn-fg-strong); color: var(--warn-fg-strong); }
 .view-stop { margin-left: auto; flex-shrink: 0; padding: 3px 10px; font-size: 11px; }
 
+/* 会话详情：尾部优先分页，顶部给一个「加载更早的会话记录」入口（ADR 0006）。 */
+.conversation-older { display: flex; justify-content: center; padding: 2px 0 10px; }
+.conversation-older-btn {
+  padding: 4px 12px; font-size: 11px; color: #8b949e;
+  background: #161b22; border: 1px solid #30363d; border-radius: 999px; cursor: pointer;
+}
+.conversation-older-btn:hover:not(:disabled) { color: #58a6ff; border-color: #58a6ff; }
+.conversation-older-btn:disabled { opacity: .6; cursor: default; }
+.conversation-older-done { font-size: 11px; color: #6e7681; }
+
 /* 对话：一条用户输入 + Agent 的完整处理过程 = 一个视觉单元。 */
 .conversation-user-wrap {
   display: flex; flex-direction: column; align-items: flex-end; margin: 4px 0 10px;

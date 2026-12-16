@@ -22,7 +22,7 @@ await writeFile(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
 const { initProvider, getFaux } = await import("../src/model.mjs");
 const { saveAgentFile, saveAssistantFile } = await import("../src/agents.mjs");
 const { createHarness, ensureProjectConversations, boxSnapshot } = await import("../src/harness.mjs");
-const { loadConversationEntries } = await import("../src/routes.mjs");
+const { loadAllDetailEntries } = await import("../src/routes.mjs");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai/providers/faux");
 
@@ -89,7 +89,7 @@ test("两级派发与答案逐级回流（worker 原始答案不进入助理历�
     let assistantText = "";
     for (let i = 0; i < 100; i++) {
       await new Promise((resolve) => setTimeout(resolve, 200));
-      const entries = await loadConversationEntries(harness, main.id, context);
+      const entries = await loadAllDetailEntries(harness, main.id, context);
       assistantText = JSON.stringify(entries);
       if (assistantText.includes("助理最终回复")) break;
     }
