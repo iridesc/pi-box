@@ -6264,6 +6264,8 @@ function cleanupStepLabel(step) {
       "aborting-tasks": "中断运行中的任务",
       "closing-harness": "关闭后台 Harness",
       "cleaning-database": "清理并压缩数据库",
+      "cleaning-destroyed-projects": "清理已删项目数据",
+      "cleaning-orphan-conversations": "清理孤儿会话",
       "starting-harness": "重新启动 Harness",
     }[step] ?? step
   );
@@ -6444,7 +6446,92 @@ async function renderDrawerCleanup(panel, flash) {
   sec3.append(compactBtn, dbResult);
   panel.appendChild(sec3);
 
-  // ④ 运行记录保留
+  // ④ 孤儿会话清理（票 #42）：人工确认触发，删除走维护窗口；系统不做启动自动对账删库。
+  const secOrphan = el("div", "drawer-section");
+  secOrphan.appendChild(el("h3", "", "🧹 孤儿会话清理"));
+  secOrphan.appendChild(el("div", "muted", "孤儿会话：会话元数据中的项目名指向已不存在项目的会话。勾选并二次确认后才会物理删除（不可恢复），删除期间服务短暂不可用、结束后自动恢复。系统不会在启动时自动对账删库。"));
+  const orphanList = el("div", "orphan-list");
+  orphanList.appendChild(el("div", "muted", "正在加载…"));
+  secOrphan.appendChild(orphanList);
+  const orphanBtn = el("button", "btn-danger", "清理选中的孤儿会话");
+  orphanBtn.disabled = true;
+  const orphanResult = el("div", "form-status");
+  secOrphan.append(orphanBtn, orphanResult);
+  panel.appendChild(secOrphan);
+
+  const loadOrphans = async () => {
+    let data;
+    try {
+      const response = await fetch("/api/cleanup/orphans");
+      data = await response.json();
+      if (!response.ok) throw new Error(data.error || "加载失败");
+    } catch (error) {
+      if (!orphanList.isConnected) return;
+      orphanList.replaceChildren(el("div", "form-status err", `❌ ${error.message}`));
+      return;
+    }
+    if (!orphanList.isConnected) return;
+    const groups = data.orphans ?? [];
+    if (groups.length === 0) {
+      orphanList.replaceChildren(el("div", "muted", "没有孤儿会话。"));
+      orphanBtn.disabled = true;
+      return;
+    }
+    orphanBtn.disabled = false;
+    orphanList.replaceChildren();
+    const boxes = [];
+    for (const group of groups) {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = group.conversationIds.join(",");
+      boxes.push(box);
+      const row = el("label", "checkbox-item");
+      row.append(box, el("span", "", `${group.project}：${group.conversations} 个会话 · ${group.entries} 条历史 · ${formatBytes(group.bytes)}`));
+      orphanList.appendChild(row);
+    }
+    orphanBtn.onclick = async () => {
+      const selected = boxes.filter((box) => box.checked).flatMap((box) => box.value.split(",").map(Number));
+      orphanResult.className = "form-status";
+      if (selected.length === 0) {
+        orphanResult.textContent = "请先勾选至少一个孤儿会话。";
+        return;
+      }
+      // 二次确认（AC-2）：未确认不删除任何数据。
+      if (!confirm(`将物理删除 ${selected.length} 个孤儿会话（不可恢复、无回收站）。删除走维护窗口，期间服务短暂不可用。继续？`)) return;
+      orphanBtn.disabled = true;
+      orphanResult.textContent = "正在清理：停调度 → 中止任务 → 离线删除 → 重启…";
+      try {
+        const response = await fetch("/api/cleanup/orphans", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ conversationIds: selected }),
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          orphanResult.className = "form-status err";
+          const rejected = (result.rejected ?? []).map((item) => `会话 #${item.conversationId}（${item.reason}）`).join("、");
+          orphanResult.textContent = `❌ ${result.error || "清理失败"}${rejected ? `；已拒绝：${rejected}` : ""}`;
+          orphanBtn.disabled = false;
+          return;
+        }
+        const r = result.result ?? {};
+        await renderDrawerCleanup(
+          panel,
+          `✅ 孤儿会话清理完成（${result.durationMs} ms）：删除会话 ${r.conversations ?? 0}、历史条目 ${r.entries ?? 0}、文档 ${r.documents ?? 0}、任务 ${r.tasks ?? 0}` +
+            ((result.rejected ?? []).length ? `；已拒绝 ${(result.rejected).length} 个（仍有未结束任务）` : ""),
+        );
+      } catch (error) {
+        orphanResult.className = "form-status err";
+        orphanResult.textContent = `❌ ${error.message}`;
+        orphanBtn.disabled = false;
+      }
+    };
+  };
+  loadOrphans().catch((error) => {
+    orphanList.replaceChildren(el("div", "form-status err", `❌ ${error.message}`));
+  });
+
+  // ⑤ 运行记录保留
   const sec4 = el("div", "drawer-section");
   sec4.appendChild(el("h3", "", "📜 运行记录"));
   const maxRuns = document.createElement("input");
@@ -6457,7 +6544,7 @@ async function renderDrawerCleanup(panel, flash) {
   sec4.appendChild(el("div", "muted", "每个定时任务在 schedules.json 里保留的最近运行记录数量。"));
   panel.appendChild(sec4);
 
-  // ⑤ 上次执行
+  // ⑥ 上次执行
   const sec5 = el("div", "drawer-section");
   sec5.appendChild(el("h3", "", "🕒 上次执行"));
   const lastLogs = config.lastRuns?.logs;

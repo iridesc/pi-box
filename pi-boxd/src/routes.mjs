@@ -17,7 +17,7 @@ import { deleteSchedule, listSchedules, loadScheduleStore, triggerSchedule, upse
 import { readLogTail, scheduleLogDir, scheduleLogRoot } from "./schedule-log.mjs";
 import { harness as runtimeHarness, context as runtimeContext, mcpBridge as runtimeMcpBridge, getMaintenance, isMaintenance, restartRuntime } from "./runtime.mjs";
 import { cleanupStatus, pruneAllLogs, saveCleanupConfig } from "./cleanup.mjs";
-import { collectProjectConversationIds, dirFootprintBytes, markProjectDestroyed } from "./project-destroy.mjs";
+import { collectOrphanConversations, collectProjectConversationIds, dirFootprintBytes, findBusyConversationIds, markProjectDestroyed, statOrphanConversations } from "./project-destroy.mjs";
 import { createProjectDir, deleteProjectPath, listDirectory, readFilePreview, renameProjectPath, resolveProjectPath, sendProjectFile, uploadProjectFile } from "./files.mjs";
 import { buildAttachmentContent, deleteAttachment, readAttachment, saveAttachment } from "./attachments.mjs";
 import { DEFAULT_IMAGE_LIMITS, detectImageMime, prepareImageBlocks } from "./image-slices.mjs";
@@ -1781,6 +1781,71 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         } catch (error) {
           res.writeHead(500, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: error.message }));
+        }
+      },
+    },
+    // 孤儿会话列表（票 #42）：会话元数据中的项目名指向不存在项目的会话，按项目分组。
+    // 只展示不删除（AC-5：系统不做启动自动对账删库；删除只由人工确认触发）。
+    "/api/cleanup/orphans": {
+      methods: ["GET", "POST"],
+      async handler(req, res) {
+        if (req.method === "GET") {
+          try {
+            const orphans = await collectOrphanConversations(harness, context);
+            const stats = await statOrphanConversations(orphans.map((item) => item.conversationId));
+            const byProject = new Map();
+            for (const item of orphans) {
+              const group = byProject.get(item.project) ?? { project: item.project, conversations: 0, entries: 0, bytes: 0, conversationIds: [] };
+              const stat = stats.get(item.conversationId) ?? { entries: 0, bytes: 0 };
+              group.conversations += 1;
+              group.entries += stat.entries;
+              group.bytes += stat.bytes;
+              group.conversationIds.push(item.conversationId);
+              byProject.set(item.project, group);
+            }
+            sendJson(res, 200, {
+              ok: true,
+              orphans: [...byProject.values()],
+              total: { projects: byProject.size, conversations: orphans.length },
+            });
+          } catch (error) {
+            sendJson(res, error?.status ?? 500, { error: error?.message ?? String(error) });
+          }
+          return;
+        }
+        // POST：人工确认后的清理。AC-2：必须携带被选中的具体会话标识，
+        // 不接受“清空全部”这类无条件入参；AC-6：仍有未结束任务的目标拒绝删除。
+        const input = await readBody(req);
+        const rawIds = Array.isArray(input?.conversationIds) ? input.conversationIds : [];
+        const ids = [...new Set(rawIds.map((id) => Number(id)))];
+        if (ids.length === 0 || ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+          return sendJson(res, 400, { error: "必须携带要清理的具体会话标识（至少勾选一个孤儿会话），不支持无条件清空" });
+        }
+        try {
+          const orphans = await collectOrphanConversations(harness, context);
+          const orphanSet = new Set(orphans.map((item) => item.conversationId));
+          const unknown = ids.filter((id) => !orphanSet.has(id));
+          if (unknown.length > 0) {
+            return sendJson(res, 400, { error: `以下会话不是孤儿会话，拒绝清理：${unknown.join(", ")}` });
+          }
+          const busy = await findBusyConversationIds(harness, context, ids);
+          const deletable = ids.filter((id) => !busy.includes(id));
+          const rejected = busy.map((conversationId) => ({ conversationId, reason: "仍有未结束的任务" }));
+          if (deletable.length === 0) {
+            return sendJson(res, 409, { error: "目标会话仍有未结束的任务，已拒绝清理", rejected });
+          }
+          // AC-3：走既有维护通道（停调度 → 中止任务 → 关 Harness → 离线 SQL 删除 → 重建）；
+          // 清理失败时 restartRuntime 的 finally 仍会重新拉起服务。
+          const outcome = await restartRuntime({ reason: "orphan-cleanup", orphanConversationIds: deletable });
+          sendJson(res, 200, {
+            ok: true,
+            deleted: deletable.length,
+            rejected,
+            result: outcome.orphanConversations,
+            durationMs: outcome.durationMs,
+          });
+        } catch (error) {
+          sendJson(res, error?.status ?? 500, { error: error?.message ?? String(error) });
         }
       },
     },
