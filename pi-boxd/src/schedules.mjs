@@ -12,11 +12,33 @@ import { projectCwd } from "./paths.mjs";
 
 const DEFAULT_MAX_RUNS = 300;
 const DEFAULT_TIMEZONE = process.env.TZ || "Asia/Shanghai";
+// finalizeRun 找不到记录时的兜底重试（票 #46）：记录可能晚于任务终态才出现，
+// 短暂等待让它落盘后补写，而不是静默丢失终态。总预算有限，不阻塞服务。
+const FINALIZE_RETRY_INTERVAL_MS = 100;
+const FINALIZE_RETRY_BUDGET_MS = 3000;
 const RULE_TYPES = new Set(["interval", "daily", "weekdays", "weekly", "monthly", "once"]);
 const SESSION_MODES = new Set(["assistant", "isolated"]);
 const DEFAULT_LOG_RETENTION_DAYS = 7;
 const MAX_LOG_RETENTION_DAYS = 365;
 const MAX_COMMAND_TIMEOUT_SEC = 86_400;
+
+// schedules.json 的读-改-写必须在进程内串行：appendRun / finalizeRun / upsert / delete
+// 并发时会互相覆盖（丢失更新），run 终态回写可能因此静默丢失（票 #46）。
+const storeWriteChains = new Map(); // project → 链尾 Promise
+
+async function withScheduleStoreLock(project, fn) {
+  const previous = storeWriteChains.get(project) ?? Promise.resolve();
+  const current = previous.then(fn, fn); // 前一个失败不影响本次
+  const tail = current.catch(() => {});
+  storeWriteChains.set(project, tail);
+  try {
+    return await current;
+  } finally {
+    if (storeWriteChains.get(project) === tail) storeWriteChains.delete(project);
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function schedulePath(project) {
   // 元项目不在 PROJECTS_DIR 下，必须和日志/助理一样走 projectCwd。
@@ -314,34 +336,50 @@ export async function upsertSchedule(project, input) {
     const def = await loadEnabledAgentDef(project, agentName);
     if (!def) throw new Error(`Agent“${agentName}”不存在或未在当前项目启用`);
   }
-  const store = await loadScheduleStore(project);
-  const index = input.id ? store.schedules.findIndex((item) => item.id === input.id) : -1;
-  const now = new Date().toISOString();
-  const schedule = index >= 0
-    ? { ...store.schedules[index], ...clean, updatedAt: now, cursorAt: now }
-    : { id: randomUUID(), ...clean, createdAt: now, updatedAt: now, cursorAt: now };
-  if (index >= 0) store.schedules[index] = schedule;
-  else store.schedules.push(schedule);
-  await saveScheduleStore(project, store);
-  return { ...schedule, kind: scheduleKind(schedule), description: scheduleDescription(schedule), nextRunAt: nextScheduleRun(schedule) };
+  return withScheduleStoreLock(project, async () => {
+    const store = await loadScheduleStore(project);
+    const index = input.id ? store.schedules.findIndex((item) => item.id === input.id) : -1;
+    const now = new Date().toISOString();
+    const schedule = index >= 0
+      ? { ...store.schedules[index], ...clean, updatedAt: now, cursorAt: now }
+      : { id: randomUUID(), ...clean, createdAt: now, updatedAt: now, cursorAt: now };
+    if (index >= 0) store.schedules[index] = schedule;
+    else store.schedules.push(schedule);
+    await saveScheduleStore(project, store);
+    return { ...schedule, kind: scheduleKind(schedule), description: scheduleDescription(schedule), nextRunAt: nextScheduleRun(schedule) };
+  });
 }
 
 export async function deleteSchedule(project, id) {
-  const store = await loadScheduleStore(project);
-  const length = store.schedules.length;
-  store.schedules = store.schedules.filter((item) => item.id !== id);
-  if (store.schedules.length === length) throw new Error("定时任务不存在");
-  await saveScheduleStore(project, store);
+  return withScheduleStoreLock(project, async () => {
+    const store = await loadScheduleStore(project);
+    const length = store.schedules.length;
+    store.schedules = store.schedules.filter((item) => item.id !== id);
+    if (store.schedules.length === length) throw new Error("定时任务不存在");
+    await saveScheduleStore(project, store);
+  });
 }
 
-async function appendRun(project, run, updateSchedule) {
-  const store = await loadScheduleStore(project);
-  const schedule = store.schedules.find((item) => item.id === run.scheduleId);
-  if (schedule && updateSchedule) Object.assign(schedule, updateSchedule);
-  store.runs.unshift(run);
-  const config = await loadCleanupConfig();
-  store.runs = store.runs.slice(0, config.runs?.maxEntries ?? DEFAULT_MAX_RUNS);
-  await saveScheduleStore(project, store);
+/** 落盘 run 记录（票 #46：必须在 createTask 之前，任务可能在记录落盘前就到终态出口）。 */
+async function recordRun(project, run) {
+  await withScheduleStoreLock(project, async () => {
+    const store = await loadScheduleStore(project);
+    store.runs.unshift(run);
+    const config = await loadCleanupConfig();
+    store.runs = store.runs.slice(0, config.runs?.maxEntries ?? DEFAULT_MAX_RUNS);
+    await saveScheduleStore(project, store);
+  });
+}
+
+/** run 落盘后回写调度器元信息（lastRunAt / cursorAt / once 停用）；任务不存在时静默跳过。 */
+async function applyRunScheduleUpdate(project, run, update) {
+  if (!update) return;
+  await withScheduleStoreLock(project, async () => {
+    const store = await loadScheduleStore(project);
+    const schedule = store.schedules.find((item) => item.id === run.scheduleId);
+    if (schedule) Object.assign(schedule, update);
+    await saveScheduleStore(project, store);
+  });
 }
 
 async function projectConversation(harness, project, context) {
@@ -373,61 +411,98 @@ export async function triggerSchedule(harness, context, project, schedule, optio
     manual: options.manual === true, kind, occurrenceId,
     sessionMode: execution.llm?.session === "persistent" ? "assistant" : "isolated",
   };
+  let recorded = false;
   try {
     const main = await projectConversation(harness, project, context);
     if (!main) throw new Error(`找不到项目“${project}”的助理会话`);
-    // 整条任务（命令段 + LLM 段）交给一个 durable task：
-    // - background: true     不阻塞会话空闲等待，也不受人工 Esc/abort 影响
-    // - abandonOnRestart    进程重启时中断而非重跑，保护有副作用的命令
-    const taskId = await harness.commit(async (tx) =>
-      tx.createTask(
-        ScheduleCommandTask,
-        {
-          project,
-          scheduleId: schedule.id,
-          scheduleName: schedule.name,
-          occurrenceId,
-          runId: run.id,
-          scheduledAt,
-          manual: options.manual === true,
-          kind,
-          command: execution.command,
-          llm: execution.llm,
-          prompt: execution.llm?.prompt ?? "",
-          projectCwd: projectCwd(project),
-          // durable 的 ConversationId 必须是 number（文档/提交地址都要求整数）
-          mainConversationId: main.id,
-          logRetentionDays: execution.log.retentionDays,
-        },
-        {
-          ownership: { kind: "conversation" },
-          conversationId: main.id,
-          background: true,
-          abandonOnRestart: true,
-        },
-      ), context);
-    run.taskId = String(taskId);
-    const update = options.advanceCursor ? { cursorAt: options.advanceCursor, lastRunAt: run.triggeredAt } : { lastRunAt: run.triggeredAt };
-    if (schedule.rule?.type === "once") update.enabled = false;
-    await appendRun(project, run, update);
-    return run;
+    // 票 #46：先把 run 记录落盘（submitted），再创建 durable task。
+    // 原顺序下任务可能在 appendRun 落盘前就到达早期终态出口（skipped-running /
+    // 命令快速失败），finalizeRun 找不到记录静默返回，状态永远停在 submitted。
+    await recordRun(project, run);
+    recorded = true;
+    try {
+      // 整条任务（命令段 + LLM 段）交给一个 durable task：
+      // - background: true     不阻塞会话空闲等待，也不受人工 Esc/abort 影响
+      // - abandonOnRestart    进程重启时中断而非重跑，保护有副作用的命令
+      const taskId = await harness.commit(async (tx) =>
+        tx.createTask(
+          ScheduleCommandTask,
+          {
+            project,
+            scheduleId: schedule.id,
+            scheduleName: schedule.name,
+            occurrenceId,
+            runId: run.id,
+            scheduledAt,
+            manual: options.manual === true,
+            kind,
+            command: execution.command,
+            llm: execution.llm,
+            prompt: execution.llm?.prompt ?? "",
+            projectCwd: projectCwd(project),
+            // durable 的 ConversationId 必须是 number（文档/提交地址都要求整数）
+            mainConversationId: main.id,
+            logRetentionDays: execution.log.retentionDays,
+          },
+          {
+            ownership: { kind: "conversation" },
+            conversationId: main.id,
+            background: true,
+            abandonOnRestart: true,
+          },
+        ), context);
+      run.taskId = String(taskId);
+      const update = options.advanceCursor ? { cursorAt: options.advanceCursor, lastRunAt: run.triggeredAt } : { lastRunAt: run.triggeredAt };
+      if (schedule.rule?.type === "once") update.enabled = false;
+      await applyRunScheduleUpdate(project, run, update);
+      return run;
+    } catch (error) {
+      // 任务创建失败：记录已落盘，走与终态出口同一通道回写 failed；
+      // 游标语义与原实现一致（失败时只推 cursorAt，不记 lastRunAt、不停用 once）。
+      const message = error instanceof Error ? error.message : String(error);
+      run.status = "failed";
+      run.error = message;
+      await finalizeRun(project, run.id, { status: "failed", error: message });
+      await applyRunScheduleUpdate(project, run, options.advanceCursor ? { cursorAt: options.advanceCursor } : undefined);
+      throw error;
+    }
   } catch (error) {
+    // 记录落盘之后的失败已由内层处理；这里只兜底 recordRun 之前/本身就失败的兼容路径：
+    // 尽量补一条 failed 记录后抛出（保持原 appendRun-on-error 行为）。
+    if (recorded) throw error;
     run.status = "failed";
     run.error = error instanceof Error ? error.message : String(error);
-    await appendRun(project, run, options.advanceCursor ? { cursorAt: options.advanceCursor } : undefined);
+    try {
+      await recordRun(project, run);
+    } catch (recordError) {
+      console.error(`[schedule] 失败记录落盘失败 ${project}/${run.id}:`, recordError?.message ?? recordError);
+    }
     throw error;
   }
 }
 
-/** 定时任务结束时回写运行记录（由 durable task 的 phase 调用，失败不影响任务本身）。 */
+/** 定时任务结束时回写运行记录（由 durable task 的 phase 调用，失败不影响任务本身）。
+ *  票 #46：找不到记录时限时重试（记录可能晚于终态出现）；写入与 appendRun 串行，避免丢失更新。 */
 export async function finalizeRun(project, runId, patch) {
   if (!runId) return;
   try {
-    const store = await loadScheduleStore(project);
-    const run = store.runs.find((item) => item.id === runId);
-    if (!run) return;
-    Object.assign(run, patch, { finishedAt: new Date().toISOString() });
-    await saveScheduleStore(project, store);
+    await withScheduleStoreLock(project, async () => {
+      const deadline = Date.now() + FINALIZE_RETRY_BUDGET_MS;
+      for (;;) {
+        const store = await loadScheduleStore(project);
+        const run = store.runs.find((item) => item.id === runId);
+        if (run) {
+          Object.assign(run, patch, { finishedAt: new Date().toISOString() });
+          await saveScheduleStore(project, store);
+          return;
+        }
+        if (Date.now() >= deadline) {
+          console.error(`[schedule] 运行记录未出现，放弃回写 ${project}/${runId}`);
+          return;
+        }
+        await sleep(FINALIZE_RETRY_INTERVAL_MS);
+      }
+    });
   } catch (error) {
     console.error(`[schedule] 回写运行记录失败 ${project}/${runId}:`, error?.message ?? error);
   }
