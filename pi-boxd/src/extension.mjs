@@ -11,7 +11,7 @@ import {
   resolveAssistantTools,
 } from "./agents.mjs";
 import { runCommand } from "./exec.mjs";
-import { acquireScheduleLock, logLine, markOccurrence, openRunLog, writeSkippedLog } from "./schedule-log.mjs";
+import { acquireScheduleLock, logLine, markOccurrence, openRunLog, releaseScheduleLock, releaseScheduleLockForOccurrence, writeSkippedLog } from "./schedule-log.mjs";
 import { scheduleOutcome } from "./schedule-outcome.mjs";
 import { AnchorTask, ReporterTask, Subagents } from "./subagent-extension.mjs";
 import { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
@@ -32,6 +32,11 @@ export function setPiBoxExtensionGetter(getter) {
 //   llm     → 建/复用会话，投喂（渲染后的）提示词，其结果由子任务 ScheduleLlmTask 承载
 //   finish  → 汇总子任务 outcome，落日志，按需回流主会话
 // 命令任务高频，不把 stdout 放进 checkpoint/outcome（那是 SQLite），只放摘要与日志路径。
+//
+// 运行锁（ADR 0003）覆盖整轮：command 段抢锁（纯 LLM 任务在 llm 段抢），
+// 令牌记在 checkpoint.lockToken，直到所有终态出口才释放：finish 完成、
+// command 段提前终止（命令失败且 onCommandFailure=skip、无 LLM 段、中断/abort）、
+// 任务 abort 回调。queue 任务同样抢锁/持锁，抢不到也照常执行（token=null）。
 
 const PROMPT_SOURCE_CHARS = 4000;
 const LLM_ANSWER_CHARS = 4000;
@@ -180,6 +185,7 @@ export const ScheduleCommandTask = defineTask({
     llmTaskId: null,
     llmConversationId: null,
     llmAnswer: null,
+    lockToken: null,
   }),
   phases: {
     // 阶段 1：执行命令（无 command 则直接进入 llm/finish）。
@@ -191,6 +197,8 @@ export const ScheduleCommandTask = defineTask({
       // 幂等：同一 occurrence 只执行一次（durable 的 abandonOnRestart 之外的第二道保险）。
       const fresh = await markOccurrence({ project, scheduleId, occurrenceId });
       if (!fresh) {
+        // 重入收尾：上一次尝试若在抢锁后异常退出，可能漏下本 occurrence 的锁，这里收掉。
+        await releaseScheduleLockForOccurrence({ project, scheduleId, occurrenceId });
         await updateRunRecord(input, { status: "completed", result: "duplicate-skip", logPath: cp.logPath ?? null });
         await runtime.commit(
           () => ({
@@ -202,8 +210,14 @@ export const ScheduleCommandTask = defineTask({
         return;
       }
 
-      // 并发：同一任务上一轮还在跑就跳过本次（等价老 pi-job 的 flock）。
-      const lock = input.command?.concurrency === "queue" ? { release: async () => {} } : await acquireScheduleLock({ project, scheduleId });
+      // 运行锁：从进入执行阶段起持有，直到终态才释放（ADR 0003）。
+      // skip 抢不到就跳过本次；queue 抢不到也照常执行（token=null，不误删他人锁）。
+      const lock = await acquireScheduleLock({
+        project,
+        scheduleId,
+        occurrenceId,
+        concurrency: input.command?.concurrency ?? "skip",
+      });
       if (lock === null) {
         const path = await writeSkippedLog({
           project,
@@ -257,7 +271,7 @@ export const ScheduleCommandTask = defineTask({
         };
       } finally {
         await log.close();
-        await lock.release();
+        // 锁不在这里释放：它要跨过 llm/finish 段活到终态，释放点见下方各终态出口。
       }
 
       const commandSummary = {
@@ -286,6 +300,9 @@ export const ScheduleCommandTask = defineTask({
           })
           .catch(() => {});
         await updateRunRecord(input, { status: "aborted", ...commandSummary, logPath: log.path });
+        // 终态出口：先释放锁再 commit——abort 场景下任务可能已被 abort 回调置为终态，
+        // 这里的 commit 若抛出，放在后面的释放就永远执行不到了。
+        await lock.release();
         await runtime.commit(
           () => ({
             status: "terminal",
@@ -307,6 +324,8 @@ export const ScheduleCommandTask = defineTask({
           ...commandSummary,
           logPath: log.path,
         });
+        // 终态出口：先释放锁再 commit（理由同 abort 分支）。
+        await lock.release();
         await runtime.commit(
           () => ({
             status: "terminal",
@@ -319,11 +338,13 @@ export const ScheduleCommandTask = defineTask({
           }),
           ctx,
         );
+        await lock.release();
         return;
       }
 
+      // 进入 llm 段：锁继续持有，令牌记入 checkpoint 供后续阶段/abort 释放。
       await runtime.commit(
-        () => ({ status: "running", checkpoint: { ...nextCheckpoint, phase: "llm" } }),
+        () => ({ status: "running", checkpoint: { ...nextCheckpoint, phase: "llm", lockToken: lock.token } }),
         ctx,
       );
       void logRetentionDays;
@@ -337,6 +358,36 @@ export const ScheduleCommandTask = defineTask({
       if (!llm) {
         await runtime.commit(() => ({ status: "running", checkpoint: { ...cp, phase: "finish" } }), ctx);
         return;
+      }
+
+      // 纯 LLM 任务（无 command 阶段）在这里抢运行锁；command+llm 任务的锁
+      // 在 command 段已定（持有→令牌在 cp.lockToken；queue 抢不到→无锁照常执行，不再重抢）。
+      if (!cp.lockToken && !cp.command) {
+        const lock = await acquireScheduleLock({
+          project: input.project,
+          scheduleId: input.scheduleId,
+          occurrenceId: input.occurrenceId,
+          concurrency: input.command?.concurrency ?? "skip",
+        });
+        if (lock === null) {
+          const path = await writeSkippedLog({
+            project: input.project,
+            scheduleId: input.scheduleId,
+            occurrenceId: input.occurrenceId,
+            reason: "上一轮仍在运行（并发策略 skip）",
+          }).catch(() => null);
+          await updateRunRecord(input, { status: "skipped-running", logPath: path });
+          await runtime.commit(
+            () => ({
+              status: "terminal",
+              outcome: { status: "completed", result: { status: "skipped-running", logPath: path } },
+            }),
+            ctx,
+          );
+          return;
+        }
+        cp = { ...cp, lockToken: lock.token };
+        await runtime.commit(() => ({ status: "running", checkpoint: cp }), ctx);
       }
 
       // 纯 LLM 任务（无 command 阶段）还没有日志文件，这里补建并记入 checkpoint。
@@ -416,7 +467,7 @@ export const ScheduleCommandTask = defineTask({
             );
             return {
               status: "waiting",
-              checkpoint: { ...cp, phase: "finish", llmTaskId: childTaskId, llmConversationId: conversationId },
+              checkpoint: { ...cp, phase: "finish", llmTaskId: childTaskId, llmConversationId: conversationId, lockToken: cp.lockToken },
               on: [childTaskId],
               policy: "failFast",
             };
@@ -426,6 +477,8 @@ export const ScheduleCommandTask = defineTask({
         const message = error instanceof Error ? error.message : String(error);
         log.write(logLine(`LLM 段启动失败：${message}`));
         await log.close();
+        // 终态出口：先释放锁再 commit（commit 抛出时释放不会被跳过）。
+        await releaseScheduleLock({ project: input.project, scheduleId: input.scheduleId, token: cp.lockToken });
         await runtime.commit(
           () => ({ status: "terminal", outcome: { status: "failed", error: { message }, result: { logPath: cp.logPath } } }),
           ctx,
@@ -508,12 +561,17 @@ export const ScheduleCommandTask = defineTask({
       } catch (error) {
         await log.close().catch(() => {});
         throw error;
+      } finally {
+        // finish 是终态出口之一：无论完成还是抛出，都释放运行锁（幂等，按令牌比对）。
+        await releaseScheduleLock({ project: input.project, scheduleId: input.scheduleId, token: cp.lockToken });
       }
     },
   },
   abort: async (task, runtime, ctx) => {
     // 命令进程由 runCommand 通过 runtime.signal 终止；这里只落最终状态。
     const cp = task.state.checkpoint;
+    // 终态出口：abort 也要释放运行锁（令牌在 command/llm 段已记入 checkpoint）。
+    await releaseScheduleLock({ project: task.input?.project, scheduleId: task.input?.scheduleId, token: cp?.lockToken });
     if (cp?.logStamp && task.input?.project && task.input?.scheduleId) {
       try {
         const log = await openRunLog({ project: task.input.project, scheduleId: task.input.scheduleId, stamp: cp.logStamp });
