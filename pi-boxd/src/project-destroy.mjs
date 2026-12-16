@@ -179,8 +179,17 @@ export async function cleanDestroyedProjects() {
 }
 
 function cleanOneRecord(db, record) {
-  const ledgerIds = [...new Set((record.conversationIds ?? []).map(Number))];
-  let conversationIds = ledgerIds;
+  return deleteConversationsFromDb(db, record.conversationIds ?? []);
+}
+
+/**
+ * 离线删除一批会话及其关联的 tasks / documents / entries / submissions（单事务）。
+ * 待销毁账本清理（cleanDestroyedProjects）与人工孤儿清理（cleanOrphanConversations，票 #42）共用。
+ * 只应在 Harness 关闭后调用；幂等：会话已不在库中时照常返回 0。
+ */
+function deleteConversationsFromDb(db, ledgerIds) {
+  const seedIds = [...new Set((ledgerIds ?? []).map(Number))];
+  let conversationIds = seedIds;
   let taskIds = [];
   if (conversationIds.length > 0) {
     // 这些会话的属主任务（Anchor/Reporter 等）与属主任务名下的其它会话一起删，避免悬挂。
@@ -234,4 +243,126 @@ function cleanOneRecord(db, record) {
     throw error;
   }
   return outcome;
+}
+
+// ── 孤儿会话的人工确认清理入口（票 #42 / spec #39）────────────────────────
+// 孤儿会话（GLOSSARY）：会话元数据中的项目名指向已不存在项目的会话。
+// 判定是纯在线的，不删任何数据（AC-5：不做启动自动对账删库）；
+// 删除只由人工确认触发，走维护窗口的离线 SQL 清理（runtime.restartRuntime 编排）。
+
+/** 列出全部孤儿会话（按会话元数据的项目名判定，与 listProjects 对照）。
+ *  复用 #41 的 exclusionReason：已标记待销毁（账本里）的会话不算孤儿——
+ *  它们属于项目删除链路，由离线清理器按账本摘除，不应出现在人工清理列表里。 */
+export async function collectOrphanConversations(harness, context) {
+  const existing = new Set(await listProjects());
+  const state = await pendingDestroyState();
+  const { items } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+  const orphans = [];
+  for (const record of items) {
+    const meta = await harness.snapshot(ConversationMeta, record.id, context);
+    if (exclusionReason(record.id, meta, existing, state) !== "orphan") continue;
+    orphans.push({
+      conversationId: Number(record.id),
+      project: meta.project,
+      actorType: meta.actorType ?? null,
+      actorName: meta.actorName ?? null,
+      title: meta.title ?? null,
+    });
+  }
+  return orphans;
+}
+
+/**
+ * 统计一批会话的历史条目数与占用体积（字节）——只读 SQLite 查询，在线可用（WAL 允许并发读）。
+ * 库不存在/查询失败时返回空 Map（列表接口降级为 0，不阻断展示）。
+ */
+export async function statOrphanConversations(conversationIds) {
+  const result = new Map();
+  const ids = [...new Set((conversationIds ?? []).map(Number))].filter((id) => Number.isInteger(id) && id > 0);
+  if (ids.length === 0) return result;
+  let db;
+  try {
+    db = new DatabaseSync(join(DATA_DIR, "session.sqlite"), { readOnly: true });
+    const rows = db
+      .prepare(`SELECT conversation_id, COUNT(*) AS entries, COALESCE(SUM(LENGTH(record)), 0) AS bytes FROM entries WHERE conversation_id IN (${placeholders(ids.length)}) GROUP BY conversation_id`)
+      .all(...ids);
+    for (const row of rows) {
+      result.set(Number(row.conversation_id), { entries: Number(row.entries), bytes: Number(row.bytes) });
+    }
+  } catch {
+    /* 只读统计失败不阻断列表 */
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+  return result;
+}
+
+/**
+ * AC-6：找出目标会话中仍有未结束任务的（“忙”）：
+ * - 会话本身持有活任务（inspect 的活任务记录指向它）；
+ * - 会话被活任务拥有（Anchor/Reporter 等属主任务仍在跑）。
+ * 返回忙的目标 id 列表；调用方据此拒绝删除这些目标，不影响其他目标。
+ */
+export async function findBusyConversationIds(harness, context, targetIds) {
+  const targets = new Set((targetIds ?? []).map(Number));
+  if (targets.size === 0) return [];
+  const inspection = await harness.inspect(context);
+  const liveTasks = inspection?.tasks ?? [];
+  const busyConversationIds = new Set();
+  const liveTaskIds = new Set();
+  for (const item of liveTasks) {
+    const record = item?.record ?? item;
+    if (record?.conversationId != null) busyConversationIds.add(Number(record.conversationId));
+    if (record?.id != null) liveTaskIds.add(Number(record.id));
+  }
+  const busy = [];
+  const { items } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+  for (const record of items) {
+    const id = Number(record.id);
+    if (!targets.has(id)) continue;
+    if (busyConversationIds.has(id)) {
+      busy.push(id);
+      continue;
+    }
+    if (record.owner != null && liveTaskIds.has(Number(record.owner))) busy.push(id);
+  }
+  return busy;
+}
+
+/**
+ * 人工确认后的孤儿会话离线清理（票 #42）：只应在维护窗口（Harness 已关闭）内调用；幂等。
+ * 入口校验（必须携带具体会话标识、仅限孤儿会话、忙目标拒绝）在 routes 层，这里只执行删除。
+ */
+export async function cleanOrphanConversations(conversationIds) {
+  const ids = [...new Set((conversationIds ?? []).map(Number))].filter((id) => Number.isInteger(id) && id > 0);
+  const result = {
+    at: new Date().toISOString(),
+    requested: ids.length,
+    conversations: 0,
+    entries: 0,
+    submissions: 0,
+    documents: 0,
+    tasks: 0,
+    error: null,
+  };
+  if (ids.length === 0) return result;
+  let db;
+  try {
+    db = new DatabaseSync(join(DATA_DIR, "session.sqlite"));
+    db.exec("PRAGMA busy_timeout = 8000");
+    Object.assign(result, deleteConversationsFromDb(db, ids));
+  } catch (error) {
+    result.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+  return result;
 }

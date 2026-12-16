@@ -7,7 +7,7 @@
 // 为了让 routes / web 层不用改成 getter，这里导出 `harness` / `context` / `mcpBridge`
 // 三个**转发 Proxy**：读取时总是取当前运行时的目标对象并绑定 this。
 import { cleanDatabase, dueForAutoClean, loadCleanupConfig, pruneAllLogs } from "./cleanup.mjs";
-import { cleanDestroyedProjects, loadPendingDestroy } from "./project-destroy.mjs";
+import { cleanDestroyedProjects, cleanOrphanConversations, loadPendingDestroy } from "./project-destroy.mjs";
 import { ensureProjectConversations, createHarness, syncAllConfig } from "./harness.mjs";
 import { listProjects } from "./agents.mjs";
 import { startProjectScheduler } from "./schedules.mjs";
@@ -94,7 +94,7 @@ export async function bootRuntime() {
  * 维护窗口：停调度 → 中止任务 → 关 Harness → 清理 + VACUUM → 重建 Harness。
  * 任何一步失败都保证服务被重新拉起（finally 里补齐 boot）。
  */
-export async function restartRuntime({ reason = "manual", retentionDays, vacuum, onStep = () => {} } = {}) {
+export async function restartRuntime({ reason = "manual", retentionDays, vacuum, orphanConversationIds, onStep = () => {} } = {}) {
   if (maintenance) throw new MaintenanceError("已有维护任务在进行中");
   const startedAt = new Date();
   maintenance = { startedAt: startedAt.toISOString(), reason, step: "stopping-scheduler" };
@@ -104,6 +104,7 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
   };
   let cleaned = null;
   let destroyed = null;
+  let orphans = null;
   const previous = current;
   try {
     step("stopping-scheduler");
@@ -115,9 +116,13 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
     if (previous) {
       try {
         const inspection = await previous.harness.inspect(previous.context);
-        const live = (inspection?.tasks ?? []).filter((task) => task.status !== "terminal");
-        await Promise.allSettled(live.map((task) => previous.harness.abortTask(task.id, previous.context)));
-        if (live.length > 0) {
+        // inspect() 返回的都是未完成任务；任务 id 在 record 上（TaskInspection = { record, state }）。
+        // 旧写法读 task.id / task.status（都是 undefined）：abortTask(undefined) 会把 Session 打成 storage_failed。
+        const liveTaskIds = (inspection?.tasks ?? [])
+          .map((task) => task.record?.id ?? task.id)
+          .filter((id) => id != null);
+        await Promise.allSettled(liveTaskIds.map((id) => previous.harness.abortTask(id, previous.context)));
+        if (liveTaskIds.length > 0) {
           await Promise.race([previous.harness.waitForIdle(previous.context), sleep(8000)]);
         }
       } catch (error) {
@@ -144,6 +149,12 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
     step("cleaning-destroyed-projects");
     destroyed = await cleanDestroyedProjects();
 
+    // 5) 人工确认的孤儿会话清理（票 #42）：只删请求时明确携带的会话 id；幂等。
+    if (orphanConversationIds?.length > 0) {
+      step("cleaning-orphan-conversations");
+      orphans = await cleanOrphanConversations(orphanConversationIds);
+    }
+
     step("starting-harness");
   } finally {
     // 无论清理是否成功，都必须把服务拉起来
@@ -163,6 +174,7 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
     durationMs: Date.now() - startedAt.getTime(),
     result: cleaned,
     destroyedProjects: destroyed,
+    orphanConversations: orphans,
   };
 }
 
@@ -225,7 +237,8 @@ export function startCleanupScheduler({ intervalMs = 60_000 } = {}) {
           const rt = current;
           if (rt) {
             const inspection = await rt.harness.inspect(rt.context);
-            const liveTasks = (inspection?.tasks ?? []).filter((task) => task.status !== "terminal");
+            // inspect() 返回的都是未完成任务（无需再按 status 过滤；旧过滤读的字段不存在）。
+            const liveTasks = inspection?.tasks ?? [];
             const busySubmissions = (inspection?.submissions ?? []).filter((item) => item.status === "queued" || item.status === "placed");
             if (liveTasks.length === 0 && busySubmissions.length === 0) {
               await restartRuntime({ reason: "project-destroy" });
@@ -242,7 +255,8 @@ export function startCleanupScheduler({ intervalMs = 60_000 } = {}) {
       const rt = current;
       if (!rt) return;
       const inspection = await rt.harness.inspect(rt.context);
-      const liveTasks = (inspection?.tasks ?? []).filter((task) => task.status !== "terminal");
+      // inspect() 返回的都是未完成任务（无需再按 status 过滤；旧过滤读的字段不存在）。
+      const liveTasks = inspection?.tasks ?? [];
       const busySubmissions = (inspection?.submissions ?? []).filter((item) => item.status === "queued" || item.status === "placed");
       if (liveTasks.length > 0 || busySubmissions.length > 0) {
         return; // 有任务在跑，等下一轮
