@@ -12,7 +12,7 @@ import {
 } from "./agents.mjs";
 import { runCommand } from "./exec.mjs";
 import { acquireScheduleLock, logLine, markOccurrence, openRunLog, releaseScheduleLock, releaseScheduleLockForOccurrence, writeSkippedLog } from "./schedule-log.mjs";
-import { scheduleOutcome } from "./schedule-outcome.mjs";
+import { scheduleOutcome, commandExitOutcome, shouldRunLlmAfterCommand, commandTerminalStatus, NOOP_EXIT_CODE } from "./schedule-outcome.mjs";
 import { AnchorTask, ReporterTask, Subagents } from "./subagent-extension.mjs";
 import { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
 
@@ -35,7 +35,7 @@ export function setPiBoxExtensionGetter(getter) {
 //
 // 运行锁（ADR 0003）覆盖整轮：command 段抢锁（纯 LLM 任务在 llm 段抢），
 // 令牌记在 checkpoint.lockToken，直到所有终态出口才释放：finish 完成、
-// command 段提前终止（命令失败且 onCommandFailure=skip、无 LLM 段、中断/abort）、
+// command 段提前终止（命令失败且 onCommandFailure=skip、命令空跳退出码 3、无 LLM 段、中断/abort）、
 // 任务 abort 回调。queue 任务同样抢锁/持锁，抢不到也照常执行（token=null）。
 
 const PROMPT_SOURCE_CHARS = 4000;
@@ -313,14 +313,31 @@ export const ScheduleCommandTask = defineTask({
         return;
       }
 
-      const exitOk = result.exitCode === 0 && !result.timedOut;
-      const runLlm = hasLlm && (exitOk || input.llm.onCommandFailure !== "skip");
+      // 命令段终态判定收在 schedule-outcome.mjs 的纯函数里（可单测，票 #48）：
+      // 退出码 3 = 空跳（noop），配置了 LLM 段时跳过 LLM 并记 skipped，纯命令任务记 completed+noop；
+      // 其余退出码保持原语义（onCommandFailure 的 run/skip 不变）。
+      const exitState = commandExitOutcome({ exitCode: result.exitCode, timedOut: result.timedOut });
+      const runLlm = shouldRunLlmAfterCommand({
+        hasLlm,
+        exitState,
+        onCommandFailure: input.llm?.onCommandFailure,
+      });
       if (!runLlm) {
+        const noop = exitState === "noop";
         const log2 = await openRunLog({ project, scheduleId, stamp: log.stamp });
-        log2.write(logLine(hasLlm ? "命令失败且 onCommandFailure=skip，跳过 LLM 段" : "无 LLM 段，任务结束"));
+        if (noop) {
+          // AC-1：run 日志写入一行跳过原因。
+          log2.write(logLine(hasLlm
+            ? `命令退出码 ${NOOP_EXIT_CODE}（空跳），跳过 LLM 段`
+            : `命令退出码 ${NOOP_EXIT_CODE}（空跳），本轮无内容`));
+        } else {
+          log2.write(logLine(hasLlm ? "命令失败且 onCommandFailure=skip，跳过 LLM 段" : "无 LLM 段，任务结束"));
+        }
         await log2.close();
+        const status = commandTerminalStatus({ exitState, hasLlm });
         await updateRunRecord(input, {
-          status: exitOk ? "completed" : "failed",
+          status,
+          ...(noop ? { noop: true } : {}),
           ...commandSummary,
           logPath: log.path,
         });
@@ -329,12 +346,11 @@ export const ScheduleCommandTask = defineTask({
         await runtime.commit(
           () => ({
             status: "terminal",
-            outcome: {
-              status: exitOk ? "completed" : "failed",
-              ...(exitOk
-                ? { result: { status: "completed", ...commandSummary, logPath: log.path } }
-                : { error: { message: `命令退出码 ${result.exitCode ?? "null"}`, detail: { ...commandSummary, logPath: log.path } } }),
-            },
+            // AC-7：task outcome 与 run 记录状态可对照——空跳以 completed + result.status="skipped" 表达，
+            // 纯命令空跳为 completed + result.status="completed" + noop 标记；失败仍为 failed + error。
+            outcome: status === "failed"
+              ? { status: "failed", error: { message: `命令退出码 ${result.exitCode ?? "null"}`, detail: { ...commandSummary, logPath: log.path } } }
+              : { status: "completed", result: { status, ...(noop ? { noop: true } : {}), ...commandSummary, logPath: log.path } },
           }),
           ctx,
         );

@@ -184,7 +184,8 @@ test("AC-4：各终态出口都释放运行锁（命令失败跳过LLM / 无LLM�
       name: "出口-命令失败跳过LLM",
       rule: RULE,
       timezone: "Asia/Shanghai",
-      command: { run: "echo FAILING-CMD; exit 3", concurrency: "skip" },
+      // 退出码 3 自票 #48 起是空跳信号（记 skipped）；失败出口用其他非零码。
+      command: { run: "echo FAILING-CMD; exit 7", concurrency: "skip" },
       llm: { prompt: "总结：{{stdout}}", session: "ephemeral", onCommandFailure: "skip" },
     });
     const run1 = await trigger(project, schedule, "fail1");
