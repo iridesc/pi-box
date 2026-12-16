@@ -11,7 +11,7 @@ process.env.PI_BOX_WORKSPACE = root;
 process.env.PI_BOX_PROJECTS_DIR = root;
 
 const { runCommand } = await import("../src/exec.mjs");
-const { openRunLog, logLine, acquireScheduleLock, markOccurrence, pruneScheduleLogs, readLogTail, scheduleLogDir } =
+const { openRunLog, logLine, acquireScheduleLock, releaseScheduleLock, markOccurrence, pruneScheduleLogs, readLogTail, scheduleLogDir } =
   await import("../src/schedule-log.mjs");
 const { validateScheduleInput, normalizeExecution, scheduleKind, latestDueRun } = await import("../src/schedules.mjs");
 
@@ -173,6 +173,55 @@ test("并发锁：同一任务第二次拿不到", async () => {
   const third = await acquireScheduleLock({ project: "demo", scheduleId: "sched-lock" });
   assert.ok(third, "释放后应能再次获取");
   await third.release();
+});
+
+test("锁文件内容是持有者令牌：pid + 时间戳 + occurrenceId", async () => {
+  const lock = await acquireScheduleLock({ project: "demo", scheduleId: "sched-token", occurrenceId: "sched-token:occ-A" });
+  assert.ok(lock);
+  assert.equal(lock.token, `${process.pid} ${lock.token.split(" ")[1]} sched-token:occ-A`);
+  const raw = (await readFile(join(scheduleLogDir("demo", "sched-token"), ".lock"), "utf8")).trim();
+  const [pid, stamp, occurrenceId] = raw.split(" ");
+  assert.equal(Number(pid), process.pid);
+  assert.ok(Number(stamp) > 0, "应含时间戳");
+  assert.equal(occurrenceId, "sched-token:occ-A");
+  await lock.release();
+});
+
+test("release 比对令牌：第二持有者不删除他人的锁", async () => {
+  const project = "demo";
+  const scheduleId = "sched-token-release";
+  const lockPath = join(scheduleLogDir(project, scheduleId), ".lock");
+  const first = await acquireScheduleLock({ project, scheduleId, occurrenceId: "occ-1" });
+  assert.ok(first);
+  // 同名任务的另一轮（occ-2）：skip 拿不到；queue 拿到无锁句柄，照常执行。
+  const secondSkip = await acquireScheduleLock({ project, scheduleId, occurrenceId: "occ-2", concurrency: "skip" });
+  assert.equal(secondSkip, null);
+  const secondQueue = await acquireScheduleLock({ project, scheduleId, occurrenceId: "occ-2", concurrency: "queue" });
+  assert.ok(secondQueue, "queue 抢不到锁也返回句柄，不产生 skipped-running");
+  assert.equal(secondQueue.token, null);
+  await secondQueue.release();
+  assert.ok(await stat(lockPath).then(() => true).catch(() => false), "queue 无锁句柄的 release 不应删锁");
+  // 跨阶段释放：令牌不匹配（别人的 occurrence）时不误删。
+  await releaseScheduleLock({ project, scheduleId, token: `${process.pid} 1 occ-someone-else` });
+  assert.ok(await stat(lockPath).then(() => true).catch(() => false), "令牌不匹配的 release 不应删锁");
+  // 自己的令牌才能删。
+  await releaseScheduleLock({ project, scheduleId, token: first.token });
+  assert.equal(await stat(lockPath).then(() => true).catch(() => false), false, "令牌匹配时应删锁");
+  // 重复释放（幂等）不报错。
+  await releaseScheduleLock({ project, scheduleId, token: first.token });
+});
+
+test("持有者已死的陈旧锁可被下一轮抢占", async () => {
+  const project = "demo";
+  const scheduleId = "sched-stale";
+  const lockPath = join(scheduleLogDir(project, scheduleId), ".lock");
+  await mkdir(scheduleLogDir(project, scheduleId), { recursive: true });
+  // 伪造一个不可能存活的 pid（999999 超出 pid 上限）。
+  await writeFile(lockPath, "999999 1700000000000 sched-stale:old\n", "utf8");
+  const lock = await acquireScheduleLock({ project, scheduleId, occurrenceId: "sched-stale:new" });
+  assert.ok(lock, "陈旧锁应被清掉并重新持有");
+  assert.ok((await readFile(lockPath, "utf8")).includes("sched-stale:new"));
+  await lock.release();
 });
 
 test("幂等标记：同一 occurrence 只放行一次", async () => {
