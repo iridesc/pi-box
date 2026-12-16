@@ -84,6 +84,7 @@ server.listen(PORT)
 | `providers.mjs` | 来源校验（内置与自建同一套规则）、API Key 解析、自建来源构建 |
 | `agents.mjs` | Agent 定义 / 助理 / 项目扫描 / 层级树。文件即真相 |
 | `agent-paths.mjs` | Agent 路径规范化与直属层级校验（拒绝越界与非法路径） |
+| `agent-parent.mjs` | 直接上级 Agent 路径的**唯一**推导实现（会话快照与界面共用） |
 | `skills.mjs` | Skill 库：扫描 / 解析 / 校验 / prompt 渲染 / 上传 |
 | `skills-extension.mjs` | Skill 注入扩展（必须是独立扩展，见第 7 节） |
 | `extension.mjs` | 主扩展：定时任务（ScheduleCommandTask / ScheduleLlmTask）；派发能力已拆到 `subagent-extension.mjs` |

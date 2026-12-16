@@ -1,7 +1,8 @@
 // 左栏状态聚合：Agent 与助理两份状态，同名多会话取最活跃的那一个。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { aggregateActorStatus, backfillLegacySpawnedSessions, parentAgentPathOf } from "../src/harness.mjs";
+import { aggregateActorStatus, backfillLegacySpawnedSessions } from "../src/harness.mjs";
+import { directParentAgentPath } from "../src/agent-parent.mjs";
 
 const conv = (id, actorType, actorName, status, source = "subagent") => ({ id, actorType, actorName, status, source });
 
@@ -117,8 +118,8 @@ test("已有元数据但缺直接上级路径的嵌套会话被补齐，父会�
 });
 
 test("父会话不在快照时，缺 parentAgentPath 的嵌套会话仍能由自身 Agent 路径推导直接上级", () => {
-  assert.equal(parentAgentPathOf({ actorType: "agent", actorName: "web", agentPath: "lead/web" }), "lead");
-  assert.equal(parentAgentPathOf({ actorType: "agent", actorName: "web", agentPath: "a/b/web", agentDepth: 3 }), "a/b");
-  assert.equal(parentAgentPathOf({ actorType: "agent", actorName: "lead", agentPath: "lead" }), null);
-  assert.equal(parentAgentPathOf({ actorType: "agent", actorName: "web", agentPath: "lead/web", parentAgentPath: "ops" }), "ops");
+  assert.equal(directParentAgentPath({ actorType: "agent", actorName: "web", agentPath: "lead/web" }), "lead");
+  assert.equal(directParentAgentPath({ actorType: "agent", actorName: "web", agentPath: "a/b/web", agentDepth: 3 }), "a/b");
+  assert.equal(directParentAgentPath({ actorType: "agent", actorName: "lead", agentPath: "lead" }), null);
+  assert.equal(directParentAgentPath({ actorType: "agent", actorName: "web", agentPath: "lead/web", parentAgentPath: "ops" }), "ops");
 });

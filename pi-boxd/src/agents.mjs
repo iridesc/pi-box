@@ -878,6 +878,9 @@ export async function saveAgentWithRollback(projectName, {
   oldPath = null,
   migrateReferences = null,
   sync = null,
+  // 底层 rename 的可替换实现（默认 fs.rename）。子树迁移是多步操作，测试需要
+  // 精确制造「文件已搬走、目录迁移失败」而不改磁盘语义；通过参数注入，不引入模块级可变状态。
+  rename: renameFn = rename,
 }) {
   const fromPath = oldPath ?? (oldName && oldName !== name ? oldName : null);
   const toPath = agentPath ?? (oldName && oldName !== name ? name : null);
@@ -895,7 +898,7 @@ export async function saveAgentWithRollback(projectName, {
   let saveAttempted = false;
   try {
     if (migration) {
-      await renameAgentSubtree(projectName, migration.from, migration.to, scope);
+      await renameAgentSubtree(projectName, migration.from, migration.to, scope, { rename: renameFn });
       migrationApplied = true;
       if (migrateReferences) await migrateReferences(migration.from, migration.to);
     }
@@ -907,7 +910,7 @@ export async function saveAgentWithRollback(projectName, {
     let rollbackFailure = null;
     try {
       if (migrationApplied) {
-        await renameAgentSubtree(projectName, migration.to, migration.from, scope);
+        await renameAgentSubtree(projectName, migration.to, migration.from, scope, { rename: renameFn });
         if (migrateReferences) await migrateReferences(migration.to, migration.from);
       }
       if (saveAttempted) {
@@ -955,7 +958,7 @@ async function migrateGlobalAgentReferences(oldName, newName) {
 /** 重命名 / 移动一个 Agent：定义文件与整个下级目录一起搬家（层级关系不变，票 #11）。
  *  目标位置已存在（文件或下级目录）→ 拒绝，不覆盖别人的配置。
  *  不能移到自己或自己的后代之下（会造环）。全局库保持扁平，同时迁移各项目助理引用。 */
-export async function renameAgentSubtree(projectName, oldPath, newPath, scope) {
+export async function renameAgentSubtree(projectName, oldPath, newPath, scope, { rename: renameFn = rename } = {}) {
   const oldCanonical = canonicalAgentPath(oldPath);
   const newCanonical = canonicalAgentPath(newPath);
   if (oldCanonical === newCanonical) return agentFilePath(projectName, newCanonical, scope);
@@ -982,10 +985,10 @@ export async function renameAgentSubtree(projectName, oldPath, newPath, scope) {
   let fileMoved = false;
   let dirMoved = false;
   try {
-    await rename(oldFile, newFile);
+    await renameFn(oldFile, newFile);
     fileMoved = true;
     if (hasChildDir) {
-      await rename(oldChildDir, newChildDir);
+      await renameFn(oldChildDir, newChildDir);
       dirMoved = true;
     }
     if (scope === "global") await migrateGlobalAgentReferences(oldCanonical, newCanonical);
@@ -994,8 +997,8 @@ export async function renameAgentSubtree(projectName, oldPath, newPath, scope) {
     // 避免留下「文件已搬、目录还在原地」的半提交状态。
     try {
       if (scope === "global") await migrateGlobalAgentReferences(newCanonical, oldCanonical);
-      if (dirMoved) await rename(newChildDir, oldChildDir);
-      if (fileMoved) await rename(newFile, oldFile);
+      if (dirMoved) await renameFn(newChildDir, oldChildDir);
+      if (fileMoved) await renameFn(newFile, oldFile);
     } catch (rollbackError) {
       console.error(`[agents] Agent 迁移失败且回滚未完成 ${projectName || scope}/${oldCanonical} → ${newCanonical}: ${rollbackError.message}`);
       throw new Error(`Agent 迁移失败且回滚未完成：${error.message}（回滚错误：${rollbackError.message}）`, { cause: error });

@@ -135,6 +135,8 @@ services:
 
 **Agent 层级由目录结构决定**：项目助理是第一层，某个 Agent 的直属 Agent 放在与它同名的子目录里（`.pi/agents/<上级>/<name>.md`）。Agent 的身份是它相对于助理根的**路径**而不是名字，所以同名 Agent 在不同路径下互不覆盖。第一层平铺文件天然就是助理的直属 Agent，存量定义无需搬家即可继续工作。详见 `docs/adr/0001-agent-hierarchy-from-directory-layout.md`。
 
+**直属 Agent 在哪里管理**：项目设置只管项目级属性（名称 / 删除 / 定时任务）；直属 Agent 在**角色自己的配置弹窗**里管——项目助理的弹窗管项目根层 Agent 与全局 Agent 授权，每个项目 Agent 的弹窗管它的直属 Agent。删除也由上级发起（Agent 自身弹窗底部没有删除按钮）；全局 Agent 的删除仍在系统设置 → 全局 Agents。上级在界面上是只读的：新建时由入口决定、编辑时沿用现有上级，移动能力暂不在界面暴露。
+
 删除项目时，目录会先移动到 `/workspace/.pi-box-trash`，便于人工恢复。
 
 ## 项目文件浏览

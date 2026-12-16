@@ -34,6 +34,7 @@ import {
   toolCatalog,
   mcpCatalog,
 } from "./agents.mjs";
+import { directParentAgentPath } from "./agent-parent.mjs";
 import { AnchorTask, ConversationMeta, ScheduleTasks, Subagents, setConversationMeta, setPiBoxExtensionGetter } from "./extension.mjs";
 import { createSubagentExtension } from "./subagent-extension.mjs";
 import { ReportExtension } from "./report-tools.mjs";
@@ -352,13 +353,6 @@ async function restoreConversationConfigs(harness, snapshots) {
   }
 }
 
-/** 会话元数据缺直接上级路径时，从 Agent 路径推导（嵌套路径的最后一段是自身）。 */
-export function parentAgentPathOf({ actorType, actorName, agentPath, parentAgentPath } = {}) {
-  if (parentAgentPath) return parentAgentPath;
-  const own = agentPath ?? (actorType === "agent" ? actorName : null);
-  if (typeof own !== "string" || !own.includes("/")) return null;
-  return own.slice(0, own.lastIndexOf("/"));
-}
 
 /** 保存 agent/assistant 后调用：刷新相关主会话 + 已 spawn 的直属 Agent */
 export async function syncAfterConfigChange(harness, { scope, projectName, agentName }) {
@@ -387,7 +381,7 @@ export async function syncAfterConfigChange(harness, { scope, projectName, agent
 }
 
 /** Agent 改名 / 移动后迁移会话引用：ConversationMeta 的层级身份与各会话 Subagents 的
- *  直接下级条目（key 与 record.path），保留原会话和历史（票 #11）。 */
+ *  直属 Agent 条目（key 与 record.path），保留原会话和历史（票 #11）。 */
 export async function renameAgentReferences(harness, { scope, projectName, oldPath, newPath }) {
   const projects = scope === "global" ? await listProjects() : [projectName];
   const projectCwds = new Set(projects.map((name) => projectCwd(name)));
@@ -578,7 +572,7 @@ export async function backfillLegacySpawnedSessions(conversations, project, load
         child.parentConversationId = parent.id;
       } else if (child.actorType === "agent" && !child.parentAgentPath) {
         // 已有会话元数据但缺直接上级路径（本字段加入前产生的嵌套会话）：从父会话或自身路径补齐。
-        child.parentAgentPath = parentPath ?? parentAgentPathOf(child);
+        child.parentAgentPath = parentPath ?? directParentAgentPath(child);
       }
       if (child.actorType === "agent") queue.push(child);
     }
@@ -628,7 +622,7 @@ export async function boxSnapshot(harness) {
       source: meta.source ?? null,
       title: meta.title ?? null,
       parentConversationId: meta.parentConversationId ?? null,
-      parentAgentPath: parentAgentPathOf(meta),
+      parentAgentPath: directParentAgentPath(meta),
       scheduleId: meta.scheduleId ?? null,
       createdAt: meta.createdAt ?? null,
       status: info.status ?? "idle",
