@@ -35,6 +35,7 @@ import {
   mcpCatalog,
 } from "./agents.mjs";
 import { directParentAgentPath } from "./agent-parent.mjs";
+import { exclusionReason, pendingDestroyState } from "./project-destroy.mjs";
 import { AnchorTask, ConversationMeta, ScheduleTasks, Subagents, setConversationMeta, setPiBoxExtensionGetter } from "./extension.mjs";
 import { createSubagentExtension } from "./subagent-extension.mjs";
 import { ReportExtension } from "./report-tools.mjs";
@@ -127,13 +128,18 @@ export async function createHarness() {
   return { harness, context, PiBoxExtension: piBoxExt, SubagentExtension, mcpBridge };
 }
 
-/** 给定 harness，为项目目录里的每个项目确保有一个主会话（项目助理） */
+/** 给定 harness，为项目目录里的每个项目确保有一个主会话（项目助理）。
+ *  归属判定收口（AC-10）：已标记待销毁与孤儿会话不计入，重建同名项目不会把历史残留当主会话。 */
 export async function ensureProjectConversations(harness) {
   const projects = await listProjects();
+  const existing = new Set(projects);
+  const state = await pendingDestroyState();
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
   const cwdToId = new Map();
   for (const rec of records) {
     if (rec.owner !== null && rec.owner !== undefined) continue;
+    const meta = await harness.snapshot(ConversationMeta, rec.id, context);
+    if (exclusionReason(rec.id, meta, existing, state)) continue;
     const agent = await harness.snapshot(AgentDoc, rec.id, context);
     if (agent?.cwd) cwdToId.set(agent.cwd, rec.id);
   }
@@ -167,13 +173,18 @@ export async function ensureProjectConversations(harness) {
   await syncAllConfig(harness);
 }
 
-/** 从页面为某个角色创建独立持久会话；以项目主会话为根，但不读写主会话历史。 */
+/** 从页面为某个角色创建独立持久会话；以项目主会话为根，但不读写主会话历史。
+ *  找主会话时排除已标记待销毁与孤儿会话（AC-10）。 */
 export async function createRoleConversation(harness, projectName, actorType, actorName = null) {
   const cwd = projectCwd(projectName);
+  const existing = new Set(await listProjects());
+  const state = await pendingDestroyState();
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
   let mainId = null;
   for (const record of records) {
     if (record.owner != null) continue;
+    const meta = await harness.snapshot(ConversationMeta, record.id, context);
+    if (exclusionReason(record.id, meta, existing, state)) continue;
     const agent = await harness.snapshot(AgentDoc, record.id, context);
     if (agent?.cwd === cwd) {
       mainId = record.id;
@@ -251,12 +262,15 @@ async function syncProjectAssistant(harness, projectName) {
   const instructions = assistantInstructions(projectName, assistant, agents);
   const assistantModel = resolveAgentModel(assistant.model);
   const assistantTools = resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools);
+  const existing = new Set(await listProjects());
+  const state = await pendingDestroyState();
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
   let n = 0;
   for (const rec of records) {
+    const meta = await harness.snapshot(ConversationMeta, rec.id, context);
+    if (exclusionReason(rec.id, meta, existing, state)) continue;
     const a = await harness.snapshot(AgentDoc, rec.id, context);
     if (a?.cwd !== cwd) continue;
-    const meta = await harness.snapshot(ConversationMeta, rec.id, context);
     const isLegacyMain = (rec.owner === null || rec.owner === undefined) && !meta?.actorType;
     if (!isLegacyMain && meta?.actorType !== "assistant") continue;
     await harness.commit((tx) => configure(tx, rec.id, {
@@ -274,6 +288,8 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
   if (!def) return;
   const cwd = projectCwd(projectName);
   const tools = await resolveSessionToolsForAgent(projectName, agentName, def);
+  const existing = new Set(await listProjects());
+  const state = await pendingDestroyState();
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
 
   const targets = [];
@@ -281,6 +297,7 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
     // 情况一：会话本身就是这个 agent 角色（手动新建的会话、定时任务会话）。
     // 这类会话不在 Subagents 注册表里，以前两头都管不到 → 配置永远停在创建时的快照。
     const meta = await harness.snapshot(ConversationMeta, rec.id, context);
+    if (exclusionReason(rec.id, meta, existing, state)) continue;
     const metaPath = meta?.agentPath ?? meta?.actorName;
     if (meta?.actorType === "agent" && metaPath === agentName && meta?.project === projectName) {
       targets.push(rec.id);
@@ -629,6 +646,12 @@ export async function boxSnapshot(harness) {
     };
   });
   const projects = await listProjects();
+  // AC-1/AC-10：已删项目（含待销毁账里的会话）与孤儿会话立即从快照隐藏；
+  // 库里行的物理清理由离线维护窗口执行（cleanDestroyedProjects），不在请求路径上做。
+  const destroyState = await pendingDestroyState();
+  const projectSet = new Set(projects);
+  const activeConversations = conversations.filter((c) =>
+    !destroyState.conversationIds.has(Number(c.id)) && (c.project == null || projectSet.has(c.project)));
   const agentsByProject = {};
   const assistantByProject = {};
   const schedulesByProject = {};
@@ -648,7 +671,7 @@ export async function boxSnapshot(harness) {
     agentsStatus[p] = {};
     // 旧的独立定时会话没有 ConversationMeta；从持久化运行记录补齐归属。
     for (const run of scheduleState.runs) {
-      const conversation = conversations.find((item) => item.id === String(run.conversationId));
+      const conversation = activeConversations.find((item) => item.id === String(run.conversationId));
       // assistant 模式的运行记录也会指向 ownerless 主会话，不能把主会话误标成定时任务会话。
       if (!conversation?.owner || conversation.actorType) continue;
       conversation.project = p;
@@ -661,7 +684,7 @@ export async function boxSnapshot(harness) {
       conversation.createdAt = run.triggeredAt;
     }
     // 主会话：找到该项目主会话（ownerless 且 cwd 是该项目）。
-    const mainConv = conversations.find((c) => c.project === p && !c.owner);
+    const mainConv = activeConversations.find((c) => c.project === p && !c.owner);
     if (mainConv && !mainConv.actorType) {
       mainConv.actorType = "assistant";
       mainConv.actorName = "助理";
@@ -670,18 +693,18 @@ export async function boxSnapshot(harness) {
     }
     // 历史派发会话没有 ConversationMeta：从助理/Agent 会话的 Subagents 文档逐层回填归属。
     await backfillLegacySpawnedSessions(
-      conversations,
+      activeConversations,
       p,
       (id) => harness.snapshot(Subagents, Number(id), context),
     );
     // 统一聚合（含手动创建、定时任务派生的 agent 会话，不只是 spawn 出来的）：
     // 同名 Agent 可能有多个会话，状态取最活跃的那个，并保留全部会话 id 供未读判断。
-    const aggregated = aggregateActorStatus(conversations.filter((conv) => conv.project === p));
+    const aggregated = aggregateActorStatus(activeConversations.filter((conv) => conv.project === p));
     agentsStatus[p] = aggregated.agents;
     assistantStatus[p] = aggregated.assistant;
   }
   return {
-    conversations,
+    conversations: activeConversations,
     taskGraph,
     model: currentModel,
     hasKey: getHasKey(),

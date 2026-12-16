@@ -11,12 +11,14 @@ import { AssistantEntry, LiveDoc, configure, defineDoc, defineExtension, defineT
 import {
   answerText,
   listAgentTree,
+  listProjects,
   loadDirectChildDef,
   resolveAgentModel,
   resolveSessionToolsForAgent,
 } from "./agents.mjs";
 import { AgentPathError, assertDirectChild } from "./agent-paths.mjs";
 import { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
+import { pendingDestroyState } from "./project-destroy.mjs";
 import { projectFromCwd } from "./paths.mjs";
 
 // 每个会话用 document 记录"直属 Agent 名 → 会话 id"（同一会话的直属名互不重复）。
@@ -112,6 +114,13 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       const state = (await api.snapshot(Subagents, api.conversationId, ctx)) ?? { agents: {} };
       const cwd = api.env?.cwd;
       const projectName = projectFromCwd(cwd);
+      // AC-8：派发不再命中已删除项目的会话。项目不存在或已记账待销毁（含删除后同名重建）时拒绝。
+      if (projectName) {
+        const destroyState = await pendingDestroyState();
+        if (destroyState.projects.has(projectName) || !(await listProjects()).includes(projectName)) {
+          return reply(`项目“${projectName}”已删除或不存在，派发不可用`);
+        }
+      }
       // 当前会话在 Agent 树里的身份：助理为 null；历史 Agent 会话退回到 actorName（根层）。
       const meta = await api.snapshot(ConversationMeta, api.conversationId, ctx);
       const ownPath = meta?.agentPath

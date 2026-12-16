@@ -1,0 +1,237 @@
+// 项目物理删除（ADR 0004 / spec #39）：待销毁记账、影响面预检、离线物理清理、归属判定收口。
+//
+// 领域语义（GLOSSARY「项目删除（硬删除）」「孤儿会话」）：
+// - 删除项目 = 项目目录与其下全部会话历史一并物理销毁，不可恢复、不提供恢复入口；
+// - 执行通道 = 在线记账（先写待销毁记录，再删目录）+ 离线窗口 SQL 清理（维护窗口内清库并摘账）；
+// - 不变式 = 目录被删 ⇒ 库里一定有一条可追溯且最终会被执行的待清理记录。
+//   记账写入失败时调用方不得删目录；清理必须幂等，成功后摘除对应记录。
+import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { AgentDoc } from "@earendil-works/pi-durable";
+import { DATA_DIR, projectCwd } from "./paths.mjs";
+import { listProjects } from "./agents.mjs";
+import { ConversationMeta } from "./conversation-meta.mjs";
+
+// 待销毁清单：与 cleanup.json 同风格的持久化文件（0600，tmp+rename 原子写）。
+const LEDGER_PATH = join(DATA_DIR, "pending-destroy.json");
+
+/** 读取待销毁记录；文件缺失/损坏时按空处理（损坏不静默吞掉写入路径的错误，见 savePendingDestroy）。 */
+export async function loadPendingDestroy() {
+  try {
+    const raw = JSON.parse(await readFile(LEDGER_PATH, "utf-8"));
+    return Array.isArray(raw?.records) ? raw.records : [];
+  } catch {
+    return [];
+  }
+}
+
+async function savePendingDestroy(records) {
+  await mkdir(DATA_DIR, { recursive: true });
+  const temporary = `${LEDGER_PATH}.${process.pid}.tmp`;
+  await writeFile(temporary, `${JSON.stringify({ version: 1, records }, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
+  await rename(temporary, LEDGER_PATH);
+}
+
+/** 记账：把项目标记为待销毁（先记账、后删目录；写失败必须抛出，由调用方中止删除）。 */
+export async function markProjectDestroyed({ project, conversationIds }) {
+  const records = (await loadPendingDestroy()).filter((record) => record.project !== project);
+  records.push({
+    project,
+    cwd: projectCwd(project),
+    conversationIds: [...new Set(conversationIds.map(Number))],
+    recordedAt: new Date().toISOString(),
+  });
+  await savePendingDestroy(records);
+  return records;
+}
+
+/** 待销毁账本快照：供五处归属判定（快照 / 主会话确保 / 角色会话 / 配置同步 / 定时任务找主会话）过滤。 */
+export async function pendingDestroyState() {
+  const records = await loadPendingDestroy();
+  return {
+    records,
+    projects: new Set(records.map((record) => record.project)),
+    conversationIds: new Set(records.flatMap((record) => (record.conversationIds ?? []).map(Number))),
+  };
+}
+
+/**
+ * 归属判定过滤（AC-10）：返回排除原因，null 表示不排除。
+ * - 账里的会话 id → "pending-destroy"（已标记待销毁，等离线清理）；
+ * - 会话元数据的项目名指向已不存在的项目 → "orphan"（孤儿会话，GLOSSARY 术语）。
+ * 判定不依赖工作目录路径：meta 缺失（历史数据）时返回 null，由调用方回退 cwd 判定。
+ */
+export function exclusionReason(conversationId, meta, existingProjects, state) {
+  if (state?.conversationIds?.has(Number(conversationId))) return "pending-destroy";
+  const project = meta?.project;
+  if (typeof project === "string" && project !== "" && !existingProjects.has(project)) return "orphan";
+  return null;
+}
+
+/** 某项目当前有效的会话 id 清单（meta.project 命中；无 meta 的历史主会话回退 cwd 命中）。 */
+export async function collectProjectConversationIds(harness, context, projectName) {
+  const cwd = projectCwd(projectName);
+  const [state, projects] = [await pendingDestroyState(), await listProjects()];
+  const existing = new Set(projects);
+  const { items } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+  const ids = [];
+  for (const record of items) {
+    if (exclusionReason(record.id, null, existing, state)) continue;
+    const meta = await harness.snapshot(ConversationMeta, record.id, context);
+    if (exclusionReason(record.id, meta, existing, state)) continue;
+    const agent = await harness.snapshot(AgentDoc, record.id, context);
+    const byMeta = meta?.project === projectName;
+    const byLegacyCwd = !meta?.project && agent?.cwd === cwd;
+    if (byMeta || byLegacyCwd) ids.push(Number(record.id));
+  }
+  return ids;
+}
+
+/** 目录递归体积（字节）；目录不存在返回 0。 */
+export async function dirFootprintBytes(cwd) {
+  let entries;
+  try {
+    entries = await readdir(cwd, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let total = 0;
+  for (const entry of entries) {
+    const path = join(cwd, entry.name);
+    try {
+      if (entry.isDirectory()) total += await dirFootprintBytes(path);
+      else if (entry.isFile()) total += (await stat(path)).size;
+    } catch {
+      /* 竞态删除等：忽略 */
+    }
+  }
+  return total;
+}
+
+function placeholders(count) {
+  return new Array(count).fill("?").join(",");
+}
+
+/**
+ * 离线物理清理：按待销毁记录删除会话及其 tasks / documents / entries / submissions，成功后摘账。
+ * 只应在 Harness 关闭后调用（维护窗口，runtime.restartRuntime 编排）；清理幂等——
+ * 记录里的会话已不在库中时照常摘账，重复执行不报错、不重复删除。
+ */
+export async function cleanDestroyedProjects() {
+  const records = await loadPendingDestroy();
+  const result = {
+    at: new Date().toISOString(),
+    projects: 0,
+    conversations: 0,
+    entries: 0,
+    submissions: 0,
+    documents: 0,
+    tasks: 0,
+    details: [],
+    error: null,
+  };
+  if (records.length === 0) return result;
+
+  const dbPath = join(DATA_DIR, "session.sqlite");
+  const failed = [];
+  let db;
+  let dbOpened = false;
+  try {
+    db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA busy_timeout = 8000");
+    dbOpened = true;
+    for (const record of records) {
+      try {
+        const outcome = cleanOneRecord(db, record);
+        result.projects += 1;
+        result.conversations += outcome.conversations;
+        result.entries += outcome.entries;
+        result.submissions += outcome.submissions;
+        result.documents += outcome.documents;
+        result.tasks += outcome.tasks;
+        result.details.push({ project: record.project, ...outcome });
+      } catch (error) {
+        // 单条失败不拖垮整批：保留该记录，下次维护窗口重试（幂等）。
+        failed.push(record);
+        result.error = `清理项目 ${record.project} 失败：${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+  } catch (error) {
+    result.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (dbOpened) {
+    // 库打开成功才回写账本（只保留失败记录）；打开失败保持账本原样，下次重试。
+    try {
+      await savePendingDestroy(failed);
+    } catch (error) {
+      result.error = `清理完成但摘账失败：${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+  return result;
+}
+
+function cleanOneRecord(db, record) {
+  const ledgerIds = [...new Set((record.conversationIds ?? []).map(Number))];
+  let conversationIds = ledgerIds;
+  let taskIds = [];
+  if (conversationIds.length > 0) {
+    // 这些会话的属主任务（Anchor/Reporter 等）与属主任务名下的其它会话一起删，避免悬挂。
+    taskIds = db
+      .prepare(`SELECT DISTINCT owner_task_id AS id FROM conversations WHERE id IN (${placeholders(conversationIds.length)}) AND owner_task_id IS NOT NULL`)
+      .all(...conversationIds)
+      .map((row) => Number(row.id));
+    if (taskIds.length > 0) {
+      const siblings = db
+        .prepare(`SELECT id FROM conversations WHERE owner_task_id IN (${placeholders(taskIds.length)})`)
+        .all(...taskIds)
+        .map((row) => Number(row.id));
+      conversationIds = [...new Set([...conversationIds, ...siblings])];
+    }
+  }
+
+  const documentIds = [];
+  const docFilter = [];
+  const docParams = [];
+  if (conversationIds.length > 0) {
+    docFilter.push(`(scope_kind = 'conversation' AND owner_id IN (${placeholders(conversationIds.length)}))`);
+    docParams.push(...conversationIds);
+  }
+  if (taskIds.length > 0) {
+    docFilter.push(`(scope_kind = 'task' AND owner_id IN (${placeholders(taskIds.length)}))`);
+    docParams.push(...taskIds);
+  }
+  if (docFilter.length > 0) {
+    documentIds.push(...db.prepare(`SELECT id FROM documents WHERE ${docFilter.join(" OR ")}`).all(...docParams).map((row) => row.id));
+  }
+
+  const outcome = { conversations: 0, entries: 0, submissions: 0, documents: 0, tasks: 0 };
+  db.exec("BEGIN");
+  try {
+    if (documentIds.length > 0) {
+      db.prepare(`DELETE FROM document_revisions WHERE document_id IN (${placeholders(documentIds.length)})`).run(...documentIds);
+      outcome.documents = Number(db.prepare(`DELETE FROM documents WHERE id IN (${placeholders(documentIds.length)})`).run(...documentIds).changes ?? 0);
+    }
+    if (conversationIds.length > 0) {
+      const convClause = placeholders(conversationIds.length);
+      outcome.entries = Number(db.prepare(`DELETE FROM entries WHERE conversation_id IN (${convClause})`).run(...conversationIds).changes ?? 0);
+      outcome.submissions = Number(db.prepare(`DELETE FROM submissions WHERE conversation_id IN (${convClause})`).run(...conversationIds).changes ?? 0);
+      outcome.conversations = Number(db.prepare(`DELETE FROM conversations WHERE id IN (${convClause})`).run(...conversationIds).changes ?? 0);
+    }
+    if (taskIds.length > 0) {
+      outcome.tasks = Number(db.prepare(`DELETE FROM tasks WHERE id IN (${placeholders(taskIds.length)})`).run(...taskIds).changes ?? 0);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return outcome;
+}

@@ -3,9 +3,11 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Cron } from "croner";
 
-import { loadEnabledAgentDef } from "./agents.mjs";
+import { listProjects, loadEnabledAgentDef } from "./agents.mjs";
 import { loadCleanupConfig } from "./cleanup.mjs";
 import { ScheduleCommandTask } from "./extension.mjs";
+import { ConversationMeta } from "./conversation-meta.mjs";
+import { exclusionReason, pendingDestroyState } from "./project-destroy.mjs";
 import { projectCwd } from "./paths.mjs";
 
 const DEFAULT_MAX_RUNS = 300;
@@ -345,9 +347,14 @@ async function appendRun(project, run, updateSchedule) {
 async function projectConversation(harness, project, context) {
   const cwd = projectCwd(project);
   const { AgentDoc } = await import("@earendil-works/pi-durable");
+  // 归属判定收口（AC-10）：排除已标记待销毁与孤儿会话，不只依赖工作目录路径。
+  const existing = new Set(await listProjects());
+  const state = await pendingDestroyState();
   const { items } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
   for (const record of items) {
     if (record.owner != null) continue;
+    const meta = await harness.snapshot(ConversationMeta, record.id, context);
+    if (exclusionReason(record.id, meta, existing, state)) continue;
     const agent = await harness.snapshot(AgentDoc, record.id, context);
     if (agent?.cwd === cwd) return harness.conversation(record.id, context);
   }

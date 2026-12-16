@@ -7,6 +7,7 @@
 // 为了让 routes / web 层不用改成 getter，这里导出 `harness` / `context` / `mcpBridge`
 // 三个**转发 Proxy**：读取时总是取当前运行时的目标对象并绑定 this。
 import { cleanDatabase, dueForAutoClean, loadCleanupConfig, pruneAllLogs } from "./cleanup.mjs";
+import { cleanDestroyedProjects, loadPendingDestroy } from "./project-destroy.mjs";
 import { ensureProjectConversations, createHarness, syncAllConfig } from "./harness.mjs";
 import { listProjects } from "./agents.mjs";
 import { startProjectScheduler } from "./schedules.mjs";
@@ -102,6 +103,7 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
     onStep(name);
   };
   let cleaned = null;
+  let destroyed = null;
   const previous = current;
   try {
     step("stopping-scheduler");
@@ -138,6 +140,10 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
     step("cleaning-database");
     cleaned = await cleanDatabase({ retentionDays, vacuum });
 
+    // 4) 已删项目的离线物理清理（ADR 0004：按待销毁记录清库，成功后摘账；幂等）
+    step("cleaning-destroyed-projects");
+    destroyed = await cleanDestroyedProjects();
+
     step("starting-harness");
   } finally {
     // 无论清理是否成功，都必须把服务拉起来
@@ -156,6 +162,7 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
     startedAt: startedAt.toISOString(),
     durationMs: Date.now() - startedAt.getTime(),
     result: cleaned,
+    destroyedProjects: destroyed,
   };
 }
 
@@ -209,6 +216,25 @@ export function startCleanupScheduler({ intervalMs = 60_000 } = {}) {
         if (result.removedFiles > 0) {
           console.log(`[cleanup] 自动清理日志：${result.removedFiles} 个文件，释放 ${(result.freedBytes / 1024 / 1024).toFixed(1)} MB`);
         }
+      }
+
+      // 已删项目的待销毁记录（ADR 0004 不变式：目录被删 ⇒ 最终会被执行的待清理记录）：
+      // 只要空闲就尽快走一次维护窗口清理，不等每日到点。
+      try {
+        if ((await loadPendingDestroy()).length > 0) {
+          const rt = current;
+          if (rt) {
+            const inspection = await rt.harness.inspect(rt.context);
+            const liveTasks = (inspection?.tasks ?? []).filter((task) => task.status !== "terminal");
+            const busySubmissions = (inspection?.submissions ?? []).filter((item) => item.status === "queued" || item.status === "placed");
+            if (liveTasks.length === 0 && busySubmissions.length === 0) {
+              await restartRuntime({ reason: "project-destroy" });
+              return;
+            }
+          }
+        }
+      } catch (error) {
+        console.error("[cleanup] 待销毁项目清理触发失败:", error?.message ?? error);
       }
 
       // 数据库：每天到点一次，且必须空闲
