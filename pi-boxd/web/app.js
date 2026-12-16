@@ -2379,6 +2379,8 @@ function scheduleKindLabel(schedule) {
 function runStatusLabel(run) {
   if (!run) return null;
   if (run.status === "skipped-running") return "跳过（上一轮仍在运行）";
+  // 空跳（票 #48）：命令退出码 3，跳过 LLM 段；与 skipped-running 区分。
+  if (run.status === "skipped") return "跳过（空跳）";
   if (run.status === "submitted") return "已提交";
   const parts = [run.status === "completed" ? "完成" : run.status === "aborted" ? "中断" : "失败"];
   if (run.exitCode !== undefined && run.exitCode !== null) parts.push(`exit ${run.exitCode}`);
