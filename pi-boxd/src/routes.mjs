@@ -1,11 +1,11 @@
 // HTTP 路由（6 个 extraRoutes）
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { AgentDoc, configure } from "@earendil-works/pi-durable";
 import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME } from "./io.mjs";
 import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, resolveSkills, projectSkillsDir, USER_SKILLS_DIR, BUILTIN_SKILLS_DIR } from "./skills.mjs";
-import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR } from "./paths.mjs";
+import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR, projectCwd } from "./paths.mjs";
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
@@ -17,6 +17,7 @@ import { deleteSchedule, listSchedules, loadScheduleStore, triggerSchedule, upse
 import { readLogTail, scheduleLogDir, scheduleLogRoot } from "./schedule-log.mjs";
 import { harness as runtimeHarness, context as runtimeContext, mcpBridge as runtimeMcpBridge, getMaintenance, isMaintenance, restartRuntime } from "./runtime.mjs";
 import { cleanupStatus, pruneAllLogs, saveCleanupConfig } from "./cleanup.mjs";
+import { collectProjectConversationIds, dirFootprintBytes, markProjectDestroyed } from "./project-destroy.mjs";
 import { createProjectDir, deleteProjectPath, listDirectory, readFilePreview, renameProjectPath, resolveProjectPath, sendProjectFile, uploadProjectFile } from "./files.mjs";
 import { buildAttachmentContent, deleteAttachment, readAttachment, saveAttachment } from "./attachments.mjs";
 import { DEFAULT_IMAGE_LIMITS, detectImageMime, prepareImageBlocks } from "./image-slices.mjs";
@@ -50,6 +51,8 @@ const ICON_MIME_EXT = {
   "image/x-icon": "ico",
   "image/vnd.microsoft.icon": "ico",
 };
+
+const sleep = (ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); t.unref?.(); });
 
 function sendJson(res, status, payload) {
   res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -688,7 +691,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         }
       },
     },
-    // 项目删除采用工作区内软删除，目录可从 .pi-box-trash 恢复。
+    // 项目删除＝物理销毁（ADR 0004）：先中止并等空闲 → 待销毁记账 → 物理删目录；
+    // 库侧清理由维护窗口的离线清理执行（runtime.restartRuntime → cleanDestroyedProjects）。
     "/api/projects/delete": {
       method: "POST",
       async handler(req, res) {
@@ -697,20 +701,64 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           res.writeHead(400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "项目不存在或确认名称不匹配" }));
         }
-        const cwd = join(PROJECTS_DIR, name);
-        const trashDir = join(PROJECTS_DIR, ".pi-box-trash");
-        const trashName = `${name}-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-        await mkdir(trashDir, { recursive: true });
-        const { items } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
-        for (const record of items) {
-          const agent = await harness.snapshot(AgentDoc, record.id, context);
-          if (agent?.cwd !== cwd) continue;
-          const conversation = await harness.conversation(record.id, context);
-          await conversation?.abort(context, { background: true }).catch(() => {});
+        const cwd = projectCwd(name);
+        const conversationIds = await collectProjectConversationIds(harness, context, name);
+        // 中止该项目全部会话（含后台子树：定时任务、Anchor/Reporter 都是后台任务）；
+        // abort 本身会等到作用域空闲。不传 background 只会中止非后台任务，销毁场景必须全量。
+        const budgetMs = Math.max(0, Number(process.env.PI_BOX_PROJECT_DELETE_IDLE_MS ?? 8000));
+        const settled = await Promise.race([
+          Promise.all(conversationIds.map(async (id) => {
+            const conversation = await harness.conversation(id, context);
+            await conversation?.abort(context, { background: true }).catch(() => {});
+          })).then(() => true),
+          sleep(budgetMs).then(() => false),
+        ]);
+        if (!settled) {
+          res.writeHead(409, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "项目内仍有未结束的任务，已拒绝删除；请稍后重试或先停止任务" }));
         }
-        await rename(cwd, join(trashDir, trashName));
+        // 不变式：先记账、后删目录。记账写失败时目录保持完整，项目可用。
+        try {
+          await markProjectDestroyed({ project: name, conversationIds });
+        } catch (error) {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: `待销毁记录写入失败，项目未删除：${error instanceof Error ? error.message : String(error)}` }));
+        }
+        await rm(cwd, { recursive: true, force: true });
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, project: name, recoverable: true, trashName }));
+        res.end(JSON.stringify({ ok: true, project: name, destroyed: true, conversations: conversationIds.length }));
+      },
+    },
+    // 删除前的影响面预检（AC-6）：会话数 / 历史条目数 / 目录体积，供前端确认框展示。
+    "/api/projects/delete-impact": {
+      method: "GET",
+      async handler(req, res) {
+        const project = queryOf(req).get("project");
+        if (!project || !(await listProjects()).includes(project)) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "项目不存在" }));
+        }
+        const conversationIds = await collectProjectConversationIds(harness, context, project);
+        let entries = 0;
+        for (const id of conversationIds) {
+          const conversation = await harness.conversation(id, context);
+          if (!conversation) continue;
+          let cursor;
+          let count = 0;
+          do {
+            const page = await conversation.entries({ order: "ascending" }, CONVERSATION_ENTRY_PAGE, cursor, context);
+            count += page.items.length;
+            cursor = page.next;
+          } while (cursor && count < CONVERSATION_ENTRY_MAX);
+          entries += count;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          project,
+          conversations: conversationIds.length,
+          entries,
+          dirBytes: await dirFootprintBytes(projectCwd(project)),
+        });
       },
     },
     // ── 项目文件：浏览 / 预览 / 下载 / 上传 ────────────────────────────────

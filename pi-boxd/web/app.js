@@ -3002,7 +3002,17 @@ function openProjectDeleteDialog(project) {
   modal.setAttribute("role", "dialog");
   modal.setAttribute("aria-modal", "true");
   modal.appendChild(el("h3", "", `删除项目 · ${project}`));
-  modal.appendChild(el("div", "delete-warning", "项目将从列表移除，项目目录会移动到 .pi-box-trash，之后仍可由管理员恢复。"));
+  modal.appendChild(el("div", "delete-warning", "删除将物理销毁项目目录与其下全部会话历史，不可恢复、无回收站。库内会话数据由后台维护窗口清理。"));
+  // 影响面预检（AC-6）：确认框展示将销毁的会话数 / 历史条目数 / 目录体积。
+  const impact = el("div", "muted delete-impact", "正在统计影响面…");
+  modal.appendChild(impact);
+  fetch(`/api/projects/delete-impact?project=${encodeURIComponent(project)}`)
+    .then(async (response) => {
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "预检失败");
+      impact.textContent = `将销毁：${data.conversations} 个会话、${data.entries} 条历史记录，目录占用 ${formatBytes(data.dirBytes ?? 0)}。`;
+    })
+    .catch((error) => { impact.textContent = `影响面统计失败：${error.message}`; });
   modal.appendChild(el("div", "muted", `请输入项目名称“${project}”确认删除：`));
   const input = document.createElement("input");
   input.className = "confirm-name-input";
