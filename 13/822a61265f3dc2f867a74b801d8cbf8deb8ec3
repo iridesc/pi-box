@@ -1,0 +1,41 @@
+README.md
+  s_76e5716c5bdd5f::t_84ce3faf562abc 138-139
+docs/ARCHITECTURE.md
+  s_76e5716c5bdd5f::t_0e67c8365e9987 87
+docs/CHANGELOG.md
+  s_76e5716c5bdd5f::t_ed80102bb21d6d 11-38
+docs/specs/agent-hierarchy.md
+  s_76e5716c5bdd5f::t_62b6af6c31249d 45,141-144,167
+pi-boxd/src/agents.mjs
+  s_76e5716c5bdd5f::t_84e2259220b3da 881-883,901,913,961,988,991,1000-1001
+pi-boxd/src/harness.mjs
+  s_76e5716c5bdd5f::t_1c82373a5718bc 37,384,575,625
+pi-boxd/test/actor-status.test.mjs
+  s_76e5716c5bdd5f::t_ab5f1a14beb112 4-5,121-124
+pi-boxd/test/agent-migration-rollback.test.mjs
+  s_76e5716c5bdd5f::t_2819a6baa8daf6 1-201
+pi-boxd/test/agent-parent-path.test.mjs
+  s_76e5716c5bdd5f::t_9e530e175751c1 1-69
+pi-boxd/test/config-sync-rollback.test.mjs
+  s_76e5716c5bdd5f::t_8c1a7037577ee6 1-206
+pi-boxd/web/app.js
+  s_76e5716c5bdd5f::t_2688a24f82fe6b 440,533,536,541,581,591,596,612,1919-1921,2902,3946-3956,5067,5299-5498,5509-5549,5556-5562,5579-5584,5617-5618,5620-5624,5632,5674-5688,5721-5724,5726,5746-5747
+pi-boxd/web/style.css
+  s_76e5716c5bdd5f::t_939b1711635e7a 1366-1370,1374-1378,1382-1386
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "13822a61265f3dc2f867a74b801d8cbf8deb8ec3",
+  "prompts": {},
+  "sessions": {
+    "s_76e5716c5bdd5f": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a27c97-36ec-77eb-8df7-85b698ca4d48",
+        "model": "deepseek-flash"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
