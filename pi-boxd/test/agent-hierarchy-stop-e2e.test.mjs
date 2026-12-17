@@ -24,7 +24,7 @@ await writeFile(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
 const { initProvider, getFaux } = await import("../src/model.mjs");
 const { saveAgentFile, saveAssistantFile } = await import("../src/agents.mjs");
 const { createHarness, ensureProjectConversations, boxSnapshot } = await import("../src/harness.mjs");
-const { loadConversationEntries } = await import("../src/routes.mjs");
+const { loadAllDetailEntries } = await import("../src/routes.mjs");
 const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai/providers/faux");
 
 const project = "stop-e2e";
@@ -115,7 +115,7 @@ test("端到端级联停止：停止 lead 时运行中的 worker 会话被一并
     let assistantText = "";
     for (let i = 0; i < 150; i++) {
       await new Promise((resolve) => setTimeout(resolve, 100));
-      const entries = await loadConversationEntries(harness, main.id, context);
+      const entries = await loadAllDetailEntries(harness, main.id, context);
       assistantText = JSON.stringify(entries);
       if (assistantText.includes("已停止完成")) break;
     }
@@ -127,7 +127,7 @@ test("端到端级联停止：停止 lead 时运行中的 worker 会话被一并
     const workerAfter = after.conversations.find((c) => c.agentPath === "lead/worker");
     assert.ok(workerAfter);
     assert.notEqual(workerAfter.status, "running", "worker 应已停止");
-    const workerEntries = await loadConversationEntries(harness, workerAfter.id, context);
+    const workerEntries = await loadAllDetailEntries(harness, workerAfter.id, context);
     assert.doesNotMatch(JSON.stringify(workerEntries), /WORKER_END/, "被中止的回答不应完整落库");
   } finally {
     await harness.close(context);

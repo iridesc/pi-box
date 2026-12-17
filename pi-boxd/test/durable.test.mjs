@@ -437,35 +437,36 @@ test("harness installs custom tasks and can start its recovery scheduler", async
 
 // ── 会话历史读取（/api/conversation）────────────────────────────────────────
 
-const { loadConversationEntries } = await import("../src/routes.mjs");
+const { loadConversationDetail, loadAllDetailEntries } = await import("../src/routes.mjs");
 
-test("loadConversationEntries：分页跟随 cursor 直到没有下一页，并映射字段", async () => {
-  let calls = 0;
+test("loadConversationDetail：默认返回尾部一页并映射字段（旧的全量语义已下线）", async () => {
   const stub = {
     conversation: async () => ({
-      entries: async (_query, _limit, cursor) => {
-        calls++;
-        if (!cursor) return { items: [{ id: 1, kind: "k", data: { a: 1 } }], next: { after: 1 } };
-        return { items: [{ id: 2, kind: "k", data: null, model: "m" }] };
-      },
+      entries: async (query) => ({
+        items: (query.order === "descending"
+          ? [{ id: 2, kind: "k", data: null, model: [{ role: "user", content: "hi" }] }, { id: 1, kind: "k", data: { a: 1 } }]
+          : [{ id: 1, kind: "k", data: { a: 1 } }, { id: 2, kind: "k", data: null, model: [{ role: "user", content: "hi" }] }]),
+      }),
     }),
   };
-  const entries = await loadConversationEntries(stub, "42", {});
-  assert.equal(calls, 2, "两页读完才停");
-  assert.deepEqual(entries, [
+  const page = await loadConversationDetail(stub, "42", {}, {});
+  assert.deepEqual(page.entries, [
     { id: "1", conversationId: "42", kind: "k", data: { a: 1 }, model: null },
-    { id: "2", conversationId: "42", kind: "k", data: null, model: "m" },
+    { id: "2", conversationId: "42", kind: "k", data: null, model: [{ role: "user", content: "hi" }] },
   ]);
+  assert.equal(page.hasOlder, false, "没有更早内容");
+  assert.equal(page.olderCursor, null);
+  assert.equal(page.latestId, "2");
 });
 
-test("loadConversationEntries：真机 harness 全量读出被动条目（1.10 移除 viewState 的回归）", async () => {
+test("loadAllDetailEntries：真机 harness 读全被动条目（1.10 移除 viewState 的回归）", async () => {
   const { harness, context, mcpBridge } = await createHarness();
   try {
     harness.resume();
     const root = await harness.root(context);
     await root.commit((tx) => tx.appendEntry(root.id, { kind: "pibox-test", data: { n: 1 } }), context);
     await root.commit((tx) => tx.appendEntry(root.id, { kind: "pibox-test", data: { n: 2 } }), context);
-    const entries = await loadConversationEntries(harness, root.id, context);
+    const entries = await loadAllDetailEntries(harness, root.id, context);
     assert.deepEqual(
       entries.map((entry) => entry.data),
       [{ n: 1 }, { n: 2 }],

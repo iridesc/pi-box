@@ -34,6 +34,18 @@ import {
   updateGroup as updateReportGroup,
 } from "./reports.mjs";
 import { sendReportContent } from "./report-pages.mjs";
+import {
+  DETAIL_MAX_BYTES,
+  DETAIL_MAX_ENTRIES,
+  decodeCursor,
+  detailPage,
+  entryBytes,
+  isTurnStart,
+  parseDetailCursor,
+  selectNewer,
+  selectOlder,
+  selectTail,
+} from "./conversation-detail.mjs";
 
 const NAME_RE = /^[a-zA-Z0-9_-]+$/;
 const AGENT_NAME_RE = /^[\p{L}\p{N}_-]+$/u;
@@ -113,29 +125,141 @@ async function saveBrandingIcon(dataUrl) {
 }
 
 // pi-durable 1.10 移除了 Conversation.viewState()，历史改由 Conversation.entries() 分页读取。
-// 前端「按需加载会话记录」要全量，这里翻到没有下一页为止；上限防超长会话失控。
+// 会话详情改为尾部优先分页 + 向更早翻页 + 向更新增量（ADR 0006），旧的一次性全量语义直接下线。
+const CONVERSATION_SCAN_PAGE = 500;
+// 删除影响面统计（/api/projects/delete-impact）用它翻到末尾数条目数：这是内部统计，不下发历史。
 const CONVERSATION_ENTRY_PAGE = 5000;
 const CONVERSATION_ENTRY_MAX = 50000;
 
-export async function loadConversationEntries(harness, id, context) {
+/** 读一页 durable 原始条目，映射成只含窗口定位需要的字段（id 为数字，供游标/字节比较）。 */
+function rawEntry(entry) {
+  return { id: Number(entry.id), kind: entry.kind, data: entry.data, model: entry.model };
+}
+
+/**
+ * 会话详情的一页（ADR 0006）：
+ * - 默认：从最新往回读，按尾部闸门（条数 ≤200 且体量 ≤512KB，必含最后一个完整对话轮次）切一批；
+ * - before=<游标>：读游标之前的一批，时间正序；
+ * - after=<游标>：读游标之后的新增，时间正序。
+ *
+ * 只读「一次请求」所需的那一段：尾部用 descending 读，够闸门就停，不把整段历史拉出来。
+ */
+export async function loadConversationDetail(harness, id, context, query = {}) {
   const conversation = await harness.conversation(id, context);
+  if (!conversation) return undefined;
+  const { before = null, after = null } = query;
+  if (after !== null) {
+    // 向更新增量：锚点之后（minEntryId 含），时间正序。
+    const items = await readAscending(conversation, { minEntryId: after }, context);
+    return pageOfEntries(id, items.filter((entry) => entry.id > after), { after });
+  }
+  if (before !== null) {
+    // 向更早翻页：锚点之前（maxEntryId 含），时间正序。
+    const items = await readAscending(conversation, { maxEntryId: before }, context);
+    return pageOfEntries(id, items.filter((entry) => entry.id < before), { before });
+  }
+  // 默认尾部：从最新往回读，直到够闸门（也把最后一个完整轮次的起点纳入）。
+  // 窗口按降序读；再确认「窗口之外还有没有更早的条目」——hasOlder 由全量事实决定，不靠窗口猜。
+  const newestFirst = await readTailWindow(conversation, context, id);
+  const windowOldest = newestFirst.length > 0 ? newestFirst[newestFirst.length - 1].id : null;
+  const hasOlderOutside = windowOldest !== null
+    ? await hasEntryBefore(conversation, windowOldest, context)
+    : false;
+  return pageOfEntries(id, newestFirst.reverse(), {}, { hasOlderOutside });
+}
+
+/** 升序读窗口内的全部条目（before/after 方向用）。 */
+async function readAscending(conversation, query, context) {
   const out = [];
   let cursor;
   do {
-    const page = await conversation.entries({ order: "ascending" }, CONVERSATION_ENTRY_PAGE, cursor, context);
-    for (const entry of page.items) {
-      out.push({
-        id: String(entry.id),
-        // 附件缩略图要用它去后端定位 cwd，缺了整个预览链接就是空参数。
-        conversationId: String(id),
-        kind: entry.kind,
-        data: entry.data ?? null,
-        model: entry.model ?? null,
-      });
+    const page = await conversation.entries({ order: "ascending", ...query }, CONVERSATION_SCAN_PAGE, cursor, context);
+    for (const entry of page.items) out.push(rawEntry(entry));
+    cursor = page.next;
+  } while (cursor);
+  return out;
+}
+
+/**
+ * 从最新往回读：读到「条数够了、体量跨过上限、且最后一个完整轮次的起点已纳入」就停。
+ * 返回按 ID 降序的一条窗口（调用方再反转成升序），不把整段历史拉出来。
+ */
+async function readTailWindow(conversation, context, conversationId) {
+  const out = [];
+  let cursor;
+  let total = 0;
+  let sawTurnStart = false;
+  do {
+    const page = await conversation.entries({ order: "descending" }, CONVERSATION_SCAN_PAGE, cursor, context);
+    for (const raw of page.items) {
+      const entry = rawEntry(raw);
+      out.push(entry);
+      total += entryBytes(entry, conversationId);
+      if (isTurnStart(entry)) sawTurnStart = true;
+      // 闸门：条数够了或体量已跨过上限，且轮次起点已在窗口内 —— 再往前的条目由 selectTail 丢弃。
+      if ((out.length >= DETAIL_MAX_ENTRIES || total > DETAIL_MAX_BYTES) && sawTurnStart) return out;
     }
     cursor = page.next;
-  } while (cursor && out.length < CONVERSATION_ENTRY_MAX);
+  } while (cursor);
   return out;
+}
+
+/** 窗口之外还有没有更早的条目（只读一条探针，不把历史全拉出来）。 */
+async function hasEntryBefore(conversation, entryId, context) {
+  const page = await conversation.entries({ order: "ascending", maxEntryId: entryId - 1 }, 1, undefined, context);
+  return page.items.some((entry) => Number(entry.id) < entryId);
+}
+
+/**
+ * 纯函数：把条目集合按游标/默认尾部切成响应页。
+ * entries 必须按 ID 升序；hasOlderOutside 表示「entries 之外（更早处）还有条目」。
+ */
+export function pageOfEntries(conversationId, entries, query = {}, { hasOlderOutside = false } = {}) {
+  const { before = null, after = null } = query;
+  if (after !== null) {
+    const { selected, hasMore } = selectNewer(entries, after);
+    // 向更新增量：只取新增；超出条数上限时用 hasOlder 表达「还有新增没取完」。
+    return { id: String(conversationId), ...detailPage(conversationId, selected, { hasOlder: hasMore }) };
+  }
+  if (before !== null) {
+    const { selected, hasOlder, olderBefore } = selectOlder(entries, before, { conversationId });
+    return { id: String(conversationId), ...detailPage(conversationId, selected, { hasOlder, olderBefore }) };
+  }
+  const { selected, hasOlder, olderBefore } = selectTail(entries, { conversationId });
+  const more = hasOlder || hasOlderOutside;
+  return {
+    id: String(conversationId),
+    ...detailPage(conversationId, selected, {
+      hasOlder: more,
+      olderBefore: more ? (olderBefore ?? selected[0]?.id ?? null) : null,
+    }),
+  };
+}
+
+/**
+ * 翻页读到全量（测试/诊断用；线上读路径只用 loadConversationDetail 的一页）。
+ * 按 ADR 0006 的协议：尾部页 → olderCursor 向更早翻，直到 hasOlder=false，最后按时间正序拼起来。
+ */
+export async function loadAllDetailEntries(harness, id, context) {
+  const tail = await loadConversationDetail(harness, id, context, {});
+  if (!tail) return undefined;
+  const pages = [tail];
+  let page = tail;
+  while (page.hasOlder && page.olderCursor) {
+    const before = decodeCursor(page.olderCursor)?.id;
+    if (before === undefined || before === null) break;
+    page = await loadConversationDetail(harness, id, context, { before });
+    pages.unshift(page);
+  }
+  const entries = pages.flatMap((item) => item.entries);
+  const merged = [];
+  const seen = new Set();
+  for (const entry of entries) {
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    merged.push(entry);
+  }
+  return merged;
 }
 
 export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
@@ -159,7 +283,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         }
       },
     },
-    // 会话历史按需加载，避免 SSE 周期性传输所有旧消息。
+    // 会话详情：尾部优先分页 + 向更早翻页 + 向更新增量（ADR 0006）。旧的一次性全量语义下线。
     "/api/conversation": {
       method: "GET",
       async handler(req, res) {
@@ -170,9 +294,10 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           res.writeHead(404, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "会话不存在" }));
         }
-        const entries = await loadConversationEntries(harness, id, context);
+        const { before, after } = parseDetailCursor(url.searchParams);
+        const detail = await loadConversationDetail(harness, id, context, { before, after });
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-        res.end(JSON.stringify({ id: String(id), entries }));
+        res.end(JSON.stringify(detail));
       },
     },
     // 上下文占用：会话顶部的「上下文 xx%」和压缩按钮靠它。
