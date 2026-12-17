@@ -2155,7 +2155,11 @@ async function loadConversationDetail(id, { force = false } = {}) {
     : "";
   const request = (async () => {
     const page = await fetchConversationDetailPage(key, query);
-    const merged = mergeConversationDetail(key, cached, page, { direction: cached ? "newer" : "tail" });
+    // 合并基线取「合并时刻的当前缓存」而不是请求发起前的快照：请求在途期间用户可能已
+    // 通过「加载更早」把更早的批次前插进缓存，用陈旧快照合并会把它们静默丢弃。
+    // 与 loadOlderConversationDetail 同一基线口径。
+    const latest = conversationDetailCache.get(key) ?? cached;
+    const merged = mergeConversationDetail(key, latest, page, { direction: latest ? "newer" : "tail" });
     merged.protocolVersion = DETAIL_PROTOCOL_VERSION;
     conversationDetailCache.set(key, merged);
     return merged;
