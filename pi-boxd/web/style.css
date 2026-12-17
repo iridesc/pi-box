@@ -1409,3 +1409,42 @@ body.mode-reports #file-upload-btn { display: none; }
 
 /* 项目设置是纵向表单，按钮左对齐更自然（和第三栏里的旧布局一致） */
 .project-settings-form .form-actions { justify-content: flex-start; }
+
+/* ─── 顶栏活跃 Agent 条（票 #95） ─────────────────────────────────────────────── */
+/* 位于 SSE 指示器与设置按钮之间：不换行、不撑高 header（头像高度与设置按钮一致，
+   不加纵向 padding），超宽横向滚动（AC-5）。overflow-x:auto 会裁掉越界像素，
+   所以角标收在头像盒子边界内。 */
+.active-agent-strip {
+  display: flex; align-items: center; gap: 6px;
+  min-width: 0; max-width: 100%;
+  white-space: nowrap; overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.active-agent-strip.hidden { display: none; } /* 无活跃 Agent 时不占位（AC-1） */
+.active-agent-avatar {
+  position: relative; flex: 0 0 auto;
+  width: 24px; height: 24px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 13px; line-height: 1;
+  background: #21262d; border: 1px solid #30363d; border-radius: 50%;
+  cursor: pointer;
+}
+.active-agent-avatar:hover { background: #30363d; }
+.active-agent-badge {
+  position: absolute; top: -1px; right: -1px;
+  min-width: 13px; height: 13px; padding: 0 2px; box-sizing: border-box;
+  border-radius: 7px; background: #1f6feb; color: #fff;
+  font-size: 9px; line-height: 13px; text-align: center;
+}
+.active-agent-more {
+  flex: 0 0 auto;
+  background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
+  border-radius: 10px; padding: 2px 8px; font-size: 11px; cursor: pointer;
+}
+.active-agent-more:hover { background: #30363d; }
+.active-sessions-placeholder { color: #8b949e; font-size: 13px; margin: 0; }
+
+/* 移动端 760px 断点：头像条同样横向滚动，配合 JS 的「＋N」折叠（AC-6）。 */
+@media (max-width: 760px) {
+  .active-agent-strip { gap: 4px; }
+}

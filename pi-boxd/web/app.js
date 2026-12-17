@@ -314,6 +314,7 @@ function render() {
   setFilesChrome(filesMode);
   setReportsChrome(reportsMode);
   renderStatus();
+  renderActiveAgentStrip();
   renderTree();
   if (filesMode) {
     // 文件模式：第二/第四栏由 renderFilePanels 接管，SSE 周期刷新不重绘，避免丢滚动位置和图片重载。
@@ -407,6 +408,61 @@ function diffSnapshot(prev, next) {
 /** 会话是否处于「正在干活」状态（这类会话的内容会持续变化）。 */
 function isActiveConversationStatus(status) {
   return status === "running" || status === "waiting-tool" || status === "pending";
+}
+
+// ─── 顶栏：活跃 Agent 条（票 #95） ─────────────────────────────────────────────
+// 从 SSE 快照派生「此刻哪些 Agent 在跑」：在 SSE 指示器与设置按钮之间排头像，
+// 每个头像带角标 = 该 Agent 此刻的活跃会话数。头像条是活跃会话弹窗的入口，
+// 弹窗内容（会话列表）由依赖票补齐，本票只做开关路径。
+const ACTIVE_STRIP_MOBILE_MEDIA = "(max-width: 760px)";
+// 移动端（既有 760px 断点）最多展示前 N 个头像，其余收进「＋N」入口（AC-6）。
+const ACTIVE_STRIP_MOBILE_MAX_VISIBLE = 3;
+
+/** 纯函数（AC-2/AC-3/AC-4/AC-8）：SSE 快照形状 → 头像条项与计数。
+ * 输入 { conversations, agentsByProject }；输出：
+ * - items：按 (project, agentPath) 聚合后的头像条项（project+agentPath 排序），
+ *   每项 { project, agentPath, name, count, icon }；
+ * - overflowCount：因 maxVisible 收起的头像数（options.maxVisible 缺省不限）；
+ * - totalAgents / totalActiveConversations：聚合前后总数（弹窗占位文案用）。
+ * 判据：只收 actorType === "agent" 且 status ∈ {running, waiting-tool, pending} 的会话；
+ * icon 与左栏同源：agentsByProject[project][path].icon，缺省 DEFAULT_ICONS.agent。 */
+function deriveActiveAgentStrip(snapshot, options = {}) {
+  const conversations = Array.isArray(snapshot?.conversations) ? snapshot.conversations : [];
+  const agentsByProject = snapshot?.agentsByProject ?? {};
+  const maxVisible = Number.isFinite(options?.maxVisible) && options.maxVisible > 0
+    ? Math.floor(options.maxVisible) : Infinity;
+  const groups = new Map();
+  for (const conv of conversations) {
+    if (conv?.actorType !== "agent") continue; // 助理不进头像条
+    if (!isActiveConversationStatus(conv.status)) continue;
+    const project = conv.project ?? "";
+    const agentPath = conv.agentPath ?? conv.actorName ?? "";
+    if (!agentPath) continue;
+    const key = `${project}\u0000${agentPath}`;
+    const existing = groups.get(key);
+    if (existing) { existing.count += 1; continue; }
+    groups.set(key, {
+      project,
+      agentPath,
+      name: conv.actorName || agentPath.split("/").pop() || agentPath,
+      count: 1,
+    });
+  }
+  const items = [...groups.values()].sort((a, b) =>
+    (a.project < b.project ? -1 : a.project > b.project ? 1 : 0)
+    || (a.agentPath < b.agentPath ? -1 : a.agentPath > b.agentPath ? 1 : 0));
+  for (const item of items) {
+    const entries = Array.isArray(agentsByProject[item.project]) ? agentsByProject[item.project] : [];
+    const agent = entries.find((entry) => entry?.path === item.agentPath);
+    item.icon = agent?.icon || DEFAULT_ICONS.agent;
+  }
+  const overflowCount = Math.max(0, items.length - maxVisible);
+  return {
+    items: overflowCount > 0 ? items.slice(0, maxVisible) : items,
+    overflowCount,
+    totalAgents: items.length,
+    totalActiveConversations: items.reduce((sum, item) => sum + item.count, 0),
+  };
 }
 
 // ─── 左：项目树 ─────────────────────────────────────────────────────────────
@@ -5006,6 +5062,92 @@ document.getElementById("settings-modal").onclick = (ev) => {
   if (ev.target.id === "settings-modal") closeSettings();
 };
 
+// ─── 顶栏活跃 Agent 条的渲染与弹窗开关（票 #95 AC-1/AC-5/AC-6/AC-7） ────────────────
+/** 当前视口下头像条的派生选项：移动端 760px 断点下限制可见头像数（AC-6）。 */
+function activeAgentStripOptions() {
+  const isMobile = typeof window !== "undefined"
+    && typeof window.matchMedia === "function"
+    && window.matchMedia(ACTIVE_STRIP_MOBILE_MEDIA).matches;
+  return isMobile ? { maxVisible: ACTIVE_STRIP_MOBILE_MAX_VISIBLE } : {};
+}
+
+/** 重绘顶栏活跃 Agent 条：无活跃 Agent 时容器不占位（AC-1）；
+ * 内容没变（签名一致）时不动 DOM，避免 SSE 高频推送下反复重建。 */
+function renderActiveAgentStrip() {
+  const strip = document.getElementById("active-agent-strip");
+  if (!strip) return;
+  const derived = deriveActiveAgentStrip(state, activeAgentStripOptions());
+  if (derived.items.length === 0 && derived.overflowCount === 0) {
+    strip.classList.add("hidden");
+    strip.dataset.signature = "";
+    while (strip.firstChild) strip.removeChild(strip.firstChild);
+    return;
+  }
+  strip.classList.remove("hidden");
+  const signature = derived.items
+    .map((item) => `${item.project}/${item.agentPath}:${item.icon}:${item.count}`).join("|")
+    + `#${derived.overflowCount}`;
+  if (strip.dataset.signature === signature) return;
+  strip.dataset.signature = signature;
+  while (strip.firstChild) strip.removeChild(strip.firstChild);
+  for (const item of derived.items) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "active-agent-avatar";
+    btn.dataset.project = item.project;
+    btn.dataset.agentPath = item.agentPath;
+    // 角标数字写进 data-count / title，=1 时也能被读出（AC-3）。
+    btn.dataset.count = String(item.count);
+    btn.title = `${item.project} · ${item.name}：${item.count} 个活跃会话`;
+    btn.setAttribute("aria-label", btn.title);
+    btn.appendChild(document.createTextNode(item.icon));
+    const badge = document.createElement("span");
+    badge.className = "active-agent-badge";
+    badge.textContent = String(item.count);
+    btn.appendChild(badge);
+    btn.onclick = () => openActiveSessionsModal(item);
+    strip.appendChild(btn);
+  }
+  if (derived.overflowCount > 0) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "active-agent-more";
+    more.textContent = `＋${derived.overflowCount}`;
+    more.title = `还有 ${derived.overflowCount} 个活跃 Agent 未展示，点击查看`;
+    more.onclick = () => openActiveSessionsModal(null);
+    strip.appendChild(more);
+  }
+}
+
+// ─── 活跃会话弹窗（AC-7 空壳；会话列表内容由依赖票补齐） ──────────────────────
+function openActiveSessionsModal(focus) {
+  const modal = document.getElementById("active-sessions-modal");
+  if (!modal) return;
+  const body = document.getElementById("active-sessions-body");
+  if (body) {
+    body.dataset.focusProject = focus?.project ?? "";
+    body.dataset.focusAgentPath = focus?.agentPath ?? "";
+    if (focus) {
+      body.textContent = `${focus.project} · ${focus.name}（${focus.count} 个活跃会话）—— 弹窗内容由依赖票补齐。`;
+    } else {
+      const derived = deriveActiveAgentStrip(state);
+      body.textContent = `当前共 ${derived.totalActiveConversations} 个活跃会话 —— 弹窗内容由依赖票补齐。`;
+    }
+  }
+  modal.classList.remove("hidden");
+}
+function closeActiveSessionsModal() {
+  document.getElementById("active-sessions-modal")?.classList.add("hidden");
+}
+document.getElementById("close-active-sessions").onclick = closeActiveSessionsModal;
+document.getElementById("active-sessions-modal").onclick = (ev) => {
+  if (ev.target.id === "active-sessions-modal") closeActiveSessionsModal();
+};
+// 移动端断点来回切换时重算可见头像数（＋N 折叠）。
+if (typeof window !== "undefined") {
+  window.addEventListener("resize", () => renderActiveAgentStrip());
+}
+
 // ─── 系统设置弹窗（两栏：左侧导航 + 右侧内容） ────────────────────────────────────────
 let settingsLoadedTabs = new Set();
 
@@ -5017,6 +5159,7 @@ async function openSettingsModal(tab) {
 }
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && !document.getElementById("settings-modal").classList.contains("hidden")) closeSettings();
+  if (ev.key === "Escape") closeActiveSessionsModal();
 });
 
 async function switchSettingsTab(tab) {
@@ -7417,6 +7560,7 @@ function applySnapshotDiff(prev, diff) {
   if (selected?.type === "files" || selected?.type === "reports") {
     if (diff.status) renderStatus();
     if (diff.projects || diff.agents) renderTree();
+    if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
     if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
     if (selected.type === "files") {
       ensureFileBrowser(selected.project);
@@ -7428,6 +7572,7 @@ function applySnapshotDiff(prev, diff) {
   }
   if (diff.status) renderStatus();
   if (diff.projects || diff.agents) renderTree();
+  if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
   // 报告数据不在快照里，靠 TTL 自己刷新（agent 刚发完报告能很快看到）。
   if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
   if (diff.conversations.size > 0 || diff.conversationList) renderSessions();
