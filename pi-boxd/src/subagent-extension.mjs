@@ -21,17 +21,67 @@ import { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
 import { pendingDestroyState } from "./project-destroy.mjs";
 import { projectFromCwd } from "./paths.mjs";
 
-// 每个会话用 document 记录"直属 Agent 名 → 会话 id"（同一会话的直属名互不重复）。
+// 每个会话用 document 记录“直属 Agent 名 → 会话”的派发注册表（同一会话的直属名互不重复）。
+//
+// v2（票 #59 / 一名多会话）：
+//   agents[name] = {
+//     path,                       // 完整 Agent 路径（lead/web）
+//     current,                    // 当前会话 id（reuse 命中它；new 建出的成为新 current）
+//     sessions: { [id]: { conversationId, reported } }   // 每个会话的已回流答案去重记录
+//   }
+// v1（一名一会话）：agents[name] = { conversationId, reported, path }。
+// migrate 把 v1 升级为 v2：只有一个会话时语义完全不变（current 指向它，reported 保留）；
+// v1 的顶级 reporters 键不受影响（它是平铺的，与 agents 无关）。
+export function migrateSubagents(value, fromVersion) {
+  if (fromVersion >= 2 || !value || typeof value !== "object") return value;
+  const agents = {};
+  for (const [name, entry] of Object.entries(value.agents ?? {})) {
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.sessions && typeof entry.sessions === "object") {
+      agents[name] = entry; // 已经是新结构（防御：混写）
+      continue;
+    }
+    const conversationId = entry.conversationId;
+    const reported = Array.isArray(entry.reported) ? [...entry.reported] : [];
+    const id = String(conversationId);
+    agents[name] = {
+      path: entry.path ?? name,
+      current: conversationId,
+      sessions: { [id]: { conversationId, reported } },
+    };
+  }
+  return { ...value, agents, reporters: value.reporters ?? {} };
+}
+
 export const Subagents = defineDoc({
   kind: "pibox.subagents",
-  version: 1,
+  version: 2,
   scope: "conversation",
   history: "latest",
   fork: "initial",
   // 小状态文档，永远走 delta（1.4.0 起 checkpointWhen 必填；true 表示整值落盘）。
   checkpointWhen: () => false,
   initial: () => ({ agents: {}, reporters: {} }),
+  migrate: migrateSubagents,
 });
+
+/** 取一个 Agent 注册项的当前会话（兼容 v1 形态的读取，防御式）。 */
+export function currentSessionOf(entry) {
+  if (!entry) return undefined;
+  if (entry.sessions && typeof entry.sessions === "object") {
+    const key = String(entry.current);
+    return entry.sessions[key] ?? Object.values(entry.sessions)[0];
+  }
+  // v1 形态
+  return typeof entry.conversationId === "number" ? entry : undefined;
+}
+
+/** 一个 Agent 注册项下的全部会话（v2 的 sessions；v1 退化为单个）。 */
+export function allSessionsOf(entry) {
+  if (!entry) return [];
+  if (entry.sessions && typeof entry.sessions === "object") return Object.values(entry.sessions);
+  return typeof entry.conversationId === "number" ? [entry] : [];
+}
 
 // Anchor：背景 task，立即 terminal；Agent 会话归它所有，从而不阻塞主会话的 idle/Esc
 export const AnchorTask = defineTask({
@@ -65,8 +115,13 @@ export const ReporterTask = defineTask({
         if (settled.type !== "input") return next();
         const st = await tx.doc(Subagents, runtime.conversationId);
         const agent = st.agents[name];
-        if (!agent || agent.reported.includes(settled.answer)) return next();
-        agent.reported.push(settled.answer);
+        // AC-5：已回流答案去重按会话计算（同名多会话不能互相吞掉回流）。
+        const session = agent?.sessions?.[String(conversationId)]
+          ?? (agent?.conversationId === conversationId ? agent : undefined);
+        if (!session) return next();
+        if (!Array.isArray(session.reported)) session.reported = [];
+        if (session.reported.includes(settled.answer)) return next();
+        session.reported.push(settled.answer);
         const answer = (await tx.entry(AssistantEntry, settled.answer))?.model?.[0];
         return next(`[Agent ${name} 回复] ${answerText(answer)}`);
       }, ctx);
@@ -103,10 +158,13 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       name: opt(str({ description: "直属 Agent 名（对应 .pi/agents/ 下你这一层的直属定义）" })),
       message: opt(str({ description: "消息内容" })),
       followUp: opt(bool({ description: "true=排在当前回答后；false=插话" })),
+      session: opt(union([lit("reuse"), lit("new")]), {
+        description: "会话模式（仅 spawn 有意义）：new=每次新建独立子会话（不排队、立即开工，可与既有会话并发）；reuse=沿用该 Agent 当前的会话（没有则新建）。不传=与既有行为一致（复用当前会话，没有就新建）。",
+      }),
     }),
     replay: "unsafe",
     execute: async (args, api, ctx) => {
-      const { action, name, message, followUp } = args;
+      const { action, name, message, followUp, session } = args;
       const reply = (text, conversationId) => ({
         output: [{ type: "text", text }],
         ...(conversationId === undefined || name === undefined ? {} : { details: { name, conversationId } }),
@@ -134,15 +192,18 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
 
       if (action === "status") {
         // 递归展示目标及其所有后代的忙闲状态；标签用路径以区分不同层级的同名 Agent。
+        // 一名多会话（票 #59）：同一 Agent 名下逐会话列出（会话 #id 已标在每行）。
         const lines = [];
         const visit = async (key, record, depth) => {
           const prefix = "  ".repeat(depth);
           const label = record.path ?? key;
-          lines.push(`${prefix}${label}: ${await liveStatus(record.conversationId)}（会话 #${record.conversationId}）`);
-          const childState = await api.snapshot(Subagents, record.conversationId, ctx);
-          const children = Object.entries(childState?.agents ?? {}).sort(([a], [b]) => a.localeCompare(b));
-          for (const [childName, childRecord] of children) {
-            await visit(childName, childRecord, depth + 1);
+          for (const session of allSessionsOf(record)) {
+            lines.push(`${prefix}${label}: ${await liveStatus(session.conversationId)}（会话 #${session.conversationId}）`);
+            const childState = await api.snapshot(Subagents, session.conversationId, ctx);
+            const children = Object.entries(childState?.agents ?? {}).sort(([a], [b]) => a.localeCompare(b));
+            for (const [childName, childRecord] of children) {
+              await visit(childName, childRecord, depth + 1);
+            }
           }
         };
         const names = name === undefined ? Object.keys(state.agents).sort() : [name];
@@ -177,7 +238,8 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
 
       if (action === "stop") {
         // 级联停止：目标自身 + 后代中正在运行的会话（已结束的后代不受影响）。
-        const targetId = agent.conversationId;
+        // 一名多会话：不指定会话时级联停止该 Agent 名下全部会话及其后代。
+        const targetIds = allSessionsOf(agent).map((session) => session.conversationId);
         const abortTree = async (conversationId, isTarget) => {
           const running = (await api.snapshot(LiveDoc, conversationId, ctx))?.run !== undefined;
           if (isTarget || running) {
@@ -186,62 +248,96 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
           }
           const childState = await api.snapshot(Subagents, conversationId, ctx);
           for (const childRecord of Object.values(childState?.agents ?? {})) {
-            await abortTree(childRecord.conversationId, false);
+            for (const session of allSessionsOf(childRecord)) await abortTree(session.conversationId, false);
           }
         };
-        await abortTree(targetId, true);
-        return reply(`已停止 ${directName}`, targetId);
+        for (const targetId of targetIds) await abortTree(targetId, true);
+        return reply(`已停止 ${directName}`, targetIds[0]);
       }
       if (!message) return reply(`${action} 需要 message`);
 
       const result = await api.commit(async (tx) => {
         const s = await tx.doc(Subagents, api.conversationId);
         const background = { ownership: { kind: "conversation" }, background: true };
+        // 建一个新子会话并注册为新会话（成为该 Agent 的当前会话）：spawn 的两种新建路径共用。
+        const createChildSession = async () => {
+          const def = enabledDef;
+          const anchor = await tx.createTask(AnchorTask, null, background);
+          const child = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
+          // Agent 从上级会话复制，再 configure 成该 agent 的角色。
+          // 只移除 pi-box 主扩展（隔离定时任务等主会话能力）；派发扩展本身不是 pi-box，
+          // 所以直属 Agent 自己的派发能力不会被摘掉。
+          const piBoxExtension = getPiBoxExtension?.();
+          const extensions = piBoxExtension ? { remove: [piBoxExtension] } : undefined;
+          await configure(tx, child.id, {
+            model: resolveAgentModel(def.model),
+            instructions: def.instructions,
+            tools: await resolveSessionToolsForAgent(projectName, childPath),
+            ...(extensions ? { extensions } : {}),
+            cwd,
+          });
+          const depth = ownPath ? ownPath.split("/").length + 1 : 1;
+          await setConversationMeta(tx, child.id, {
+            project: projectName,
+            actorType: "agent",
+            actorName: directName,
+            agentPath: childPath,
+            agentDepth: depth,
+            source: "subagent",
+            title: childPath,
+            parentConversationId: String(api.conversationId),
+            parentAgentPath: ownPath,
+            createdAt: new Date().toISOString(),
+          });
+          const session = { conversationId: child.id, reported: [] };
+          const entry = s.agents[directName] ?? { path: childPath, current: child.id, sessions: {} };
+          if (!entry.sessions || typeof entry.sessions !== "object") {
+            // 防御：v1 形态（一名一会话）的项直接进到写路径时，先把旧会话收进 sessions，不能丢归属。
+            entry.sessions = {};
+            if (typeof entry.conversationId === "number") {
+              entry.sessions[String(entry.conversationId)] = {
+                conversationId: entry.conversationId,
+                reported: Array.isArray(entry.reported) ? [...entry.reported] : [],
+              };
+            }
+          }
+          entry.sessions[String(child.id)] = session;
+          entry.current = child.id;
+          if (entry.path === undefined) entry.path = childPath;
+          delete entry.conversationId;
+          delete entry.reported;
+          s.agents[directName] = entry;
+          return child.id;
+        };
         let reused = false;
+        let created = false;
         if (action === "spawn") {
-          if (Object.hasOwn(s.agents, directName)) {
-            // Agent 是持久会话；重复 spawn（包括改名后的第一次派发）应复用并排队，而不是静默丢弃任务。
-            reused = true;
+          // AC-1/2/3：session 参数语义（不传 = 与旧行为一致：复用当前会话，没有就新建）。
+          // - reused：沿用该 Agent 当前的会话；
+          // - created：新建一个独立会话（不与既有会话排队，成为新的当前会话）。
+          const existing = Object.hasOwn(s.agents, directName) ? s.agents[directName] : undefined;
+          const current = existing ? currentSessionOf(existing) : undefined;
+          if (session === "new" || !current) {
+            await createChildSession();
+            created = true;
           } else {
-            const def = enabledDef;
-            const anchor = await tx.createTask(AnchorTask, null, background);
-            const child = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
-            // Agent 从上级会话复制，再 configure 成该 agent 的角色。
-            // 只移除 pi-box 主扩展（隔离定时任务等主会话能力）；派发扩展本身不是 pi-box，
-            // 所以直属 Agent 自己的派发能力不会被摘掉。
-            const piBoxExtension = getPiBoxExtension?.();
-            const extensions = piBoxExtension ? { remove: [piBoxExtension] } : undefined;
-            await configure(tx, child.id, {
-              model: resolveAgentModel(def.model),
-              instructions: def.instructions,
-              tools: await resolveSessionToolsForAgent(projectName, childPath),
-              ...(extensions ? { extensions } : {}),
-              cwd,
-            });
-            const depth = ownPath ? ownPath.split("/").length + 1 : 1;
-            await setConversationMeta(tx, child.id, {
-              project: projectName,
-              actorType: "agent",
-              actorName: directName,
-              agentPath: childPath,
-              agentDepth: depth,
-              source: "subagent",
-              title: childPath,
-              parentConversationId: String(api.conversationId),
-              parentAgentPath: ownPath,
-              createdAt: new Date().toISOString(),
-            });
-            s.agents[directName] = { conversationId: child.id, reported: [], path: childPath };
+            reused = true;
           }
         }
-        const conversationId = s.agents[directName].conversationId;
+        const agentEntry = s.agents[directName];
+        // 一名多会话下，不传会话标识一律作用于该 Agent 的当前会话（send 与 spawn 同理）。
+        const conversationId = currentSessionOf(agentEntry).conversationId;
         const input = { name: directName, conversationId, message, followUp: reused || (action === "send" && followUp === true) };
         s.reporters = s.reporters ?? {};
         const reporterId = await tx.createTask(ReporterTask, input, background);
         s.reporters[String(reporterId)] = reporterId;
-        return action === "send" ? `已发送给 ${name}` : reused ? `已复用 ${name} 的会话并发送任务` : `已启动 ${name}`;
+        if (action === "send") return `已发送给 ${name}`;
+        // AC-4：回执**正文文本**必须包含会话标识（模型只读得到正文）。
+        return created
+          ? `已启动 ${name}（新会话 #${conversationId}）`
+          : `已复用 ${name} 的会话 #${conversationId} 并发送任务`;
       }, ctx);
-      const current = (await api.snapshot(Subagents, api.conversationId, ctx))?.agents[name];
+      const current = currentSessionOf((await api.snapshot(Subagents, api.conversationId, ctx))?.agents?.[directName]);
       return reply(result, current?.conversationId);
     },
   });
