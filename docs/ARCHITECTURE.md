@@ -290,6 +290,7 @@ Agent 的 frontmatter 写 `reports: [组名]` 才能发布到该组。没绑定�
 | 改清理策略 | `cleanup.mjs` |
 | 改报告机制 | `reports.mjs`（存储）+ `report-tools.mjs`（工具）+ `report-pages.mjs`（阅读页） |
 | 改 Skill 注入 | `skills.mjs`（库）+ `skills-extension.mjs`（注入） |
+| 起隔离实例做验证 | `scripts/dev-sandbox.mjs`（隔离环境复用 `runtime-guard.mjs` 的清单，不另拼变量） |
 
 ## 9. 已知陷阱
 
@@ -315,8 +316,11 @@ for f in src/*.mjs; do node --check "$f"; done
 # 2. 单元测试
 node --test test/*.test.mjs
 
-# 3. 起一个临时实例（换个端口和数据目录，绝不碰现有实例）
-PORT=89xx PI_BOXD_DATA_DIR=/tmp/<临时目录> node src/index.mjs
+# 3. 起一个隔离实例做验证（受支持入口：临时数据目录、独立端口、独立工作区，退出即清理）
+node ../scripts/dev-sandbox.mjs
+#    不要手工拼环境变量（PORT + PI_BOXD_DATA_DIR + PI_BOX_WORKSPACE + PI_BOX_META_DIR + PI_BOX_MCP_CONFIG ……）：
+#    漏一个就撞生产库（2026-12-17 事故）。dev-sandbox.mjs 的隔离环境与票 #72 的平台机制
+#    （runtime-guard.mjs）同源，见 README「隔离实例（开发验证）」与 ADR 0009。
 
 # 4. 浏览器验证（前端改动必做）
 #    看错误日志 + 截图，不要只看接口返回 200

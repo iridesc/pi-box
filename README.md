@@ -28,6 +28,26 @@ podman compose up -d --build
 
 打开 <http://127.0.0.1:8790>，在系统设置中配置模型厂商、模型、API Key、MCP 与全局 Agent。
 
+## 隔离实例（开发验证）
+
+想不起一个不碰现有实例（生产数据目录与 8790 端口）的 pi-box 做端到端验证时，用受支持的入口：
+
+```bash
+node scripts/dev-sandbox.mjs              # 自动挑空闲端口
+node scripts/dev-sandbox.mjs --port 8912 # 指定端口
+node scripts/dev-sandbox.mjs --copy-config <config.json 路径>  # 可选：复制模型配置进沙箱（真调模型时用）
+```
+
+它做的事：
+
+- 建一个临时沙箱目录（缺省 `/tmp/pi-box-dev-sandboxes/<scope>`，可用 `PI_BOX_DEV_SANDBOX_ROOT` 覆盖），数据目录、工作区、元项目、MCP 配置（空配置）、skills 目录全部指向沙箱内，平台内部认证凭据不进入实例环境；
+- 启动时输出实例地址、数据目录、工作区与日志文件路径，并断言实例数据目录 ≠ 平台数据目录（不同就直接拒绝启动）；
+- 退出即清理：Ctrl-C / SIGTERM / 实例崩溃都会删掉沙箱目录（含日志），端口随进程退出释放。只有脚本本身被 `SIGKILL` 强杀才可能残留，手动 `rm -rf` 沙箱根即可。
+
+**隔离环境与平台的「子进程环境隔离」机制（`pi-boxd/src/runtime-guard.mjs`，票 #72）同源**：脚本不自己罗列任何 `PI_BOX_*` 变量，而是直接调用平台模块的 `ensureSandbox()` / `sandboxEnv()` / `releaseSandbox()`——平台变量清单以后增删，这里自动跟上。
+
+本命令替代此前手工拼环境变量的做法（`PORT=89xx PI_BOXD_DATA_DIR=/tmp/<临时目录> node src/index.mjs`）：手工拼法漏一个变量就会撞上生产会话库（2026-12-17 事故成因，见 `docs/adr/0009-platform-data-directory-access-policy.md`），不要再用。
+
 ## MCP 与外部服务
 
 pi-box 只负责 MCP 客户端的连接与工具注入，**不内置任何具体 MCP 服务**。想在助理或 Agent 上使用某个外部服务时：
