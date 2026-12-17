@@ -7,12 +7,18 @@
 // - 单次输出超过 maxBytes 后只继续排空管道、不再写出，避免撑爆磁盘。
 // - 尾部保留 tailLimit 字节，用于塞进 task outcome / UI 摘要。
 // - 超时与 AbortSignal 都走同一个终止路径：SIGTERM → graceMs 后 SIGKILL。
+// - 子进程环境走 runtime-guard 的沙箱隔离（票 #72）：平台数据目录相关变量指向一次性沙箱，
+//   平台内部令牌不在子进程环境里；与 agent 的 shell 用同一份变量清单（sandboxEnv）。
 import { spawn } from "node:child_process";
+import { ensureSandbox, releaseSandbox, sandboxDirFor, sandboxEnv } from "./runtime-guard.mjs";
 
 export const DEFAULT_TIMEOUT_SEC = 900;
 export const MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
 const TAIL_LIMIT_BYTES = 8 * 1024;
 const KILL_GRACE_MS = 5000;
+
+/** 自建沙箱作用域的递增序号（保证同一进程里每次运行不会撞名）。 */
+let commandSeq = 0;
 
 /** 正在运行的子进程（pid → 终止函数）；pi-boxd 退出时兜底清理。 */
 const running = new Map();
@@ -38,27 +44,48 @@ export function killAllRunningCommands() {
  * @param {AbortSignal} [options.signal]  中断信号（task abort / harness 关闭）
  * @param {(chunk: Buffer) => void} [options.write]  输出回调（stdout+stderr 合并，按到达顺序）
  * @param {number} [options.maxBytes]     单次输出上限（默认 20MB）
+ * @param {string} [options.sandbox]      沙箱目录（调用方负责建/删）；不给时本次运行自建一次性沙箱，结束后清理
+ * @param {string} [options.sandboxScope] 自建沙箱的作用域名（缺省 `cmd-<递增序号>`）
  * @returns {Promise<{exitCode:number|null, signal:string|null, durationMs:number,
  *   timedOut:boolean, aborted:boolean, truncated:boolean, bytes:number, tail:string}>}
  *
  * `tail` 只保留 **stdout**：它是数据通道（定时任务的 {{stdout}} 模板变量直接用它），
  * 不能让 stderr 的日志行混进数据。stderr 仍然通过 write 写进运行日志，只是不进 tail。
  */
-export function runCommand({
+export async function runCommand({
   command,
   cwd,
   timeoutSec = DEFAULT_TIMEOUT_SEC,
   signal,
   write,
   maxBytes = MAX_OUTPUT_BYTES,
+  sandbox = null,
+  sandboxScope = null,
 }) {
+  // 沙箱：调用方给了就用它的；没给就自建一个一次性沙箱，命令结束后自己收。
+  // 建沙箱失败不阻塞命令：退化成「指向沙箱根的路径」（仍然不继承平台数据目录）。
+  let ownedScope = null;
+  let sandboxDir = sandbox;
+  if (!sandboxDir) {
+    ownedScope = sandboxScope ?? `cmd-${process.pid}-${++commandSeq}`;
+    // 建沙箱失败时仍把路径指到沙箱根下（目录可能不存在），绝不回落到平台数据目录。
+    sandboxDir = await ensureSandbox(ownedScope).catch(() => sandboxDirFor(ownedScope));
+  }
+  const childEnv = sandboxEnv(sandboxDir);
+  const releaseOwned = () => {
+    if (!ownedScope) return;
+    const scope = ownedScope;
+    ownedScope = null;
+    // 清理失败不得阻塞主流程（releaseSandbox 自己吞错）。
+    void releaseSandbox(scope).catch(() => {});
+  };
   return new Promise((resolve) => {
     const startedAt = Date.now();
     const child = spawn("/bin/bash", ["-c", command], {
       cwd,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: process.env,
+      env: childEnv,
     });
 
     const pid = child.pid;
@@ -150,6 +177,8 @@ export function runCommand({
       if (timeoutTimer) clearTimeout(timeoutTimer);
       if (killTimer) clearTimeout(killTimer);
       if (signal) signal.removeEventListener("abort", onAbort);
+      // 自建的一次性沙箱：命令（及抽它的整个进程组）结束后收掉；不阻塞结果返回。
+      releaseOwned();
       let exitCode = code;
       if (spawnError) exitCode = 127;
       resolve({
