@@ -1444,6 +1444,45 @@ body.mode-reports #file-upload-btn { display: none; }
 .active-agent-more:hover { background: #30363d; }
 .active-sessions-placeholder { color: #8b949e; font-size: 13px; margin: 0; }
 
+/* ─── 活跃会话弹窗（票 #96）：项目分区 + Agent 树 + 会话行 ─────────────────── */
+/* 树 + 会话行比单行文案宽，用专用宽度；内容多时由 .modal-body 滚动（AC-5 保位）。 */
+.modal-sessions { width: 460px; }
+.active-agent-node {
+  display: flex; align-items: center; gap: 6px;
+  padding: 3px 4px; font-size: 12px; min-width: 0;
+}
+.active-agent-node-icon { flex: 0 0 auto; }
+.active-agent-node-name { color: #c9d1d9; flex: 0 0 auto; }
+.active-agent-node-path {
+  color: #8b949e; font-size: 11px; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.active-agent-node-status {
+  margin-left: auto; flex: 0 0 auto;
+  font-size: 11px; color: var(--warn-fg); white-space: nowrap;
+}
+.active-agent-node-status.status-running { color: #3fb950; }
+/* 仅作结构骨架的祖先节点（AC-2）：变淡 + 无状态，与挂会话的节点区分。 */
+.active-agent-node-skeleton { opacity: 0.55; }
+.active-agent-node-skeleton .active-agent-node-name { color: #8b949e; }
+.active-sessions-project {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 2px; margin-top: 8px;
+  font-size: 13px; font-weight: 600; color: #c9d1d9;
+  border-bottom: 1px solid #21262d;
+}
+.active-sessions-section:first-child .active-sessions-project { margin-top: 0; }
+.active-session-row {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 2px 4px 2px 22px;
+  background: transparent; border: none; border-radius: 4px;
+  font-family: inherit; font-size: 12px; color: #58a6ff;
+  text-align: left; cursor: pointer;
+}
+.active-session-row:hover { background: #1f2937; }
+.active-session-row-id { color: #8b949e; flex: 0 0 auto; }
+.active-session-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* 移动端 760px 断点：头像条同样横向滚动，配合 JS 的「＋N」折叠（AC-6）。 */
 @media (max-width: 760px) {
   .active-agent-strip { gap: 4px; }

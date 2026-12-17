@@ -315,6 +315,7 @@ function render() {
   setReportsChrome(reportsMode);
   renderStatus();
   renderActiveAgentStrip();
+  renderActiveSessionsModal(); // 票 #96：弹窗开着时随全量重绘同步更新
   renderTree();
   if (filesMode) {
     // 文件模式：第二/第四栏由 renderFilePanels 接管，SSE 周期刷新不重绘，避免丢滚动位置和图片重载。
@@ -463,6 +464,117 @@ function deriveActiveAgentStrip(snapshot, options = {}) {
     totalAgents: items.length,
     totalActiveConversations: items.reduce((sum, item) => sum + item.count, 0),
   };
+}
+
+// ─── 活跃会话弹窗：快照 → 项目分区 + Agent 树 + 会话行（票 #96） ────────────────
+/** 节点状态取该 Agent 活跃会话里优先级最高的一个：running > waiting-tool > pending（AC-3）。 */
+function activeNodeStatus(conversations) {
+  const rank = { running: 3, "waiting-tool": 2, pending: 1 };
+  let best = null;
+  for (const conv of conversations) {
+    if (best === null || (rank[conv.status] ?? 0) > (rank[best] ?? 0)) best = conv.status;
+  }
+  return best;
+}
+
+/** 纯函数（AC-1/AC-2/AC-3/AC-8）：SSE 快照 → 活跃会话弹窗结构。
+ * 输入 { conversations, agentsByProject }（完全复用快照契约，不动后端）；输出：
+ * - sections：每个有活跃会话的项目一段（按项目名排序），{ project, nodes }；
+ *   nodes 是按 agentsByProject[project] 的 parentPath 从根（助理直属层）递归展平的 Agent 树，
+ *   只保留有活跃会话的 Agent 及其祖先链；仅作骨架的祖先节点 skeleton=true（AC-2），
+ *   depth 从 1 起（渲染时按 depth 缩进）。
+ * - 节点：{ path, name, icon, depth, skeleton, status, conversations }；conversations 挂它
+ *   此刻的全部活跃会话（多会话不合并、全部可见，AC-3），每行 { id, title, status }，
+ *   title 沿用既有 conversationDisplayTitle 派生。
+ * - empty：整窗没有任何活跃会话（AC-1 空态）。
+ * 活跃判据与顶栏一致：actorType === "agent" 且 status ∈ {running, waiting-tool, pending}；
+ * 助理会话不进弹窗。注册表里找不到的活跃路径也按根层展示，会话不丢。 */
+function deriveActiveSessionsModal(snapshot) {
+  const conversations = Array.isArray(snapshot?.conversations) ? snapshot.conversations : [];
+  const agentsByProject = snapshot?.agentsByProject ?? {};
+  const activeByKey = new Map();
+  const projectSet = new Set();
+  for (const conv of conversations) {
+    if (conv?.actorType !== "agent") continue;
+    if (!isActiveConversationStatus(conv.status)) continue;
+    const project = conv.project ?? "";
+    const agentPath = conv.agentPath ?? conv.actorName ?? "";
+    if (!agentPath) continue;
+    projectSet.add(project);
+    const key = `${project}\u0000${agentPath}`;
+    if (!activeByKey.has(key)) activeByKey.set(key, []);
+    activeByKey.get(key).push(conv);
+  }
+  const sections = [];
+  for (const project of [...projectSet].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const entries = (Array.isArray(agentsByProject[project]) ? agentsByProject[project] : [])
+      .filter((entry) => entry?.path);
+    const byPath = new Map(entries.map((entry) => [entry.path, entry]));
+    // parentPath 建父子关系（AC-2）；上级缺失/不在表内时按根处理，孤儿节点不丢。
+    const childrenOf = new Map();
+    const roots = [];
+    for (const entry of entries) {
+      if (entry.parentPath == null || !byPath.has(entry.parentPath)) roots.push(entry.path);
+      else {
+        if (!childrenOf.has(entry.parentPath)) childrenOf.set(entry.parentPath, []);
+        childrenOf.get(entry.parentPath).push(entry.path);
+      }
+    }
+    // 保留集（AC-2）：活跃路径本身 + 它的祖先链；其余分支不进弹窗。
+    const keep = new Set();
+    const prefix = `${project}\u0000`;
+    const unknownActive = [];
+    for (const key of activeByKey.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      let path = key.slice(prefix.length);
+      if (!byPath.has(path)) {
+        // 注册表里没有的活跃路径：挂成根层节点，会话不静默丢失。
+        keep.add(path);
+        unknownActive.push(path);
+        continue;
+      }
+      const seen = new Set();
+      while (path && !seen.has(path)) {
+        seen.add(path);
+        keep.add(path);
+        path = byPath.get(path)?.parentPath ?? null;
+      }
+    }
+    // 节点是否要画：自己活跃，或子树里有活跃后代。
+    const displayed = (path, seen = new Set()) => {
+      if (seen.has(path)) return false;
+      seen.add(path);
+      if (keep.has(path)) return true;
+      return (childrenOf.get(path) ?? []).some((child) => displayed(child, seen));
+    };
+    const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+    const nodes = [];
+    const walk = (path, depth) => {
+      const entry = byPath.get(path) ?? null;
+      const convs = (activeByKey.get(`${prefix}${path}`) ?? [])
+        .slice()
+        .sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
+      nodes.push({
+        path,
+        name: entry?.name || path.split("/").pop() || path,
+        icon: entry?.icon || DEFAULT_ICONS.agent,
+        depth,
+        skeleton: convs.length === 0, // 仅作结构骨架的祖先链（AC-2 视觉区分依据）
+        status: activeNodeStatus(convs),
+        conversations: convs.map((conv) => ({
+          id: conv.id,
+          title: conversationDisplayTitle(conv),
+          status: conv.status ?? "idle",
+        })),
+      });
+      for (const childPath of [...(childrenOf.get(path) ?? [])].sort(byName)) {
+        if (displayed(childPath)) walk(childPath, depth + 1);
+      }
+    };
+    for (const root of [...roots, ...unknownActive].filter((path) => displayed(path)).sort(byName)) walk(root, 1);
+    sections.push({ project, nodes });
+  }
+  return { sections, empty: sections.length === 0 };
 }
 
 // ─── 左：项目树 ─────────────────────────────────────────────────────────────
@@ -5119,7 +5231,7 @@ function renderActiveAgentStrip() {
   }
 }
 
-// ─── 活跃会话弹窗（AC-7 空壳；会话列表内容由依赖票补齐） ──────────────────────
+// ─── 活跃会话弹窗（票 #96）：按项目分区 + Agent 树 + 会话行 + 跳转 ──────────────
 function openActiveSessionsModal(focus) {
   const modal = document.getElementById("active-sessions-modal");
   if (!modal) return;
@@ -5127,15 +5239,92 @@ function openActiveSessionsModal(focus) {
   if (body) {
     body.dataset.focusProject = focus?.project ?? "";
     body.dataset.focusAgentPath = focus?.agentPath ?? "";
-    if (focus) {
-      body.textContent = `${focus.project} · ${focus.name}（${focus.count} 个活跃会话）—— 弹窗内容由依赖票补齐。`;
-    } else {
-      const derived = deriveActiveAgentStrip(state);
-      body.textContent = `当前共 ${derived.totalActiveConversations} 个活跃会话 —— 弹窗内容由依赖票补齐。`;
-    }
+    body.dataset.signature = ""; // 打开时强制重建，并定位到 focus 项目
   }
   modal.classList.remove("hidden");
+  renderActiveSessionsModal();
 }
+
+/** 弹窗打开期间随 SSE 快照实时更新（AC-5）：内容签名没变不动 DOM；
+ * 重建时保持滚动位置（打开时定位 focus 项目，之后恢复原位），不被高频推送冲掉。 */
+function renderActiveSessionsModal() {
+  const modal = document.getElementById("active-sessions-modal");
+  if (!modal || modal.classList.contains("hidden")) return;
+  const body = document.getElementById("active-sessions-body");
+  const scroll = body?.parentElement; // .modal-body 是滚动容器
+  if (!body || !scroll) return;
+  const derived = deriveActiveSessionsModal(state);
+  const signature = derived.sections
+    .map((section) => `${section.project}:${section.nodes.map((node) =>
+      `${node.path}${node.skeleton ? "" : `=${node.status}>${node.conversations.map((c) => c.id).join(",")}`}`)
+    .join("|")}`)
+    .join(";");
+  if (body.dataset.signature === signature) return;
+  const prevScroll = scroll.scrollTop;
+  body.dataset.signature = signature;
+  while (body.firstChild) body.removeChild(body.firstChild);
+  if (derived.empty) {
+    // AC-1 空态：整窗没有任何活跃会话。
+    body.className = "active-sessions-placeholder";
+    body.textContent = "当前没有正在运行的会话";
+    scroll.scrollTop = 0;
+    return;
+  }
+  body.className = "";
+  for (const section of derived.sections) {
+    const sectionEl = el("div", "active-sessions-section");
+    sectionEl.dataset.project = section.project;
+    const head = el("div", "active-sessions-project");
+    head.appendChild(el("span", "active-sessions-project-icon", iconOf("project", section.project)));
+    head.appendChild(el("span", "active-sessions-project-name", section.project));
+    sectionEl.appendChild(head);
+    for (const node of section.nodes) {
+      const nodeEl = el("div", `active-agent-node${node.skeleton ? " active-agent-node-skeleton" : ""}`);
+      nodeEl.style.paddingLeft = `${(node.depth - 1) * 16}px`;
+      nodeEl.appendChild(el("span", "active-agent-node-icon", node.icon));
+      nodeEl.appendChild(el("span", "active-agent-node-name", node.name));
+      nodeEl.appendChild(el("span", "active-agent-node-path", node.path));
+      // 状态只挂在有活跃会话的节点上（AC-3）；骨架节点由 CSS 区分。
+      if (!node.skeleton) {
+        nodeEl.appendChild(el("span", `active-agent-node-status status-${node.status}`, agentStatusLabel(node.status)));
+      }
+      sectionEl.appendChild(nodeEl);
+      for (const conv of node.conversations) {
+        const row = el("button", "active-session-row");
+        row.type = "button";
+        row.style.paddingLeft = `${(node.depth - 1) * 16 + 22}px`; // 跟着节点缩进挂在节点下
+        row.title = `跳转到会话 #${conv.id}`;
+        row.appendChild(el("span", "active-session-row-id", `#${conv.id}`));
+        row.appendChild(el("span", "active-session-row-title", conv.title));
+        // AC-4：点会话行跳转 —— 切 selected、必要时切移动端面板、关弹窗并重绘会话视图。
+        row.onclick = () => {
+          expandedProjects.add(section.project);
+          selected = { type: "conversation", project: section.project, id: String(conv.id) };
+          setMobilePanel("view");
+          closeActiveSessionsModal();
+          render();
+        };
+        sectionEl.appendChild(row);
+      }
+    }
+    body.appendChild(sectionEl);
+  }
+  // 滚动位置（AC-5）：打开时定位到 focus 项目，之后的更新只恢复原位。
+  const focusProject = body.dataset.focusProject;
+  if (focusProject) {
+    const target = [...body.querySelectorAll(".active-sessions-section")]
+      .find((node) => node.dataset.project === focusProject);
+    if (target) {
+      scroll.scrollTop += target.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    } else {
+      scroll.scrollTop = 0;
+    }
+    body.dataset.focusProject = ""; // 定位只生效一次，后续 SSE 更新保持原位
+  } else {
+    scroll.scrollTop = prevScroll;
+  }
+}
+
 function closeActiveSessionsModal() {
   document.getElementById("active-sessions-modal")?.classList.add("hidden");
 }
@@ -7561,6 +7750,7 @@ function applySnapshotDiff(prev, diff) {
     if (diff.status) renderStatus();
     if (diff.projects || diff.agents) renderTree();
     if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
+    renderActiveSessionsModal(); // 票 #96：SSE 驱动弹窗实时更新（AC-5）
     if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
     if (selected.type === "files") {
       ensureFileBrowser(selected.project);
@@ -7573,6 +7763,7 @@ function applySnapshotDiff(prev, diff) {
   if (diff.status) renderStatus();
   if (diff.projects || diff.agents) renderTree();
   if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
+  renderActiveSessionsModal(); // 票 #96：SSE 驱动弹窗实时更新（AC-5）
   // 报告数据不在快照里，靠 TTL 自己刷新（agent 刚发完报告能很快看到）。
   if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
   if (diff.conversations.size > 0 || diff.conversationList) renderSessions();
