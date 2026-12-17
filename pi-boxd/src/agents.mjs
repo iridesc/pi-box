@@ -265,10 +265,30 @@ export function ensureSkillReadTool(resolvedTools, skillCount) {
   throw new Error("启用 Skill 必须同时启用 read 工具：Skill 正文由模型用 read 读取 SKILL.md。");
 }
 
-/** 解析 .md 的 frontmatter + 正文。frontmatter：model / tools / mcps / skills / agents / locked */
+/** 强制子会话模式（票 #61 / ADR 0008）：写在发起派发一方（项目助理或上级 Agent）的定义上。
+ *  取值只有两个：reuse（沿用当前会话）/ new（每次新建独立子会话）。 */
+export const SPAWN_SESSIONS = ["reuse", "new"];
+
+/** 规范化 spawnSession 取值：
+ *  - undefined = 未传（调用方据此保留旧值，见 saveAgentFile / saveAssistantFile）；
+ *  - null / 空串 = 清空（不强制）；
+ *  - 合法取值 = 归一化后原样返回；
+ *  - 其它 = 报错并说明合法取值。 */
+export function normalizeSpawnSession(value) {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+  if (!SPAWN_SESSIONS.includes(raw)) {
+    throw new Error(`spawnSession 取值非法：“${raw}”。合法取值：reuse、new（或留空表示不强制）`);
+  }
+  return raw;
+}
+
+/** 解析 .md 的 frontmatter + 正文。frontmatter：model / tools / mcps / skills / agents / locked / spawnSession */
 export function parseAgentDef(md) {
   const m = md.match(/^---\r?\n([\s\S]*?)(?:\r?\n)?---(?:\r?\n)?([\s\S]*)$/);
-  if (!m) return { model: null, tools: null, mcps: null, mcpTools: null, skills: null, agents: null, reports: null, icon: null, instructions: md.trim() };
+  if (!m) return { model: null, tools: null, mcps: null, mcpTools: null, skills: null, agents: null, reports: null, spawnSession: null, icon: null, instructions: md.trim() };
   const fm = {};
   for (const line of m[1].split("\n")) {
     const kv = line.match(/^(\w+):\s*(.+)$/);
@@ -278,12 +298,12 @@ export function parseAgentDef(md) {
     const a = s?.match(/\[([^\]]*)\]/);
     return a ? a[1].split(",").map((x) => x.trim()).filter(Boolean) : null;
   };
-  return { model: fm.model || null, tools: arr(fm.tools), mcps: arr(fm.mcps), mcpTools: arr(fm.mcpTools), skills: arr(fm.skills), agents: arr(fm.agents), reports: arr(fm.reports), locked: /^true$/i.test(fm.locked ?? ""), icon: fm.icon || null, instructions: m[2].trim() };
+  return { model: fm.model || null, tools: arr(fm.tools), mcps: arr(fm.mcps), mcpTools: arr(fm.mcpTools), skills: arr(fm.skills), agents: arr(fm.agents), reports: arr(fm.reports), spawnSession: fm.spawnSession || null, locked: /^true$/i.test(fm.locked ?? ""), icon: fm.icon || null, instructions: m[2].trim() };
 }
 
 /** 序列化回 .md（保存到文件）
  * icon 是纯展示用的 emoji，放在 frontmatter 首行便于人工阅读与修改。 */
-export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, agents, reports, locked, icon, instructions }) {
+export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, agents, reports, locked, icon, spawnSession, instructions }) {
   const fm = [];
   if (icon) fm.push(`icon: ${icon}`);
   if (m) fm.push(`model: ${m}`);
@@ -296,6 +316,8 @@ export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, age
   if (agents?.length) fm.push(`agents: [${agents.join(", ")}]`);
   // 报告组白名单：空数组 / 未设置都不落盘（= 没有报告能力）。
   if (reports?.length) fm.push(`reports: [${reports.join(", ")}]`);
+  // 强制子会话模式（票 #61）：未设置不落盘（= 不强制）。
+  if (spawnSession) fm.push(`spawnSession: ${spawnSession}`);
   if (locked) fm.push(`locked: true`);
   const body = (instructions ?? "").trim();
   return fm.length ? `---\n${fm.join("\n")}\n---\n\n${body}\n` : `${body}\n`;
@@ -356,6 +378,7 @@ async function listAgentsInDir(dir, scope, projectName) {
       mcpTools: def.mcpTools ?? null,
       skills: def.skills ?? null,
       reports: def.reports ?? null,
+      spawnSession: def.spawnSession ?? null,
       locked: !!def.locked,
       icon: def.icon ?? null,
       instructions: def.instructions ?? "",
@@ -428,6 +451,7 @@ async function readAgentTree(dir, scope, parentPath = null) {
         mcpTools: def.mcpTools ?? null,
         skills: def.skills ?? null,
         reports: def.reports ?? null,
+        spawnSession: def.spawnSession ?? null,
         locked: !!def.locked,
         icon: def.icon ?? null,
         instructions: def.instructions ?? "",
@@ -666,6 +690,7 @@ export async function loadAssistant(projectName) {
       skills: def.skills ?? null,
       agents: def.agents ?? [],
       reports: def.reports ?? null,
+      spawnSession: def.spawnSession ?? null,
       icon: def.icon ?? null,
       instructions: def.instructions,
     };
@@ -681,6 +706,7 @@ export async function loadAssistant(projectName) {
       skills: null,
       agents: [],
       reports: null,
+      spawnSession: null,
       icon: null,
       instructions: "",
     };
@@ -841,7 +867,7 @@ export async function assertWithinAgentRoot(rootDir, filePath) {
 }
 
 /** 保存 agent 定义到文件。agentPath 是相对路径（如 "research/web"）；未传时用 name。
- *  未传 icon / reports 时保留文件里已有的值，避免在编辑器里改配置时把它们冲掉。 */
+ *  未传 icon / reports / mcpTools / spawnSession 时保留文件里已有的值，避免在编辑器里改配置时把它们冲掉。 */
 export async function saveAgentFile(projectName, name, scope, def, agentPath = null) {
   const file = agentFilePath(projectName, agentPath ?? name, scope);
   // 先建目录（根目录本身可能还不存在），再确认落点仍在 agent 根目录内
@@ -851,15 +877,18 @@ export async function saveAgentFile(projectName, name, scope, def, agentPath = n
   let icon = def.icon;
   let reports = def.reports;
   let mcpTools = def.mcpTools;
-  if (icon === undefined || reports === undefined || mcpTools === undefined) {
+  // spawnSession 先过校验（非法值当场报错，说明合法取值）。
+  let spawnSession = normalizeSpawnSession(def.spawnSession);
+  if (icon === undefined || reports === undefined || mcpTools === undefined || spawnSession === undefined) {
     const existing = await readFile(file, "utf-8")
       .then((md) => parseAgentDef(md))
       .catch(() => null);
     if (icon === undefined) icon = existing?.icon ?? null;
     if (reports === undefined) reports = existing?.reports ?? null;
     if (mcpTools === undefined) mcpTools = existing?.mcpTools ?? null;
+    if (spawnSession === undefined) spawnSession = existing?.spawnSession ?? null;
   }
-  await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools }), "utf-8");
+  await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools, spawnSession }), "utf-8");
   return file;
 }
 
@@ -1094,20 +1123,23 @@ export async function saveAssistantFile(projectName, def, { force = false } = {}
   const file = projectName === META_PROJECT
     ? join(META_DIR, "assistant.md")
     : join(PROJECTS_DIR, projectName, ".pi", "assistant.md");
-  // 未传 icon / reports / mcpTools 时保留现有值，避免改模型或工具时把它们冲掉。
+  // 未传 icon / reports / mcpTools / spawnSession 时保留现有值，避免改模型或工具时把它们冲掉。
   let icon = def.icon;
   let reports = def.reports;
   let mcpTools = def.mcpTools;
-  if (icon === undefined || reports === undefined || mcpTools === undefined) {
+  // spawnSession 先过校验（非法值当场报错，说明合法取值）。
+  let spawnSession = normalizeSpawnSession(def.spawnSession);
+  if (icon === undefined || reports === undefined || mcpTools === undefined || spawnSession === undefined) {
     const existing = await readFile(file, "utf-8")
       .then((md) => parseAgentDef(md))
       .catch(() => null);
     if (icon === undefined) icon = existing?.icon ?? null;
     if (reports === undefined) reports = existing?.reports ?? null;
     if (mcpTools === undefined) mcpTools = existing?.mcpTools ?? null;
+    if (spawnSession === undefined) spawnSession = existing?.spawnSession ?? null;
   }
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools }), "utf-8");
+  await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools, spawnSession }), "utf-8");
   return file;
 }
 
