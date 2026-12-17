@@ -91,5 +91,5 @@ test("派发直属 Agent 仍然可用（未被路径规则误伤）", async () =
     fakeApi(cwd, state),
     {},
   );
-  assert.deepEqual(result.output, [{ type: "text", text: "已复用 research 的会话并发送任务" }]);
+  assert.deepEqual(result.output, [{ type: "text", text: "已复用 research 的会话 #58 并发送任务" }]);
 });

@@ -37,7 +37,7 @@ import {
 import { directParentAgentPath } from "./agent-parent.mjs";
 import { exclusionReason, pendingDestroyState } from "./project-destroy.mjs";
 import { AnchorTask, ConversationMeta, ScheduleTasks, Subagents, setConversationMeta, setPiBoxExtensionGetter } from "./extension.mjs";
-import { createSubagentExtension } from "./subagent-extension.mjs";
+import { allSessionsOf, createSubagentExtension } from "./subagent-extension.mjs";
 import { ReportExtension } from "./report-tools.mjs";
 import { McpDurableBridge } from "./mcp-bridge.mjs";
 import { boundImages, createImageBudgetExtension, imageBudgetLimits, sumInlineImages } from "./image-budget.mjs";
@@ -310,7 +310,8 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
     const st = await harness.snapshot(Subagents, rec.id, context);
     const found = Object.entries(st?.agents ?? {}).find(([name, record]) => (record.path ?? name) === agentName);
     if (!found) continue;
-    targets.push(found[1].conversationId);
+    // 一名多会话（票 #59）：同一 Agent 名下的全部会话都要刷新配置。
+    targets.push(...allSessionsOf(found[1]).map((session) => session.conversationId));
   }
 
   for (const conversationId of [...new Set(targets)]) {
@@ -574,24 +575,27 @@ export async function backfillLegacySpawnedSessions(conversations, project, load
     const spawned = (await loadSubagents(parent.id))?.agents ?? {};
     const parentPath = parent.actorType === "agent" ? (parent.agentPath ?? parent.actorName) : null;
     for (const [name, record] of Object.entries(spawned)) {
-      const child = byId.get(String(record.conversationId));
-      if (!child) continue;
-      if (!child.actorType) {
-        const childPath = record.path ?? name;
-        child.project = project;
-        child.actorType = "agent";
-        child.actorName = childPath.split("/").pop() || name;
-        child.agentPath = childPath;
-        child.agentDepth = childPath.split("/").length;
-        child.parentAgentPath = parentPath;
-        child.source = "subagent";
-        child.title = childPath;
-        child.parentConversationId = parent.id;
-      } else if (child.actorType === "agent" && !child.parentAgentPath) {
-        // 已有会话元数据但缺直接上级路径（本字段加入前产生的嵌套会话）：从父会话或自身路径补齐。
-        child.parentAgentPath = parentPath ?? directParentAgentPath(child);
+      // 一名多会话（票 #59）：一个 Agent 注册项下可能有多个会话，全部回填。
+      for (const session of allSessionsOf(record)) {
+        const child = byId.get(String(session.conversationId));
+        if (!child) continue;
+        if (!child.actorType) {
+          const childPath = record.path ?? name;
+          child.project = project;
+          child.actorType = "agent";
+          child.actorName = childPath.split("/").pop() || name;
+          child.agentPath = childPath;
+          child.agentDepth = childPath.split("/").length;
+          child.parentAgentPath = parentPath;
+          child.source = "subagent";
+          child.title = childPath;
+          child.parentConversationId = parent.id;
+        } else if (child.actorType === "agent" && !child.parentAgentPath) {
+          // 已有会话元数据但缺直接上级路径（本字段加入前产生的嵌套会话）：从父会话或自身路径补齐。
+          child.parentAgentPath = parentPath ?? directParentAgentPath(child);
+        }
+        if (child.actorType === "agent") queue.push(child);
       }
-      if (child.actorType === "agent") queue.push(child);
     }
   }
   return conversations;
