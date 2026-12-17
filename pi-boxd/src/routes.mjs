@@ -9,7 +9,7 @@ import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR, projectCwd } f
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
@@ -1183,7 +1183,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           res.end(JSON.stringify({ project, agents: await listAgentTree(project) }));
           return;
         }
-        const { project, name, oldName, oldPath, path: agentPath, scope = "project", model: m, tools: rawTools, mcps, mcpTools, skills, reports, instructions, icon } = await readBody(req);
+        const { project, name, oldName, oldPath, path: agentPath, scope = "project", model: m, tools: rawTools, mcps, mcpTools, skills, reports, instructions, icon, spawnSession: rawSpawnSession } = await readBody(req);
         // 派发工具由系统按“有无直属 Agent”自动装配（票 #8），不写进角色配置；
         // 旧文件/前端锁定项里带 subagent 时落盘前统一剔除。
         const tools = Array.isArray(rawTools) ? rawTools.filter((toolName) => toolName !== "subagent") : rawTools;
@@ -1237,6 +1237,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           validateModelRef(m);
           resolveAgentTools(tools, [], null, { role: "agent" });
           validateAgentConfig({ tools, mcps, mcpTools, reports, skills, role: "agent" });
+          // 强制子会话模式（票 #61）：非法取值当场报错并说明合法取值。
+          normalizeSpawnSession(rawSpawnSession);
         } catch (error) {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: error.message }));
@@ -1283,6 +1285,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           // 改名 / 改上级统一走子树迁移：定义文件 + 整个下级目录一起搬家，层级关系不变。
           // 目标已存在时 renameAgentSubtree 直接拒绝，不覆盖既有定义。
           const normalizedIcon = icon === undefined ? undefined : normalizeIcon(icon);
+          const spawnSession = normalizeSpawnSession(rawSpawnSession);
           // 改名 / 改上级、落盘、会话引用迁移、配置同步与失败回滚统一由 agents 模块负责。
           const file = await saveAgentWithRollback(project, {
             name,
@@ -1299,6 +1302,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
               skills: Array.isArray(skills) ? skills : null,
               reports: resolvedReports,
               icon: normalizedIcon,
+              spawnSession,
               instructions,
             },
             migrateReferences: (from, to) => renameAgentReferences(harness, { scope, projectName: project, oldPath: from, newPath: to }),
@@ -1452,7 +1456,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           res.end(JSON.stringify({ project, assistant: await loadAssistant(project) }));
           return;
         }
-        const { project, model: m, tools, mcps, mcpTools, skills, agents, reports, instructions, icon } = await readBody(req);
+        const { project, model: m, tools, mcps, mcpTools, skills, agents, reports, instructions, icon, spawnSession: rawSpawnSession } = await readBody(req);
         if (!project) {
           res.writeHead(400);
           res.end(JSON.stringify({ error: "缺少 project" }));
@@ -1469,6 +1473,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           // 同时完成内置工具名与 MCP 可用性的校验；subagent 由后端强制附加，不落入用户配置。
           resolveAssistantTools(tools, mcps, mcpTools);
           validateAgentConfig({ tools, mcps, mcpTools, reports, skills, role: "assistant" });
+          // 强制子会话模式（票 #61）：非法取值当场报错并说明合法取值。
+          normalizeSpawnSession(rawSpawnSession);
           const { skills: resolvedSkills, missing, invalid } = await resolveSkills(skills, project);
           if (missing.length > 0) {
             throw new Error(`未知 Skill：${missing.join(", ")}（请先在系统设置 → Skills 中上传）`);
@@ -1497,6 +1503,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
             agents: selectedGlobals,
             reports: resolvedReports,
             icon: icon === undefined ? undefined : normalizeIcon(icon),
+            spawnSession: normalizeSpawnSession(rawSpawnSession),
             instructions,
           });
           await syncAfterConfigChange(harness, { scope: "project", projectName: project, agentName: null });

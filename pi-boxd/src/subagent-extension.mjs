@@ -12,6 +12,8 @@ import {
   answerText,
   listAgentTree,
   listProjects,
+  loadAgentDef,
+  loadAssistant,
   loadDirectChildDef,
   resolveAgentModel,
   resolveSessionToolsForAgent,
@@ -165,6 +167,26 @@ export const ReporterTask = defineTask({
     }, ctx),
 });
 
+/**
+ * 读「发起派发一方」定义上的强制子会话模式（票 #61 / ADR 0008）：
+ * - Agent 会话：用当前会话元数据里的层级身份（agentPath，老数据回退 actorName）查自己的定义；
+ * - 助理会话（ownPath 为 null）：读项目助理定义。
+ * 没配置就返回 null（按现状回落）。
+ */
+async function forcedSpawnSession(projectName, ownPath) {
+  if (!projectName) return null;
+  try {
+    const raw = ownPath
+      ? (await loadAgentDef(projectName, ownPath))?.spawnSession
+      : (await loadAssistant(projectName))?.spawnSession;
+    // 手写文件里可能写了非法值（保存路径会拦，但宿主机可能直接改文件）：非法值当没写，按现状回落。
+    return raw === "reuse" || raw === "new" ? raw : null;
+  } catch {
+    // 读不到定义（文件缺失等）不算强制：按现状回落，不要让派发本身失败。
+    return null;
+  }
+}
+
 /** 构造 subagent 工具。getPiBoxExtension 用于 spawn 时继续移除主扩展（隔离定时任务能力）。 */
 export function makeSubagentTool(getPiBoxExtension = () => null) {
   return defineTool({
@@ -260,6 +282,18 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       }
       const agent = Object.hasOwn(state.agents, directName) ? state.agents[directName] : undefined;
       if (action !== "spawn" && agent === undefined) return reply(`没有名为 ${directName} 的直属 Agent`);
+
+      // 票 #61：强制子会话模式（写在发起派发一方自己的定义上）优先于本次调用声明的 session。
+      // 冲突时报错让调用方自己纠正：不创建会话、不改任何状态。只在 spawn 时生效。
+      const forcedSession = action === "spawn" ? await forcedSpawnSession(projectName, ownPath) : null;
+      if (action === "spawn" && forcedSession && session !== undefined && session !== forcedSession) {
+        return reply(
+          `强制会话模式为 ${forcedSession}：本次调用声明的 session=${session} 与之冲突，` +
+          `请改用 session=${forcedSession}（或省略 session 参数）。未创建会话、未改动任何状态。`,
+        );
+      }
+      // 调用未声明 session 时按强制模式执行；两边都没指定就按现状回落（复用当前会话，没有就新建）。
+      const effectiveSession = forcedSession ?? session;
 
       if (action === "stop") {
         // 级联停止：目标自身 + 后代中正在运行的会话（已结束的后代不受影响）。
@@ -359,7 +393,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
           // - created：新建一个独立会话（不与既有会话排队，成为新的当前会话）。
           const existing = Object.hasOwn(s.agents, directName) ? s.agents[directName] : undefined;
           const current = existing ? currentSessionOf(existing) : undefined;
-          if (session === "new" || !current) {
+          if (effectiveSession === "new" || !current) {
             await createChildSession();
             created = true;
           } else {
