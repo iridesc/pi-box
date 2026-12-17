@@ -36,7 +36,7 @@ const stats = { hits: 0, misses: 0, invalidations: 0, builds: 0 };
 /** 缓存：{ blocks, versions, runsByProject, builtAt }；null 表示未建或已失效。 */
 let cache = null;
 
-function versionOf(data) {
+export function versionOf(data) {
   return createHash("sha256").update(JSON.stringify(data)).digest("hex").slice(0, 16);
 }
 

@@ -44,6 +44,7 @@ import { ToolGuardExtension } from "./tool-guard-extension.mjs";
 import { PathGuardExtension } from "./path-guard-extension.mjs";
 import { getStaticBlocks, invalidateStaticCache } from "./snapshot-cache.mjs";
 import { ensureSandbox, conversationSandboxScope, sandboxDirFor, sandboxEnv } from "./runtime-guard.mjs";
+import { isDegraded, listDegraded, markDegraded, requestRecovery, repairGuidance } from "./resilience.mjs";
 
 const context = BACKGROUND_CONTEXT;
 export { context };
@@ -147,12 +148,27 @@ export async function ensureProjectConversations(harness) {
   const state = await pendingDestroyState();
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
   const cwdToId = new Map();
+  // 已降级的会话不再读它的文档（一去读就 again failed）：启动对账时直接跳过。
+  const degradedIds = new Set(listDegraded().map((item) => String(item.id)));
   for (const rec of records) {
     if (rec.owner !== null && rec.owner !== undefined) continue;
-    const meta = await harness.snapshot(ConversationMeta, rec.id, context);
-    if (exclusionReason(rec.id, meta, existing, state)) continue;
-    const agent = await harness.snapshot(AgentDoc, rec.id, context);
-    if (agent?.cwd) cwdToId.set(agent.cwd, rec.id);
+    if (degradedIds.has(String(rec.id))) continue;
+    try {
+      const meta = await harness.snapshot(ConversationMeta, rec.id, context);
+      if (exclusionReason(rec.id, meta, existing, state)) continue;
+      const agent = await harness.snapshot(AgentDoc, rec.id, context);
+      if (agent?.cwd) cwdToId.set(agent.cwd, rec.id);
+    } catch (error) {
+      // 会话级故障隔离（票 #75）：这个会话的文档读不出来 → 标成降级；但 durable 会话已被这一下
+      // 打 failed，后续读取都会失败 —— 抛一个带 code 的错误，让 runtime.boot() 重建 harness 后重试。
+      const record = await markDegraded(rec.id, error);
+      console.error(`[snapshot] 启动对账时会话 #${rec.id} 已降级：${record.error}`);
+      const failure = new Error(`会话 #${rec.id} 的文档损坏，已标记为降级会话`);
+      failure.code = "CONVERSATION_DEGRADED";
+      failure.conversationId = String(rec.id);
+      failure.cause = error;
+      throw failure;
+    }
   }
   for (const name of projects) {
     const cwd = projectCwd(name);
@@ -194,6 +210,7 @@ export async function createRoleConversation(harness, projectName, actorType, ac
   let mainId = null;
   for (const record of records) {
     if (record.owner != null) continue;
+    if (isDegraded(record.id)) continue; // 降级会话不读文档（会把 durable 会话再打 failed）
     const meta = await harness.snapshot(ConversationMeta, record.id, context);
     if (exclusionReason(record.id, meta, existing, state)) continue;
     const agent = await harness.snapshot(AgentDoc, record.id, context);
@@ -278,6 +295,7 @@ async function syncProjectAssistant(harness, projectName) {
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
   let n = 0;
   for (const rec of records) {
+    if (isDegraded(rec.id)) continue; // 降级会话不读文档（会把 durable 会话再打 failed）
     const meta = await harness.snapshot(ConversationMeta, rec.id, context);
     if (exclusionReason(rec.id, meta, existing, state)) continue;
     const a = await harness.snapshot(AgentDoc, rec.id, context);
@@ -305,6 +323,7 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
 
   const targets = [];
   for (const rec of records) {
+    if (isDegraded(rec.id)) continue; // 降级会话不读文档（会把 durable 会话再打 failed）
     // 情况一：会话本身就是这个 agent 角色（手动新建的会话、定时任务会话）。
     // 这类会话不在 Subagents 注册表里，以前两头都管不到 → 配置永远停在创建时的快照。
     const meta = await harness.snapshot(ConversationMeta, rec.id, context);
@@ -351,6 +370,7 @@ async function snapshotConversationConfigs(harness, projects) {
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
   const snapshots = [];
   for (const rec of records) {
+    if (isDegraded(rec.id)) continue; // 降级会话不读文档（会把 durable 会话再打 failed）
     const agent = await harness.snapshot(AgentDoc, rec.id, context);
     if (!cwds.has(agent?.cwd)) continue;
     snapshots.push({
@@ -420,6 +440,7 @@ export async function renameAgentReferences(harness, { scope, projectName, oldPa
   const remap = (path) => newPath + path.slice(oldPath.length);
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
   for (const record of records) {
+    if (isDegraded(record.id)) continue; // 降级会话不读文档（会把 durable 会话再打 failed）
     const agent = await harness.snapshot(AgentDoc, record.id, context);
     if (!projectCwds.has(agent?.cwd)) continue;
     await harness.commit(async (tx) => {
@@ -636,29 +657,65 @@ async function scanAllConversations(harness) {
   }, context);
 }
 
-/** 快照动静分离装配（票 #57）：
- *    dynamic —— 会话、任务图、模型、项目与状态聚合：每次推送都要重算；
- *    static  —— Agent 定义树 / 助理提示词 / 项目图标 / 定时任务配置 / 工具目录：
- *               经 snapshot-cache 缓存并带内容哈希版本号，SSE 只推变化块。
- *  返回 { dynamic, static: { blocks, versions } }；
- *  boxSnapshot() 是把它展平成旧完整快照的兼容包装（/api/state 继续用）。 */
-export async function boxSnapshotParts(harness, { staticFresh = false } = {}) {
-  const records = await scanAllConversations(harness);
+/** 读一个文档快照，失败就返回 undefined（容错路径上用来补项目归属，失败不影响主流程）。 */
+async function safeSnapshot(harness, token, id) {
+  try {
+    return await harness.snapshot(token, id, context);
+  } catch {
+    return undefined;
+  }
+}
+
+/** 会话元数据里的项目名（降级记录用来标出坏会话属于哪个项目）。 */
+function metaProjectOf(meta) {
+  return meta?.project ?? null;
+}
+
+/**
+ * 快照的单轮实现（票 #57 的动静分离装配 + 票 #75 的逐会话容错体）。
+ * 逐会话 try/catch：一个会话的文档物化失败只把那个会话标成降级，其余会话照常进快照。
+ * 但 durable 的失败粒度是整个会话（storage_failed）：一旦某个文档抛错，这个 harness 之后
+ * 的所有读取都会报 `SessionFailed`，所以命中后立刻停下（不再试后面的会话），把
+ * `sessionFailed` 交给 boxSnapshotParts 去触发运行时恢复。
+ * 会话扫描走 #57 的分页取全（scanAllConversations），不受容错影响。
+ */
+async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
+  const scanned = await scanAllConversations(harness);
+
   // 1.5.0 移除了 harness.taskGraph()：改成取一次 watch 的当前值就停掉（旧代码从不 stop，本身就是泄漏）。
   const graphWatch = await harness.watchTaskGraph(context);
   const taskGraph = graphWatch.value;
   await graphWatch.stop();
   const infoById = new Map();
-  for (const rec of records) {
-    const agent = await harness.snapshot(AgentDoc, rec.id, context);
-    const meta = await harness.snapshot(ConversationMeta, rec.id, context);
-    const live = await harness.snapshot(LiveDoc, rec.id, context);
-    if (agent) infoById.set(String(rec.id), {
-      cwd: agent.cwd,
-      instructions: agent.instructions,
-      meta,
-      status: deriveAgentStatus(live),
-    });
+  let sessionFailed = false;
+  let failedConversationId = null;
+  // 已降级的会话不再快照它的文档（一去读就 again failed）：只留在降级列表里。
+  const degradedIds = new Set(listDegraded().map((item) => String(item.id)));
+  // 只保留这次能安全读的会话（降级的 / 撞上会话级故障之后的一律不进正常列表）。
+  const records = [];
+  for (const rec of scanned) {
+    const id = String(rec.id);
+    if (degradedIds.has(id)) continue;
+    try {
+      const agent = await harness.snapshot(AgentDoc, rec.id, context);
+      const meta = await harness.snapshot(ConversationMeta, rec.id, context);
+      const live = await harness.snapshot(LiveDoc, rec.id, context);
+      records.push(rec);
+      if (agent) infoById.set(id, {
+        cwd: agent.cwd,
+        instructions: agent.instructions,
+        meta,
+        status: deriveAgentStatus(live),
+      });
+    } catch (error) {
+      // 这个会话的文档损坏 / 物化失败：标成降级（从正常列表隔离），并停下等运行时恢复。
+      const project = metaProjectOf(await safeSnapshot(harness, ConversationMeta, rec.id)) ?? null;
+      const record = await markDegraded(id, error, { project });
+      console.error(`[snapshot] 会话 #${id} 已降级：${record.error}`);
+      sessionFailed = true;
+      failedConversationId = id;
+      break;
+    }
   }
   // SSE 只发送会话摘要；完整 entries 由 /api/conversation 在用户打开时按需读取。
   const conversations = records.map((record) => {
@@ -738,6 +795,8 @@ export async function boxSnapshotParts(harness, { staticFresh = false } = {}) {
   }
   const dynamic = {
     conversations: activeConversations,
+    // 交给 boxSnapshotParts：这次快照撞上了会话级故障（durable 会话已 failed），需要重建运行时后再快照。
+    ...(sessionFailed ? { sessionFailed: true, failedConversationId } : {}),
     taskGraph,
     model: currentModel,
     hasKey: getHasKey(),
@@ -748,6 +807,39 @@ export async function boxSnapshotParts(harness, { staticFresh = false } = {}) {
     assistantStatus,
   };
   return { dynamic, static: { blocks: staticParts.blocks, versions: staticParts.versions } };
+}
+
+/** 快照动静分离装配（票 #57 + 票 #75）：
+ *    dynamic —— 会话、任务图、模型、项目与状态聚合：每次推送都要重算；
+ *    static  —— Agent 定义树 / 助理提示词 / 项目图标 / 定时任务配置 / 工具目录：
+ *               经 snapshot-cache 缓存并带内容哈希版本号，SSE 只推变化块。
+ *  返回 { dynamic, static: { blocks, versions } }。
+ *
+ *  会话级故障隔离（票 #75 / ADR 0010）：单个会话的文档物化失败不再让整个快照 / 状态接口失败。
+ *  第一次遇到坏会话 → 它被标记为降级（从正常列表隔离）并触发运行时恢复（重建 harness，会话已
+ *  failed 时只有重建才能继续读）；恢复完成后再跑一次，把其余会话补齐。
+ *  降级会话（degradedConversations）与修复指引（repair）随 dynamic 一起下发（单独可查见 /api/degraded）。
+ */
+export async function boxSnapshotParts(harness, { staticFresh = false } = {}) {
+  let parts = await buildBoxSnapshotParts(harness, { staticFresh });
+  if (parts.dynamic.sessionFailed) {
+    const failedId = parts.dynamic.failedConversationId ?? null;
+    const pending = requestRecovery({ reason: "session-failed", conversationId: failedId });
+    if (pending) {
+      try {
+        await pending;
+        parts = await buildBoxSnapshotParts(harness, { staticFresh });
+      } catch (error) {
+        console.error("[snapshot] 恢复后重建快照失败:", error?.message ?? error);
+      }
+    }
+  }
+  delete parts.dynamic.sessionFailed;
+  delete parts.dynamic.failedConversationId;
+  // 降级会话：从正常会话列表隔离，单独列出来；可被单独查询（/api/degraded?id=）。
+  parts.dynamic.degradedConversations = listDegraded();
+  parts.dynamic.repair = repairGuidance();
+  return parts;
 }
 
 /** 完整快照（/api/state 等一次性读取用）：动静两部分展平成旧字段布局 + staticVersions。

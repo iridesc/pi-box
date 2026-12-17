@@ -3,10 +3,9 @@ import { createWebServer } from "pi-durable-web/src/core.mjs";
 import { WORKSPACE, PROJECTS_DIR, GLOBAL_AGENTS_DIR, DATA_DIR, PORT, WEB_DIR, META_DIR, META_PROJECT } from "./paths.mjs";
 import { initProvider, refreshProvider, getUseFaux, currentModel, getHasKey } from "./model.mjs";
 import { ensureConfigMigrated } from "./io.mjs";
-import { boxSnapshot, boxSnapshotParts } from "./harness.mjs";
 import { buildExtraRoutes } from "./routes.mjs";
 import { join } from "node:path";
-import { bootRuntime, closeScheduler, context, harness, mcpBridge, startCleanupScheduler, startMcpWatchdog } from "./runtime.mjs";
+import { bootRuntime, closeScheduler, context, createSnapshotGetter, createSnapshotPartsGetter, harness, mcpBridge, startBackupScheduler, startCleanupScheduler, startMcpWatchdog } from "./runtime.mjs";
 import { installBasicAuth } from "./auth.mjs";
 import { installStaticOptimizer } from "./static.mjs";
 import { installReportPages, isPublicReportRequest } from "./report-pages.mjs";
@@ -43,6 +42,15 @@ harness.resume();
 // 定时清理（日志按规则在线清；数据库每天到点且空闲时执行，会短暂中断）。
 const cleanupScheduler = startCleanupScheduler();
 
+// 会话库定期备份（在线备份语义；时间与保留期可配置，见 backup.mjs）。
+const backupScheduler = startBackupScheduler();
+
+// 状态快照的入口（维护态 / 逐会话容错都在 createSnapshotGetter / createSnapshotPartsGetter 里，见 runtime.mjs）。
+// /api/state 走展平形状且强制重建静态块（staticFresh，保存配置后立即可见，#57 语义）；
+// SSE 动静分离通道走 parts 形状（{ dynamic, static: { blocks, versions } }，命中缓存）。
+const getSnapshotState = createSnapshotGetter({ staticFresh: true });
+const getSnapshotParts = createSnapshotPartsGetter();
+
 // MCP 看门狗：外部服务晚起或临时掉线时自动重连（只重连失败的 server）。
 const mcpWatchdog = startMcpWatchdog();
 
@@ -52,7 +60,8 @@ const server = createWebServer({
   context,
   // /api/state 是用户/页面触发的读取：静态块强制重建（保存配置后立即可见），
   // 300ms 热循环走下面的 SSE 动静分离通道（命中缓存）。
-  getSnapshot: () => boxSnapshot(harness, { staticFresh: true }),
+  // 维护态 / 逐会话容错都在 createSnapshotGetter 里（票 #75），见 runtime.mjs。
+  getSnapshot: getSnapshotState,
   createConversation: () =>
     harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: currentModel, cwd: PROJECTS_DIR } }, context),
   extraRoutes: buildExtraRoutes(harness, context, mcpBridge),
@@ -62,9 +71,10 @@ const server = createWebServer({
 // 静态资源优化：gzip + ETag + 缓存头。装在认证内侧，认证仍然覆盖静态资源。
 installStaticOptimizer(server, { webDir: WEB_DIR });
 
-// SSE 加固（心跳 + 错误降级 + 失败自断 + 动静分离，票 #57）。
+// SSE 加固（心跳 + 错误降级 + 失败自断 + 动静分离，票 #57；维护态/容错同 createSnapshotPartsGetter，票 #75）。
 // 也必须装在 basicAuth 内侧：事件流是登录后的资源，只是把它换成一条不会「假死」的连接。
-installSseHeartbeat(server, { getSnapshotParts: () => boxSnapshotParts(harness) });
+// 300ms 热循环走 parts 通道（静态块命中缓存，只推变化块）；/api/state 走上面的 getSnapshot。
+installSseHeartbeat(server, { getSnapshotParts: getSnapshotParts });
 
 // 报告阅读页（/reports）与公开报告（/r/<slug>）。
 // 必须在 basicAuth 之前安装，否则豁免后的请求还得再穿过一层。
@@ -98,6 +108,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     console.log(`[shutdown] 收到 ${signal}：停止调度并中断运行中的任务`);
     closeScheduler();
     cleanupScheduler.close();
+    backupScheduler.close();
     mcpWatchdog.close();
     // 关闭 harness 会让运行中的任务收到 abort：命令进程被终止、日志收尾、状态记为 aborted。
     await Promise.race([

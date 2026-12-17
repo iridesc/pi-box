@@ -16,7 +16,9 @@ import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
 import { deleteSchedule, listSchedules, loadScheduleStore, triggerSchedule, upsertSchedule } from "./schedules.mjs";
 import { readLogTail, scheduleLogDir, scheduleLogRoot } from "./schedule-log.mjs";
-import { harness as runtimeHarness, context as runtimeContext, mcpBridge as runtimeMcpBridge, getMaintenance, isMaintenance, restartRuntime } from "./runtime.mjs";
+import { harness as runtimeHarness, context as runtimeContext, mcpBridge as runtimeMcpBridge, clearRecoveryFailure, getMaintenance, getRecoveryState, isMaintenance, restartRuntime } from "./runtime.mjs";
+import { clearDegraded, getDegraded, isDegraded, listDegraded, markDegraded, repairGuidance, requestRecovery } from "./resilience.mjs";
+import { backupDatabase, listBackups, loadBackupConfig, normalizeBackupConfig, openBackup, saveBackupConfig } from "./backup.mjs";
 import { cleanupStatus, pruneAllLogs, saveCleanupConfig } from "./cleanup.mjs";
 import { collectOrphanConversations, collectProjectConversationIds, dirFootprintBytes, findBusyConversationIds, markProjectDestroyed, statOrphanConversations } from "./project-destroy.mjs";
 import { createProjectDir, deleteProjectPath, listDirectory, readFilePreview, renameProjectPath, resolveProjectPath, sendProjectFile, uploadProjectFile } from "./files.mjs";
@@ -815,6 +817,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
           const affected = [];
           for (const record of records) {
+            if (isDegraded(record.id)) continue; // 降级会话不读它的文档（会把 durable 会话再打 failed）
             const agent = await harness.snapshot(AgentDoc, record.id, context);
             if (agent?.cwd === oldCwd) affected.push(record.id);
           }
@@ -1867,6 +1870,133 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         }
       },
     },
+    // ── 会话级故障隔离（票 #75 / ADR 0010）─────────────────────────────
+    // 降级会话列表；带 ?id= 时单独查询一个降级会话（降级会话可被单独查询）。
+    // 附可执行的修复指引（备份位置 + 会话隔离入口）。
+    "/api/degraded": {
+      method: "GET",
+      async handler(req, res) {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const id = url.searchParams.get("id");
+        if (id !== null && id !== "") {
+          const record = getDegraded(id);
+          if (!record) {
+            res.writeHead(404, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ error: `会话 #${id} 不是降级会话` }));
+          }
+          res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+          return res.end(JSON.stringify({ degraded: record, repair: repairGuidance({ conversationId: id }) }));
+        }
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({
+          degradedConversations: listDegraded(),
+          repair: repairGuidance(),
+          recovery: getRecoveryState(),
+        }));
+      },
+    },
+    // 人工隔离入口（会话隔离入口）：把一个会话标成降级（isolated），确认后由运维修数据。
+    "/api/degraded/isolate": {
+      method: "POST",
+      async handler(req, res) {
+        const input = await readBody(req);
+        const id = input?.id;
+        if (id === undefined || id === null || String(id).trim() === "") {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "缺少要隔离的会话 id" }));
+        }
+        const record = await markDegraded(String(id), input?.reason ?? "人工隔离", { isolated: true });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, degraded: record, repair: repairGuidance({ conversationId: record.id }) }));
+      },
+    },
+    // 重新检查降级会话：现在能读（数据已修复 / 隔离已解除）→ 自动回到正常会话列表。
+    "/api/degraded/recheck": {
+      method: "POST",
+      async handler(req, res) {
+        const input = await readBody(req);
+        const wanted = input?.id === undefined || input?.id === null ? null : String(input.id);
+        const ids = wanted === null ? listDegraded().map((item) => item.id) : [wanted];
+        const results = [];
+        for (const id of ids) {
+          const record = getDegraded(id);
+          if (!record) {
+            results.push({ id, ok: true, degraded: false });
+            continue;
+          }
+          try {
+            await harness.snapshot(AgentDoc, Number(id), context);
+            await clearDegraded(id);
+            results.push({ id, ok: true, degraded: false });
+          } catch (error) {
+            // 仍读不出来：维持降级，并把 durable 会话（已被这一下打 failed）重建一次。
+            await markDegraded(id, error, { project: record.project, isolated: record.isolated });
+            results.push({ id, ok: false, degraded: true, error: error?.message ?? String(error) });
+            await requestRecovery({ reason: "degraded-recheck", conversationId: id });
+            break;
+          }
+        }
+        // 全部通过（修复成功）：把之前的恢复失败记录也清掉。
+        if (results.length > 0 && results.every((item) => item.ok !== false)) clearRecoveryFailure();
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          ok: results.every((item) => item.ok !== false),
+          results,
+          degradedConversations: listDegraded(),
+          recovery: getRecoveryState(),
+        }));
+      },
+    },
+    // ── 会话库备份（票 #75 AC-4）──────────────────────────────────────
+    // GET：配置 + 备份列表 + 上次执行；POST：立即备份一份（在线备份语义）。
+    "/api/backups": {
+      methods: ["GET", "POST"],
+      async handler(req, res) {
+        if (req.method === "GET") {
+          const config = await loadBackupConfig();
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ config, backups: await listBackups(), backupDir: repairGuidance().backupDir }));
+        }
+        try {
+          const record = await backupDatabase();
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, backup: record, backups: await listBackups() }));
+        } catch (error) {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error?.message ?? String(error) }));
+        }
+      },
+    },
+    // 备份配置：可配时间（autoBackupAt）与保留期（retentionDays）。
+    "/api/backups/config": {
+      methods: ["GET", "POST"],
+      async handler(req, res) {
+        if (req.method === "GET") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify(await loadBackupConfig()));
+        }
+        const input = await readBody(req);
+        const config = await saveBackupConfig(normalizeBackupConfig(input));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, config }));
+      },
+    },
+    // 打开一份备份校验它可用（可列出且可打开）：GET /api/backups/open?name=...
+    "/api/backups/open": {
+      method: "GET",
+      async handler(req, res) {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const name = url.searchParams.get("name") ?? "";
+        try {
+          const detail = await openBackup(name);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(detail));
+        } catch (error) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error?.message ?? String(error) }));
+        }
+      },
+    },
     // ── 系统信息（容器 / workspace / 凭据总览） ───────────────────────────────
     // ── 数据清理 ────────────────────────────────────────────────────────
     // 体积 / 配置 / 上次执行结果；维护进行中也能查（前端据此显示进度）。
@@ -2059,7 +2189,7 @@ export function guardErrors(routes) {
 
 /** 维护窗口内（重建 Harness 期间）拒绝其它写/读请求，避免撞上正在关闭的存储。 */
 function guardMaintenance(routes) {
-  const allow = new Set(["/api/cleanup/status", "/api/cleanup/database"]);
+  const allow = new Set(["/api/cleanup/status", "/api/cleanup/database", "/api/degraded", "/api/backups", "/api/backups/config"]);
   for (const [path, route] of Object.entries(routes)) {
     if (allow.has(path) || typeof route?.handler !== "function") continue;
     const original = route.handler;

@@ -104,6 +104,8 @@ server.listen(PORT)
 | `image-slices.mjs` | 视觉输入的唯一入口 `prepareImageBlocks`：宽高比 > 1.85 切正方形块（15% 重叠），否则整图缩放；长边统一到边长阈值 |
 | `image-budget.mjs` | 上下文图片预算：按消息「组」原子淘汰，跨组按内容哈希去重 |
 | `cleanup.mjs` | 数据清理：日志（在线安全）与数据库（需短暂中断） |
+| `resilience.mjs` | 会话级故障隔离：降级会话登记表、恢复触发、修复指引 |
+| `backup.mjs` | 会话库定期备份（SQLite 在线备份语义）：配置、备份、列出、打开校验、保留期 |
 | `io.mjs` | 配置读写 + HTTP body 工具 |
 | `mcp-bridge.mjs` | MCP server 连接与工具注入 |
 | `tool-guard-extension.mjs` | 工具白名单守卫：会话没启用的工具直接拒绝 |

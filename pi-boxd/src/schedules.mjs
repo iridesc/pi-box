@@ -9,6 +9,7 @@ import { ScheduleCommandTask } from "./extension.mjs";
 import { ConversationMeta } from "./conversation-meta.mjs";
 import { exclusionReason, pendingDestroyState } from "./project-destroy.mjs";
 import { projectCwd } from "./paths.mjs";
+import { isDegraded } from "./resilience.mjs";
 
 const DEFAULT_MAX_RUNS = 300;
 const DEFAULT_TIMEZONE = process.env.TZ || "Asia/Shanghai";
@@ -391,6 +392,7 @@ async function projectConversation(harness, project, context) {
   const { items } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
   for (const record of items) {
     if (record.owner != null) continue;
+    if (isDegraded(record.id)) continue; // 降级会话不读它的文档（会把 durable 会话再打 failed）
     const meta = await harness.snapshot(ConversationMeta, record.id, context);
     if (exclusionReason(record.id, meta, existing, state)) continue;
     const agent = await harness.snapshot(AgentDoc, record.id, context);
