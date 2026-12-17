@@ -2140,8 +2140,8 @@ function mergeConversationDetail(key, current, page, { direction = "tail" } = {}
 
 /**
  * 加载会话详情（ADR 0006 新协议）。
- * - 首次 / force：取尾部一批（≤200 条且 ≤512KB，必含最后一个完整对话轮次），带 hasOlder + olderCursor；
- * - 已有缓存且 force：按 afterCursor 只取新增（增量）；
+ * - 首次 / 无缓存：取尾部一批（≤200 条且 ≤512KB，必含最后一个完整对话轮次），带 hasOlder + olderCursor；
+ * - 已有缓存且 force：按增量锚点（afterCursor，空会话时用 0）只取已知之后的新增；
  * - 向更早翻页：用 olderCursor 调 loadOlderConversationDetail。
  */
 async function loadConversationDetail(id, { force = false } = {}) {
@@ -2150,10 +2150,12 @@ async function loadConversationDetail(id, { force = false } = {}) {
   const requestKey = `detail:${key}`;
   if (conversationDetailRequests.has(requestKey)) return conversationDetailRequests.get(requestKey);
   const cached = conversationDetailCache.get(key);
-  // 有缓存时走增量：带上 afterCursor，只取它之后的新增条目。
-  const query = cached?.afterCursor && cached.entries?.length
-    ? `&after=${encodeURIComponent(cached.afterCursor)}`
-    : "";
+  // 有缓存时一律走增量：带上增量锚点，只取它之后的新增条目。
+  // 锚点缺失（首载时会话还是空的：尾部页 0 条 → afterCursor 为 null）用 0 兜底：
+  // 语义是「取全部已知条目之后的新增」，不会重发已加载内容；没有这个兜底，
+  // 「打开新会话 → 发消息 → 运行中」的每次轮询都会退化成无游标全量请求（票 #56 AC-1/AC-2）。
+  const anchor = cached?.entries?.length ? (cached.afterCursor ?? "0") : "0";
+  const query = cached ? `&after=${encodeURIComponent(anchor)}` : "";
   const request = (async () => {
     const page = await fetchConversationDetailPage(key, query);
     // 合并基线取「合并时刻的当前缓存」而不是请求发起前的快照：请求在途期间用户可能已
