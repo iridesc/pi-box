@@ -46,6 +46,7 @@ import { createImageSliceExtension } from "./image-slices.mjs";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { SkillsExtension } from "./skills-extension.mjs";
 import { ToolGuardExtension } from "./tool-guard-extension.mjs";
+import { PathGuardExtension } from "./path-guard-extension.mjs";
 import { listSchedules } from "./schedules.mjs";
 import { ensureSandbox, conversationSandboxScope, sandboxDirFor, sandboxEnv } from "./runtime-guard.mjs";
 
@@ -95,6 +96,8 @@ export async function createHarness() {
   registry.install(SkillsExtension);
   // 缺工具必须报错的硬约束；同样不能挂在 pi-box 扩展上，否则Agent 拿不到。
   registry.install(ToolGuardExtension);
+  // 工具级路径守卫（票 #74）：按会话项目归属判定受保护面的读/写访问，同样独立于 pi-box 主扩展。
+  registry.install(PathGuardExtension);
 
   // MCP 工具先注册为独立 extension（每个 server 自己声明 codemode namespace，连不上的由
   // bridge 以 pending namespace 声明）；codemode/tool_search 使用 Durable 的嵌套工具机制调用它们。
