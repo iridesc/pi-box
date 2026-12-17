@@ -9,7 +9,9 @@
 // - 元项目会话：数据目录读放行（read 工具，只读语义），写仍拒绝——任何会话都不得直接
 //   写受保护面（AC-2）；凭据文件对所有会话默认拒绝读写（AC-3）；
 // - 命令类调用（bash）出现受保护路径 → 拒绝并留审计痕迹（AC-4）。命令无法区分读/写，
-//   默认按「可能写」处理；确实需要只读访问的，由平台管理员在豁免名单里显式放宽（AC-5）。
+//   一律按「可能写」处理；豁免名单只作用于 read 工具、不适用于命令类调用（AC-5：豁免只
+//   放宽读不放宽写——若命令可经 read 豁免放行，重定向写/rm/cp 就能借豁免改写受保护面）。
+//   确需只读查看的，改走 read 工具或平台 API。
 // - 策略按会话元数据（ConversationMeta.project）解析，不靠工作目录猜测、不靠提示词（AC-6）；
 //   无项目归属的历史会话按最严格的业务项目处理。
 // - 路径判定对绝对/相对/`..` 跳转/符号链接/尾斜杠等变体一致——先规范化到真实路径再判（AC-7）。
@@ -206,14 +208,15 @@ export function denyCredentialMessage(shown) {
   );
 }
 
-/** 命令类调用命中受保护路径的拒绝信息（AC-4）。 */
+/** 命令类调用命中受保护路径的拒绝信息（AC-4；豁免不适用于命令类，指引不导向豁免名单）。 */
 export function denyCommandMessage(hits) {
   const shown = hits.map((hit) => `\n  - ${hit.token}（→ ${hit.real ?? hit.resolved}）`).join("");
   return (
     `[平台路径守卫] 已拒绝这次命令调用：命令里引用了受保护路径：${shown}\n` +
     `原因：命令类调用无法区分读与写，触碰平台数据目录/凭据文件一律拒绝，并已记入审计。\n` +
-    `替代做法：只读查看用 read 工具或平台 API；确需命令行只读访问，请平台管理员在 ` +
-    `${GUARD_EXEMPTIONS_FILE} 里为该项目 × 该路径加 read 豁免。`
+    `替代做法：只读查看请改用 read 工具（元项目数据目录可直接读；业务项目/凭据文件需平台管理员在 ` +
+    `${GUARD_EXEMPTIONS_FILE} 里加 read 豁免后由 read 工具读取），或走平台 API。` +
+    `read 豁免只放宽 read 工具、不适用于命令类调用——命令即使引用已豁免路径也一律拒绝。`
   );
 }
 
@@ -247,21 +250,16 @@ export async function evaluateToolCall({ tool, args, project, cwd, conversationI
   if (GUARD_COMMAND_TOOLS.has(tool)) {
     const hits = await findProtectedCommandPaths(argsObj.command, { cwd, dataDir });
     if (hits.length === 0) return { allow: true };
-    // 命令按「可能写」处理：仅显式 read 豁免的路径可放行，其余全部拒绝。
-    const blocked = [];
-    for (const hit of hits) {
-      const exempted = await isExemptRead({ project, target: hit.real ?? hit.resolved, cwd, dataDir });
-      if (!exempted) blocked.push(hit);
-    }
-    if (blocked.length === 0) return { allow: true };
+    // 命令按「可能写」处理：命中受保护路径一律拒绝，不查豁免名单（F-1/AC-5：豁免只作用于
+    // read 工具——若命令可经 read 豁免放行，重定向写/rm/cp 就能借只读豁免改写受保护面）。
     return await deny({
       conversationId,
       project,
       tool,
-      target: blocked.map((hit) => hit.real ?? hit.resolved).join(","),
-      targets: blocked.map((hit) => ({ token: hit.token, resolved: hit.resolved, real: hit.real, kind: hit.kind })),
-      kind: blocked[0].kind,
-      block: denyCommandMessage(blocked),
+      target: hits.map((hit) => hit.real ?? hit.resolved).join(","),
+      targets: hits.map((hit) => ({ token: hit.token, resolved: hit.resolved, real: hit.real, kind: hit.kind })),
+      kind: hits[0].kind,
+      block: denyCommandMessage(hits),
       dataDir,
     });
   }

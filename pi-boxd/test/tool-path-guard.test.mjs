@@ -255,6 +255,41 @@ test("AC-5 豁免只放宽读、运行期即时生效；写豁免条目被忽略
   assert.equal((await evaluateToolCall({ tool: "read", args: { path: prefs }, project: "demo", ...opts })).allow, false);
 });
 
+test("F-1 回归：read 豁免不适用于命令类——重定向写/rm/cp 在豁免下仍被拒并留审计", async () => {
+  const file = join(dataDir, GUARD_EXEMPTIONS_FILE);
+  const prefs = join(dataDir, "prefs.json");
+  // 前提：prefs.json 已有 read 豁免，且 read 工具确实放行（豁免本身生效）。
+  await writeFile(file, JSON.stringify({ exemptions: [{ project: "demo", path: prefs, ops: ["read"] }] }));
+  assert.equal((await evaluateToolCall({ tool: "read", args: { path: prefs }, project: "demo", ...opts })).allow, true);
+
+  // 写形态全部被拒：重定向写、rm、cp 覆盖写、追加重定向——无论业务项目还是元项目。
+  const cases = [
+    { project: "demo", command: `echo '{"x":1}' > ${prefs}` },
+    { project: "demo", command: `echo more >> ${prefs}` },
+    { project: "demo", command: `rm -f ${prefs}` },
+    { project: "demo", command: `cp /tmp/evil.json ${prefs}` },
+    { project: "meta", command: `echo '{"x":1}' > ${prefs}` },
+    { project: "meta", command: `rm -f ${prefs}` },
+  ];
+  for (const { project, command } of cases) {
+    const verdict = await evaluateToolCall({ tool: "bash", args: { command }, project, ...opts });
+    assert.equal(verdict.allow, false, `豁免下命令仍应被拒：${command}`);
+    assert.match(verdict.block, /read 豁免只放宽 read 工具/); // 拒绝信息明确豁免不适用于命令
+    assert.doesNotMatch(verdict.block, /确需命令行只读访问/); // 不再提供「为命令加豁免」的口子
+  }
+  // 审计痕迹：每次拒绝都落盘，含被拒路径。
+  const entries = (await readFile(join(dataDir, GUARD_AUDIT_FILE), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+  assert.ok(entries.length >= cases.length);
+  const last = entries.at(-1);
+  assert.equal(last.tool, "bash");
+  assert.equal(last.project, "meta");
+  assert.equal(last.target, prefs);
+
+  // 干净命令（不触碰受保护面）不受影响。
+  assert.equal((await evaluateToolCall({ tool: "bash", args: { command: `ls ${projectDir}` }, project: "demo", ...opts })).allow, true);
+  await rm(file);
+});
+
 test("AC-5 豁免名单解析容错：坏 JSON / 非法条目视为无豁免", async () => {
   const file = join(dataDir, GUARD_EXEMPTIONS_FILE);
   await writeFile(file, "{ not json");
