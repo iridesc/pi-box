@@ -13,6 +13,7 @@ import { AgentDoc } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 
 import { DATA_DIR, GLOBAL_AGENTS_DIR, META_PROJECT, META_DIR, projectCwd, projectFromCwd } from "./paths.mjs";
+import { acquireDataDirLock } from "./data-dir-lock.mjs";
 import { models, currentModel, getHasKey } from "./model.mjs";
 import {
   listProjects,
@@ -61,6 +62,9 @@ function envTokens(name, fallback) {
 export async function createHarness() {
   await mkdir(DATA_DIR, { recursive: true });
   await mkdir(GLOBAL_AGENTS_DIR, { recursive: true });
+  // 数据目录的跨进程独占（票 #73 / ADR 0009）：第二个进程打开同一目录立即失败并报出占用者。
+  // 同一进程内重复获取（维护窗口关掉 harness 再重建）是幂等的，不误判成被他人占用。
+  await acquireDataDirLock(DATA_DIR);
   const storage = await openNodeSqliteStorage(join(DATA_DIR, "session.sqlite"));
 
   const registry = createRegistry();

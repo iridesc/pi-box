@@ -12,6 +12,19 @@ import { installStaticOptimizer } from "./static.mjs";
 import { installReportPages, isPublicReportRequest } from "./report-pages.mjs";
 import { installSseHeartbeat } from "./sse.mjs";
 import { releaseAllSandboxes } from "./runtime-guard.mjs";
+import { acquireDataDirLock, releaseDataDirLock } from "./data-dir-lock.mjs";
+
+// 数据目录的跨进程独占（票 #73 / ADR 0009）：必须在任何读写数据目录的动作之前拿到锁。
+// 被别的进程占用时立即失败并输出可读原因，不进入半可用状态（不降级只读、不静默继续）。
+try {
+  await acquireDataDirLock();
+} catch (error) {
+  if (error?.code === "DATA_DIR_OCCUPIED") {
+    console.error(`[startup] ${error.message}`);
+    process.exit(1);
+  }
+  throw error;
+}
 
 // 旧版配置（v1/v2/v3）在启动时一次性落盘成 v4，之后磁盘上就是新结构。
 const migration = await ensureConfigMigrated();
@@ -91,6 +104,8 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     ]);
     // 进程退出兜底：把子进程的一次性沙箱一并清掉（失败不阻塞退出）。
     await Promise.race([releaseAllSandboxes(), new Promise((resolve) => setTimeout(resolve, 2000))]);
+    // 正常退出时把数据目录锁也一并释放（不需等陈旧锁接管）；失败不阻塞退出。
+    await Promise.race([releaseDataDirLock(), new Promise((resolve) => setTimeout(resolve, 1000))]);
     process.exit(0);
   });
 }
