@@ -170,7 +170,7 @@ export async function ensureProjectConversations(harness) {
         ownership: { kind: "ownerless" },
         agent: {
           model: resolveAgentModel(assistant.model),
-          instructions: assistantInstructions(name, assistant, agents),
+          instructions: await assistantInstructions(name, assistant, agents),
           tools: resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools),
           cwd,
         },
@@ -218,7 +218,7 @@ export async function createRoleConversation(harness, projectName, actorType, ac
     const agents = await listAgents(projectName);
     config = {
       model: resolveAgentModel(assistant.model),
-      instructions: assistantInstructions(projectName, assistant, agents),
+      instructions: await assistantInstructions(projectName, assistant, agents),
       tools: resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools),
       cwd,
     };
@@ -275,7 +275,7 @@ async function syncProjectAssistant(harness, projectName) {
   const cwd = projectCwd(projectName);
   const assistant = await loadAssistant(projectName);
   const agents = await listAgents(projectName);
-  const instructions = assistantInstructions(projectName, assistant, agents);
+  const instructions = await assistantInstructions(projectName, assistant, agents);
   const assistantModel = resolveAgentModel(assistant.model);
   const assistantTools = resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools);
   const existing = new Set(await listProjects());

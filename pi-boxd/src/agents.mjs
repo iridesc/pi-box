@@ -12,6 +12,7 @@ import { PROJECTS_DIR, GLOBAL_AGENTS_DIR, META_PROJECT, META_DIR, META_AGENTS_DI
 import { currentModel, resolveModelRef } from "./model.mjs";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { AgentPathError, assertDirectChild, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
+import { buildHeredityChain, renderAgentHeredityPrompt } from "./heredity.mjs";
 
 /** 内置工具（CodingTools）：名字允许写进 tools，且严格校验，写错即报错。 */
 const BUILTIN_TOOL_BY_NAME = new Map((CodingTools.tools ?? []).map((tool) => [tool.name, tool]));
@@ -285,10 +286,54 @@ export function normalizeSpawnSession(value) {
   return raw;
 }
 
-/** 解析 .md 的 frontmatter + 正文。frontmatter：model / tools / mcps / skills / agents / locked / spawnSession */
+/** 解析 frontmatter 里的 heredity 字段（遗传提示词，票 #89）。
+ *  落盘格式是 JSON 数组（serializeAgentDef 保证），条目可含逗号/引号也能往返；
+ *  同时兼容手写的裸数组写法（`heredity: [约定A, 约定B]`，按逗号分隔、去首尾引号）。
+ *  加载路径宽松：形态非法（非 `[...]`、JSON 与裸写法都解不出）→ null，跳过该层不阻断会话（AC-7）；
+ *  严格校验在保存路径 normalizeHeredity（AC-2）。 */
+export function parseHeredityField(raw) {
+  if (raw === undefined || raw === null) return null;
+  const text = String(raw).trim();
+  if (!text.startsWith("[") || !text.endsWith("]")) return null;
+  try {
+    const parsed = JSON.parse(text);
+    if (Array.isArray(parsed)) return parsed.map((item) => String(item));
+  } catch {
+    // 手写裸数组形态：按逗号分隔。
+  }
+  const inner = text.slice(1, -1).trim();
+  if (!inner) return [];
+  return inner
+    .split(",")
+    .map((item) => item.trim().replace(/^"(.*)"$/, "$1"))
+    .filter(Boolean);
+}
+
+/** 校验并规范化 heredity 取值（保存路径，AC-2）：
+ *  - undefined = 未传（调用方据此保留旧值，见 saveAgentFile / saveAssistantFile）；
+ *  - null = 清空；
+ *  - 数组：逐项 trim，出现非字符串或空项 → 报错；全空数组 = 清空（返回 null）。
+ *  系统级配置的保存也走这里，两边规则一致。 */
+export function normalizeHeredity(value) {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!Array.isArray(value)) {
+    throw new Error("heredity 必须是短句数组，如 heredity: [约定A, 约定B]");
+  }
+  const out = [];
+  for (const item of value) {
+    if (typeof item !== "string") throw new Error("heredity 条目必须是字符串短句");
+    const text = item.trim();
+    if (!text) throw new Error("heredity 条目不能为空");
+    out.push(text);
+  }
+  return out.length > 0 ? out : null;
+}
+
+/** 解析 .md 的 frontmatter + 正文。frontmatter：model / tools / mcps / skills / agents / locked / spawnSession / heredity */
 export function parseAgentDef(md) {
   const m = md.match(/^---\r?\n([\s\S]*?)(?:\r?\n)?---(?:\r?\n)?([\s\S]*)$/);
-  if (!m) return { model: null, tools: null, mcps: null, mcpTools: null, skills: null, agents: null, reports: null, spawnSession: null, icon: null, instructions: md.trim() };
+  if (!m) return { model: null, tools: null, mcps: null, mcpTools: null, skills: null, agents: null, reports: null, spawnSession: null, heredity: null, icon: null, instructions: md.trim() };
   const fm = {};
   for (const line of m[1].split("\n")) {
     const kv = line.match(/^(\w+):\s*(.+)$/);
@@ -298,12 +343,12 @@ export function parseAgentDef(md) {
     const a = s?.match(/\[([^\]]*)\]/);
     return a ? a[1].split(",").map((x) => x.trim()).filter(Boolean) : null;
   };
-  return { model: fm.model || null, tools: arr(fm.tools), mcps: arr(fm.mcps), mcpTools: arr(fm.mcpTools), skills: arr(fm.skills), agents: arr(fm.agents), reports: arr(fm.reports), spawnSession: fm.spawnSession || null, locked: /^true$/i.test(fm.locked ?? ""), icon: fm.icon || null, instructions: m[2].trim() };
+  return { model: fm.model || null, tools: arr(fm.tools), mcps: arr(fm.mcps), mcpTools: arr(fm.mcpTools), skills: arr(fm.skills), agents: arr(fm.agents), reports: arr(fm.reports), spawnSession: fm.spawnSession || null, heredity: parseHeredityField(fm.heredity), locked: /^true$/i.test(fm.locked ?? ""), icon: fm.icon || null, instructions: m[2].trim() };
 }
 
 /** 序列化回 .md（保存到文件）
  * icon 是纯展示用的 emoji，放在 frontmatter 首行便于人工阅读与修改。 */
-export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, agents, reports, locked, icon, spawnSession, instructions }) {
+export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, agents, reports, locked, icon, spawnSession, heredity, instructions }) {
   const fm = [];
   if (icon) fm.push(`icon: ${icon}`);
   if (m) fm.push(`model: ${m}`);
@@ -316,6 +361,9 @@ export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, age
   if (agents?.length) fm.push(`agents: [${agents.join(", ")}]`);
   // 报告组白名单：空数组 / 未设置都不落盘（= 没有报告能力）。
   if (reports?.length) fm.push(`reports: [${reports.join(", ")}]`);
+  // 遗传提示词（票 #89）：空 / 未设置不落盘。条目是自由短句，可能含逗号引号，
+  // 用 JSON 数组落盘保证解析往返一致（parseHeredityField 优先按 JSON 解）。
+  if (heredity?.length) fm.push(`heredity: ${JSON.stringify(heredity)}`);
   // 强制子会话模式（票 #61）：未设置不落盘（= 不强制）。
   if (spawnSession) fm.push(`spawnSession: ${spawnSession}`);
   if (locked) fm.push(`locked: true`);
@@ -379,6 +427,7 @@ async function listAgentsInDir(dir, scope, projectName) {
       skills: def.skills ?? null,
       reports: def.reports ?? null,
       spawnSession: def.spawnSession ?? null,
+      heredity: def.heredity ?? null,
       locked: !!def.locked,
       icon: def.icon ?? null,
       instructions: def.instructions ?? "",
@@ -452,6 +501,7 @@ async function readAgentTree(dir, scope, parentPath = null) {
         skills: def.skills ?? null,
         reports: def.reports ?? null,
         spawnSession: def.spawnSession ?? null,
+        heredity: def.heredity ?? null,
         locked: !!def.locked,
         icon: def.icon ?? null,
         instructions: def.instructions ?? "",
@@ -691,6 +741,7 @@ export async function loadAssistant(projectName) {
       agents: def.agents ?? [],
       reports: def.reports ?? null,
       spawnSession: def.spawnSession ?? null,
+      heredity: def.heredity ?? null,
       icon: def.icon ?? null,
       instructions: def.instructions,
     };
@@ -707,14 +758,16 @@ export async function loadAssistant(projectName) {
       agents: [],
       reports: null,
       spawnSession: null,
+      heredity: null,
       icon: null,
       instructions: "",
     };
   }
 }
 
-/** 拼出主会话（助理）的 instructions：用户 prompt + 可派发直属 Agent 清单（用真实定义） */
-export function assistantInstructions(projectName, assistant, agents) {
+/** 拼出主会话（助理）的 instructions：用户 prompt + 可派发直属 Agent 清单（用真实定义）
+ *  + 遗传提示词链（系统 → 助理自己，票 #89 AC-5）。 */
+export async function assistantInstructions(projectName, assistant, agents) {
   const isMeta = projectName === META_PROJECT;
   const parts = [
     assistant.instructions?.trim() ||
@@ -736,6 +789,11 @@ export function assistantInstructions(projectName, assistant, agents) {
   } else {
     parts.push(`\n当前项目还没有可派发的直属 Agent。可在 .pi/agents/ 下添加定义。`);
   }
+  // 遗传提示词（票 #89）：助理会话的链 = 系统 → 助理自己；全空时不渲染该段。
+  const heredityText = renderAgentHeredityPrompt(
+    await buildHeredityChain({ projectName, agentPath: null, assistant }),
+  );
+  if (heredityText) parts.push(`\n${heredityText}`);
   return parts.join("\n");
 }
 
@@ -867,7 +925,7 @@ export async function assertWithinAgentRoot(rootDir, filePath) {
 }
 
 /** 保存 agent 定义到文件。agentPath 是相对路径（如 "research/web"）；未传时用 name。
- *  未传 icon / reports / mcpTools / spawnSession 时保留文件里已有的值，避免在编辑器里改配置时把它们冲掉。 */
+ *  未传 icon / reports / mcpTools / spawnSession / heredity 时保留文件里已有的值，避免在编辑器里改配置时把它们冲掉。 */
 export async function saveAgentFile(projectName, name, scope, def, agentPath = null) {
   const file = agentFilePath(projectName, agentPath ?? name, scope);
   // 先建目录（根目录本身可能还不存在），再确认落点仍在 agent 根目录内
@@ -877,9 +935,10 @@ export async function saveAgentFile(projectName, name, scope, def, agentPath = n
   let icon = def.icon;
   let reports = def.reports;
   let mcpTools = def.mcpTools;
-  // spawnSession 先过校验（非法值当场报错，说明合法取值）。
+  // spawnSession 先过校验（非法值当场报错，说明合法取值）；heredity 同理（非数组/空项报错）。
   let spawnSession = normalizeSpawnSession(def.spawnSession);
-  if (icon === undefined || reports === undefined || mcpTools === undefined || spawnSession === undefined) {
+  let heredity = normalizeHeredity(def.heredity);
+  if (icon === undefined || reports === undefined || mcpTools === undefined || spawnSession === undefined || heredity === undefined) {
     const existing = await readFile(file, "utf-8")
       .then((md) => parseAgentDef(md))
       .catch(() => null);
@@ -887,8 +946,9 @@ export async function saveAgentFile(projectName, name, scope, def, agentPath = n
     if (reports === undefined) reports = existing?.reports ?? null;
     if (mcpTools === undefined) mcpTools = existing?.mcpTools ?? null;
     if (spawnSession === undefined) spawnSession = existing?.spawnSession ?? null;
+    if (heredity === undefined) heredity = existing?.heredity ?? null;
   }
-  await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools, spawnSession }), "utf-8");
+  await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools, spawnSession, heredity }), "utf-8");
   return file;
 }
 
@@ -1123,13 +1183,14 @@ export async function saveAssistantFile(projectName, def, { force = false } = {}
   const file = projectName === META_PROJECT
     ? join(META_DIR, "assistant.md")
     : join(PROJECTS_DIR, projectName, ".pi", "assistant.md");
-  // 未传 icon / reports / mcpTools / spawnSession 时保留现有值，避免改模型或工具时把它们冲掉。
+  // 未传 icon / reports / mcpTools / spawnSession / heredity 时保留现有值，避免改模型或工具时把它们冲掉。
   let icon = def.icon;
   let reports = def.reports;
   let mcpTools = def.mcpTools;
-  // spawnSession 先过校验（非法值当场报错，说明合法取值）。
+  // spawnSession 先过校验（非法值当场报错，说明合法取值）；heredity 同理（非数组/空项报错）。
   let spawnSession = normalizeSpawnSession(def.spawnSession);
-  if (icon === undefined || reports === undefined || mcpTools === undefined || spawnSession === undefined) {
+  let heredity = normalizeHeredity(def.heredity);
+  if (icon === undefined || reports === undefined || mcpTools === undefined || spawnSession === undefined || heredity === undefined) {
     const existing = await readFile(file, "utf-8")
       .then((md) => parseAgentDef(md))
       .catch(() => null);
@@ -1137,9 +1198,10 @@ export async function saveAssistantFile(projectName, def, { force = false } = {}
     if (reports === undefined) reports = existing?.reports ?? null;
     if (mcpTools === undefined) mcpTools = existing?.mcpTools ?? null;
     if (spawnSession === undefined) spawnSession = existing?.spawnSession ?? null;
+    if (heredity === undefined) heredity = existing?.heredity ?? null;
   }
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools, spawnSession }), "utf-8");
+  await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools, spawnSession, heredity }), "utf-8");
   return file;
 }
 
