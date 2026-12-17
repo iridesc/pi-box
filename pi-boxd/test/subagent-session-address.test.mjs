@@ -1,0 +1,262 @@
+// 票 #60：按会话寻址 send/stop/status + 回流带会话标识（父 spec #58）。
+//
+// 覆盖：
+// - AC-1：send 按会话标识指定目标会话；不指定时作用于该 Agent 的当前会话；
+// - AC-2：stop 按会话标识只停指定会话；不指定时级联停止该 Agent 名下全部会话及其后代会话；
+// - AC-3：status 按会话逐行列出（标识 + 忙闲），同名 Agent 的多个会话都在输出里；
+// - AC-4：子 Agent 的回答回流文本带来源会话标识；
+// - AC-5：「已回流答案」去重按会话算（同名多会话各自答复都能回流、不互吞）。
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm, mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+const root = await mkdtemp(join(tmpdir(), "pibox-subagent-address-"));
+process.env.PI_BOX_WORKSPACE = join(root, "workspace");
+process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
+process.env.PI_BOX_META_DIR = join(root, "meta");
+process.env.PI_BOXD_DATA_DIR = join(root, "data");
+await mkdir(join(root, "workspace"), { recursive: true });
+await mkdir(join(root, "meta"), { recursive: true });
+
+const { makeSubagentTool, Subagents, ReporterTask } = await import("../src/subagent-extension.mjs");
+const { saveAgentFile } = await import("../src/agents.mjs");
+const { ConversationMeta } = await import("../src/conversation-meta.mjs");
+const { LiveDoc } = await import("@earendil-works/pi-durable");
+
+test.after(async () => { await rm(root, { recursive: true, force: true }); });
+
+const project = "address-tree";
+const cwd = join(process.env.PI_BOX_WORKSPACE, project);
+await mkdir(cwd, { recursive: true });
+await saveAgentFile(project, "lead", "project", { tools: ["read"], instructions: "第一层" });
+await saveAgentFile(project, "web", "project", { tools: ["read"], instructions: "第二层" }, "lead/web");
+await saveAgentFile(project, "seo", "project", { tools: ["read"], instructions: "第三层" }, "web/seo");
+
+const meta = { project, actorType: "agent", actorName: "lead", agentPath: "lead", agentDepth: 1 };
+const tool = makeSubagentTool(() => ({ name: "pi-box" }));
+
+/**
+ * 假 api：注册表 state 走与生产一致的 tx.doc(Subagents) 读写；LiveDoc 按会话给忙闲；
+ * conversation(id) 记录被 abort 的会话。`subDocs` 是子会话自己的注册表（用于后代级联）。
+ */
+function fakeApi({ state, live = {}, subDocs = {}, conversationId = 44, firstChildId = 500 }) {
+  const captured = { tasks: [], childIds: [], aborted: [] };
+  let nextChildId = firstChildId;
+  const docFor = (def, id) => {
+    if (def === ConversationMeta) return id === conversationId ? meta : {};
+    if (def === Subagents || def?.kind === "pibox.subagents") {
+      return id === conversationId ? state : (subDocs[id] ?? { agents: {}, reporters: {} });
+    }
+    if (def === LiveDoc) return live[id] ?? {};
+    return {};
+  };
+  const api = {
+    conversationId,
+    env: { cwd },
+    snapshot: async (def, id) => structuredClone(docFor(def, id)),
+    conversation: async (id) => ({ abort: async () => { captured.aborted.push(Number(id)); } }),
+    commit: async (change) => change({
+      doc: async (def, id) => docFor(def, id),
+      entry: async () => null,
+      createTask: async (definition, input) => {
+        captured.tasks.push({ definition: definition.definition?.name ?? definition?.name, input });
+        return 900 + captured.tasks.length;
+      },
+      createConversation: async () => {
+        const id = nextChildId++;
+        captured.childIds.push(id);
+        return { id };
+      },
+    }),
+  };
+  return { api, captured };
+}
+
+/** 一个有两场会话的 Agent 注册表（当前会话是 #501）。 */
+function twoSessionState() {
+  return {
+    agents: {
+      web: {
+        path: "web",
+        current: 501,
+        sessions: {
+          500: { conversationId: 500, reported: [] },
+          501: { conversationId: 501, reported: [] },
+        },
+      },
+    },
+    reporters: {},
+  };
+}
+
+// ── AC-1：send 按会话标识寻址 ───────────────────────────────────────────────
+
+test("AC-1：send 传 conversation → 发给指定会话（即使它不是当前会话）；不传 → 当前会话", async () => {
+  const state = twoSessionState();
+  const { api, captured } = fakeApi({ state });
+
+  // 当前会话是 #501；显式指定 #500（非当前会话）
+  const toOld = await tool.execute({ action: "send", name: "web", message: "给旧会话", conversation: 500 }, api, {});
+  assert.match(toOld.output[0].text, /已发送给 web（会话 #500）/);
+  assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 500, message: "给旧会话", followUp: false });
+  assert.deepEqual(toOld.details, { name: "web", conversationId: 500 }, "details 里的会话标识应是这次寻址的会话");
+  assert.equal(state.agents.web.current, 501, "send 不改变当前会话指针");
+
+  // 不传 conversation → 当前会话 #501（与既有行为一致）
+  const toCurrent = await tool.execute({ action: "send", name: "web", message: "给当前会话" }, api, {});
+  assert.match(toCurrent.output[0].text, /已发送给 web（会话 #501）/);
+  assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 501, message: "给当前会话", followUp: false });
+
+  // followUp 语义照旧：true 排在当前回答后
+  await tool.execute({ action: "send", name: "web", message: "排队", conversation: 500, followUp: true }, api, {});
+  assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 500, message: "排队", followUp: true });
+});
+
+test("AC-1：send 指定的会话不存在 → 明确报错并列出可选的会话标识，不创建任务", async () => {
+  const state = twoSessionState();
+  const { api, captured } = fakeApi({ state });
+
+  const result = await tool.execute({ action: "send", name: "web", message: "x", conversation: 999 }, api, {});
+  const text = result.output[0].text;
+  assert.match(text, /没有会话 #999/);
+  assert.match(text, /#500/, "报错里列出可选会话");
+  assert.match(text, /#501/);
+  assert.deepEqual(captured.tasks, [], "没找到会话不得创建任何任务");
+});
+
+test("AC-1：send 的会话标识必须是该 Agent 名下的（别的 Agent 的会话不算）", async () => {
+  const state = {
+    agents: {
+      web: { path: "web", current: 501, sessions: { 501: { conversationId: 501, reported: [] } } },
+      ops: { path: "ops", current: 700, sessions: { 700: { conversationId: 700, reported: [] } } },
+    },
+    reporters: {},
+  };
+  const { api, captured } = fakeApi({ state });
+  const result = await tool.execute({ action: "send", name: "web", message: "x", conversation: 700 }, api, {});
+  assert.match(result.output[0].text, /没有会话 #700/);
+  assert.deepEqual(captured.tasks, []);
+});
+
+// ── AC-2：stop 按会话标识寻址 ───────────────────────────────────────────────
+
+test("AC-2：stop 传 conversation → 只停那一场会话，不动该 Agent 名下其它会话", async () => {
+  const state = twoSessionState();
+  const subDocs = { 500: { agents: {}, reporters: {} }, 501: { agents: {}, reporters: {} } };
+  const live = { 500: { run: { id: 1 } }, 501: { run: { id: 2 } } };
+  const { api, captured } = fakeApi({ state, live, subDocs });
+
+  const result = await tool.execute({ action: "stop", name: "web", conversation: 500 }, api, {});
+  assert.match(result.output[0].text, /已停止 web 的会话 #500/);
+  assert.deepEqual(captured.aborted, [500], "只中止指定会话；#501 不受影响");
+  assert.equal(state.agents.web.current, 501, "stop 不改变当前会话指针");
+});
+
+test("AC-2：stop 不传 conversation → 级联停止该 Agent 名下全部会话及其后代会话", async () => {
+  const state = twoSessionState();
+  const subDocs = {
+    // 会话 #500 名下有一个后代 Agent（deep）正在跑
+    500: { agents: { seo: { path: "web/seo", current: 800, sessions: { 800: { conversationId: 800, reported: [] } } } }, reporters: {} },
+    501: { agents: {}, reporters: {} },
+    800: { agents: {}, reporters: {} },
+  };
+  const live = { 800: { run: { id: 3 } }, 501: { run: { id: 2 } } };
+  const { api, captured } = fakeApi({ state, live, subDocs });
+
+  const result = await tool.execute({ action: "stop", name: "web" }, api, {});
+  assert.match(result.output[0].text, /已停止 web/);
+  // 两场会话都停（即使是空闲的也停）+ 后代里正在跑的 #800
+  assert.deepEqual([...captured.aborted].sort((a, b) => a - b), [500, 501, 800]);
+});
+
+test("AC-2：stop 传的会话不存在 → 明确报错，不中止任何会话", async () => {
+  const state = twoSessionState();
+  const { api, captured } = fakeApi({ state, live: { 500: { run: { id: 1 } } } });
+  const result = await tool.execute({ action: "stop", name: "web", conversation: 999 }, api, {});
+  assert.match(result.output[0].text, /没有会话 #999/);
+  assert.deepEqual(captured.aborted, [], "没找到会话不得中止任何东西");
+});
+
+// ── AC-3：status 按会话逐行列出 ─────────────────────────────────────────────
+
+test("AC-3：status 逐会话列出（标识 + 忙闲），同名 Agent 的多场会话都在输出里", async () => {
+  const state = twoSessionState();
+  const live = { 500: { run: { id: 1 } }, 501: {} };
+  const { api } = fakeApi({ state, live });
+
+  const result = await tool.execute({ action: "status", name: "web" }, api, {});
+  const lines = result.output[0].text.split("\n");
+  assert.equal(lines.length, 2, `两场会话应各占一行：\n${result.output[0].text}`);
+  assert.match(result.output[0].text, /^web: 工作中（会话 #500）$/m);
+  assert.match(result.output[0].text, /^web: 空闲（会话 #501）$/m);
+  // 两行都是同一个 Agent 名（同名多会话），靠会话标识区分
+  assert.ok(lines.every((line) => line.startsWith("web:")));
+});
+
+test("AC-3：status 传 conversation → 只看那一场会话", async () => {
+  const state = twoSessionState();
+  const live = { 500: { run: { id: 1 } }, 501: {} };
+  const { api } = fakeApi({ state, live });
+
+  const result = await tool.execute({ action: "status", name: "web", conversation: 500 }, api, {});
+  assert.equal(result.output[0].text.trim(), "web: 工作中（会话 #500）");
+  const unknown = await tool.execute({ action: "status", name: "web", conversation: 999 }, api, {});
+  assert.match(unknown.output[0].text, /没有会话 #999/);
+});
+
+// ── AC-4 / AC-5：回流文本带会话标识、去重按会话 ────────────────────────────
+
+/**
+ * 跑一次 ReporterTask 的 deliver 阶段（假 runtime）：`answer` 是该会话给出的答复。
+ * 返回 deliver 提交的 checkpoint（含回流文本）。
+ */
+async function deliverFor(conversationId, answer, state) {
+  const deliver = ReporterTask.definition.phases.deliver;
+  let outcome;
+  const runtime = {
+    conversationId: 44,
+    conversation: async () => ({
+      submit: async () => ({ wait: async () => ({ status: "input", type: "input", answer }) }),
+    }),
+    // deliver 不把 commit 的返回值透出来：在假 commit 里接住它（就是下一步的 checkpoint）。
+    commit: async (change) => {
+      outcome = await change({
+        doc: async () => state,
+        entry: async () => ({ model: [{ role: "assistant", content: [{ type: "text", text: "答案正文" }] }] }),
+      });
+    },
+  };
+  const reporter = { id: 1, input: { name: "web", conversationId, message: "go", followUp: false }, state: {} };
+  await deliver(reporter, runtime, {});
+  return outcome;
+}
+
+test("AC-4/AC-5：回流文本带来源会话标识；同名两场会话各自答复都回流、不互吞", async () => {
+  const state = {
+    agents: {
+      web: {
+        path: "lead/web",
+        current: 501,
+        sessions: { 500: { conversationId: 500, reported: [] }, 501: { conversationId: 501, reported: [] } },
+      },
+    },
+    reporters: {},
+  };
+
+  // 两场会话给出同一个答案字符串（去重若按 Agent 名算，后一场就会被吞掉）。
+  const for500 = await deliverFor(500, "answer-same", state);
+  assert.match(for500.checkpoint.report, /\[Agent web 回复（会话 #500）\] 答案正文/, "回流文本带来源会话标识 #500");
+  const for501 = await deliverFor(501, "answer-same", state);
+  assert.match(for501.checkpoint.report, /\[Agent web 回复（会话 #501）\] 答案正文/, "回流文本带来源会话标识 #501");
+  // AC-5：同一答案字符串在两场会话里各自回流（去重按会话，不按 Agent 名）
+  assert.deepEqual(state.agents.web.sessions["500"].reported, ["answer-same"]);
+  assert.deepEqual(state.agents.web.sessions["501"].reported, ["answer-same"]);
+  // 同一场会话收到重复答案 → 去重生效（不再回流）
+  const again500 = await deliverFor(500, "answer-same", state);
+  assert.equal(again500.checkpoint.report, undefined, "同一场会话的同一答案不重复回流");
+  // 另一场会话再给新答案 → 仍然能回流
+  const next501 = await deliverFor(501, "answer-new", state);
+  assert.match(next501.checkpoint.report, /\[Agent web 回复（会话 #501）\] 答案正文/);
+});
