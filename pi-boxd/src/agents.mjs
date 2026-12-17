@@ -765,8 +765,17 @@ export async function loadAssistant(projectName) {
   }
 }
 
+/** 票 #85（AC-6/AC-7）：强制子会话模式的注入行文案（助理 instructions 与 agent-hierarchy 注入段共用）。
+ *  只认 reuse / new；其它值（手写文件的非法值等）视为未配置，返回 null（该行不出现）。 */
+export function describeForcedSpawnSession(mode) {
+  if (mode !== "reuse" && mode !== "new") return null;
+  return mode === "reuse"
+    ? "强制子会话模式（spawnSession=reuse）：只约束 subagent 工具的 spawn——每次 spawn 都必须带 conversation=<id> 指明复用哪一场会话（须为该 Agent 名下的既有会话）；不约束 send / stop / status。"
+    : "强制子会话模式（spawnSession=new）：只约束 subagent 工具的 spawn——每次 spawn 都新建独立会话；不约束 send / stop / status。";
+}
+
 /** 拼出主会话（助理）的 instructions：用户 prompt + 可派发直属 Agent 清单（用真实定义）
- *  + 遗传提示词链（系统 → 助理自己，票 #89 AC-5）。 */
+ *  + 强制子会话模式行（票 #85 AC-6）+ 遗传提示词链（系统 → 助理自己，票 #89 AC-5）。 */
 export async function assistantInstructions(projectName, assistant, agents) {
   const isMeta = projectName === META_PROJECT;
   const parts = [
@@ -789,6 +798,9 @@ export async function assistantInstructions(projectName, assistant, agents) {
   } else {
     parts.push(`\n当前项目还没有可派发的直属 Agent。可在 .pi/agents/ 下添加定义。`);
   }
+  // 票 #85（AC-6）：助理自己的强制子会话模式也注入上下文（未配置时该行不出现）。
+  const forcedLine = describeForcedSpawnSession(assistant?.spawnSession);
+  if (forcedLine) parts.push(`\n${forcedLine}`);
   // 遗传提示词（票 #89）：助理会话的链 = 系统 → 助理自己；全空时不渲染该段。
   const heredityText = renderAgentHeredityPrompt(
     await buildHeredityChain({ projectName, agentPath: null, assistant }),

@@ -259,7 +259,7 @@ test("AC-4：调用声明的 session 与强制模式冲突 → 报错（正文�
   assert.equal(JSON.stringify(state), before, "不改任何状态");
 });
 
-test("AC-5：调用未指定 session 时按强制模式执行（强制 new → 新建会话；强制 reuse → 沿用当前）", async () => {
+test("AC-5：调用未指定 session 时按强制模式执行（强制 new → 新建会话；强制 reuse → 须带 conversation 指明复用会话，票 #85 收紧）", async () => {
   await setAgentSpawnSession("lead", "new");
   const state = {
     agents: { web: { path: "lead/web", current: 50, sessions: { 50: { conversationId: 50, reported: [] } } } },
@@ -277,9 +277,14 @@ test("AC-5：调用未指定 session 时按强制模式执行（强制 new → �
   const same = await tool.execute({ action: "spawn", name: "web", message: "再新一个", session: "new" }, api, {});
   assert.match(same.output[0].text, /已启动 web（新会话 #301）/);
 
-  // 强制 reuse：未传 session 时沿用当前会话（不新建）
+  // 强制 reuse（票 #85）：不传 session 也不传 conversation → 报错，不创建会话、不改状态
   await setAgentSpawnSession("lead", "reuse");
-  const reused = await tool.execute({ action: "spawn", name: "web", message: "沿用当前" }, api, {});
+  const missing = await tool.execute({ action: "spawn", name: "web", message: "沿用当前" }, api, {});
+  assert.match(missing.output[0].text, /强制会话模式为 reuse/);
+  assert.deepEqual(captured.childIds, [300, 301], "未指明会话时也不新建");
+
+  // 带了 conversation=301（该 Agent 名下既有会话）→ 复用那一场，不新建
+  const reused = await tool.execute({ action: "spawn", name: "web", message: "沿用当前", conversation: 301 }, api, {});
   assert.match(reused.output[0].text, /已复用 web 的会话 #301 并发送任务/);
   assert.deepEqual(captured.childIds, [300, 301], "强制 reuse 不再新建会话");
 });
@@ -322,8 +327,8 @@ test("AC-6：Agent 会话按当前会话元数据里的层级身份查自己的�
   };
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 500 });
 
-  // lead（agentPath=lead）派发：走 lead 自己的强制 reuse → 复用当前会话，不是新建（助理的 new 不影响它）
-  const fromLead = await tool.execute({ action: "spawn", name: "web", message: "从 lead 派" }, api, {});
+  // lead（agentPath=lead）派发：走 lead 自己的强制 reuse（票 #85：须带 conversation）→ 复用 #50，不是新建（助理的 new 不影响它）
+  const fromLead = await tool.execute({ action: "spawn", name: "web", message: "从 lead 派", conversation: 50 }, api, {});
   assert.match(fromLead.output[0].text, /已复用 web 的会话 #50 并发送任务/);
   assert.deepEqual(captured.childIds, []);
 
