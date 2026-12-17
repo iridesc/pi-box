@@ -6,7 +6,7 @@
 //
 // 层级纪律：每个会话通过 ConversationMeta.agentPath 知道自己是谁；
 //   只能派发到自己的直属 Agent（assertDirectChild），答案经 Reporter 逐级回流。
-import { bool, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
+import { bool, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { AssistantEntry, LiveDoc, configure, defineDoc, defineExtension, defineTask, defineTool, section } from "@earendil-works/pi-durable";
 import {
   answerText,
@@ -83,6 +83,23 @@ export function allSessionsOf(entry) {
   return typeof entry.conversationId === "number" ? [entry] : [];
 }
 
+/**
+ * 按会话标识（数字，回执/status/回流里的 `#id`）在一个 Agent 名下找指定会话。
+ * 票 #60：send/stop 按会话寻址。找不到就是 undefined（调用方报错并列出可选会话）。
+ */
+export function sessionOf(entry, conversationId) {
+  if (conversationId === undefined || conversationId === null) return undefined;
+  const wanted = Number(conversationId);
+  if (!Number.isInteger(wanted)) return undefined;
+  return allSessionsOf(entry).find((session) => Number(session.conversationId) === wanted);
+}
+
+/** 把该 Agent 名下的会话标识列成一行（用于报错与回执：`#12、#34`）。 */
+function sessionIdsHint(entry) {
+  const ids = allSessionsOf(entry).map((session) => `#${session.conversationId}`);
+  return ids.length === 0 ? "（无）" : ids.join("、");
+}
+
 // Anchor：背景 task，立即 terminal；Agent 会话归它所有，从而不阻塞主会话的 idle/Esc
 export const AnchorTask = defineTask({
   name: "pibox.anchor",
@@ -110,7 +127,7 @@ export const ReporterTask = defineTask({
       await runtime.commit(async (tx) => {
         const next = (report) => ({ status: "running", checkpoint: { phase: "report", report } });
         if (settled.status === "unanswered") {
-          return next(settled.reason === "aborted" ? undefined : `[Agent ${name} 失败: ${settled.reason}]`);
+          return next(settled.reason === "aborted" ? undefined : `[Agent ${name} 失败（会话 #${conversationId}）: ${settled.reason}]`);
         }
         if (settled.type !== "input") return next();
         const st = await tx.doc(Subagents, runtime.conversationId);
@@ -123,7 +140,8 @@ export const ReporterTask = defineTask({
         if (session.reported.includes(settled.answer)) return next();
         session.reported.push(settled.answer);
         const answer = (await tx.entry(AssistantEntry, settled.answer))?.model?.[0];
-        return next(`[Agent ${name} 回复] ${answerText(answer)}`);
+        // AC-4（票 #60）：回流文本带**来源会话标识**，父级能分辨同名 Agent 的多路并发会话。
+        return next(`[Agent ${name} 回复（会话 #${conversationId}）] ${answerText(answer)}`);
       }, ctx);
     },
     report: async (reporter, runtime, ctx) => {
@@ -152,7 +170,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
   return defineTool({
     name: "subagent",
     description:
-      "管理持久后台直属 Agent。action：spawn（创建并派首条消息）/ send（发消息，followUp=true 排在当前回答后）/ stop（中止当前工作）/ status（查状态）。直属 Agent 干完的答案会自动回到你这里。",
+      "管理持久后台直属 Agent。action：spawn（创建并派首条消息）/ send（发消息，followUp=true 排在当前回答后）/ stop（中止当前工作）/ status（查状态）。直属 Agent 干完的答案会自动回到你这里。同一个 Agent 名下可有多个会话：用 conversation（回执/status/回流里的 #id）按会话寻址，不传则作用于当前会话（stop 不传时停止它名下全部会话及后代）。",
     parameters: obj({
       action: union([lit("spawn"), lit("send"), lit("stop"), lit("status")]),
       name: opt(str({ description: "直属 Agent 名（对应 .pi/agents/ 下你这一层的直属定义）" })),
@@ -161,10 +179,11 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       session: opt(union([lit("reuse"), lit("new")]), {
         description: "会话模式（仅 spawn 有意义）：new=每次新建独立子会话（不排队、立即开工，可与既有会话并发）；reuse=沿用该 Agent 当前的会话（没有则新建）。不传=与既有行为一致（复用当前会话，没有就新建）。",
       }),
+      conversation: opt(int({ description: "会话标识（数字，即回执/status/回流里的 #id）。send：不传=该 Agent 的当前会话；stop：不传=级联停止该 Agent 名下全部会话及后代，传了只停这一场会话；status：不传=列出全部会话，传了只看这一场。" })),
     }),
     replay: "unsafe",
     execute: async (args, api, ctx) => {
-      const { action, name, message, followUp, session } = args;
+      const { action, name, message, followUp, session, conversation } = args;
       const reply = (text, conversationId) => ({
         output: [{ type: "text", text }],
         ...(conversationId === undefined || name === undefined ? {} : { details: { name, conversationId } }),
@@ -193,11 +212,14 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       if (action === "status") {
         // 递归展示目标及其所有后代的忙闲状态；标签用路径以区分不同层级的同名 Agent。
         // 一名多会话（票 #59）：同一 Agent 名下逐会话列出（会话 #id 已标在每行）。
+        // 票 #60：传了 conversation 就只看这一场会话（及其后代）。
+        const wanted = conversation === undefined ? undefined : Number(conversation);
         const lines = [];
         const visit = async (key, record, depth) => {
           const prefix = "  ".repeat(depth);
           const label = record.path ?? key;
           for (const session of allSessionsOf(record)) {
+            if (wanted !== undefined && Number(session.conversationId) !== wanted) continue;
             lines.push(`${prefix}${label}: ${await liveStatus(session.conversationId)}（会话 #${session.conversationId}）`);
             const childState = await api.snapshot(Subagents, session.conversationId, ctx);
             const children = Object.entries(childState?.agents ?? {}).sort(([a], [b]) => a.localeCompare(b));
@@ -212,7 +234,10 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
           if (!found) continue;
           await visit(each, found, 0);
         }
-        return reply(lines.length === 0 ? "（没有直属 Agent）" : lines.join("\n"));
+        if (lines.length === 0) {
+          return reply(wanted === undefined ? "（没有直属 Agent）" : `没有会话 #${conversation}`);
+        }
+        return reply(lines.join("\n"));
       }
       if (!name) return reply(`${action} 需要 name`);
       // 层级纪律：只能派给自己的直属 Agent。跨层路径在这里就被拒，
@@ -239,7 +264,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       if (action === "stop") {
         // 级联停止：目标自身 + 后代中正在运行的会话（已结束的后代不受影响）。
         // 一名多会话：不指定会话时级联停止该 Agent 名下全部会话及其后代。
-        const targetIds = allSessionsOf(agent).map((session) => session.conversationId);
+        // 票 #60：传了 conversation 就只停这一场会话（不动它名下其它会话）。
         const abortTree = async (conversationId, isTarget) => {
           const running = (await api.snapshot(LiveDoc, conversationId, ctx))?.run !== undefined;
           if (isTarget || running) {
@@ -251,11 +276,28 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
             for (const session of allSessionsOf(childRecord)) await abortTree(session.conversationId, false);
           }
         };
+        if (conversation !== undefined) {
+          const session = sessionOf(agent, conversation);
+          if (!session) {
+            return reply(`Agent ${directName} 名下没有会话 #${conversation}（现有：${sessionIdsHint(agent)}）`);
+          }
+          const handle = await api.conversation(session.conversationId, ctx);
+          if (handle) await handle.abort(ctx);
+          return reply(`已停止 ${directName} 的会话 #${session.conversationId}`, session.conversationId);
+        }
+        const targetIds = allSessionsOf(agent).map((session) => session.conversationId);
         for (const targetId of targetIds) await abortTree(targetId, true);
         return reply(`已停止 ${directName}`, targetIds[0]);
       }
       if (!message) return reply(`${action} 需要 message`);
 
+      // 票 #60：send 按会话标识寻址（不传 = 该 Agent 的当前会话）。
+      // 这里先校验目标会话存在（不存在就不动状态直接报错，并列出可选会话）。
+      if (action === "send" && conversation !== undefined && !sessionOf(agent, conversation)) {
+        return reply(`Agent ${directName} 名下没有会话 #${conversation}（现有：${sessionIdsHint(agent)}）`);
+      }
+      // 本次操作目标会话的标识（commit 内算出，回执与 details 用）。
+      let targetConversationId;
       const result = await api.commit(async (tx) => {
         const s = await tx.doc(Subagents, api.conversationId);
         const background = { ownership: { kind: "conversation" }, background: true };
@@ -325,20 +367,22 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
           }
         }
         const agentEntry = s.agents[directName];
-        // 一名多会话下，不传会话标识一律作用于该 Agent 的当前会话（send 与 spawn 同理）。
-        const conversationId = currentSessionOf(agentEntry).conversationId;
+        // 一名多会话下，不传会话标识一律作用于该 Agent 的当前会话（send 与 spawn 同理）；
+        // 传了就按会话标识销定到那一场会话（票 #60）。
+        targetConversationId = (action === "send" ? sessionOf(agentEntry, conversation)?.conversationId : undefined)
+          ?? currentSessionOf(agentEntry).conversationId;
+        const conversationId = targetConversationId;
         const input = { name: directName, conversationId, message, followUp: reused || (action === "send" && followUp === true) };
         s.reporters = s.reporters ?? {};
         const reporterId = await tx.createTask(ReporterTask, input, background);
         s.reporters[String(reporterId)] = reporterId;
-        if (action === "send") return `已发送给 ${name}`;
+        if (action === "send") return `已发送给 ${name}（会话 #${conversationId}）`;
         // AC-4：回执**正文文本**必须包含会话标识（模型只读得到正文）。
         return created
           ? `已启动 ${name}（新会话 #${conversationId}）`
           : `已复用 ${name} 的会话 #${conversationId} 并发送任务`;
       }, ctx);
-      const current = currentSessionOf((await api.snapshot(Subagents, api.conversationId, ctx))?.agents?.[directName]);
-      return reply(result, current?.conversationId);
+      return reply(result, targetConversationId);
     },
   });
 }

@@ -54,14 +54,15 @@ faux.appendResponses(
     const spawned = lastTool.includes("已启动") || lastTool.includes("已复用");
     if (who === "worker") return fauxAssistantMessage("第二层原始答案-秘密标记");
     if (who === "lead") {
-      if (all.includes("[Agent worker 回复]")) return fauxAssistantMessage("第一层汇总答案");
+      // 票 #60：回流文本带来源会话标识（`[Agent worker 回复（会话 #id）] …`）。
+      if (/\[Agent worker 回复（会话 #\d+）\]/.test(all)) return fauxAssistantMessage("第一层汇总答案");
       if (spawned) return fauxAssistantMessage("已派发给 worker，等待结果。");
       return fauxAssistantMessage(
         [fauxToolCall("subagent", { action: "spawn", name: "worker", message: "请干第二层的活" })],
         { stopReason: "toolUse" },
       );
     }
-    if (all.includes("[Agent lead 回复] 第一层汇总答案")) return fauxAssistantMessage("助理最终回复");
+    if (/\[Agent lead 回复（会话 #\d+）\] 第一层汇总答案/.test(all)) return fauxAssistantMessage("助理最终回复");
     if (spawned) return fauxAssistantMessage("已派发给 lead，等待结果。");
     return fauxAssistantMessage(
       [fauxToolCall("subagent", { action: "spawn", name: "lead", message: "请安排工作" })],
@@ -94,6 +95,8 @@ test("两级派发与答案逐级回流（worker 原始答案不进入助理历�
       if (assistantText.includes("助理最终回复")) break;
     }
     assert.match(assistantText, /第一层汇总答案/, "助理应拿到第一层汇总后的答案");
+    // 票 #60 AC-4：助理拿到的回流文本带来源会话标识（`[Agent lead 回复（会话 #24）]`）。
+    assert.match(assistantText, /\[Agent lead 回复（会话 #\d+）\] 第一层汇总答案/, "回流文本应带来源会话标识");
     assert.doesNotMatch(assistantText, /第二层原始答案/, "助理不应看到第二层的原始答案");
 
     // 会话元数据记录层级身份：lead 深度 1，lead/worker 深度 2。
