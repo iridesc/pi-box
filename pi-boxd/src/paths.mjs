@@ -1,5 +1,6 @@
 // pi-boxd 路径常量。所有路径都支持环境变量覆盖，缺省值适配容器内。
 import { join, dirname, basename, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 // pi-boxd 源码位置（用于计算 web 目录默认值）
@@ -22,6 +23,11 @@ export const META_AGENTS_DIR = join(META_DIR, "agents");
 // 持久化数据目录（SQLite + config.json）
 export const DATA_DIR = process.env.PI_BOXD_DATA_DIR ?? join(WORKSPACE, ".pi-boxd");
 export const PORT = Number(process.env.PORT ?? 8787);
+// 派生子进程的一次性沙箱根目录（票 #72）：平台数据目录相关环境变量在子进程里都被改写到
+// 它下面。不能在平台数据目录（DATA_DIR）里，也不应该复用工作区；缺省落在系统的临时目录。
+export const SANDBOX_ROOT = process.env.PI_BOX_SANDBOX_DIR
+  ? resolve(process.env.PI_BOX_SANDBOX_DIR)
+  : join(tmpdir(), "pi-box-sandboxes");
 
 /**
  * 对外可访问的基地址（如 http://pi-box.example.com:30142）。

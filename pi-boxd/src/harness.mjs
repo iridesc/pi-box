@@ -46,6 +46,7 @@ import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/p
 import { SkillsExtension } from "./skills-extension.mjs";
 import { ToolGuardExtension } from "./tool-guard-extension.mjs";
 import { listSchedules } from "./schedules.mjs";
+import { ensureSandbox, conversationSandboxScope, sandboxDirFor, sandboxEnv } from "./runtime-guard.mjs";
 
 const context = BACKGROUND_CONTEXT;
 export { context };
@@ -109,7 +110,15 @@ export async function createHarness() {
     {
       models,
       registry,
-      env: (target) => new NodeExecutionEnv({ cwd: target.cwd ?? process.cwd() }),
+      // agent 的 shell 子进程环境：走 runtime-guard 的沙箱隔离（票 #72）。
+      // 平台数据目录相关变量指向该会话的一次性沙箱，平台内部令牌被摘掉；
+      // 与定时任务命令段用同一份变量清单（sandboxEnv）。建沙箱失败时仍把路径指到
+      // 沙箱根下（目录可能不存在），绝不回落到继承平台数据目录。
+      env: async (target) => {
+        const scope = conversationSandboxScope(target.conversationId);
+        const sandbox = await ensureSandbox(scope).catch(() => sandboxDirFor(scope));
+        return new NodeExecutionEnv({ cwd: target.cwd ?? process.cwd(), shellEnv: sandboxEnv(sandbox) });
+      },
       onReport: (report) => {
         // 1.5.0 起入参是 tagged Report：{ kind, error, ...ReportInfo }。
         const error = report?.error;

@@ -11,6 +11,7 @@ import {
   resolveAssistantTools,
 } from "./agents.mjs";
 import { runCommand } from "./exec.mjs";
+import { ensureSandbox, releaseSandbox, sandboxDirFor } from "./runtime-guard.mjs";
 import { acquireScheduleLock, logLine, markOccurrence, openRunLog, releaseScheduleLock, releaseScheduleLockForOccurrence, writeSkippedLog } from "./schedule-log.mjs";
 import { scheduleOutcome, commandExitOutcome, shouldRunLlmAfterCommand, commandTerminalStatus, NOOP_EXIT_CODE } from "./schedule-outcome.mjs";
 import { AnchorTask, ReporterTask, Subagents } from "./subagent-extension.mjs";
@@ -238,6 +239,10 @@ export const ScheduleCommandTask = defineTask({
 
       const log = await openRunLog({ project, scheduleId });
       const hasLlm = Boolean(input.llm);
+      // 本次运行的一次性沙箱（票 #72）：按 occurrence 命名。提前建好再调 runCommand，
+      // 让 runCommand 拿到现成目录（不在 spawn 前多等一拍）；命令结束后在 finally 里回收。
+      const sandboxScope = `run-${project}-${scheduleId}-${occurrenceId}`;
+      const sandboxDir = await ensureSandbox(sandboxScope).catch(() => sandboxDirFor(sandboxScope));
       let result;
       try {
         log.write(logLine(`start: ${input.scheduleName} (${input.kind})`));
@@ -253,6 +258,7 @@ export const ScheduleCommandTask = defineTask({
           maxBytes: cleanupConfig?.logs?.maxRunBytes,
           signal: runtime.signal,
           write: (chunk) => log.write(chunk),
+          sandbox: sandboxDir,
         });
         log.write(`\n--- command end: exit=${result.exitCode ?? "null"} duration=${Math.round(result.durationMs / 1000)}s${
           result.timedOut ? " timeout" : ""
@@ -271,6 +277,8 @@ export const ScheduleCommandTask = defineTask({
         };
       } finally {
         await log.close();
+        // 沙箱用完即删（清理失败不阻塞，releaseSandbox 自己吞错）。
+        void releaseSandbox(sandboxScope).catch(() => {});
         // 锁不在这里释放：它要跨过 llm/finish 段活到终态，释放点见下方各终态出口。
       }
 

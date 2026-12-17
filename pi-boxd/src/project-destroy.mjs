@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import { DATA_DIR, projectCwd } from "./paths.mjs";
+import { releaseConversationSandboxes } from "./runtime-guard.mjs";
 import { listProjects } from "./agents.mjs";
 import { ConversationMeta } from "./conversation-meta.mjs";
 
@@ -242,6 +243,8 @@ function deleteConversationsFromDb(db, ledgerIds) {
     db.exec("ROLLBACK");
     throw error;
   }
+  // 会话被删了，它们的一次性沙箱也一并回收（即发即忘，不阻塞删除主流程）。
+  releaseConversationSandboxes(conversationIds);
   return outcome;
 }
 

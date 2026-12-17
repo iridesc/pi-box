@@ -97,6 +97,7 @@ server.listen(PORT)
 | `schedule-outcome.mjs` | 定时任务成败判定（纯函数，避免与 extension 循环依赖） |
 | `schedule-log.mjs` | 定时任务运行日志：落盘、保留清理、并发锁、幂等标记 |
 | `exec.mjs` | 命令执行：spawn + 流式输出 + 超时杀整个进程组 |
+| `runtime-guard.mjs` | 派生子进程的环境隔离：数据目录变量改写到一次性沙箱、令牌摄掉（shell 与定时任务命令段共用一根清单） |
 | `files.mjs` | 项目文件浏览：列目录、文本预览、原文件流（Range）、上传 |
 | `attachments.mjs` | 会话附件：落盘 `.pi-box/uploads/`、路径校验、组装成消息内容 |
 | `image-slices.mjs` | 视觉输入的唯一入口 `prepareImageBlocks`：宽高比 > 1.85 切正方形块（15% 重叠），否则整图缩放；长边统一到边长阈值 |

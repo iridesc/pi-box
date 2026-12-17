@@ -11,6 +11,7 @@ import { installBasicAuth } from "./auth.mjs";
 import { installStaticOptimizer } from "./static.mjs";
 import { installReportPages, isPublicReportRequest } from "./report-pages.mjs";
 import { installSseHeartbeat } from "./sse.mjs";
+import { releaseAllSandboxes } from "./runtime-guard.mjs";
 
 // 旧版配置（v1/v2/v3）在启动时一次性落盘成 v4，之后磁盘上就是新结构。
 const migration = await ensureConfigMigrated();
@@ -88,6 +89,8 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
       harness.close(context).catch((error) => console.error("[shutdown] 关闭失败:", error?.message ?? error)),
       new Promise((resolve) => setTimeout(resolve, 5000)),
     ]);
+    // 进程退出兜底：把子进程的一次性沙箱一并清掉（失败不阻塞退出）。
+    await Promise.race([releaseAllSandboxes(), new Promise((resolve) => setTimeout(resolve, 2000))]);
     process.exit(0);
   });
 }

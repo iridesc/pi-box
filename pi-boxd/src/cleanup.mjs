@@ -11,6 +11,7 @@ import { DATA_DIR, projectCwd } from "./paths.mjs";
 import { listProjects } from "./agents.mjs";
 import { pruneScheduleLogs, scheduleLogDir } from "./schedule-log.mjs";
 import { pruneProjectReports } from "./reports.mjs";
+import { releaseConversationSandboxes } from "./runtime-guard.mjs";
 
 const CONFIG_PATH = join(DATA_DIR, "cleanup.json");
 const DAY_MS = 86_400_000;
@@ -418,6 +419,8 @@ export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
       result.tasks = taskIds.length;
       result.conversations = convIds.length;
       result.documents = documentIds.length;
+      // 过期会话被删了，它们的一次性沙箱也一并回收（即发即忘）。
+      releaseConversationSandboxes(convIds);
     }
   } catch (error) {
     result.error = error instanceof Error ? error.message : String(error);
