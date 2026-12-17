@@ -117,9 +117,10 @@ let lastViewKey = "";
 // 长会话下单个 renderView 就要 200ms+，主线程被占满导致滚动/输入掉帧。
 // 以下缓存让 SSE 刷新只做「差异 patch」，不再推倒重建。
 
-// 会话区渲染缓存：conversation id -> { body, turns: [{ key, count, sig, node }] }
-// turns 与 conversationTurns() 的输出一一对应；key 是该 turn 的首个 entry id，
-// count 是条目数，sig 是内容指纹。内容未变的 turn 直接复用已有 DOM 节点。
+// 会话区渲染缓存：conversation id -> { body, turns: [{ key, count, sig, nodes }], pending, backfillScheduled }
+// turns 是已渲染的轮次（旧→新）；key 是该 turn 的首个 entry id，count 是条目数，
+// sig 是内容指纹。内容未变的 turn 直接复用已有 DOM 节点。
+// pending 是还没插的更早轮次（票 #55：首帧只画最后一个轮次，其余在空闲时段分片前插）。
 const conversationRenderCache = new Map();
 // 会话列表节点缓存：conversation id -> { node, dot, titleText, meta, conv }
 // 会话状态点/标题变化时只改文本与 class，不重建节点。
@@ -3489,15 +3490,7 @@ function renderOlderEntryButton(convKey, hasOlder) {
     btn.disabled = true;
     btn.textContent = "正在加载更早的记录…";
     try {
-      const before = viewScrollState.top;
-      const scrollHeightBefore = document.getElementById("view")?.querySelector(".view-body")?.scrollHeight ?? 0;
-      await loadOlderConversationDetail(convKey);
-      if (selected?.type === "conversation" && String(selected.id) === convKey) {
-        renderView();
-        // 前插后把滚动位置补回用户原本看的地方，内容不跳动。
-        const bodyEl = document.getElementById("view")?.querySelector(".view-body");
-        if (bodyEl) bodyEl.scrollTop = before + (bodyEl.scrollHeight - scrollHeightBefore);
-      }
+      await loadOlderIntoView(convKey);
     } catch (error) {
       btn.disabled = false;
       btn.textContent = `加载失败：${error.message}（点击重试）`;
@@ -3507,12 +3500,217 @@ function renderOlderEntryButton(convKey, hasOlder) {
   return wrap;
 }
 
+/**
+ * 加载更早一批并保持滚动位置（票 #55）。
+ * - 滚动到正文顶部（AC-4）与点「加载更早」按钮共用这一个入口；
+ * - 同一会话同时只发一次请求（重复滚动 / 连点不会重复加载）；
+ * - 加载完只做「前插」增量渲染（不整段重建），滚动位置由前插时的补偿维持；
+ * - 前插后滚到顶部的锚点会变，所以同时记住上次加载时间做冷却，避免一直触发。
+ */
+const CONVERSATION_TOP_SLACK = 48; // 离顶多少像素内算「滚到顶」
+const CONVERSATION_OLDER_COOLDOWN_MS = 400;
+const conversationOlderLoading = new Set();
+const conversationOlderLoadedAt = new Map();
+
+async function loadOlderIntoView(convKey) {
+  const detail = conversationDetailCache.get(convKey);
+  if (!detail?.hasOlder || !detail.olderCursor) return false;
+  if (conversationOlderLoading.has(convKey)) return false;
+  conversationOlderLoading.add(convKey);
+  try {
+    await loadOlderConversationDetail(convKey);
+  } finally {
+    conversationOlderLoading.delete(convKey);
+    conversationOlderLoadedAt.set(convKey, Date.now());
+  }
+  if (selected?.type !== "conversation" || String(selected.id) !== convKey) return true;
+  const next = conversationDetailCache.get(convKey);
+  if (!next) return true;
+  // 只做增量前插（renderConversationBody 的对齐路径），不调 renderView 整段重建：
+  // 重建会把滚动位置打回原位。新到的更早轮次进 pending，空闲时段分片前插。
+  renderConversationBody(convKey, next);
+  return true;
+}
+
+/** 正文滚动到顶部时自动加载更早一批（AC-4）。每次新建正文节点时挂一次。 */
+function attachOlderScrollLoader(body, convKey) {
+  body.addEventListener("scroll", () => {
+    if (body.scrollTop > CONVERSATION_TOP_SLACK) return;
+    if (selected?.type !== "conversation" || String(selected.id) !== convKey) return;
+    const detail = conversationDetailCache.get(convKey);
+    if (!detail?.hasOlder || !detail.olderCursor) return;
+    if (conversationOlderLoading.has(convKey)) return;
+    // 刚加载过（刚前插完）时滚到顶部是补偿后的正常状态，不再连着触发。
+    if (Date.now() - (conversationOlderLoadedAt.get(convKey) ?? 0) < CONVERSATION_OLDER_COOLDOWN_MS) return;
+    loadOlderIntoView(convKey).catch(() => {});
+  }, { passive: true });
+}
+
 /** 把「加载更早」入口同步到正文顶部（每次渲染都对齐，加载完自动消失）。 */
 function mountOlderEntryButton(body, convKey, hasOlder) {
   const existing = body.querySelector(":scope > .conversation-older");
   const next = renderOlderEntryButton(convKey, hasOlder);
   if (existing) existing.replaceWith(next);
   else body.insertBefore(next, body.firstChild);
+}
+
+// ── 会话正文渲染：首帧只画最后一个对话轮次，其余在空闲时段分片前插（票 #55）─────
+// - 首帧：只渲染最后一个对话轮次 → 立刻可交互（AC-1/AC-2）；
+// - 分片：更早的轮次进 pending，空闲时段（requestIdleCallback / setTimeout）一小片一小片
+//   前插到已有内容之前，每片之间让出主线程 → 不出现 > 50ms 的长任务（AC-3）；
+// - 前插：之前插入多少高度，就把 scrollTop 补回多少（视觉不跳动，AC-4）；
+// - 增量：运行状态跃迁仍是「替换最后一个 turn 的节点 + 追加新 turn」，不整段重建（AC-5）。
+
+/** 空闲分片的时间预算（毫秒）：一片里最多干这么久就停下来等下一片。 */
+const BACKFILL_SLICE_BUDGET_MS = 6;
+/** requestIdleCallback 的兜底超时：一直没空闲也必须在这之前插一片。 */
+const BACKFILL_IDLE_TIMEOUT_MS = 200;
+
+/** 浏览器 performance 标记（不存在就静默跳过：老浏览器 / 单测环境）。 */
+function conversationPerfMark(name) {
+  if (typeof performance === "undefined" || typeof performance.mark !== "function") return;
+  try {
+    performance.mark(name);
+  } catch {
+    /* 标记失败不影响渲染 */
+  }
+}
+function conversationPerfMeasure(name, startMark, endMark) {
+  if (typeof performance === "undefined" || typeof performance.measure !== "function") return;
+  try {
+    performance.measure(name, startMark, endMark);
+  } catch {
+    /* 起点/终点标记缺失时忽略 */
+  }
+}
+
+/** 当前时间（毫秒）：优先 performance.now，没有就 Date.now。 */
+function conversationNow() {
+  if (typeof performance !== "undefined" && typeof performance.now === "function") return performance.now();
+  return Date.now();
+}
+
+/** 正文里「已渲染内容」的起点（跳过顶部的「加载更早」入口）。 */
+function conversationTurnAnchor(body) {
+  const older = body.querySelector(":scope > .conversation-older");
+  const anchor = older ? older.nextSibling : body.firstChild;
+  return anchor ?? null;
+}
+
+/** 把一个 turn 渲染成节点，前插到已渲染内容之前（或追加到末尾），并登记进缓存。 */
+function insertConversationTurn(entry, turn, { prepend = false } = {}) {
+  const id = turnIdentity(turn);
+  const node = renderConversationTurn(turn);
+  // 必须在 appendChild 之前取 childNodes：fragment 被追加后就被清空了。
+  const nodes = [...node.childNodes];
+  const anchor = prepend ? conversationTurnAnchor(entry.body) : null;
+  const record = { key: id.key, count: id.count, sig: id.sig, nodes };
+  if (anchor) {
+    for (const one of nodes) entry.body.insertBefore(one, anchor);
+    entry.turns.unshift(record);
+  } else {
+    entry.body.appendChild(node);
+    entry.turns.push(record);
+  }
+  return record;
+}
+
+/**
+ * 定位已渲染轮次在最新 turns 里的位置（对齐），返回 { lastIdx, matched }：
+ * - lastIdx：已渲染的最后一个轮次在 turns 里的下标（靠它的 entry id 唯一匹配）；
+ * - matched：从末尾数、key 也对得上的已渲染轮次个数（其余前缀视为陈旧，要重画）；
+ * 找不到（结构变了 / 入口被替换，或还没渲染过任何轮次）返回 null → 调用方整段重建。
+ *
+ * 已渲染的轮次始终是 turns 的一个连续片段：它前面是还没插的更早轮次（pending），
+ * 后面是追加的新轮次；翻到更早一页后首个轮次还可能被并入更早的一轮（matched 变小）。
+ */
+function locateRenderedTurns(turns, cached) {
+  if (cached.length === 0) return null;
+  const lastKey = String(cached[cached.length - 1].key);
+  let lastIdx = -1;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    if (String(turns[i].entryId) === lastKey) { lastIdx = i; break; }
+  }
+  if (lastIdx < 0) return null;
+  let matched = 1;
+  while (matched < cached.length && lastIdx - matched >= 0) {
+    const cachedIdx = cached.length - 1 - matched;
+    const turnIdx = lastIdx - matched;
+    if (String(cached[cachedIdx].key) !== String(turns[turnIdx].entryId)) break;
+    // 条目数变化只允许出现在最后一个 turn（entry 是 append-only，已完成的历史 turn 不会变）。
+    if (cached[cachedIdx].count !== turns[turnIdx].items.length) break;
+    matched += 1;
+  }
+  return { lastIdx, matched };
+}
+
+/** 新建正文节点（首帧）：dataset、顶部「加载更早」入口、滚动加载监听。 */
+function prepareConversationBody(convKey, detail) {
+  const body = el("div", "view-body");
+  body.dataset.convId = convKey;
+  mountOlderEntryButton(body, convKey, Boolean(detail.hasOlder));
+  attachOlderScrollLoader(body, convKey);
+  return body;
+}
+
+/** 首帧：只渲染最后一个对话轮次；更早的轮次进 pending，等空闲分片前插（AC-1）。 */
+function startConversationBody(entry, turns) {
+  entry.turns = [];
+  if (turns.length > 0) insertConversationTurn(entry, turns[turns.length - 1]);
+  entry.pending = turns.slice(0, Math.max(0, turns.length - 1));
+  entry.backfillScheduled = false;
+}
+
+/** 把 pending 里最靠近已渲染内容的那一轮前插进来（保持滚动位置不跳动，AC-4）。 */
+function insertPendingTurn(entry) {
+  const turn = entry.pending.pop();
+  if (!turn) return false;
+  const body = entry.body;
+  const mounted = body.parentElement !== null;
+  const topBefore = body.scrollTop;
+  const heightBefore = body.scrollHeight;
+  insertConversationTurn(entry, turn, { prepend: true });
+  if (mounted) {
+    // 前插把内容整体往下推：把 scrollTop 补回同样多的像素，视线停在原处。
+    const grown = body.scrollHeight - heightBefore;
+    if (grown > 0) body.scrollTop = topBefore + grown;
+  }
+  return true;
+}
+
+/**
+ * 空闲时段分片前插（AC-1/AC-3）：每片最多干 BACKFILL_SLICE_BUDGET_MS，剩的留给下一片。
+ * 每片都重新读缓存：切换会话 / 重建正文后，旧的那份 pending 就不再继续插了。
+ */
+function scheduleConversationBackfill(convKey) {
+  const cache = conversationRenderCache.get(convKey);
+  if (!cache || !cache.pending?.length || cache.backfillScheduled) return;
+  cache.backfillScheduled = true;
+  const run = (deadline) => {
+    const entry = conversationRenderCache.get(convKey);
+    if (!entry || entry !== cache) return; // 已被替换 / 回收
+    entry.backfillScheduled = false;
+    if (entry.body.dataset.convId !== convKey) return;
+    if (!entry.pending?.length) return;
+    const startedAt = conversationNow();
+    conversationPerfMark("conversation-backfill:chunk-start");
+    let inserted = 0;
+    while (entry.pending.length > 0) {
+      if (inserted > 0) {
+        const remaining = typeof deadline?.timeRemaining === "function"
+          ? Math.min(deadline.timeRemaining(), BACKFILL_SLICE_BUDGET_MS - (conversationNow() - startedAt))
+          : BACKFILL_SLICE_BUDGET_MS - (conversationNow() - startedAt);
+        if (remaining <= 0) break;
+      }
+      if (!insertPendingTurn(entry)) break;
+      inserted += 1;
+    }
+    conversationPerfMark("conversation-backfill:chunk-end");
+    conversationPerfMeasure("conversation-backfill:chunk", "conversation-backfill:chunk-start", "conversation-backfill:chunk-end");
+    if (entry.pending.length > 0) scheduleConversationBackfill(convKey);
+  };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: BACKFILL_IDLE_TIMEOUT_MS });
+  else setTimeout(() => run(undefined), 0);
 }
 
 /**
@@ -3525,70 +3723,62 @@ function renderConversationBody(convKey, detail) {
   const view = document.getElementById("view");
   const mounted = view.querySelector(".view-body");
   const cache = conversationRenderCache.get(convKey);
+  conversationPerfMark("conversation-render:start");
 
-  // 首次渲染 / 切换会话：整体重建。
+  // 首次渲染 / 切换会话：整体重建（首帧只画最后一个轮次，其余分片前插）。
   if (!cache || mounted !== cache.body || mounted.dataset.convId !== convKey) {
-    const body = el("div", "view-body");
-    body.dataset.convId = convKey;
-    mountOlderEntryButton(body, convKey, Boolean(detail.hasOlder));
-    const rendered = [];
-    for (const turn of turns) {
-      const id = turnIdentity(turn);
-      const node = renderConversationTurn(turn);
-      // 必须在 appendChild 之前取 childNodes：fragment 被追加后就被清空了。
-      const nodes = [...node.childNodes];
-      body.appendChild(node);
-      rendered.push({ key: id.key, count: id.count, sig: id.sig, nodes });
-    }
-    conversationRenderCache.set(convKey, { body, turns: rendered });
+    const body = prepareConversationBody(convKey, detail);
+    const entry = { body, turns: [], pending: [], backfillScheduled: false };
+    startConversationBody(entry, turns);
+    conversationRenderCache.set(convKey, entry);
     pruneConversationRenderCache(convKey);
+    conversationPerfMark("conversation-render:first-frame");
+    conversationPerfMeasure("conversation-render:first-frame", "conversation-render:start", "conversation-render:first-frame");
+    if (entry.pending.length > 0) scheduleConversationBackfill(convKey);
     return { body, rebuilt: true };
   }
 
   const { body, turns: cached } = cache;
-  // 前缀失配（entry 变化 / 条目减少）→ 整体重建。
-  let mismatch = cached.length > turns.length;
-  if (!mismatch) {
-    for (let i = 0; i < cached.length; i++) {
-      // entry id 变了说明结构变了，必须整体重建。
-      if (cached[i].key !== turns[i].entryId) {
-        mismatch = true;
-        break;
-      }
-      // 条目数变化只允许出现在最后一个 turn：entry 是 append-only，
-      // 已完成的历史 turn 不会变；正在写入的最后一个 turn 变了走下面的指纹替换。
-      if (i < cached.length - 1 && cached[i].count !== turns[i].items.length) {
-        mismatch = true;
-        break;
-      }
-    }
-  }
-  if (mismatch) {
+  // 对齐：已渲染的轮次是 turns 的一个连续片段（前面可能还有没插完的更早轮次，后面可能追加了新轮次）。
+  const anchor = locateRenderedTurns(turns, cached);
+  if (!anchor) {
+    // 结构变了（入口被替换 / 减少）：复用同一个 body 节点整段重建（节点还挂在视图里），
+    // 首帧同样只画最后一个轮次。
     body.replaceChildren();
-    cached.length = 0;
-    for (const turn of turns) {
-      const id = turnIdentity(turn);
-      const node = renderConversationTurn(turn);
-      const nodes = [...node.childNodes];
-      body.appendChild(node);
-      cached.push({ key: id.key, count: id.count, sig: id.sig, nodes });
-    }
+    startConversationBody(cache, turns);
     mountOlderEntryButton(body, convKey, Boolean(detail.hasOlder));
+    conversationPerfMark("conversation-render:first-frame");
+    conversationPerfMeasure("conversation-render:first-frame", "conversation-render:start", "conversation-render:first-frame");
+    if (cache.pending.length > 0) scheduleConversationBackfill(convKey);
     return { body, rebuilt: true };
+  }
+  const { lastIdx, matched } = anchor;
+
+  // 已渲染片段之前的轮次都是「更早的」→ 进 pending，由空闲分片前插。
+  // 前插的锚点变了（翻到更早一页 / 首个轮次被并入更早的一轮）时，前缀会自然变长。
+  cache.pending = lastIdx - matched + 1 > 0 ? turns.slice(0, lastIdx - matched + 1) : [];
+
+  // 对齐不上的已渲染前缀（例如翻页后首个轮次并入了它的更早一轮）：把它的节点摘掉，
+  // 交给 pending 用新的轮次结构重画；已对齐的那段（matched 个）保留不动。
+  if (matched < cached.length) {
+    const stale = cached.slice(0, cached.length - matched);
+    for (const record of stale) for (const node of record.nodes) node.remove();
+    cached.splice(0, cached.length - matched);
   }
 
   // entry 是 append-only，已完成的 turn 不会变，只有最后一个 turn 仍在写入，
   // 因此只需比对最后一个已缓存 turn 的内容指纹。
   const cachedLast = cached.length - 1;
   if (cachedLast >= 0) {
-    const id = turnIdentity(turns[cachedLast]);
+    const lastTurn = turns[lastIdx];
+    const id = turnIdentity(lastTurn);
     if (cached[cachedLast].sig !== id.sig) {
       // 一个 turn 可能产出多个兄弟节点（用户气泡 + 回复区），
       // replaceChild 不能直接传 DocumentFragment，否则会错位。
       const oldNodes = cached[cachedLast].nodes;
       // 替换节点会丢掉「用户是否手动上翻」的状态，先记下来再迁移过去。
       const stickState = firstProcessList(oldNodes)?.dataset.stick;
-      const fragment = renderConversationTurn(turns[cachedLast]);
+      const fragment = renderConversationTurn(lastTurn);
       const newNodes = [...fragment.childNodes];
       const parent = oldNodes[0]?.parentNode;
       if (parent) {
@@ -3602,15 +3792,12 @@ function renderConversationBody(convKey, detail) {
       cached[cachedLast].sig = id.sig;
     }
   }
-  // 追加新增的 turn。
-  for (let i = cached.length; i < turns.length; i++) {
-    const id = turnIdentity(turns[i]);
-    const node = renderConversationTurn(turns[i]);
-    const nodes = [...node.childNodes];
-    body.appendChild(node);
-    cached.push({ key: id.key, count: id.count, sig: id.sig, nodes });
+  // 追加新增的 turn（已渲染片段的末尾之后都是新的）。
+  for (let i = lastIdx + 1; i < turns.length; i += 1) {
+    insertConversationTurn(cache, turns[i]);
   }
   mountOlderEntryButton(body, convKey, Boolean(detail.hasOlder));
+  if (cache.pending.length > 0) scheduleConversationBackfill(convKey);
   return { body, rebuilt: false };
 }
 
