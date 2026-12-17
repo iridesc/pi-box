@@ -79,6 +79,7 @@ server.listen(PORT)
 | `static.mjs` | 静态资源：gzip + ETag + 缓存头 |
 | `harness.mjs` | Harness 创建、项目主会话管理、配置同步、`boxSnapshot`（前端首屏快照） |
 | `runtime.mjs` | 运行时装配与**同进程重建**：Harness / Context / MCP 桥 / 调度器 |
+| `data-dir-lock.mjs` | 平台数据目录的跨进程独占锁（`<数据目录>/data-dir.lock`）：第二个进程打开即失败并报出占用者 |
 | `model.mjs` | 全局模型状态，多来源加载，无可用来源退 faux |
 | `provider-catalog.mjs` | 内置来源目录（纯数据）：id / 展示名 / 默认地址 / 凭证环境变量 |
 | `providers.mjs` | 来源校验（内置与自建同一套规则）、API Key 解析、自建来源构建 |
