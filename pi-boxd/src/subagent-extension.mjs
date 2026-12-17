@@ -19,6 +19,7 @@ import {
   resolveSessionToolsForAgent,
 } from "./agents.mjs";
 import { AgentPathError, assertDirectChild } from "./agent-paths.mjs";
+import { buildHeredityChain, renderAgentHeredityPrompt } from "./heredity.mjs";
 import { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
 import { pendingDestroyState } from "./project-destroy.mjs";
 import { projectFromCwd } from "./paths.mjs";
@@ -440,7 +441,7 @@ export function renderAgentHierarchyPrompt({ ownPath, parentName, children }) {
   lines.push(`你的直属 Agent：\n${describeChildren(children)}`);
   return `<agent_hierarchy>\n${lines.join("\n")}\n</agent_hierarchy>`;
 }
-/** 创建派发扩展（工具 + 派发相关任务 + 层级提示词），供 harness 安装。 */
+/** 创建派发扩展（工具 + 派发相关任务 + 层级/遗传提示词），供 harness 安装。 */
 export function createSubagentExtension(getPiBoxExtension = () => null) {
   const tool = makeSubagentTool(getPiBoxExtension);
   const extension = defineExtension({
@@ -466,7 +467,20 @@ export function createSubagentExtension(getPiBoxExtension = () => null) {
       // 根层 Agent 的直接上级就是项目助理；更上层祖先不注入。
       const parentName = parentPath ?? "项目助理";
       return renderAgentHierarchyPrompt({ ownPath, parentName, children });
-    }, { tag: false })],
+    }, { tag: false }),
+      // 遗传提示词（票 #89 AC-4）：每个 Agent 会话都注入「系统 → 项目根 → 祖先链 → 自己」
+      // 的 heredity 链（外→内）；所有层都空时不渲染该段（AC-7）。与 agent-hierarchy 段并列，
+      // 链由 agentPath 向上推导，兄弟/祖先分支看不到（AC-6）。
+      section("agent-heredity", async (input, context) => {
+        const meta = await input.read.snapshot(ConversationMeta, input.conversationId, context);
+        if (meta?.actorType !== "agent") return undefined;
+        const project = meta.project ?? projectFromCwd(input.agent?.cwd);
+        if (!project) return undefined;
+        const ownPath = meta.agentPath ?? meta.actorName;
+        if (!ownPath) return undefined;
+        const chain = await buildHeredityChain({ projectName: project, agentPath: ownPath });
+        return renderAgentHeredityPrompt(chain);
+      }, { tag: false })],
   });
   return { tool, extension };
 }

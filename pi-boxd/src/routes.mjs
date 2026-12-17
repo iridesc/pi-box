@@ -681,7 +681,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
             ownership: { kind: "ownerless" },
             agent: {
               model: resolveAgentModel(assistant.model),
-              instructions: assistantInstructions(name, assistant, agents),
+              instructions: await assistantInstructions(name, assistant, agents),
               tools: resolveAssistantTools(assistant.tools, assistant.mcps),
               cwd,
             },

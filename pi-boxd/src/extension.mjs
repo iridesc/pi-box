@@ -150,7 +150,7 @@ export async function resolveScheduleRole(project, agentRef) {
       agentDepth: 0,
       config: {
         model: resolveAgentModel(assistant.model),
-        instructions: assistantInstructions(project, assistant, agents),
+        instructions: await assistantInstructions(project, assistant, agents),
         tools: resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools),
       },
     };
