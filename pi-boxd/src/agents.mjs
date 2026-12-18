@@ -344,12 +344,13 @@ export const DEFAULT_COMPACTION = Object.freeze({
   keepRatio: 30,
 });
 
-/** 三个百分比字段的合法区间：整数 1~99（不含 0 与 100 两个端点）。
+/** 换算层（parse / resolveCompactionSettings）的百分比区间：整数 1~99（不含 0 与 100 两个端点）。
  *  - 0：语义退化（阈值 0 = 一有上下文就压；起点 0 = 后台压缩永不启用；保留 0 = 压完什么都不留）
  *  - 100：阈值 100 = reserveTokens 0（不留回答余量）；保留比例 100 = 压完仍留满窗口（压了等于没压）；
- *         起点 100 = 后台起点在窗口边缘，语义上等于「永不提前压」
  *  - >100 / 负数：换算出的 token 数为负，durable 会以 RangeError 拒绝
- *  两个端点都按非法处理：保存时明确报错（normalizeCompaction），手写文件解析时宽松回落默认值。 */
+ *  端点没有合法的 token 换算语义：手写文件解析时宽松回落默认值，resolveCompactionSettings 抛 RangeError。
+ *  注：保存路径（normalizeCompaction / normalizeCompactionInput）按票 #113 AC-1 的 0~100 接受端点，
+ *  参见 API_COMPACTION_PERCENT_RANGE。 */
 const COMPACTION_PERCENT_RANGE = Object.freeze({ min: 1, max: 99 });
 
 /** 解析 frontmatter 里的一个百分比字段（加载路径，宽松）：
@@ -393,10 +394,57 @@ function parseCompactionFields(fm) {
   return out;
 }
 
+/** 路由层（HTTP API）接受的百分比区间：整数 0~100（票 #113 AC-1 字面要求）。
+ *  与换算层的 COMPACTION_PERCENT_RANGE（1~99）刻意分开：
+ *  - 路由层：0 / 100 这样的「端点值」合法，允许保存（例如 threshold: 100 = 不留余量、backgroundStart: 0 = 不启用后台压缩）；
+ *  - 解析 / 换算层（#111）：端点值没有合法换算语义，手写文件里出现时宽松回落默认值。 */
+const API_COMPACTION_PERCENT_RANGE = Object.freeze({ min: 0, max: 100 });
+const COMPACTION_PERCENT_KEYS = Object.freeze(["threshold", "backgroundStart", "keepRatio"]);
+
+/** 校验并规范化路由层（POST /api/agents、/api/assistant）提交的自动压缩配置（票 #113 AC-1）。
+ *  - undefined / null = 未传（调用方据此保留文件里已有的值，AC-3 的旧客户端兼容）；
+ *  - 对象 = 逐字段校验：enabled 必须是布尔；三个百分比必须是 0~100 的整数；其它键 / 非对象 → 报错；
+ *  - 只返回明确给出的字段（未给出的字段不出现 → 落盘时与文件里已有的值合并，AC-3 的「改一个不影响其它」）；
+ *  - 不补默认值：默认语义（禁用 / 90 / 80 / 30）由 DEFAULT_COMPACTION 与换算时补齐。 */
+export function normalizeCompactionInput(value) {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("compaction 必须是对象，如 { enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 }（或留空表示不设置）");
+  }
+  const out = {};
+  for (const key of Object.keys(value)) {
+    if (key === "enabled") {
+      if (typeof value.enabled !== "boolean") {
+        throw new Error(`compaction.enabled 必须是布尔值（true / false），收到：${JSON.stringify(value.enabled)}`);
+      }
+      out.enabled = value.enabled;
+      continue;
+    }
+    if (COMPACTION_PERCENT_KEYS.includes(key)) {
+      const raw = value[key];
+      if (raw === undefined || raw === null) continue;
+      const number = typeof raw === "number" ? raw : Number(String(raw).trim());
+      if (!Number.isInteger(number) || number < API_COMPACTION_PERCENT_RANGE.min || number > API_COMPACTION_PERCENT_RANGE.max) {
+        throw new Error(
+          `compaction.${key} 必须是 ${API_COMPACTION_PERCENT_RANGE.min}~${API_COMPACTION_PERCENT_RANGE.max} 的整数（百分比），收到：${JSON.stringify(raw)}`
+        );
+      }
+      out[key] = number;
+      continue;
+    }
+    throw new Error(`compaction 不认识的字段：${key}（合法字段：enabled / threshold / backgroundStart / keepRatio）`);
+  }
+  return out;
+}
+
 /** 校验并规范化自动压缩配置（保存路径，AC-4 的「明确拒绝」）。
  *  - undefined / null = 未传（调用方据此保留文件里已有的值，见 saveAgentFile / saveAssistantFile）；
- *  - 对象 = 逐字段校验：enabled 必须是布尔；三个百分比必须是 1~99 的整数；其它键 / 非对象 → 报错；
+ *  - 对象 = 逐字段校验：enabled 必须是布尔；三个百分比必须是整数；其它键 / 非对象 → 报错；
  *  - 只返回明确给出的字段（未给出的字段不出现，也不落盘）。
+ *  百分比区间取路由层同一口径的 0~100（票 #113 AC-1 字面要求，见 API_COMPACTION_PERCENT_RANGE）：
+ *  端点 0 / 100 可保存；但换算层（#111 resolveCompactionSettings）仍按 1~99 校验并拒绝端点，
+ *  因为端点没有合法的 token 换算语义（手写文件解析时会宽松回落默认值）。
  *  这里不补默认值：默认语义由 resolveCompactionSettings 在换算时补齐。 */
 export function normalizeCompaction(value) {
   if (value === undefined) return undefined;
@@ -413,13 +461,13 @@ export function normalizeCompaction(value) {
       out.enabled = value.enabled;
       continue;
     }
-    if (key === "threshold" || key === "backgroundStart" || key === "keepRatio") {
+    if (COMPACTION_PERCENT_KEYS.includes(key)) {
       const raw = value[key];
       if (raw === undefined || raw === null) continue;
       const number = typeof raw === "number" ? raw : Number(String(raw).trim());
-      if (!Number.isInteger(number) || number < COMPACTION_PERCENT_RANGE.min || number > COMPACTION_PERCENT_RANGE.max) {
+      if (!Number.isInteger(number) || number < API_COMPACTION_PERCENT_RANGE.min || number > API_COMPACTION_PERCENT_RANGE.max) {
         throw new Error(
-          `compaction.${key} 必须是 ${COMPACTION_PERCENT_RANGE.min}~${COMPACTION_PERCENT_RANGE.max} 的整数（百分比），收到：${JSON.stringify(raw)}`
+          `compaction.${key} 必须是 ${API_COMPACTION_PERCENT_RANGE.min}~${API_COMPACTION_PERCENT_RANGE.max} 的整数（百分比），收到：${JSON.stringify(raw)}`
         );
       }
       out[key] = number;
@@ -428,6 +476,15 @@ export function normalizeCompaction(value) {
     throw new Error(`compaction 不认识的字段：${key}（合法字段：enabled / threshold / backgroundStart / keepRatio）`);
   }
   return out;
+}
+
+/** 路由层 PUT 语义的合并（票 #113 AC-3）：部分更新不抹掉文件里已有的其它压缩字段。
+ *  - patch 为 undefined / null → 原样返回（未传压缩字段 = 保留现有配置）；
+ *  - 否则 = { ...existing, ...patch }（patch 里明确给出的字段覆盖，其它字段沿用现有值）。 */
+export function mergeCompactionForSave(existing, patch) {
+  if (patch === undefined || patch === null) return existing ?? null;
+  const base = existing && typeof existing === "object" && !Array.isArray(existing) ? existing : {};
+  return { ...base, ...patch };
 }
 
 /** 取 def 上的自动压缩配置（def 可以是 parseAgentDef / loadAgentDef / loadAssistant 的结果）。
@@ -1149,8 +1206,15 @@ export async function saveAgentFile(projectName, name, scope, def, agentPath = n
   // compaction（票 #111）同理：百分比越界/类型不对当场报错，未传则保留文件里已有的值。
   let spawnSession = normalizeSpawnSession(def.spawnSession);
   let heredity = normalizeHeredity(def.heredity);
-  let compaction = normalizeCompaction(def.compaction);
-  if (icon === undefined || reports === undefined || mcpTools === undefined || spawnSession === undefined || heredity === undefined || compaction === undefined) {
+  // compaction 部分更新合并（票 #113 AC-3）：
+  //   未传（undefined） → 保留文件里已有的压缩字段；
+  //   只给部分字段     → 与文件里已有的压缩字段合并（改一个不影响其它）；
+  //   显式 null        → 清空压缩配置（回到默认值）。
+  const incomingCompaction = normalizeCompaction(def.compaction);
+  const compactionNeedsExisting = incomingCompaction === undefined
+    || (typeof incomingCompaction === "object" && incomingCompaction !== null);
+  let compaction;
+  if (icon === undefined || reports === undefined || mcpTools === undefined || spawnSession === undefined || heredity === undefined || compactionNeedsExisting) {
     const existing = await readFile(file, "utf-8")
       .then((md) => parseAgentDef(md))
       .catch(() => null);
@@ -1159,7 +1223,9 @@ export async function saveAgentFile(projectName, name, scope, def, agentPath = n
     if (mcpTools === undefined) mcpTools = existing?.mcpTools ?? null;
     if (spawnSession === undefined) spawnSession = existing?.spawnSession ?? null;
     if (heredity === undefined) heredity = existing?.heredity ?? null;
-    if (compaction === undefined) compaction = existing?.compaction ?? null;
+    compaction = compactionNeedsExisting ? mergeCompactionForSave(existing?.compaction ?? null, incomingCompaction) : incomingCompaction;
+  } else {
+    compaction = incomingCompaction;
   }
   await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools, spawnSession, heredity, compaction }), "utf-8");
   return file;
@@ -1404,8 +1470,12 @@ export async function saveAssistantFile(projectName, def, { force = false } = {}
   // compaction（票 #111）同理：百分比越界/类型不对当场报错，未传则保留文件里已有的值。
   let spawnSession = normalizeSpawnSession(def.spawnSession);
   let heredity = normalizeHeredity(def.heredity);
-  let compaction = normalizeCompaction(def.compaction);
-  if (icon === undefined || reports === undefined || mcpTools === undefined || spawnSession === undefined || heredity === undefined || compaction === undefined) {
+  // compaction 部分更新合并（票 #113 AC-3）：未传 → 保留现有；只给部分字段 → 与现有合并；显式 null → 清空。
+  const incomingCompaction = normalizeCompaction(def.compaction);
+  const compactionNeedsExisting = incomingCompaction === undefined
+    || (typeof incomingCompaction === "object" && incomingCompaction !== null);
+  let compaction;
+  if (icon === undefined || reports === undefined || mcpTools === undefined || spawnSession === undefined || heredity === undefined || compactionNeedsExisting) {
     const existing = await readFile(file, "utf-8")
       .then((md) => parseAgentDef(md))
       .catch(() => null);
@@ -1414,7 +1484,9 @@ export async function saveAssistantFile(projectName, def, { force = false } = {}
     if (mcpTools === undefined) mcpTools = existing?.mcpTools ?? null;
     if (spawnSession === undefined) spawnSession = existing?.spawnSession ?? null;
     if (heredity === undefined) heredity = existing?.heredity ?? null;
-    if (compaction === undefined) compaction = existing?.compaction ?? null;
+    compaction = compactionNeedsExisting ? mergeCompactionForSave(existing?.compaction ?? null, incomingCompaction) : incomingCompaction;
+  } else {
+    compaction = incomingCompaction;
   }
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools, spawnSession, heredity, compaction }), "utf-8");
