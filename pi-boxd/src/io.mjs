@@ -4,6 +4,7 @@ import { DATA_DIR } from "./paths.mjs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { isBuiltinProvider } from "./provider-catalog.mjs";
+import { getMcpConfigCached, invalidateMcpConfigCache, mcpConfigCacheStats } from "./mcp-config-cache.mjs";
 
 const configPath = join(DATA_DIR, "config.json");
 // MCP server 配置保存在应用 HOME 下，随 agent-home 持久化。
@@ -298,7 +299,20 @@ export async function saveMcpConfig(cfg) {
   await mkdir(dirname(mcpPath), { recursive: true });
   await writeFile(mcpPath, JSON.stringify(cfg, null, 2), "utf-8");
   await chmod(mcpPath, 0o600);
+  // 写入成功后缓存立即失效：下一次读取必读新配置（票 #129 AC-3）。
+  invalidateMcpConfigCache();
 }
+
+/**
+ * 带 TTL 缓存的 MCP 配置读取（票 #129）：GET /api/mcp 用它，避免每次请求都读盘解析。
+ * 写入路径（saveMcpConfig）成功后立即失效，TTL 过期后自动重读，
+ * TTL 可由 PI_BOX_MCP_CACHE_TTL_MS 覆盖（与 snapshot-cache 的既有约定同口径）。
+ */
+export async function loadMcpConfigCached(options) {
+  return getMcpConfigCached(loadMcpConfig, options);
+}
+
+export { invalidateMcpConfigCache, mcpConfigCacheStats };
 
 // ── UI 偏好 ─────────────────────────────────────────────────────────────
 export const DEFAULT_PREFS = {
