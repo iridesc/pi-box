@@ -296,7 +296,9 @@ export function maintenanceSnapshot() {
  *
  * 为什么要它：MCP 只在启动和配置变更时握手一次。外部服务比 pi-boxd 晚起、或者临时挂掉时，
  * 那条 server 会永远停在「连不上」——配置还在、工具却消失，用户只能重启容器。
- * 这里每隔一段时间只重试**失败的** server（连上的不动，免得打断正在跑的工具调用）。
+ * 这里每隔一段时间重连一次需要自愈的 server：断开的，以及**已连接但最后一次调用报过
+ * session 过期**的（票 #139 AC-3）——候选筛选在 `bridge.retryFailed()` 里（`isRetryCandidate`），
+ * 看门狗不再自己做 `connected === false` 判断，否则 session 过期的 server 会被永远跳过。
  */
 export function startMcpWatchdog({ intervalMs = 60_000 } = {}) {
   let running = false;
