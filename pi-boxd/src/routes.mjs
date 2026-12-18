@@ -38,6 +38,7 @@ import {
   updateGroup as updateReportGroup,
 } from "./reports.mjs";
 import { sendReportContent } from "./report-pages.mjs";
+import { guardCompression } from "./compress.mjs";
 import {
   DETAIL_MAX_BYTES,
   DETAIL_MAX_ENTRIES,
@@ -272,7 +273,9 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
   const harness = harnessArg ?? runtimeHarness;
   const context = contextArg ?? runtimeContext;
   const mcpBridge = mcpBridgeArg ?? runtimeMcpBridge;
-  return guardErrors(guardMaintenance({
+  // 响应压缩装在 guardErrors 内侧、guardMaintenance 外侧：先判维护窗口（503 也是 JSON，
+  // 一样可以压），再给 handler 的响应装上 gzip；抛错的 500 由 guardErrors 自己写，不经压缩层。
+  return guardErrors(guardMaintenance(guardCompression({
     // 浏览器标签页图标（index.html 里的 <link rel="icon"> 指向这里）。
     "/favicon.svg": {
       method: "GET",
@@ -2233,7 +2236,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         }));
       },
     },
-  }));
+  })));
 }
 
 /** 兜底原因：pi-durable-web 是 `return extra.handler(req, res)`，没有 try/catch。

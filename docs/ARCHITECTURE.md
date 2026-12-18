@@ -41,7 +41,8 @@ bootRuntime()         装配 Harness / Context / MCP 桥 / 调度器
 harness.resume()      恢复上次进程遗留的 generation / tool / reporter 持久任务
 startCleanupScheduler()
 createWebServer({harness, context, getSnapshot, createConversation, extraRoutes, webDir})
-installStaticOptimizer(server)    gzip + ETag + 缓存头
+installStaticOptimizer(server)    gzip + ETag + 缓存头（静态资源）
+installApiCompression(server)     API 响应按 Accept-Encoding gzip（JSON/文本，SSE 排除）
 installReportPages(server)        /reports 与公开报告 /r/*
 installBasicAuth(server, {exempt: isPublicReportRequest})
 server.listen(PORT)
@@ -49,7 +50,7 @@ server.listen(PORT)
 
 两条关键事实：
 
-- **中间件顺序有意义。** 静态优化装在认证内侧（认证仍覆盖静态资源）。报告页必须装在 basicAuth **之前**，否则豁免后的请求还要再穿一层。
+- **中间件顺序有意义。** 静态优化装在认证内侧（认证仍覆盖静态资源）。API 压缩装在静态优化之后（静态层直接命中就结束，不重复压）、认证之前。报告页必须装在 basicAuth **之前**，否则豁免后的请求还要再穿一层。
 - **`harness` / `context` 是转发代理（Proxy）。** 数据清理会在同一进程内重建 Harness，代理自动指向新实例。任何模块都不要长期持有 `harness` 的原始引用，只持有代理。
 
 ## 3. 目录布局（容器内）
@@ -77,6 +78,7 @@ server.listen(PORT)
 | `routes.mjs` | HTTP 路由（`extraRoutes`）。**加 API 就改这里** |
 | `auth.mjs` | HTTP Basic Auth，支持 `exempt` 豁免回调 |
 | `static.mjs` | 静态资源：gzip + ETag + 缓存头 |
+| `compress.mjs` | API 响应压缩层：按 `Accept-Encoding` 对 JSON/文本 gzip（阈值默认 1KB，可配 `PI_BOX_API_COMPRESS_MIN_BYTES`）；SSE、已带 `Content-Encoding` 的响应、以及文件下载/流式响应（带 `Content-Disposition` 或 `Accept-Ranges`，如 `/api/files/raw`）不碰；`Vary` 与既有值合并（不覆盖） |
 | `harness.mjs` | Harness 创建、项目主会话管理、配置同步、`boxSnapshot`（前端首屏快照） |
 | `runtime.mjs` | 运行时装配与**同进程重建**：Harness / Context / MCP 桥 / 调度器 |
 | `data-dir-lock.mjs` | 平台数据目录的跨进程独占锁（`<数据目录>/data-dir.lock`）：第二个进程打开即失败并报出占用者 |
