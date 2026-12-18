@@ -69,13 +69,20 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .session-context { padding: 8px 10px; margin-bottom: 6px; color: #8b949e; border-bottom: 1px solid #21262d; }
 .session-context strong { display: block; margin-bottom: 3px; color: #e6edf3; }
 .session-item { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 3px 6px; padding: 9px 8px; margin-bottom: 4px; border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
-.session-rename {
+.session-rename, .session-delete {
   flex-shrink: 0;
   background: transparent; border: none; color: #8b949e; cursor: pointer;
   font-size: 12px; padding: 2px 4px; opacity: 0; transition: opacity .1s;
 }
-.session-item:hover .session-rename, .session-item.selected .session-rename { opacity: 1; }
+.session-item:hover .session-rename, .session-item.selected .session-rename,
+.session-item:hover .session-delete, .session-item.selected .session-delete { opacity: 1; }
 .session-rename:hover { color: #58a6ff; }
+.session-delete:hover:not(:disabled) { color: #f85149; }
+/* 票 #123：忙碌会话（running/waiting-tool/pending）时 🗑 置灰，点击不触发确认也不发请求。 */
+.session-delete.session-delete-disabled, .session-delete:disabled {
+  color: #484f58; cursor: not-allowed; opacity: .45;
+}
+.session-item:hover .session-delete.session-delete-disabled, .session-item.selected .session-delete.session-delete-disabled { opacity: .45; }
 .session-item:hover { background: #161b22; border-color: #30363d; }
 .session-item.selected { background: rgba(31, 111, 235, .16); border-color: #1f6feb; }
 /* 左栏 Agent 的状态直接画在 ⚙ 上：运行中旋转，有新结果时蓝色闪烁。
