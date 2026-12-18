@@ -9,7 +9,10 @@
 //
 // 这里用项目已有的「接管 request 处理器」模式（同 static.mjs / auth.mjs），
 // 不改 node_modules：先摘掉原 handler，命中 /api/events 自己处理，其余原样转交。
-const SNAPSHOT_TICK_MS = 300;
+// 快照 tick 节奏（票 #132）：1s。旧值 300ms 让每个 tick 的一次全量快照（scanAllConversations +
+// 每会话 3 次 snapshot）与保存路径抢同一个事件循环，把保存请求拖慢；降到 1s 仍保持「变化才推」的语义。
+// 心跳 / 错误提示间隔与节奏无关，保持不变。
+const SNAPSHOT_TICK_MS = 1000;
 const HEARTBEAT_MS = 15000;
 const ERROR_NOTICE_GAP_MS = 5000;
 const MAX_FAIL_STREAK = 5;
@@ -41,6 +44,11 @@ function timingOf(options = {}) {
     errorNoticeGapMs: Number(options.errorNoticeGapMs ?? ERROR_NOTICE_GAP_MS),
     maxFailStreak: Number(options.maxFailStreak ?? MAX_FAIL_STREAK),
   };
+}
+
+/** 未注入时的快照 tick / 心跳间隔（ms）。给测试与排查一处可见的默认值出口（票 #132）。 */
+export function defaultSseTiming() {
+  return timingOf();
 }
 
 /**
