@@ -1,5 +1,5 @@
 // 快照静态块缓存（票 #57）：Agent 定义树 / 助理提示词 / 项目图标 / 定时任务配置 / 工具目录
-// 在 300ms 的快照节奏里几乎不变，但旧 boxSnapshot 每个 tick 都全量重读目录与文件。
+// 在快照节奏（默认 1s，票 #132；旧值 300ms）里几乎不变，但旧 boxSnapshot 每个 tick 都全量重读目录与文件。
 // 这里把静态块缓存起来：
 //   - TTL 内命中缓存（默认 2s，PI_BOX_STATIC_CACHE_TTL_MS 可覆盖），最多每 TTL 重建一次；
 //   - 配置变更路径（config 同步、图标 / 定时任务 / 项目保存）主动调 invalidateStaticCache()；

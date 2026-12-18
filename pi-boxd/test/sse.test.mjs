@@ -2,19 +2,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { installSseHeartbeat } from "../src/sse.mjs";
+import { defaultSseTiming, installSseHeartbeat } from "../src/sse.mjs";
 
 function listen(server) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
 }
 
 /** 读若干毫秒的原始响应体，然后主动断开。 */
-async function readFor(port, ms) {
+async function readFor(port, ms, path = "/api/events") {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   let body = "";
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/api/events`, { signal: controller.signal });
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, { signal: controller.signal });
     assert.equal(response.status, 200);
     assert.match(String(response.headers.get("content-type")), /text\/event-stream/);
     assert.equal(response.headers.get("x-accel-buffering"), "no");
@@ -144,6 +144,109 @@ test("恢复后继续推送：一次失败不会毒化连接", async () => {
       const body = await readFor(port, 350);
       assert.match(body, /: snapshot-error transient/);
       assert.ok((body.match(/^data: /gm) ?? []).length >= 2, "报错之后应继续推快照");
+    },
+  );
+});
+
+const dataEvents = (body) =>
+  body
+    .split("\n\n")
+    .filter((part) => part.startsWith("data: "))
+    .map((e) => JSON.parse(e.slice(6)));
+
+// ---- 票 #132：快照推送节奏 300ms → 1s ----
+
+test("AC-1/AC-2：快照 tick 默认 1s，心跳与错误提示间隔不受影响", () => {
+  const timing = defaultSseTiming();
+  assert.equal(timing.tickMs, 1000, "默认快照节奏应为 1000ms");
+  assert.equal(timing.heartbeatMs, 15000);
+  assert.equal(timing.errorNoticeGapMs, 5000);
+  assert.equal(timing.maxFailStreak, 5);
+});
+
+test("AC-2：默认 1s 节奏不跑快照；注入更快的 tickMs 仍生效", async () => {
+  // 未注入：走默认 1s 节奏 → 220ms 内不该有任何快照轮询。
+  let defaultCalls = 0;
+  await withServer(
+    { getSnapshot: async () => ({ n: ++defaultCalls }), heartbeatMs: 60_000 },
+    async (port) => {
+      await readFor(port, 220);
+    },
+  );
+  assert.equal(defaultCalls, 0, "默认 1s 节奏下 220ms 内不应跑快照");
+
+  // 注入更快节奏：同一时间窗口内应跑多次。
+  let injectedCalls = 0;
+  await withServer(
+    { getSnapshot: async () => ({ n: ++injectedCalls }), tickMs: 20, heartbeatMs: 60_000 },
+    async (port) => {
+      await readFor(port, 220);
+    },
+  );
+  assert.ok(injectedCalls >= 2, `注入 tickMs=20 应生效，实际轮询 ${injectedCalls} 次`);
+});
+
+test("AC-3/AC-4：降频后仍只在变化时推数据；静态块按 sv= 裁剪；未变化不写任何 data", async () => {
+  let dynamic = { conversations: [{ id: "1", status: "idle" }] };
+  let partsCalls = 0;
+  const blocks = { agents: { agentsByProject: { demo: [] } }, icons: { demo: "📦" } };
+  const versions = { agents: "v-agents-1", icons: "v-icons-1" };
+  const sv = encodeURIComponent(JSON.stringify(versions));
+  await withServer(
+    {
+      tickMs: 20,
+      heartbeatMs: 60_000,
+      getSnapshotParts: async () => {
+        partsCalls += 1;
+        return { dynamic, static: { blocks, versions } };
+      },
+    },
+    async (port) => {
+      // 客户端已持有全部静态块版本：首推 dynamic 一次；之后 dynamic 不变则不再写数据，也不重传静态块。
+      const idleBody = await readFor(port, 200, `/api/events?sv=${sv}`);
+      assert.ok(partsCalls >= 3, "tick 仍在跑（注入 20ms）");
+      const idleEvents = dataEvents(idleBody);
+      assert.equal(idleEvents.length, 1, "dynamic 不变时只应该有首推一次");
+      assert.deepEqual(idleEvents[0].dynamic, dynamic);
+      assert.equal(idleEvents[0].static, undefined, `已持有版本的静态块不重传，实际: ${idleBody}`);
+    },
+  );
+
+  // 同一连接内：dynamic 变化才推，且不重传静态块。
+  let second = 0;
+  await withServer(
+    {
+      tickMs: 20,
+      heartbeatMs: 60_000,
+      getSnapshotParts: async () => {
+        second += 1;
+        return { dynamic, static: { blocks, versions } };
+      },
+    },
+    async (port) => {
+      const collecting = readFor(port, 400, `/api/events?sv=${sv}`);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      dynamic = { conversations: [{ id: "1", status: "running" }] };
+      const body = await collecting;
+      const events = dataEvents(body);
+      assert.equal(events.length, 2, "首推一次 + dynamic 变化后一次");
+      for (const event of events) {
+        assert.equal(event.static, undefined, "静态块未变不应重传");
+        assert.ok(event.dynamic);
+      }
+      assert.deepEqual(events.at(-1).dynamic, dynamic);
+      assert.ok(second >= 2);
+    },
+  );
+});
+
+test("AC-4：降频后心跳仍按原间隔发出（客户端不假死）", async () => {
+  await withServer(
+    { getSnapshot: async () => ({ n: 1 }), heartbeatMs: 40 },
+    async (port) => {
+      const body = await readFor(port, 300);
+      const pings = body.match(/: ping\n\n/g) ?? [];
+      assert.ok(pings.length >= 3, `默认 1s 快照节奏下心跳仍应 >= 3 次，实际 ${pings.length}`);
     },
   );
 });

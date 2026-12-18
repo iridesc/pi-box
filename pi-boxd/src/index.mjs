@@ -75,7 +75,8 @@ installStaticOptimizer(server, { webDir: WEB_DIR });
 
 // SSE 加固（心跳 + 错误降级 + 失败自断 + 动静分离，票 #57；维护态/容错同 createSnapshotPartsGetter，票 #75）。
 // 也必须装在 basicAuth 内侧：事件流是登录后的资源，只是把它换成一条不会「假死」的连接。
-// 300ms 热循环走 parts 通道（静态块命中缓存，只推变化块）；/api/state 走上面的 getSnapshot。
+// SSE 快照 tick 默认 1s（票 #132；旧值 300ms）走 parts 通道（静态块命中缓存，只推变化块）；
+// /api/state 走上面的 getSnapshot。
 installSseHeartbeat(server, { getSnapshotParts: getSnapshotParts });
 
 // 报告阅读页（/reports）与公开报告（/r/<slug>）。
