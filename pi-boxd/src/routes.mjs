@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { AgentDoc, configure } from "@earendil-works/pi-durable";
-import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME } from "./io.mjs";
+import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, loadMcpConfigCached, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME } from "./io.mjs";
 import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, resolveSkills, projectSkillsDir, USER_SKILLS_DIR, BUILTIN_SKILLS_DIR } from "./skills.mjs";
 import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR, projectCwd } from "./paths.mjs";
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
@@ -13,6 +13,7 @@ import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAg
 import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
 import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
+import { mcpConfigCacheStats } from "./mcp-config-cache.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
 import { deleteSchedule, listSchedules, loadScheduleStore, triggerSchedule, upsertSchedule } from "./schedules.mjs";
 import { readLogTail, scheduleLogDir, scheduleLogRoot } from "./schedule-log.mjs";
@@ -309,6 +310,14 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
       async handler(req, res) {
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(JSON.stringify(staticCacheStats()));
+      },
+    },
+    // MCP 配置读缓存观测（票 #129 AC-1）：命中/未命中/失效/读盘次数与 TTL。
+    "/api/mcp-stats": {
+      method: "GET",
+      async handler(req, res) {
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(mcpConfigCacheStats()));
       },
     },
     // 上下文占用：会话顶部的「上下文 xx%」和压缩按钮靠它。
@@ -1559,8 +1568,10 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
       methods: ["GET", "POST"],
       async handler(req, res) {
         if (req.method === "GET") {
+          // 票 #129 AC-1/AC-2：GET /api/mcp 走 TTL 缓存，TTL 内不重复读盘；
+          // POST 写入成功后 saveMcpConfig 会立即失效（AC-3）。
           res.writeHead(200, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify(await loadMcpConfig()));
+          return res.end(JSON.stringify(await loadMcpConfigCached()));
         }
         const { name, config, delete: del } = await readBody(req);
         const all = await loadMcpConfig();
