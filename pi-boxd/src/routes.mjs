@@ -2147,6 +2147,51 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         }
       },
     },
+    // 单会话物理删除（票 #122）：删掉指定会话及其全部历史（entries / submissions /
+    // documents 含 revisions / 属主 tasks），走既有维护窗口通道（restartRuntime）复用 #42 的
+    // 离线 SQL 清理器（cleanOrphanConversations → deleteConversationsFromDb，不新写删除 SQL）。
+    // 主会话不做特殊处理（ownerless 主会话同样可删）；忙碌会话拒绝删除（不自动 abort）。
+    // 注：清理器按属主任务级联删除同属主任务下的兄弟会话（既有 #42 语义），故删 1 条会话时
+    // 底层可能连带删掉同任务下的兄弟会话；对外仍以请求的会话为删除目标（deleted: 1）。
+    "/api/conversation/delete": {
+      method: "POST",
+      async handler(req, res) {
+        const input = await readBody(req);
+        // AC-2：只接受正整数的会话标识（JSON 里可能出现字符串/负数/NaN/缺参）。
+        const rawId = input?.conversationId;
+        const numericId = typeof rawId === "string" && rawId.trim() !== "" ? Number(rawId) : rawId;
+        if (typeof numericId !== "number" || !Number.isSafeInteger(numericId) || numericId <= 0) {
+          return sendJson(res, 400, { error: "conversationId 无效：必须为正整数" });
+        }
+        try {
+          // AC-2：库里不存在该会话 → 404（沿用 /api/conversation 与 /api/conversation/rename 的
+          // harness.conversation 存在性口径；不依赖 scanConversations 的分页上限，主会话/角色会话一视同仁）。
+          const conversation = await harness.conversation(numericId, context);
+          if (!conversation) {
+            return sendJson(res, 404, { error: `会话不存在：${numericId}` });
+          }
+          // AC-3：忙碌拒绝（沿用 findBusyConversationIds 口径）——不自动 abort，历史一条不少。
+          const busy = await findBusyConversationIds(harness, context, [numericId]);
+          if (busy.includes(numericId)) {
+            return sendJson(res, 409, {
+              error: "目标会话仍有未结束的任务，已拒绝删除",
+              rejected: [{ conversationId: numericId, reason: "仍有未结束的任务" }],
+            });
+          }
+          // AC-5：走既有维护通道（停调度 → 中止任务 → 关 Harness → 离线 SQL 删除 → 重建）；
+          // 清理失败时 restartRuntime 的 finally 仍会重新拉起服务。
+          const outcome = await restartRuntime({ reason: "conversation-delete", orphanConversationIds: [numericId] });
+          sendJson(res, 200, {
+            ok: true,
+            deleted: 1,
+            result: outcome.orphanConversations,
+            durationMs: outcome.durationMs,
+          });
+        } catch (error) {
+          sendJson(res, error?.status ?? 500, { error: error?.message ?? String(error) });
+        }
+      },
+    },
     "/api/system": {
       method: "GET",
       async handler(req, res) {
