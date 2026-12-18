@@ -299,8 +299,74 @@ export async function createRoleConversation(harness, projectName, actorType, ac
   return String(conversationId);
 }
 
+/** 一次同步操作期间复用的「会话归属索引」（票 #131）。
+ *  配置同步不再对每个会话都物化 AgentDoc 文档（那会随会话总数线性增长，且每次读都让 durable 刷新落盘）：
+ *  先用一次全量会话列表扫出候选，再按 ConversationMeta.project 收窄到本项目，
+ *  只有 meta 缺失的历史会话才回退读 AgentDoc 的 cwd 判定。
+ *  索引在一次 syncAfterConfigChange 内共享：快照 / 助理刷新 / 子 Agent 刷新 / 改名迁移
+ *  看到的是同一份候选集合与「每个会话的 AgentDoc 快照」，不会重复读文档。 */
+class ConfigSyncScope {
+  constructor(harness) {
+    this.harness = harness;
+    this.projects = null;
+    this.state = null;
+    this.records = null;
+    this.metas = new Map();
+    this.agentDocs = new Map();
+  }
+
+  /** 候选会话列表：只读一次 scan 记录（durable 不提供 cwd / project 过滤，见 #131 范围说明）。 */
+  async candidates() {
+    if (this.records === null) {
+      const { items } = await this.harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+      this.records = items;
+    }
+    return this.records;
+  }
+
+  async existingProjects() {
+    if (this.projects === null) this.projects = new Set(await listProjects());
+    return this.projects;
+  }
+
+  async destroyState() {
+    if (this.state === null) this.state = await pendingDestroyState();
+    return this.state;
+  }
+
+  /** 会话元数据（每个会话最多读一次）。 */
+  async meta(conversationId) {
+    const key = String(conversationId);
+    if (!this.metas.has(key)) {
+      this.metas.set(key, (await this.harness.snapshot(ConversationMeta, conversationId, context)) ?? null);
+    }
+    return this.metas.get(key);
+  }
+
+  /** 会话的 AgentDoc 快照（只对「需要 cwd 判定 / 需要回滚依据」的会话调用，每个会话最多读一次）。 */
+  async agentDoc(conversationId) {
+    const key = String(conversationId);
+    if (!this.agentDocs.has(key)) {
+      this.agentDocs.set(key, (await this.harness.snapshot(AgentDoc, conversationId, context)) ?? null);
+    }
+    return this.agentDocs.get(key);
+  }
+
+  /** 会话声明的项目名（ConversationMeta.project）；空 / 缺失 → null（历史会话，由 cwd 回退判定）。 */
+  async declaredProject(conversationId) {
+    const project = (await this.meta(conversationId))?.project;
+    return typeof project === "string" && project !== "" ? project : null;
+  }
+
+  /** 归属过滤（AC-10）：返回 null 表示这个会话参与本项目同步，否则返回排除原因。 */
+  async exclusion(rec) {
+    const meta = await this.meta(rec.id);
+    return exclusionReason(rec.id, meta, await this.existingProjects(), await this.destroyState());
+  }
+}
+
 /** 同步：durable 的 instructions/model 持久化在会话上，改文件不会自动更新。保存配置后调用。 */
-async function syncProjectAssistant(harness, projectName) {
+async function syncProjectAssistant(harness, projectName, scope = new ConfigSyncScope(harness)) {
   const cwd = projectCwd(projectName);
   const assistant = await loadAssistant(projectName);
   const agents = await listAgents(projectName);
@@ -308,16 +374,20 @@ async function syncProjectAssistant(harness, projectName) {
   const assistantModel = resolveAgentModel(assistant.model);
   const assistantTools = resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools);
   const assistantCompaction = compactionFor(assistant, assistantModel);
-  const existing = new Set(await listProjects());
-  const state = await pendingDestroyState();
-  const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+  const records = await scope.candidates();
   let n = 0;
   for (const rec of records) {
     if (isDegraded(rec.id)) continue; // 降级会话不读文档（会把 durable 会话再打 failed）
-    const meta = await harness.snapshot(ConversationMeta, rec.id, context);
-    if (exclusionReason(rec.id, meta, existing, state)) continue;
-    const a = await harness.snapshot(AgentDoc, rec.id, context);
-    if (a?.cwd !== cwd) continue;
+    const meta = await scope.meta(rec.id);
+    if (await scope.exclusion(rec)) continue;
+    // 项目收窄（票 #131）：meta 指到别的项目 → 直接跳过，不为它读 AgentDoc。
+    const declaredProject = await scope.declaredProject(rec.id);
+    if (declaredProject && declaredProject !== projectName) continue;
+    // meta 缺失的历史会话没有项目归属，只能回退读 AgentDoc 的 cwd 判定。
+    if (!declaredProject) {
+      const a = await scope.agentDoc(rec.id);
+      if (a?.cwd !== cwd) continue;
+    }
     const isLegacyMain = (rec.owner === null || rec.owner === undefined) && !meta?.actorType;
     if (!isLegacyMain && meta?.actorType !== "assistant") continue;
     await harness.commit((tx) => configure(tx, rec.id, {
@@ -332,24 +402,22 @@ async function syncProjectAssistant(harness, projectName) {
   if (n > 0) console.log(`[sync] 刷新${projectName === META_PROJECT ? "元项目" : "项目"}助理会话（${projectName}）：${n} 个`);
 }
 
-export async function syncSubagentInstances(harness, projectName, agentName, { resetContext = false } = {}) {
+export async function syncSubagentInstances(harness, projectName, agentName, { resetContext = false, scope = new ConfigSyncScope(harness) } = {}) {
   const def = await loadAgentDef(projectName, agentName);
   if (!def) return;
   const cwd = projectCwd(projectName);
   const tools = await resolveSessionToolsForAgent(projectName, agentName, def);
   const agentModel = resolveAgentModel(def.model);
   const agentCompaction = compactionFor(def, agentModel);
-  const existing = new Set(await listProjects());
-  const state = await pendingDestroyState();
-  const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+  const records = await scope.candidates();
 
   const targets = [];
   for (const rec of records) {
     if (isDegraded(rec.id)) continue; // 降级会话不读文档（会把 durable 会话再打 failed）
     // 情况一：会话本身就是这个 agent 角色（手动新建的会话、定时任务会话）。
     // 这类会话不在 Subagents 注册表里，以前两头都管不到 → 配置永远停在创建时的快照。
-    const meta = await harness.snapshot(ConversationMeta, rec.id, context);
-    if (exclusionReason(rec.id, meta, existing, state)) continue;
+    const meta = await scope.meta(rec.id);
+    if (await scope.exclusion(rec)) continue;
     const metaPath = meta?.agentPath ?? meta?.actorName;
     if (meta?.actorType === "agent" && metaPath === agentName && meta?.project === projectName) {
       targets.push(rec.id);
@@ -357,8 +425,14 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
     }
     // 情况二：主会话通过 subagent 工具 spawn 出来的子会话。
     if (rec.owner !== null && rec.owner !== undefined) continue;
-    const a = await harness.snapshot(AgentDoc, rec.id, context);
-    if (a?.cwd !== cwd) continue;
+    // 项目收窄（票 #131）：meta 指到别的项目 → 跳过，不为它读 AgentDoc / Subagents。
+    const declaredProject = await scope.declaredProject(rec.id);
+    if (declaredProject && declaredProject !== projectName) continue;
+    // meta 缺失的历史会话只能回退读 AgentDoc 的 cwd 判定。
+    if (!declaredProject) {
+      const a = await scope.agentDoc(rec.id);
+      if (a?.cwd !== cwd) continue;
+    }
     const st = await harness.snapshot(Subagents, rec.id, context);
     const found = Object.entries(st?.agents ?? {}).find(([name, record]) => (record.path ?? name) === agentName);
     if (!found) continue;
@@ -388,15 +462,26 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
   }
 }
 
-/** 配置同步前记录受影响会话的现有配置，失败时据此整体回滚，避免留下部分刷新的状态。 */
-async function snapshotConversationConfigs(harness, projects) {
+/** 配置同步前记录受影响会话的现有配置，失败时据此整体回滚，避免留下部分刷新的状态。
+ *  票 #131：只对项目相关会话做快照——meta 指到本项目（或本次涉及的任一项目）才读 AgentDoc；
+ *  meta 缺失的历史会话回退 cwd 判定；其它项目的会话连 AgentDoc 都不读。 */
+async function snapshotConversationConfigs(harness, projects, scope = new ConfigSyncScope(harness)) {
   const cwds = new Set(projects.map(projectCwd));
-  const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+  const projectNames = new Set(projects);
+  const records = await scope.candidates();
   const snapshots = [];
   for (const rec of records) {
     if (isDegraded(rec.id)) continue; // 降级会话不读文档（会把 durable 会话再打 failed）
-    const agent = await harness.snapshot(AgentDoc, rec.id, context);
-    if (!cwds.has(agent?.cwd)) continue;
+    const meta = await scope.meta(rec.id);
+    if (await scope.exclusion(rec)) continue;
+    // 项目收窄（票 #131）：meta 指到别的项目 → 跳过，不为它读 AgentDoc。
+    const declaredProject = await scope.declaredProject(rec.id);
+    if (declaredProject && !projectNames.has(declaredProject)) continue;
+    // 没有项目归属的历史会话回退 AgentDoc 的 cwd 判定（与旧实现同口径），
+    // 归属已确认（meta.project 命中本次涉及的项目）时也读一次快照，作为回滚依据。
+    const agent = await scope.agentDoc(rec.id);
+    if (!agent) continue;
+    if (!declaredProject && !cwds.has(agent.cwd)) continue;
     snapshots.push({
       id: rec.id,
       config: {
@@ -432,13 +517,15 @@ async function restoreConversationConfigs(harness, snapshots) {
 /** 保存 agent/assistant 后调用：刷新相关主会话 + 已 spawn 的直属 Agent */
 export async function syncAfterConfigChange(harness, { scope, projectName, agentName }) {
   const projects = scope === "global" ? await listProjects() : [projectName];
-  const snapshots = await snapshotConversationConfigs(harness, projects);
+  // 一次同步操作共享同一份会话归属索引与文档快照（票 #131）。
+  const index = new ConfigSyncScope(harness);
+  const snapshots = await snapshotConversationConfigs(harness, projects, index);
   try {
     for (const p of projects) {
-      await syncProjectAssistant(harness, p);
+      await syncProjectAssistant(harness, p, index);
       if (agentName) {
         try {
-          await syncSubagentInstances(harness, p, agentName, { resetContext: true });
+          await syncSubagentInstances(harness, p, agentName, { resetContext: true, scope: index });
         } catch (error) {
           // 配置先落盘；暂时不可达的 MCP 恢复后会在 reload/startup 时重新同步。
           console.error(`[sync] 暂未刷新Agent ${p}/${agentName}: ${error.message}`);
@@ -462,13 +549,21 @@ export async function syncAfterConfigChange(harness, { scope, projectName, agent
 export async function renameAgentReferences(harness, { scope, projectName, oldPath, newPath }) {
   const projects = scope === "global" ? await listProjects() : [projectName];
   const projectCwds = new Set(projects.map((name) => projectCwd(name)));
+  const projectNames = new Set(projects);
   const inSubtree = (path) => path === oldPath || (typeof path === "string" && path.startsWith(`${oldPath}/`));
   const remap = (path) => newPath + path.slice(oldPath.length);
-  const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+  const index = new ConfigSyncScope(harness);
+  const records = await index.candidates();
   for (const record of records) {
     if (isDegraded(record.id)) continue; // 降级会话不读文档（会把 durable 会话再打 failed）
-    const agent = await harness.snapshot(AgentDoc, record.id, context);
-    if (!projectCwds.has(agent?.cwd)) continue;
+    const meta = await index.meta(record.id);
+    if (await index.exclusion(record)) continue;
+    // 项目收窄（票 #131）：别的项目的会话不读 AgentDoc，也不参与改名迁移。
+    const declaredProject = await index.declaredProject(record.id);
+    if (declaredProject && !projectNames.has(declaredProject)) continue;
+    const agent = await index.agentDoc(record.id);
+    if (!agent) continue;
+    if (!declaredProject && !projectCwds.has(agent.cwd)) continue;
     await harness.commit(async (tx) => {
       // 1) 会话元数据里的层级身份。
       const meta = await tx.doc(ConversationMeta, record.id);
