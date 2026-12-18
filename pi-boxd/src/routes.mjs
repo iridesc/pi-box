@@ -1262,7 +1262,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           validateAgentConfig({ tools, mcps, mcpTools, reports, skills, role: "agent" });
           // 强制子会话模式（票 #61）：非法取值当场报错并说明合法取值。
           normalizeSpawnSession(rawSpawnSession);
-          // 自动压缩配置（票 #113 AC-1）：开关 + 三个百分比，百分比必须是 0~100 的整数。
+          // 自动压缩配置（票 #113 AC-1）：开关 + 三个百分比，百分比必须是 1~99 的整数（端点 0/100 拒绝，与解析层同口径）。
           normalizeCompactionInput(rawCompaction);
         } catch (error) {
           res.writeHead(400, { "Content-Type": "application/json" });
@@ -1510,7 +1510,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           validateAgentConfig({ tools, mcps, mcpTools, reports, skills, role: "assistant" });
           // 强制子会话模式（票 #61）：非法取值当场报错并说明合法取值。
           normalizeSpawnSession(rawSpawnSession);
-          // 自动压缩配置（票 #113 AC-1）：开关 + 三个百分比，百分比必须是 0~100 的整数。
+          // 自动压缩配置（票 #113 AC-1）：开关 + 三个百分比，百分比必须是 1~99 的整数（端点 0/100 拒绝，与解析层同口径）。
           normalizeCompactionInput(rawCompaction);
           const { skills: resolvedSkills, missing, invalid } = await resolveSkills(skills, project);
           if (missing.length > 0) {

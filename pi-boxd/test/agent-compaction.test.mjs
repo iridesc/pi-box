@@ -11,8 +11,8 @@
 //           keepRecentTokens   = round(W × 保留比例%)
 //         未启用返回 null（调用方据此不覆盖会话压缩配置）。
 // - AC-4：128k / 200k / 1M 窗口边界；百分比为 0 / 100 / 越界 / 小数 / 非数字：
-//         保存路径明确报错（normalizeCompaction，区间 0~100，票 #113 AC-1 同口径），
-//         换算层（resolveCompactionSettings）对端点 0 / 100 仍抛 RangeError（端点无合法换算语义），
+//         保存路径明确报错（normalizeCompaction，区间 1~99，与解析层 / 换算层同一口径，票 #113 返工 F-1），
+//         换算层（resolveCompactionSettings）对端点 0 / 100 同样抛 RangeError（端点无合法换算语义），
 //         手写文件解析宽松回落默认值（写清并在测试中固定）。
 // - AC-5：未声明压缩配置的旧定义解析/序列化结果不含任何压缩字段（字节级不变），
 //         且 resolveCompactionSettings 返回 null（默认行为不变）。
@@ -250,20 +250,20 @@ test("AC-4：自定义百分比（阈值 75 / 起点 50 / 保留 10）在 1M 窗
   assert.equal(settings.backgroundTokens, 262144);    // round(1048576 × 0.5) − 262144
 });
 
-test("AC-4：越界 / 小数 / 非数字 → 保存路径 normalizeCompaction 明确拒绝（区间 0~100，票 #113 AC-1）", () => {
+test("AC-4：端点 0 / 100 与越界 / 小数 / 非数字 → 保存路径 normalizeCompaction 明确拒绝（区间 1~99，与解析层同口径）", () => {
   for (const key of ["threshold", "backgroundStart", "keepRatio"]) {
-    for (const bad of [-5, 101, 90.5, "abc", NaN, Infinity]) {
-      assert.throws(() => normalizeCompaction({ enabled: true, [key]: bad }), /0~100 的整数/, `${key}=${bad}`);
+    for (const bad of [0, 100, -5, 101, 90.5, "abc", "", "  ", "0x10", "1e2", NaN, Infinity]) {
+      assert.throws(() => normalizeCompaction({ enabled: true, [key]: bad }), /1~99 的整数/, `${key}=${JSON.stringify(bad)}`);
     }
   }
   assert.throws(() => normalizeCompaction({ enabled: "yes" }), /enabled 必须是布尔值/);
   assert.throws(() => normalizeCompaction({ unknownKey: 1 }), /不认识的字段/);
   assert.throws(() => normalizeCompaction("nope"), /必须是对象/);
-  // 合法值（含两个边界 0 / 100，票 #113 AC-1 的路由层同口径）原样通过；undefined / null = 未传（保留旧值语义）
-  assert.deepEqual(normalizeCompaction({ enabled: true, threshold: 0, backgroundStart: 100, keepRatio: 50 }),
-    { enabled: true, threshold: 0, backgroundStart: 100, keepRatio: 50 });
+  // 合法值（含两个边界 1 / 99）原样通过；undefined / null = 未传（保留旧值语义）
   assert.deepEqual(normalizeCompaction({ enabled: true, threshold: 1, backgroundStart: 99, keepRatio: 50 }),
     { enabled: true, threshold: 1, backgroundStart: 99, keepRatio: 50 });
+  // 数字字符串（纯十进制整数写法）强转成整数
+  assert.deepEqual(normalizeCompaction({ enabled: true, threshold: "85" }), { enabled: true, threshold: 85 });
   assert.equal(normalizeCompaction(undefined), undefined);
   assert.equal(normalizeCompaction(null), null);
 });
@@ -280,8 +280,18 @@ test("AC-4：saveAgentFile 对非法压缩配置报错且不改动已有文件",
     () => saveAgentFile(project, "strict", "project", {
       model: "faux/faux-1", tools: ["read"], compaction: { enabled: true, threshold: 101 }, instructions: "bad",
     }),
-    /0~100 的整数/,
+    /1~99 的整数/,
   );
+  // 端点 0 / 100 同样是非法值：拒绝且不改文件（返工 F-1：不能落盘后再被解析层静默丢弃）
+  for (const bad of [0, 100]) {
+    await assert.rejects(
+      () => saveAgentFile(project, "strict", "project", {
+        model: "faux/faux-1", tools: ["read"], compaction: { enabled: true, threshold: bad }, instructions: "bad",
+      }),
+      /1~99 的整数/,
+      `threshold=${bad}`,
+    );
+  }
   const def = await loadAgentDef(project, "strict");
   assert.equal(def.instructions, "keep me");
   assert.deepEqual(def.compaction, { enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 });

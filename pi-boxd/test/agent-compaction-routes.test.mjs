@@ -1,10 +1,11 @@
 // 票 #113（父 spec #109）：/api/agents 与 /api/assistant 读写并校验自动压缩配置。
 //
 // 覆盖：
-// - AC-1：POST /api/agents 与 /api/assistant 接受开关 + 三个百分比，校验为 0~100 的整数
-//         （非整数 / 越界 / 非数字 → 400 并说明原因）；合法值写进对应 .md frontmatter。
-//         注：路由层按本票 AC-1 的字面区间 0~100（端点 0 / 100 可保存），
-//         与 #111 换算层 normalizeCompaction 的 1~99 刻意分开（见 test 末尾的取舍说明）。
+// - AC-1：POST /api/agents 与 /api/assistant 接受开关 + 三个百分比，校验为 1~99 的整数
+//         （非整数 / 越界 / 端点 0 与 100 / 非数字 → 400 并说明原因）；合法值写进对应 .md frontmatter。
+//         区间口径（票 #113 返工 F-1）：保存层 / 解析层 / 换算层统一为 1~99 ——
+//         端点 0 / 100 没有合法的 token 换算语义（见 agents.mjs COMPACTION_PERCENT_RANGE），
+//         路由层拒绝它们，而不是「存得进、parseAgentDef 读不回」。
 // - AC-2：GET /api/agents（agent 树）与 GET /api/assistant 读回 compaction 字段，
 //         未配置时为 {}，并附 compactionDefaults（禁用 / 90 / 80 / 30）供界面展示默认。
 // - AC-3：保存时未传 compaction（旧客户端）不抹掉已有配置；只改一个压缩字段不影响其它压缩字段。
@@ -112,34 +113,57 @@ test("AC-1：POST /api/agents 合法压缩配置写进 frontmatter，parseAgentD
   assert.deepEqual((await loadAgentDef("demo", "writer1")).compaction, { enabled: true, threshold: 85, backgroundStart: 70, keepRatio: 25 });
 });
 
-test("AC-1：百分比端点 0 / 100 与开关 false 均被接受（路由层区间 0~100）", async () => {
+test("AC-1：百分比端点 0 / 100 被拒绝（400 + 说明合法区间 1~99），不落盘；开关 false 合法", async () => {
   const routes = buildExtraRoutes(fakeHarness(), {}, null);
-  // 开关 false：不启用。三个百分比在路由层允许端点 0 / 100（AC-1 字面区间）。
-  // 注意：0 / 100 在换算层（#111 resolveCompactionSettings）没有合法换算语义，
-  // 见文件末尾「区间取舍」测试；此处只验证保存/读回不被拒。
+  // 端点 0 / 100 没有合法的 token 换算语义：路由层与解析层/换算层同一口径 → 明确拒绝（返工 F-1）。
+  for (const [compaction, pattern] of [
+    [{ enabled: false, threshold: 100 }, /compaction\.threshold.*1~99 的整数/],
+    [{ enabled: false, backgroundStart: 0 }, /compaction\.backgroundStart.*1~99 的整数/],
+    [{ enabled: false, keepRatio: 100 }, /compaction\.keepRatio.*1~99 的整数/],
+    [{ enabled: true, threshold: 0, backgroundStart: 100, keepRatio: 0 }, /compaction\.threshold.*1~99 的整数/],
+  ]) {
+    const res = await call(routes["/api/agents"], {
+      method: "POST", headers: { host: "x" },
+      body: agentPayload({ name: "writer-endpoint", compaction }),
+    });
+    assert.equal(res.status, 400, JSON.stringify(compaction));
+    assert.match(JSON.parse(res.body).error, pattern, JSON.stringify(compaction));
+  }
+  // 拒绝之后没有文件落盘
+  await assert.rejects(() => readFile(agentFile("demo", "writer-endpoint"), "utf-8"));
+
+  // 开关 false + 合法百分比（含边界 1 / 99）可以保存，且 parseAgentDef 读回一致
   const res = await call(routes["/api/agents"], {
     method: "POST", headers: { host: "x" },
     body: agentPayload({
       name: "writer2",
-      compaction: { enabled: false, threshold: 100, backgroundStart: 0, keepRatio: 100 },
+      compaction: { enabled: false, threshold: 99, backgroundStart: 1, keepRatio: 99 },
     }),
   });
   assert.equal(res.status, 200, res.body);
   const text = await readFile(agentFile("demo", "writer2"), "utf-8");
   const fm = frontmatter(text);
   assert.match(fm, /^autoCompaction: false$/m);
-  assert.match(fm, /^compactionThreshold: 100$/m);
-  assert.match(fm, /^backgroundCompactionStart: 0$/m);
-  assert.match(fm, /^compactionKeepRatio: 100$/m);
+  assert.match(fm, /^compactionThreshold: 99$/m);
+  assert.match(fm, /^backgroundCompactionStart: 1$/m);
+  assert.match(fm, /^compactionKeepRatio: 99$/m);
+  assert.deepEqual(parseAgentDef(text).compaction, { enabled: false, threshold: 99, backgroundStart: 1, keepRatio: 99 });
 });
 
 test("AC-1：POST /api/agents 非法压缩值 → 400 并说明原因，不落盘", async () => {
   const routes = buildExtraRoutes(fakeHarness(), {}, null);
   const bad = [
-    [{ enabled: true, threshold: -1 }, /compaction\.threshold.*0~100 的整数/],
-    [{ enabled: true, threshold: 101 }, /compaction\.threshold.*0~100 的整数/],
-    [{ enabled: true, backgroundStart: 80.5 }, /compaction\.backgroundStart.*0~100 的整数/],
-    [{ enabled: true, keepRatio: "abc" }, /compaction\.keepRatio.*0~100 的整数/],
+    [{ enabled: true, threshold: 0 }, /compaction\.threshold.*1~99 的整数/],
+    [{ enabled: true, threshold: -1 }, /compaction\.threshold.*1~99 的整数/],
+    [{ enabled: true, threshold: 100 }, /compaction\.threshold.*1~99 的整数/],
+    [{ enabled: true, threshold: 101 }, /compaction\.threshold.*1~99 的整数/],
+    [{ enabled: true, backgroundStart: 80.5 }, /compaction\.backgroundStart.*1~99 的整数/],
+    [{ enabled: true, backgroundStart: 0 }, /compaction\.backgroundStart.*1~99 的整数/],
+    [{ enabled: true, keepRatio: "abc" }, /compaction\.keepRatio.*1~99 的整数/],
+    [{ enabled: true, keepRatio: "" }, /compaction\.keepRatio.*1~99 的整数/],
+    [{ enabled: true, keepRatio: " " }, /compaction\.keepRatio.*1~99 的整数/],
+    [{ enabled: true, keepRatio: "0x10" }, /compaction\.keepRatio.*1~99 的整数/],
+    [{ enabled: true, keepRatio: "1e2" }, /compaction\.keepRatio.*1~99 的整数/],
     [{ enabled: "yes" }, /compaction\.enabled 必须是布尔值/],
     [{ enabled: true, unknownKey: 1 }, /compaction 不认识的字段/],
     ["nope", /compaction 必须是对象/],
@@ -186,9 +210,12 @@ test("AC-1：POST /api/assistant 非法压缩值 → 400 并说明原因，不�
   await mkdir(join(root, "workspace", project, ".pi", "agents"), { recursive: true });
   const routes = buildExtraRoutes(fakeHarness(), {}, null);
   for (const [compaction, pattern] of [
-    [{ enabled: true, threshold: 101 }, /compaction\.threshold.*0~100 的整数/],
-    [{ enabled: true, keepRatio: -3 }, /compaction\.keepRatio.*0~100 的整数/],
-    [{ enabled: true, backgroundStart: 1.5 }, /compaction\.backgroundStart.*0~100 的整数/],
+    [{ enabled: true, threshold: 0 }, /compaction\.threshold.*1~99 的整数/],
+    [{ enabled: true, threshold: 101 }, /compaction\.threshold.*1~99 的整数/],
+    [{ enabled: true, keepRatio: -3 }, /compaction\.keepRatio.*1~99 的整数/],
+    [{ enabled: true, keepRatio: 100 }, /compaction\.keepRatio.*1~99 的整数/],
+    [{ enabled: true, backgroundStart: 1.5 }, /compaction\.backgroundStart.*1~99 的整数/],
+    [{ enabled: true, backgroundStart: 0 }, /compaction\.backgroundStart.*1~99 的整数/],
     [{ enabled: 1 }, /compaction\.enabled 必须是布尔值/],
   ]) {
     const res = await call(routes["/api/assistant"], {
@@ -380,20 +407,130 @@ test("AC-4：路由保存的压缩配置经 parseAgentDef 读回等价，且再�
   assert.deepEqual(parseAgentDef(await readFile(agentFile("demo", "roundtrip"), "utf-8")).compaction, compaction);
 });
 
-test("AC-1 与 #111 的区间取舍：路由/保存层接受 0~100，换算层 resolveCompactionSettings 对端点仍抛 RangeError", async () => {
-  // 路由层与保存层（本票 AC-1 字面区间）：0 / 100 合法可保存
-  assert.deepEqual(normalizeCompactionInput({ enabled: true, threshold: 0, backgroundStart: 100, keepRatio: 0 }),
-    { enabled: true, threshold: 0, backgroundStart: 100, keepRatio: 0 });
-  assert.deepEqual(normalizeCompaction({ enabled: true, threshold: 0, backgroundStart: 100, keepRatio: 0 }),
-    { enabled: true, threshold: 0, backgroundStart: 100, keepRatio: 0 });
-  // 换算层（#111）：端点 0 / 100 没有合法换算语义 → 明确拒绝
+test("AC-1 / AC-4 / #111 的口径一致：路由层、保存层、解析层、换算层都以 1~99 为合法区间，端点 0 / 100 一律拒绝", async () => {
+  const routes = buildExtraRoutes(fakeHarness(), {}, null);
+  // 保存层与路由层：端点 0 / 100 不在区间 → 拒绝，错误正文写明合法区间 1~99
   for (const key of ["threshold", "backgroundStart", "keepRatio"]) {
-    assert.throws(() => resolveCompactionSettings({ compaction: { enabled: true, [key]: 0 } }, 131072), RangeError, `${key}=0`);
-    assert.throws(() => resolveCompactionSettings({ compaction: { enabled: true, [key]: 100 } }, 131072), RangeError, `${key}=100`);
+    for (const bad of [0, 100]) {
+      assert.throws(() => normalizeCompactionInput({ enabled: true, [key]: bad }), /1~99 的整数/, `${key}=${bad}`);
+      assert.throws(() => normalizeCompaction({ enabled: true, [key]: bad }), /1~99 的整数/, `${key}=${bad}`);
+      // 换算层：端点没有合法换算语义 → 明确抛 RangeError（不是静默改写）
+      assert.throws(() => resolveCompactionSettings({ compaction: { enabled: true, [key]: bad } }, 131072), RangeError, `${key}=${bad}`);
+      // 路由（HTTP）：400，不落盘
+      const res = await call(routes["/api/agents"], {
+        method: "POST", headers: { host: "x" },
+        body: agentPayload({ name: "endpoint-parity", compaction: { enabled: true, [key]: bad } }),
+      });
+      assert.equal(res.status, 400, `${key}=${bad}`);
+      assert.match(JSON.parse(res.body).error, /1~99 的整数/, `${key}=${bad}`);
+    }
   }
+  await assert.rejects(() => readFile(agentFile("demo", "endpoint-parity"), "utf-8"));
+
+  // 合法区间两端 1 / 99 与中间值：路由保存 → parseAgentDef 读回等价 → 换算层接受
+  const edge = { enabled: true, threshold: 99, backgroundStart: 1, keepRatio: 99 };
+  const res = await call(routes["/api/agents"], {
+    method: "POST", headers: { host: "x" },
+    body: agentPayload({ name: "edge-ok", compaction: edge }),
+  });
+  assert.equal(res.status, 200, res.body);
+  assert.deepEqual(parseAgentDef(await readFile(agentFile("demo", "edge-ok"), "utf-8")).compaction, edge);
+  const settings = resolveCompactionSettings({ compaction: edge }, 131072);
+  assert.equal(settings.enabled, true);
+  assert.equal(settings.reserveTokens, 1311);        // round(131072 × 0.01)
+  assert.equal(settings.keepRecentTokens, 129761);   // round(131072 × 0.99)
+
   // 非整数 / 越界两边都拒绝
   for (const bad of [-1, 101, 1.5, "abc"]) {
-    assert.throws(() => normalizeCompactionInput({ enabled: true, threshold: bad }), /0~100 的整数/);
-    assert.throws(() => normalizeCompaction({ enabled: true, threshold: bad }), /0~100 的整数/);
+    assert.throws(() => normalizeCompactionInput({ enabled: true, threshold: bad }), /1~99 的整数/);
+    assert.throws(() => normalizeCompaction({ enabled: true, threshold: bad }), /1~99 的整数/);
   }
+});
+
+// ── 返工 F-1 回归：保存后 parseAgentDef 必须读回等价（不得存得进读不回）────────────
+
+test("F-1 回归：用当前接口接受的任意配置保存后，parseAgentDef / GET 读回都等价；再保存（旧客户端 / 部分更新）不会丢字段", async () => {
+  const routes = buildExtraRoutes(fakeHarness(), {}, null);
+  // 旧报告里的复现 payload（端点 100 / 0 / 100）现在必须在路由层就被拒绝，不能落盘
+  const endpointPayload = { enabled: true, threshold: 100, backgroundStart: 0, keepRatio: 100 };
+  const rejected = await call(routes["/api/agents"], {
+    method: "POST", headers: { host: "x" },
+    body: agentPayload({ name: "f1-endpoint", compaction: endpointPayload }),
+  });
+  assert.equal(rejected.status, 400);
+  await assert.rejects(() => readFile(agentFile("demo", "f1-endpoint"), "utf-8"));
+
+  // 合法配置：保存 → 解析读回等价（逐个字段都比，不只比 frontmatter 文本）
+  const compaction = { enabled: true, threshold: 85, backgroundStart: 70, keepRatio: 25 };
+  const saved = await call(routes["/api/agents"], {
+    method: "POST", headers: { host: "x" },
+    body: agentPayload({ name: "f1-roundtrip", compaction }),
+  });
+  assert.equal(saved.status, 200, saved.body);
+  const savedText = await readFile(agentFile("demo", "f1-roundtrip"), "utf-8");
+  assert.deepEqual(parseAgentDef(savedText).compaction, compaction);
+  assert.deepEqual((await loadAgentDef("demo", "f1-roundtrip")).compaction, compaction);
+
+  // 旧客户端式保存（只改 instructions，不带 compaction）→ 压缩字段一行不丢
+  const legacy = await call(routes["/api/agents"], {
+    method: "POST", headers: { host: "x" },
+    body: agentPayload({ name: "f1-roundtrip", instructions: "只改正文" }),
+  });
+  assert.equal(legacy.status, 200, legacy.body);
+  assert.deepEqual(parseAgentDef(await readFile(agentFile("demo", "f1-roundtrip"), "utf-8")).compaction, compaction);
+
+  // 部分更新只给一个字段 → 其余压缩字段保留（AC-3）
+  const partial = await call(routes["/api/agents"], {
+    method: "POST", headers: { host: "x" },
+    body: agentPayload({ name: "f1-roundtrip", compaction: { threshold: 50 } }),
+  });
+  assert.equal(partial.status, 200, partial.body);
+  const afterPartial = { enabled: true, threshold: 50, backgroundStart: 70, keepRatio: 25 };
+  assert.deepEqual(parseAgentDef(await readFile(agentFile("demo", "f1-roundtrip"), "utf-8")).compaction, afterPartial);
+
+  // GET /api/agents 读回的与 parseAgentDef 一致
+  const tree = await call(routes["/api/agents"], {
+    method: "GET", url: "/api/agents?project=demo", headers: { host: "x" },
+  });
+  assert.equal(tree.status, 200);
+  const node = JSON.parse(tree.body).agents.find((a) => a.path === "f1-roundtrip");
+  assert.deepEqual(node.compaction, afterPartial);
+
+  // 部分更新里给出端点值 → 400，且文件保持原状（不会被部分写入）
+  const badPartial = await call(routes["/api/agents"], {
+    method: "POST", headers: { host: "x" },
+    body: agentPayload({ name: "f1-roundtrip", compaction: { keepRatio: 100 } }),
+  });
+  assert.equal(badPartial.status, 400);
+  assert.match(JSON.parse(badPartial.body).error, /compaction\.keepRatio.*1~99 的整数/);
+  assert.deepEqual(parseAgentDef(await readFile(agentFile("demo", "f1-roundtrip"), "utf-8")).compaction, afterPartial);
+});
+
+test("F-1 回归：/api/assistant 端点值 400 且不落盘；合法值保存后 loadAssistant 读回等价", async () => {
+  const project = "p113-f1-assistant";
+  await mkdir(join(root, "workspace", project, ".pi", "agents"), { recursive: true });
+  const routes = buildExtraRoutes(fakeHarness(), {}, null);
+
+  const bad = await call(routes["/api/assistant"], {
+    method: "POST", headers: { host: "x" },
+    body: assistantPayload(project, { compaction: { enabled: true, threshold: 100, backgroundStart: 0, keepRatio: 100 } }),
+  });
+  assert.equal(bad.status, 400);
+  assert.match(JSON.parse(bad.body).error, /compaction\.threshold.*1~99 的整数/);
+  await assert.rejects(() => readFile(assistantFile(project), "utf-8"));
+
+  const compaction = { enabled: true, threshold: 92, backgroundStart: 75, keepRatio: 20 };
+  const ok = await call(routes["/api/assistant"], {
+    method: "POST", headers: { host: "x" },
+    body: assistantPayload(project, { compaction }),
+  });
+  assert.equal(ok.status, 200, ok.body);
+  assert.deepEqual(parseAgentDef(await readFile(assistantFile(project), "utf-8")).compaction, compaction);
+  assert.deepEqual((await loadAssistant(project)).compaction, compaction);
+
+  // GET /api/assistant 读回等价
+  const got = await call(routes["/api/assistant"], {
+    method: "GET", url: `/api/assistant?project=${project}`, headers: { host: "x" },
+  });
+  assert.deepEqual(JSON.parse(got.body).assistant.compaction, compaction);
 });
