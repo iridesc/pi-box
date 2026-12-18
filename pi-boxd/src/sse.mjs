@@ -13,6 +13,26 @@ const SNAPSHOT_TICK_MS = 300;
 const HEARTBEAT_MS = 15000;
 const ERROR_NOTICE_GAP_MS = 5000;
 const MAX_FAIL_STREAK = 5;
+/** 客户端回报的静态块版本（sv= 查询参数）长度上限，超过视为无效。 */
+const MAX_SV_CHARS = 2048;
+
+/** 解析客户端回报的已持有静态块版本（{ [块名]: 版本号 }）；缺失/非法一律当“什么都没持有”。 */
+export function readClientStaticVersions(url) {
+  try {
+    const parsed = new URL(url ?? "/", "http://localhost");
+    const sv = parsed.searchParams.get("sv");
+    if (!sv || sv.length > MAX_SV_CHARS) return {};
+    const obj = JSON.parse(sv);
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+    const out = {};
+    for (const [name, version] of Object.entries(obj)) {
+      if (typeof version === "string") out[name] = version;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 /** 允许测试注入更快的心跳/快照节奏，生产用默认值。 */
 function timingOf(options = {}) {
   return {
@@ -25,10 +45,16 @@ function timingOf(options = {}) {
 
 /**
  * @param {import("node:http").Server} server
- * @param {{ getSnapshot: () => Promise<unknown> }} options
+ * @param {{
+ *   getSnapshot?: () => Promise<unknown>,
+ *   // 动静分离模式（票 #57）：返回 { dynamic, static: { blocks, versions } }。
+ *   // 提供时每个连接只推 dynamic 变化 + 客户端未持有的静态块（按 sv= 回报的版本）。
+ *   getSnapshotParts?: () => Promise<{ dynamic: object, static: { blocks: Record<string, object>, versions: Record<string, string> } }>,
+ * }} options
  */
-export function installSseHeartbeat(server, { getSnapshot, ...rest }) {
+export function installSseHeartbeat(server, { getSnapshot, getSnapshotParts, ...rest }) {
   const timing = timingOf(rest);
+  const partsMode = typeof getSnapshotParts === "function";
   const handlers = server.listeners("request");
   server.removeAllListeners("request");
   server.on("request", (req, res) => {
@@ -59,6 +85,9 @@ export function installSseHeartbeat(server, { getSnapshot, ...rest }) {
     let lastJson = "";
     let failStreak = 0;
     let lastErrorNotice = 0;
+    // 动静分离模式：本连接已经推出去的静态块版本基线（初值 = 客户端 sv= 回报的持有版本）。
+    // 每个连接独立一份：一个客户端收过的块不影响其它客户端的基线。
+    const heldStatic = partsMode ? readClientStaticVersions(req.url) : null;
 
     const stop = () => {
       if (closed) return;
@@ -84,9 +113,40 @@ export function installSseHeartbeat(server, { getSnapshot, ...rest }) {
 
     const tick = setInterval(async () => {
       if (closed) return;
-      let snapshot;
+      let payloadJson = null;
       try {
-        snapshot = await getSnapshot();
+        if (partsMode) {
+          // 动静分离：dynamic 变化照推（AC-5）；静态块只推客户端未持有的（AC-2）。
+          const parts = await getSnapshotParts();
+          const dynamicJson = JSON.stringify(parts?.dynamic ?? null);
+          const dynamicChanged = dynamicJson !== lastJson;
+          const changed = Object.entries(parts?.static?.versions ?? {})
+            .filter(([name, version]) => heldStatic[name] !== version);
+          if (dynamicChanged) lastJson = dynamicJson;
+          if (!dynamicChanged && changed.length === 0) {
+            failStreak = 0;
+            return;
+          }
+          const payload = {};
+          if (dynamicChanged) payload.dynamic = parts.dynamic;
+          if (changed.length > 0) {
+            payload.static = {};
+            for (const [name, version] of changed) {
+              payload.static[name] = { version, data: parts.static.blocks[name] };
+              heldStatic[name] = version;
+            }
+          }
+          payloadJson = JSON.stringify(payload);
+        } else {
+          const snapshot = await getSnapshot();
+          const json = JSON.stringify(snapshot);
+          if (json === lastJson) {
+            failStreak = 0;
+            return;
+          }
+          lastJson = json;
+          payloadJson = json;
+        }
       } catch (error) {
         failStreak += 1;
         const now = Date.now();
@@ -102,15 +162,7 @@ export function installSseHeartbeat(server, { getSnapshot, ...rest }) {
       }
       if (closed) return;
       failStreak = 0;
-      let json;
-      try {
-        json = JSON.stringify(snapshot);
-      } catch {
-        return;
-      }
-      if (json === lastJson) return;
-      lastJson = json;
-      write(`data: ${json}\n\n`);
+      write(`data: ${payloadJson}\n\n`);
     }, timing.tickMs);
 
     // 心跳：真实半开的连接会在写入时暴露出来，顺便让反代不判定空闲。

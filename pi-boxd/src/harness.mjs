@@ -19,9 +19,7 @@ import {
   listProjects,
   listAgents,
   listAgentTree,
-  listGlobalAgents,
   loadAssistant,
-  loadProjectIcon,
   loadEnabledAgentDef,
   assistantInstructions,
   resolveAgentModel,
@@ -31,9 +29,6 @@ import {
   setAssistantRequiredTools,
   setMcpToolsByServer,
   setToolCatalog,
-  availableToolNames,
-  toolCatalog,
-  mcpCatalog,
 } from "./agents.mjs";
 import { directParentAgentPath } from "./agent-parent.mjs";
 import { exclusionReason, pendingDestroyState } from "./project-destroy.mjs";
@@ -47,7 +42,7 @@ import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/p
 import { SkillsExtension } from "./skills-extension.mjs";
 import { ToolGuardExtension } from "./tool-guard-extension.mjs";
 import { PathGuardExtension } from "./path-guard-extension.mjs";
-import { listSchedules } from "./schedules.mjs";
+import { getStaticBlocks, invalidateStaticCache } from "./snapshot-cache.mjs";
 import { ensureSandbox, conversationSandboxScope, sandboxDirFor, sandboxEnv } from "./runtime-guard.mjs";
 
 const context = BACKGROUND_CONTEXT;
@@ -412,6 +407,8 @@ export async function syncAfterConfigChange(harness, { scope, projectName, agent
     }
     throw error;
   }
+  // 配置已变 → 静态块缓存失效（票 #57）：Agent 树 / 助理提示词下次读取时重建。
+  invalidateStaticCache();
 }
 
 /** Agent 改名 / 移动后迁移会话引用：ConversationMeta 的层级身份与各会话 Subagents 的
@@ -472,6 +469,8 @@ export async function syncAllConfig(harness) {
       }
     }
   }
+  // 全量对账（启动 / MCP reload 后）静态块缓存失效（票 #57）：工具目录与 Agent 树可能已变。
+  invalidateStaticCache();
 }
 
 /** 把 LiveState 折叠成前端可消费的 agent 状态字符串。 */
@@ -617,9 +616,34 @@ export async function backfillLegacySpawnedSessions(conversations, project, load
   return conversations;
 }
 
-/** 完整快照：会话 + cwd/project + agentsByProject + assistantByProject + agentsStatus + assistantStatus + 全局 model */
-export async function boxSnapshot(harness) {
-  const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+/** 会话扫描：分页取完全部会话（票 #57 AC-4）。
+ *  旧实现写死 limit=1000，超出后静默截断（快照少显示会话）；
+ *  这里按游标继续翻页直到没有下一页。其它调用点（项目删除 / 定时任务列表）
+ *  不在本票范围内，保持原样。 */
+const CONVERSATION_SCAN_PAGE = 1000;
+
+async function scanAllConversations(harness) {
+  return harness.commit(async (tx) => {
+    const records = [];
+    let cursor;
+    for (;;) {
+      const page = await tx.scanConversations({}, CONVERSATION_SCAN_PAGE, cursor);
+      records.push(...page.items);
+      if (page.next === undefined) break;
+      cursor = page.next;
+    }
+    return records;
+  }, context);
+}
+
+/** 快照动静分离装配（票 #57）：
+ *    dynamic —— 会话、任务图、模型、项目与状态聚合：每次推送都要重算；
+ *    static  —— Agent 定义树 / 助理提示词 / 项目图标 / 定时任务配置 / 工具目录：
+ *               经 snapshot-cache 缓存并带内容哈希版本号，SSE 只推变化块。
+ *  返回 { dynamic, static: { blocks, versions } }；
+ *  boxSnapshot() 是把它展平成旧完整快照的兼容包装（/api/state 继续用）。 */
+export async function boxSnapshotParts(harness, { staticFresh = false } = {}) {
+  const records = await scanAllConversations(harness);
   // 1.5.0 移除了 harness.taskGraph()：改成取一次 watch 的当前值就停掉（旧代码从不 stop，本身就是泄漏）。
   const graphWatch = await harness.watchTaskGraph(context);
   const taskGraph = graphWatch.value;
@@ -672,25 +696,14 @@ export async function boxSnapshot(harness) {
   const projectSet = new Set(projects);
   const activeConversations = conversations.filter((c) =>
     !destroyState.conversationIds.has(Number(c.id)) && (c.project == null || projectSet.has(c.project)));
-  const agentsByProject = {};
-  const assistantByProject = {};
-  const schedulesByProject = {};
+  // 静态块（缓存）：Agent 树 / 助理 / 图标 / 定时任务配置 / 工具目录。
+  const staticParts = await getStaticBlocks({ fresh: staticFresh });
   const agentsStatus = {}; // { [project]: { [name]: { status, conversationId } } }
   const assistantStatus = {}; // { [project]: { status, conversationId, conversationIds } }
-  const projectIcons = {}; // { [project]: emoji } —— 只有自定义过的项目才有键
   for (const p of projects) {
-    // 左侧树按层级展示 → 用整棵树（含嵌套）；每个条目带 path / parentPath / depth。
-    agentsByProject[p] = await listAgentTree(p);
-    const icon = await loadProjectIcon(p);
-    if (icon) projectIcons[p] = icon;
-    // 助理授权页的完整 agent 目录（含全局候选）只在打开编辑器时需要，
-    // 改由 GET /api/agents/catalog 按需获取，不再随每次快照推送。
-    assistantByProject[p] = await loadAssistant(p);
-    const scheduleState = await listSchedules(p);
-    schedulesByProject[p] = scheduleState.schedules;
     agentsStatus[p] = {};
     // 旧的独立定时会话没有 ConversationMeta；从持久化运行记录补齐归属。
-    for (const run of scheduleState.runs) {
+    for (const run of staticParts.runsByProject[p] ?? []) {
       const conversation = activeConversations.find((item) => item.id === String(run.conversationId));
       // assistant 模式的运行记录也会指向 ownerless 主会话，不能把主会话误标成定时任务会话。
       if (!conversation?.owner || conversation.actorType) continue;
@@ -723,24 +736,36 @@ export async function boxSnapshot(harness) {
     agentsStatus[p] = aggregated.agents;
     assistantStatus[p] = aggregated.assistant;
   }
-  return {
+  const dynamic = {
     conversations: activeConversations,
     taskGraph,
     model: currentModel,
     hasKey: getHasKey(),
     projects,
-    agentsByProject,
-    projectIcons,
-    globalAgents: await listGlobalAgents(),
     metaProject: META_PROJECT,
     metaDir: META_DIR,
-    metaAgents: await listAgentTree(META_PROJECT),
-    assistantByProject,
-    schedulesByProject,
     agentsStatus,
     assistantStatus,
-    availableTools: availableToolNames(),
-    toolCatalog: toolCatalog(),
-    mcpCatalog: mcpCatalog(),
+  };
+  return { dynamic, static: { blocks: staticParts.blocks, versions: staticParts.versions } };
+}
+
+/** 完整快照（/api/state 等一次性读取用）：动静两部分展平成旧字段布局 + staticVersions。
+ *  staticFresh=true 时强制重建静态缓存（用户触发的读取不走缓存，保证保存后立即看到新配置）。 */
+export async function boxSnapshot(harness, { staticFresh = false } = {}) {
+  const { dynamic, static: staticParts } = await boxSnapshotParts(harness, { staticFresh });
+  const { agents, assistants, icons, schedules, tools } = staticParts.blocks;
+  return {
+    ...dynamic,
+    agentsByProject: agents.agentsByProject,
+    projectIcons: icons.projectIcons,
+    globalAgents: agents.globalAgents,
+    metaAgents: agents.metaAgents,
+    assistantByProject: assistants.assistantByProject,
+    schedulesByProject: schedules.schedulesByProject,
+    availableTools: tools.availableTools,
+    toolCatalog: tools.toolCatalog,
+    mcpCatalog: tools.mcpCatalog,
+    staticVersions: staticParts.versions,
   };
 }
