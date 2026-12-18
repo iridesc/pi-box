@@ -289,7 +289,7 @@ function updateSseIndicator(state, reason) {
 
 async function refresh() {
   const res = await fetch("/api/state");
-  state = await res.json();
+  state = rememberStaticVersions(await res.json());
   agentsCache = state.agentsByProject ?? {};
   schedulesCache = state.schedulesByProject ?? {};
   // 清掉已经删除或重命名的旧项目记录，避免本地状态无限累积。
@@ -7743,6 +7743,44 @@ let sseRetryTimer = null;
 let sseLastRxAt = Date.now();
 let sseStarted = false;
 
+// ── 快照动静分离（票 #57）──
+// /api/state 返回完整快照（带 staticVersions）；SSE 推送只含 dynamic 增量与发生变化的
+// 静态块（{ dynamic, static: { 块名: { version, data } } }）。未变化的静态块保留本地副本，
+// 重连时用 sv= 查询参数回报已持有版本，服务端只补发缺的部分。
+
+// 本端已持有的静态块版本（{ 块名: 版本 }），来自 /api/state 或历次 SSE 合并。
+let heldStaticVersions = {};
+
+/** 合并一条 SSE 推送。自包含（不读外部状态），便于按函数切出单测。
+ *  返回 { state, held }：state 是合并后的完整快照；held 是更新后的已持有版本。
+ *  静态块的 data 字段名与快照字段名一致（agentsByProject / metaAgents / …），直接并入；
+ *  未变化的块不动，本地副本保留。旧版全量快照（既无 dynamic 也无 static 键）原样透传。 */
+function mergeSnapshotPayload(prev, payload, held) {
+  const heldNext = { ...(held ?? {}) };
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)
+      || (!("dynamic" in payload) && !("static" in payload))) {
+    return { state: payload, held: heldNext };
+  }
+  const next = { ...(prev ?? {}) };
+  if (payload.dynamic && typeof payload.dynamic === "object") Object.assign(next, payload.dynamic);
+  if (payload.static && typeof payload.static === "object") {
+    for (const [name, entry] of Object.entries(payload.static)) {
+      if (!entry || typeof entry !== "object" || typeof entry.version !== "string") continue;
+      heldNext[name] = entry.version;
+      if (entry.data && typeof entry.data === "object") Object.assign(next, entry.data);
+    }
+  }
+  next.staticVersions = { ...heldNext };
+  return { state: next, held: heldNext };
+}
+
+/** 从完整快照（/api/state / resync）记下静态块版本，作为下次 SSE 连接的 sv= 回报。 */
+function rememberStaticVersions(snapshot) {
+  const versions = snapshot && typeof snapshot === "object" ? snapshot.staticVersions : null;
+  heldStaticVersions = versions && typeof versions === "object" ? { ...versions } : {};
+  return snapshot;
+}
+
 function closeSse() {
   if (sseRetryTimer) {
     clearTimeout(sseRetryTimer);
@@ -7767,6 +7805,7 @@ function resyncSnapshot() {
     .then((r) => r.json())
     .then((next) => {
       if (!next || !Array.isArray(next.conversations)) return;
+      rememberStaticVersions(next);
       const prev = state;
       const diff = diffSnapshot(prev, next);
       state = next;
@@ -7796,7 +7835,8 @@ function connectSse() {
   sseLastRxAt = Date.now();
   let es;
   try {
-    es = new EventSource("/api/events");
+    // sv= 回报本端已持有的静态块版本；服务端只补发缺失/变化的块（票 #57）。
+    es = new EventSource(`/api/events?sv=${encodeURIComponent(JSON.stringify(heldStaticVersions))}`);
   } catch {
     restartSse("创建连接失败");
     return;
@@ -7819,6 +7859,11 @@ function connectSse() {
       return;
     }
     const prev = state;
+    // 动静分离推送：合并到本地完整快照（未变化的静态块保留本地副本）；
+    // 旧版全量快照原样透传。
+    const merged = mergeSnapshotPayload(prev, next, heldStaticVersions);
+    heldStaticVersions = merged.held;
+    next = merged.state;
     const diff = diffSnapshot(prev, next);
     state = next;
     agentsCache = state.agentsByProject ?? {};

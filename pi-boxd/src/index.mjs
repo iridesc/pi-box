@@ -3,7 +3,7 @@ import { createWebServer } from "pi-durable-web/src/core.mjs";
 import { WORKSPACE, PROJECTS_DIR, GLOBAL_AGENTS_DIR, DATA_DIR, PORT, WEB_DIR, META_DIR, META_PROJECT } from "./paths.mjs";
 import { initProvider, refreshProvider, getUseFaux, currentModel, getHasKey } from "./model.mjs";
 import { ensureConfigMigrated } from "./io.mjs";
-import { boxSnapshot } from "./harness.mjs";
+import { boxSnapshot, boxSnapshotParts } from "./harness.mjs";
 import { buildExtraRoutes } from "./routes.mjs";
 import { join } from "node:path";
 import { bootRuntime, closeScheduler, context, harness, mcpBridge, startCleanupScheduler, startMcpWatchdog } from "./runtime.mjs";
@@ -50,7 +50,9 @@ const mcpWatchdog = startMcpWatchdog();
 const server = createWebServer({
   harness,
   context,
-  getSnapshot: () => boxSnapshot(harness),
+  // /api/state 是用户/页面触发的读取：静态块强制重建（保存配置后立即可见），
+  // 300ms 热循环走下面的 SSE 动静分离通道（命中缓存）。
+  getSnapshot: () => boxSnapshot(harness, { staticFresh: true }),
   createConversation: () =>
     harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: currentModel, cwd: PROJECTS_DIR } }, context),
   extraRoutes: buildExtraRoutes(harness, context, mcpBridge),
@@ -60,9 +62,9 @@ const server = createWebServer({
 // 静态资源优化：gzip + ETag + 缓存头。装在认证内侧，认证仍然覆盖静态资源。
 installStaticOptimizer(server, { webDir: WEB_DIR });
 
-// SSE 加固（心跳 + 错误降级 + 失败自断）。也必须装在 basicAuth 内侧：
-// 事件流是登录后的资源，只是把它换成一条不会「假死」的连接。
-installSseHeartbeat(server, { getSnapshot: () => boxSnapshot(harness) });
+// SSE 加固（心跳 + 错误降级 + 失败自断 + 动静分离，票 #57）。
+// 也必须装在 basicAuth 内侧：事件流是登录后的资源，只是把它换成一条不会「假死」的连接。
+installSseHeartbeat(server, { getSnapshotParts: () => boxSnapshotParts(harness) });
 
 // 报告阅读页（/reports）与公开报告（/r/<slug>）。
 // 必须在 basicAuth 之前安装，否则豁免后的请求还得再穿过一层。

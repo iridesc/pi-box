@@ -12,6 +12,7 @@ import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
+import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
 import { deleteSchedule, listSchedules, loadScheduleStore, triggerSchedule, upsertSchedule } from "./schedules.mjs";
 import { readLogTail, scheduleLogDir, scheduleLogRoot } from "./schedule-log.mjs";
@@ -300,6 +301,14 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         res.end(JSON.stringify(detail));
       },
     },
+    // 快照静态块缓存观测（票 #57 AC-1）：命中/未命中/失效次数与 TTL。
+    "/api/snapshot-stats": {
+      method: "GET",
+      async handler(req, res) {
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(staticCacheStats()));
+      },
+    },
     // 上下文占用：会话顶部的「上下文 xx%」和压缩按钮靠它。
     "/api/context": {
       method: "GET",
@@ -555,6 +564,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           const result = req.method === "GET"
             ? await listSchedules(input.project)
             : { schedule: await upsertSchedule(input.project, input) };
+          if (req.method !== "GET") invalidateStaticCache();
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify(result));
         } catch (error) {
@@ -569,6 +579,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         const { project, id } = await readBody(req);
         try {
           await deleteSchedule(project, id);
+          invalidateStaticCache();
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true }));
         } catch (error) {
@@ -693,6 +704,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           context,
         );
         console.log(`[project] 新建项目 ${name} → 会话 #${conv.id}`);
+        invalidateStaticCache();
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true, project: name, conversationId: conv.id }));
       },
@@ -728,6 +740,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
             res.writeHead(400, { "Content-Type": "application/json" });
             return res.end(JSON.stringify({ error: "kind 只能是 project / assistant / agent" }));
           }
+          invalidateStaticCache();
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, kind, project: project ?? null, name: name ?? null, icon: saved }));
         } catch (error) {
@@ -761,6 +774,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         }
         try {
           const saved = await saveProjectIcon(project, icon ?? null);
+          invalidateStaticCache();
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, project, icon: saved }));
         } catch (error) {
