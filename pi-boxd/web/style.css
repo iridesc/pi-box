@@ -1,11 +1,13 @@
 :root {
   /* 处理过程框的步骤列表高度上限（#171）：限高与内滚由滚动容器自身承担，集中在这一处。 */
   --agent-process-list-max-height: min(60vh, 560px);
-  /* 四栏宽度唯一来源（#143 收口）：项目树 #panel-tree / 会话 #panel-sessions /
-     对话 #panel-view / 任务图 #panel-tasks。后续 #144（收起竖窄条）、
-     #145（拖宽 + 记忆）只允许覆盖这四个变量，不要再新增硬编码列宽。
-     隐藏栏用 0px 占位（display:none 的栏本身不产生盒子，轨道为 0 宽）：
-     默认/报告态 --col-tasks 为 0px（任务图栏隐藏）；文件态 --col-view 为 0px。 */
+  /* 四栏宽度唯一来源（#143 收口）：变量按「轨道槽位」命名而非按面板——
+     第 1 槽 --col-tree / 第 2 槽 --col-sessions / 第 3 槽 --col-view /
+     第 4 槽 --col-tasks。display:none 的面板不产生盒子，后续可见面板按
+     DOM 顺序自动填充剩余槽位，因此某模式的面板显隐组合变化时，需在对应
+     模式块里按「槽位」重设这四个变量（见 mode-files：第 3 槽被文件预览占用）。
+     后续 #144（收起竖窄条）、#145（拖宽 + 记忆）只允许覆盖这四个变量，
+     不要再新增硬编码列宽，并注意各自模式下的实际落位面板。 */
   --col-tree: 260px;
   --col-sessions: 280px;
   --col-view: minmax(420px, 1fr);
@@ -1105,13 +1107,15 @@ body.density-compact .tree-item { padding-top: 3px; padding-bottom: 3px; font-si
 .panel-link:hover { background: #30363d; }
 .panel-link[hidden], .panel-head-actions > button[hidden] { display: none; }
 
-/* 方案 B：文件模式下第三栏（对话）让位，预览占据最右侧整块。
+/* 方案 B：文件模式下对话栏让位，预览占据最右侧整块。#panel-view 为 display:none，
+   可见面板 tree/sessions/tasks 自动填充前三个槽位——第 3 槽（--col-view）必须给出
+   剩余宽度 minmax(0,1fr)，第 4 槽（--col-tasks）为 0px，才与改动前三轨渲染逐像素一致。
    文件模式栏宽不随 ≤1180px 断点缩小（保持改动前行为），故整组变量在此覆盖。 */
 body.mode-files main {
   --col-tree: 260px;
   --col-sessions: 340px;
-  --col-view: 0px;
-  --col-tasks: minmax(0, 1fr);
+  --col-view: minmax(0, 1fr);
+  --col-tasks: 0px;
 }
 body.mode-files #panel-view { display: none; }
 body.mode-files #panel-tasks { display: flex; }

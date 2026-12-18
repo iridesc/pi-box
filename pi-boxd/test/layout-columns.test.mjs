@@ -72,7 +72,7 @@ test("AC-1/AC-2：≤1180px 断点只覆盖变量，不直接写列宽", () => {
   assert.match(block, /--col-view:\s*minmax\(380px,\s*1fr\);/);
 });
 
-test("AC-2：mode-files 栏宽 260/340/0/1fr（对话让位、预览占右）", () => {
+test("AC-2：mode-files 槽位 260/340/1fr/0（对话隐藏，第 3 槽由预览自动落位）", () => {
   const vals = gridValueOf(rules, "body.mode-files main");
   // 允许存在移动端 grid-template-columns:none 覆盖；栏宽本身必须走变量
   const decls = rules
@@ -82,8 +82,10 @@ test("AC-2：mode-files 栏宽 260/340/0/1fr（对话让位、预览占右）", 
   const joined = decls.join("\n");
   assert.match(joined, /--col-tree:\s*260px;/);
   assert.match(joined, /--col-sessions:\s*340px;/);
-  assert.match(joined, /--col-view:\s*0px;/);
-  assert.match(joined, /--col-tasks:\s*minmax\(0,\s*1fr\);/);
+  // 变量按轨道槽位命名：#panel-view display:none 后，可见的 #panel-tasks（预览）
+  // 自动落第 3 槽，故第 3 槽必须给剩余宽度、第 4 槽为 0（与改动前三轨渲染一致）。
+  assert.match(joined, /--col-view:\s*minmax\(0,\s*1fr\);/);
+  assert.match(joined, /--col-tasks:\s*0px;/);
   assert.ok(vals.every((v) => v === "none"), `文件模式的列宽声明只能走变量（或移动端 none），实际：${vals}`);
 });
 
