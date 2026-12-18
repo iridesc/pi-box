@@ -4544,9 +4544,8 @@ async function openAssistantEditor(proj) {
   const asst = state.assistantByProject?.[proj] ?? { agents: [], instructions: "", model: null };
   // 元项目助理由平台维护：工具是强制项（read/write/edit/bash），提示词与技能列表不可在界面改。
   const isMeta = proj === state.metaProject;
-  const mcpResponse = await fetch("/api/mcp");
-  const mcpConfig = mcpResponse.ok ? await mcpResponse.json() : { mcpServers: {} };
-  const mcpServers = Object.entries(mcpConfig.mcpServers ?? {});
+  // 票 #130 AC-2：MCP 配置只在本流程顶部取一次，启用判定与 MCP 模块共用同一份结果。
+  const mcpServers = await fetchMcpConfig();
 
   const modelSelect = document.createElement("select");
   populateAgentModelSelect(modelSelect, asst.model ?? "");
@@ -4554,7 +4553,8 @@ async function openAssistantEditor(proj) {
   // 显式模型：文件里没有 tools 就是零工具（不再默认全选），迁移脚本会把老配置补全。
   const toolCatalogData = await fetchToolCatalog("assistant", proj);
   const selectedTools = new Set(asst.tools ?? []);
-  const enabledMcpNames = new Set(mcpServers.filter(([, config]) => config.enabled !== false).map(([name]) => name));
+  // fetchMcpConfig() 返回「服务器名 → 配置」对象（票 #130），这里按对象枚举而不是当数组 filter。
+  const enabledMcpNames = new Set(Object.entries(mcpServers).filter(([, config]) => config.enabled !== false).map(([name]) => name));
   const selectedMcps = new Set((asst.mcps ?? []).filter((name) => enabledMcpNames.has(name)));
   const skillLibrary = (await fetchSkillLibrary(proj)).skills ?? [];
   const selectedSkills = new Set(asst.skills ?? []);
@@ -6377,9 +6377,8 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
   const isNew = !existing;
   const isProject = scope === "project";
   const kind = isProject ? "项目 Agent" : "全局 Agent";
-  const mcpResponse = await fetch("/api/mcp");
-  const mcpConfig = mcpResponse.ok ? await mcpResponse.json() : { mcpServers: {} };
-  const mcpServers = Object.entries(mcpConfig.mcpServers ?? {});
+  // 票 #130 AC-2：MCP 配置只在本流程顶部取一次，启用判定与 MCP 模块共用同一份结果。
+  const mcpServers = await fetchMcpConfig();
 
   const nameInput = document.createElement("input");
   nameInput.type = "text";
@@ -6401,7 +6400,8 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
   const editorRole = "agent";
   const toolCatalogData = await fetchToolCatalog(editorRole, project, existing?.path ?? null);
   const selectedTools = new Set(existing ? (existing.tools ?? []) : ["read", "write", "edit", "bash"]);
-  const enabledMcpNames = new Set(mcpServers.filter(([, config]) => config.enabled !== false).map(([name]) => name));
+  // fetchMcpConfig() 返回「服务器名 → 配置」对象（票 #130），这里按对象枚举而不是当数组 filter。
+  const enabledMcpNames = new Set(Object.entries(mcpServers).filter(([, config]) => config.enabled !== false).map(([name]) => name));
   const selectedMcps = new Set((existing?.mcps ?? []).filter((name) => enabledMcpNames.has(name)));
   const skillLibrary = (await fetchSkillLibrary(project)).skills ?? [];
   const selectedSkills = new Set(existing?.skills ?? []);
@@ -6807,16 +6807,37 @@ function openSkillUpload(onDone) {
 }
 
 
+/** 取 MCP 配置（服务器名 → 配置）：GET /api/mcp，失败按「没有配置」兜底。
+ *  票 #130 AC-2：编辑器流程里只调用一次，别处复用它的返回值，不再各自 fetch。 */
+async function fetchMcpConfig() {
+  try {
+    const response = await fetch("/api/mcp");
+    if (!response.ok) return {};
+    const data = await response.json();
+    return data.mcpServers ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** 面板要的两份数据：MCP 配置 + 连接状态。
+ *  票 #130 AC-1：两个请求不互相依赖，用 Promise.all 一次并行发出，拿到结果再去渲染
+ *  （原来先 await /api/mcp 再发 /api/mcp/status，白白串行等两次往返）。 */
+async function fetchMcpPanelData() {
+  const [cfg, status] = await Promise.all([
+    fetch("/api/mcp").then((response) => response.json()),
+    fetch("/api/mcp/status").then((response) => response.json()),
+  ]);
+  return { servers: Object.entries(cfg.mcpServers ?? {}), statusCatalog: status.servers ?? [] };
+}
+
 // ── MCP Tab ──
 async function renderDrawerMcp(panel) {
   panel.innerHTML = `<div class="drawer-loading">加载中…</div>`;
   const render = async () => {
-    const cfg = await (await fetch("/api/mcp")).json();
-    const servers = Object.entries(cfg.mcpServers ?? {});
+    const { servers, statusCatalog } = await fetchMcpPanelData();
     // 连接状态：没连上的 server 在列表里直接标出来（之前只写日志，界面上看不到）。
-    const statusByServer = new Map(
-      ((await (await fetch("/api/mcp/status")).json()).servers ?? []).map((entry) => [entry.server, entry]),
-    );
+    const statusByServer = new Map(statusCatalog.map((entry) => [entry.server, entry]));
     panel.innerHTML = "";
     const head = el("div", "drawer-section-head");
     head.appendChild(el("h3", "", "🔌 MCP Servers"));
@@ -6866,7 +6887,7 @@ async function renderDrawerMcp(panel) {
       if (config.enabled === false) {
         stateLine.className = "mcp-state-line muted";
         stateLine.textContent = "⏸ 已停用";
-      } else if (stateByServer.get(name)?.connected) {
+      } else if (statusByServer.get(name)?.connected) {
         const info = statusByServer.get(name);
         stateLine.className = "mcp-state-line ok";
         stateLine.textContent = `✅ 已连接 · ${info.tools?.length ?? 0} 个工具`;
