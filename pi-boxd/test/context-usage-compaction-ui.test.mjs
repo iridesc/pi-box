@@ -1,0 +1,277 @@
+// 票 #114（父 spec #109）：配置表单自动压缩三项 + 上下文占用颜色/按钮判定与压缩配置对齐。
+//
+// 覆盖（逐条对应 issue 的 AC）：
+// - AC-1：Agent / 助理配置表单的压缩字段派生纯函数 deriveCompactionForm：
+//         未配置时取默认值 90 / 80 / 30（enabled=false）；已配置的字段原样读回；
+//         部分字段（只声明开关）时其余取默认；readCompactionPercent 按 1~99 校验（与后端口径一致）。
+//         另加源码级断言：两个编辑器都把 compaction 提交给 /api/agents 或 /api/assistant（保存回环）。
+// - AC-2：contextUsageState 的颜色不再硬编码 0.8/0.95：
+//         自动压缩开着时 黄 = 后台压缩起点（(window − reserveTokens − backgroundTokens)/window），
+//         红 = 过阻塞阈值（(window − reserveTokens)/window）或压缩失败（summary.failure）；
+//         自动压缩没开 / 旧会话没有 compaction 字段 → 沿用原有提醒语义 0.8 黄 / 0.95 红。
+// - AC-3：阈值取自该会话的压缩配置（summary.compaction，与后端 #111/#112 换算同一份 token 数）：
+//         占用 ratio 变化到跨越阈值时 level 随之变化（none → warn → danger）；换一套百分比阈值也变。
+// - AC-4：手动「压缩上下文」按钮的「建议」状态（suggest）：
+//         压缩失败 → 建议；占用达 warn/danger 阈值 → 建议；自动压缩开着时不再以硬编码 95% 为唯一判据。
+//
+// 沿用既有 seam（同 active-sessions-modal.test.mjs）：从 web/app.js 源文件按函数名切出真实实现
+// （逐字），用 new Function 搭最小求值环境，不引入 DOM。
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const _srcDir = dirname(fileURLToPath(import.meta.url));
+const APP_JS = join(dirname(_srcDir), "web", "app.js");
+const source = await readFile(APP_JS, "utf8");
+const HARNESS_JS = join(dirname(_srcDir), "src", "harness.mjs");
+
+/** 从 app.js 源文件里按 `function <name>(` 切出顶层函数的完整源码（花括号配平）。 */
+function sliceFunction(name) {
+  const anchor = source.indexOf(`function ${name}(`);
+  assert.ok(anchor >= 0, `web/app.js 里找不到函数 ${name}`);
+  let i = anchor + `function ${name}`.length;
+  let parens = 0;
+  for (; i < source.length; i += 1) {
+    if (source[i] === "(") parens += 1;
+    else if (source[i] === ")") {
+      parens -= 1;
+      if (parens === 0) break;
+    }
+  }
+  const bodyStart = source.indexOf("{", i);
+  assert.ok(bodyStart > 0, `函数 ${name} 没有函数体`);
+  let depth = 0;
+  for (let j = bodyStart; j < source.length; j += 1) {
+    if (source[j] === "{") depth += 1;
+    else if (source[j] === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(anchor, j + 1);
+    }
+  }
+  throw new Error(`函数 ${name} 的源码没切完（花括号不配平）`);
+}
+
+/** 从源文件里切一个顶层 `const NAME = ...;` 声明。 */
+function sliceConst(name) {
+  const re = new RegExp(`^const ${name} = [^\\n]*?;`, "m");
+  const match = re.exec(source);
+  assert.ok(match, `web/app.js 里找不到常量 ${name}`);
+  return match[0];
+}
+
+// 用真实源码搭最小求值环境（纯函数，不需要 DOM）。
+const runtimeSource = `
+  ${sliceConst("CONTEXT_LEGACY_WARN_RATIO")}
+  ${sliceConst("CONTEXT_LEGACY_DANGER_RATIO")}
+  ${sliceFunction("contextUsageState")}
+  ${sliceConst("COMPACTION_PERCENT_RANGE")}
+  ${sliceConst("COMPACTION_DEFAULTS")}
+  ${sliceFunction("deriveCompactionForm")}
+  ${sliceFunction("readCompactionPercent")}
+  return {
+    CONTEXT_LEGACY_WARN_RATIO, CONTEXT_LEGACY_DANGER_RATIO, contextUsageState,
+    COMPACTION_PERCENT_RANGE, COMPACTION_DEFAULTS, deriveCompactionForm, readCompactionPercent,
+  };
+`;
+// eslint-disable-next-line no-new-func
+const {
+  COMPACTION_DEFAULTS, deriveCompactionForm, readCompactionPercent, contextUsageState,
+} = new Function(runtimeSource)();
+
+/** 造一份 /api/context 的 summary（字段与后端 conversationContextSummary 一致）。 */
+function summary(over = {}) {
+  const contextWindow = over.contextWindow ?? 200000;
+  const used = over.used ?? 100000;
+  return {
+    conversationId: "1",
+    model: "faux/faux-1",
+    messages: 3,
+    tokens: { measured: used, estimated: used },
+    contextWindow,
+    images: { count: 0, bytes: 0, sending: { count: 0, bytes: 0 } },
+    compactions: [],
+    failure: null,
+    compaction: null,
+    ...over,
+  };
+}
+
+// 128000 窗口、阈值 90 / 起点 80 / 保留 30 → 后端换算（#111/#112）：
+//   reserveTokens = round(128000 × 0.1) = 12800 → 阻塞阈值 = 128000 − 12800 = 115200（ratio 0.9）
+//   backgroundTokens = round(128000 × 0.2) − 12800 = 12800 → 后台起点 = 115200 − 12800 = 102400（ratio 0.8）
+const COMPACTION_90_80_30 = { enabled: true, reserveTokens: 12800, backgroundTokens: 12800 };
+
+// ── AC-1：配置表单默认值 90/80/30 与读回 ──────────────────────────────────────
+
+test("AC-1：未配置（{} / undefined）时表单取默认 90/80/30、开关为关", () => {
+  for (const input of [{}, undefined, null]) {
+    assert.deepEqual(deriveCompactionForm(input), { enabled: false, threshold: 90, backgroundStart: 80, keepRatio: 30 });
+  }
+  assert.deepEqual(COMPACTION_DEFAULTS, { enabled: false, threshold: 90, backgroundStart: 80, keepRatio: 30 });
+});
+
+test("AC-1：已配置的字段原样读回（保存后重新打开看到相同的值）", () => {
+  const saved = { enabled: true, threshold: 85, backgroundStart: 70, keepRatio: 25 };
+  assert.deepEqual(deriveCompactionForm(saved), saved);
+});
+
+test("AC-1：只声明开关时三个百分比按默认 90/80/30", () => {
+  assert.deepEqual(deriveCompactionForm({ enabled: true }), { enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 });
+});
+
+test("AC-1：百分比输入按 1~99 的整数校验（与后端 COMPACTION_PERCENT_RANGE 同口径）", () => {
+  assert.deepEqual(readCompactionPercent("90", "压缩阈值"), { value: 90 });
+  assert.deepEqual(readCompactionPercent(" 1 ", "压缩阈值"), { value: 1 });
+  assert.deepEqual(readCompactionPercent("99", "压缩阈值"), { value: 99 });
+  for (const bad of ["0", "100", "-1", "101", "1.5", "", "abc", "0x10", "1e2", null, undefined]) {
+    const result = readCompactionPercent(bad, "压缩阈值");
+    assert.ok(result.error, `应拒绝非法输入 ${JSON.stringify(bad)}`);
+    assert.match(result.error, /1~99 的整数（百分比）/);
+  }
+});
+
+test("AC-1（源码断言）：两个配置编辑器都渲染压缩表单并把 compaction 提交给对应接口", () => {
+  // 助理编辑器：appendCompactionSection 用 asst.compaction，保存体里有 compaction 字段 → /api/assistant
+  const assistantEditor = source.slice(source.indexOf("async function openAssistantEditor("), source.indexOf("async function populateAgentModelSelect("));
+  assert.match(assistantEditor, /appendCompactionSection\(container, \{ compaction: asst\.compaction/, "助理编辑器应渲染压缩表单并读回 asst.compaction");
+  assert.match(assistantEditor, /compaction: compactionPicked\.compaction/, "助理保存 payload 应带 compaction");
+
+  // Agent 编辑器：appendCompactionSection 用 existing?.compaction，保存体里有 compaction 字段 → /api/agents
+  const agentEditor = source.slice(source.indexOf("async function openAgentEditor("), source.indexOf("// ── Skills Tab ──"));
+  assert.match(agentEditor, /appendCompactionSection\(container, \{ compaction: existing\?\.compaction/, "Agent 编辑器应渲染压缩表单并读回 existing.compaction");
+  assert.match(agentEditor, /compaction: compactionPicked\.compaction/, "Agent 保存 payload 应带 compaction");
+});
+
+test("AC-1：压缩表单渲染的四个字段（开关 + 三个百分比）与默认值提示文案", () => {
+  const section = source.slice(source.indexOf("function appendCompactionSection("), source.indexOf("async function openAssistantEditor("));
+  for (const label of ["开启自动压缩", "压缩阈值（%）", "后台压缩起点（%）", "压缩保留比例（%）"]) {
+    assert.ok(section.includes(label), `压缩表单应包含字段：${label}`);
+  }
+  assert.match(section, /field\("压缩阈值（%）", initial\.threshold, "默认 90"\)/);
+  assert.match(section, /field\("后台压缩起点（%）", initial\.backgroundStart, "默认 80"\)/);
+  assert.match(section, /field\("压缩保留比例（%）", initial\.keepRatio, "默认 30"\)/);
+});
+
+// ── AC-2：颜色不再硬编码 0.8/0.95；未开启自动压缩沿用原有提醒语义 ─────────────
+
+test("AC-2：自动压缩开着 → 黄 = 后台压缩起点（80%），红 = 阻塞阈值（90%）", () => {
+  const base = { contextWindow: 128000, compaction: COMPACTION_90_80_30 };
+  // 79% → 无颜色
+  assert.equal(contextUsageState(summary({ ...base, used: 101120 })).level, "none");
+  // 80%（后台起点）→ 黄
+  const warn = contextUsageState(summary({ ...base, used: 102400 }));
+  assert.equal(warn.level, "warn");
+  assert.ok(Math.abs(warn.warnAt - 0.8) < 1e-9);
+  assert.ok(Math.abs(warn.dangerAt - 0.9) < 1e-9);
+  // 89.9% → 仍黄
+  assert.equal(contextUsageState(summary({ ...base, used: 115072 })).level, "warn");
+  // 90%（阻塞阈值）→ 红
+  assert.equal(contextUsageState(summary({ ...base, used: 115200 })).level, "danger");
+});
+
+test("AC-2：压缩失败（summary.failure）→ 红，即使占用很低", () => {
+  const state = contextUsageState(summary({
+    contextWindow: 128000,
+    used: 10000,
+    compaction: COMPACTION_90_80_30,
+    failure: { taskId: 2, trigger: "manual", error: "模型报错" },
+  }));
+  assert.equal(state.level, "danger");
+  assert.equal(state.suggest, true, "压缩失败时手动压缩按钮应给「建议」样式");
+});
+
+test("AC-2：自动压缩没开 / 旧会话没有 compaction 字段 → 沿用原有提醒语义 80% 黄、95% 红", () => {
+  const base = { contextWindow: 200000 };
+  // 没开（enabled:false）
+  assert.equal(contextUsageState(summary({ ...base, used: 159999, compaction: { enabled: false, reserveTokens: null, backgroundTokens: null } })).level, "none");
+  assert.equal(contextUsageState(summary({ ...base, used: 160000, compaction: { enabled: false, reserveTokens: null, backgroundTokens: null } })).level, "warn");
+  assert.equal(contextUsageState(summary({ ...base, used: 189999, compaction: { enabled: false, reserveTokens: null, backgroundTokens: null } })).level, "warn");
+  assert.equal(contextUsageState(summary({ ...base, used: 190000, compaction: { enabled: false, reserveTokens: null, backgroundTokens: null } })).level, "danger");
+  // 旧会话：没有 compaction 字段（null）
+  assert.equal(contextUsageState(summary({ ...base, used: 160000, compaction: null })).level, "warn");
+  assert.equal(contextUsageState(summary({ ...base, used: 190000, compaction: null })).level, "danger");
+  // 原有阈值常量保持 0.8 / 0.95（未开启时才用）
+  const legacy = contextUsageState(summary({ ...base, used: 100000, compaction: null }));
+  assert.equal(legacy.warnAt, 0.8);
+  assert.equal(legacy.dangerAt, 0.95);
+  assert.equal(legacy.compactionOn, false);
+});
+
+// ── AC-3：阈值取自该会话的压缩配置（与后端换算同一份百分比）──────────────────
+
+test("AC-3：占用 ratio 跨越阈值时颜色随之变化（70/60/25 配置 @ 128000）", () => {
+  // 后端 #111 换算：reserve = round(128000 × 0.3) = 38400 → 阻塞 89600（70%）
+  //               background = round(128000 × 0.4) − 38400 = 51200 − 38400 = 12800 → 起点 76800（60%）
+  const compaction = { enabled: true, reserveTokens: 38400, backgroundTokens: 12800 };
+  const at = (used) => contextUsageState(summary({ contextWindow: 128000, used, compaction })).level;
+  assert.equal(at(76799), "none");
+  assert.equal(at(76800), "warn");
+  assert.equal(at(89599), "warn");
+  assert.equal(at(89600), "danger");
+});
+
+test("AC-3：换一套百分比，同一占用比的颜色随之不同（阈值来自会话配置而非硬编码）", () => {
+  // 95/90/30 @ 200000 → reserve = 10000 → 阻塞 190000（95%）；background = 20000 − 10000 = 10000 → 起点 180000（90%）
+  const loose = { enabled: true, reserveTokens: 10000, backgroundTokens: 10000 };
+  // 85% 占用：loose 配置下还没到起点 → none；紧的配置（70/60）下已过阻塞 → danger
+  assert.equal(contextUsageState(summary({ contextWindow: 200000, used: 170000, compaction: loose })).level, "none");
+  assert.equal(contextUsageState(summary({ contextWindow: 200000, used: 180000, compaction: loose })).level, "warn");
+  assert.equal(contextUsageState(summary({ contextWindow: 200000, used: 190000, compaction: loose })).level, "danger");
+  const tight = { enabled: true, reserveTokens: 60000, backgroundTokens: 20000 }; // 阻塞 70%、起点 60%
+  assert.equal(contextUsageState(summary({ contextWindow: 200000, used: 170000, compaction: tight })).level, "danger");
+});
+
+test("AC-3（后端口径）：/api/context 的 compaction 字段来自会话 AgentDoc.compaction（durable 换算后的 token 数）", async () => {
+  const harnessSource = await readFile(HARNESS_JS, "utf8");
+  assert.match(harnessSource, /compaction: contextCompactionOf\(agent\)/, "conversationContextSummary 应透出该会话的压缩策略");
+  assert.match(harnessSource, /function contextCompactionOf\(agent\)[\s\S]*?const compaction = agent\?\.compaction;/, "取 AgentDoc.compaction（不另写百分比常量）");
+  // 与 durable thresholdCompaction 同一口径：blocking = window − reserveTokens，background = blocking − backgroundTokens
+  assert.match(harnessSource, /reserveTokens = nonNegativeInt\(compaction\?\.reserveTokens\)/);
+  assert.match(harnessSource, /backgroundTokens = nonNegativeInt\(compaction\?\.backgroundTokens\)/);
+});
+
+// ── AC-4：手动压缩按钮「建议」样式与文案 ──────────────────────────────────────
+
+test("AC-4：自动压缩开着时，不再因为硬编码 95% 才建议 —— 达到后台起点（80%）就给建议样式", () => {
+  const compaction = COMPACTION_90_80_30;
+  // 占用 82%：旧逻辑（< 95%）不推荐；新逻辑（≥ 起点 80%）给「建议」样式
+  const state = contextUsageState(summary({ contextWindow: 128000, used: 104960, compaction }));
+  assert.equal(state.suggest, true);
+  assert.equal(state.level, "warn");
+  // 79%：未到起点，不建议
+  assert.equal(contextUsageState(summary({ contextWindow: 128000, used: 101120, compaction })).suggest, false);
+});
+
+test("AC-4：未开启自动压缩时，仍按原有 80% / 95% 阈值给颜色与建议（warn 就建议，danger 更建议）", () => {
+  const base = { contextWindow: 200000, compaction: null };
+  // 原有提醒语义（AC-2）：80% 黄、95% 红。
+  assert.equal(contextUsageState(summary({ ...base, used: 100000 })).level, "none");
+  assert.equal(contextUsageState(summary({ ...base, used: 100000 })).suggest, false);
+  assert.equal(contextUsageState(summary({ ...base, used: 170000 })).level, "warn");
+  assert.equal(contextUsageState(summary({ ...base, used: 170000 })).suggest, true, "85%（黄）给建议样式，与颜色联动");
+  assert.equal(contextUsageState(summary({ ...base, used: 190000 })).level, "danger");
+  assert.equal(contextUsageState(summary({ ...base, used: 190000 })).suggest, true);
+});
+
+test("AC-4：压缩失败时按钮给建议样式并显示失败提示文案", () => {
+  const failed = summary({
+    contextWindow: 128000, used: 10000, compaction: COMPACTION_90_80_30,
+    failure: { taskId: 2, trigger: "auto", error: "上下文超限" },
+  });
+  assert.equal(contextUsageState(failed).suggest, true);
+  // 渲染层（源码断言）：失败时按钮 title 写明失败原因
+  assert.match(source, /summary\.failure\?\.error\s*\?\s*`上次压缩失败（\$\{summary\.failure\.error\}），建议手动压一次`/);
+});
+
+test("AC-4：渲染层按钮标签 / suggest class / 提示文案依据 contextUsageState", () => {
+  const bar = source.slice(source.indexOf("function renderContextBar("), source.indexOf("function pollContextUntilIdle("));
+  assert.match(bar, /const state = contextUsageState\(summary\);/, "renderContextBar 应使用 contextUsageState 判定颜色/建议");
+  assert.match(bar, /if \(state\.level === "danger"\) wrap\.classList\.add\("danger"\)/, "红/黄类名来自 state.level");
+  assert.match(bar, /const nearLimit = state\.suggest;/, "建议状态应取自 state.suggest");
+  assert.match(bar, /view-context-compact\$\{nearLimit && !busy \? " suggest" : ""\}/, "建议样式由 state.suggest 决定");
+  // 不再出现硬编码 0.95 / 0.8 判定
+  assert.doesNotMatch(bar, /ratio >= 0\.95/, "上下文占用条里不应再硬编码 0.95");
+  assert.doesNotMatch(bar, /ratio >= 0\.8\b/, "上下文占用条里不应再硬编码 0.8");
+});

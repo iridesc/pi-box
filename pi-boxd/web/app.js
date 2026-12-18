@@ -2148,6 +2148,51 @@ function formatTokens(value) {
   return String(Math.round(value));
 }
 
+// 票 #114：上下文占用的颜色/按钮判定（纯函数，便于单测）。
+// 阈值口径 = 该会话实际生效的压缩配置（/api/context 的 summary.compaction，与后端 #111/#112 换算同一份 token 数）：
+//   - 自动压缩开着：黄 = 后台压缩起点（blocking − backgroundTokens），红 = 过阻塞阈值（contextWindow − reserveTokens）
+//     或压缩失败（summary.failure）。
+//   - 自动压缩没开（或旧会话没有该字段）：沿用原有提醒语义 —— 80% 黄、95% 红。
+//   红始终也包含「压缩失败」这一条（failure 非空），提醒用户手动压。
+const CONTEXT_LEGACY_WARN_RATIO = 0.8;
+const CONTEXT_LEGACY_DANGER_RATIO = 0.95;
+
+/** 从 /api/context 响应算出占用条颜色与压缩按钮建议状态。
+ *  返回 { ratio, level: "none" | "warn" | "danger", suggest, warnAt, dangerAt, compactionOn }。
+ *  - ratio: used / contextWindow（没有窗口/用量时 null）；
+ *  - level 对应 CSS class（warn / danger）；
+ *  - suggest：手动「压缩上下文」按钮用「建议」样式，与颜色联动（level !== "none"，且压缩失败也算）——
+ *    自动压缩开着时达到后台起点（warn）就给建议（不再等硬编码的 95%）；
+ *    未开自动压缩时沿用原有 80% / 95% 提醒语义，所以 warn 就已经建议了。
+ *  - warnAt / dangerAt 是算出的 ratio 阈值（供提示文案/测试使用，不参与其它逻辑）。 */
+function contextUsageState(summary) {
+  const tokens = summary?.tokens ?? {};
+  const used = Number.isFinite(tokens.measured) ? tokens.measured : tokens.estimated;
+  const window = summary?.contextWindow;
+  const ratio = Number.isFinite(used) && window ? used / window : null;
+  const compaction = summary?.compaction ?? null;
+  const compactionOn = compaction?.enabled === true;
+  const failed = Boolean(summary?.failure?.error);
+  let warnAt = null;
+  let dangerAt = null;
+  if (compactionOn && window) {
+    const reserve = Number.isFinite(compaction.reserveTokens) ? compaction.reserveTokens : null;
+    const background = Number.isFinite(compaction.backgroundTokens) ? compaction.backgroundTokens : null;
+    // 与 durable thresholdCompaction 同一口径：blocking = window − reserveTokens，background = blocking − backgroundTokens。
+    if (reserve !== null) dangerAt = (window - reserve) / window;
+    if (reserve !== null && background !== null) warnAt = (window - reserve - background) / window;
+  }
+  if (warnAt === null) warnAt = CONTEXT_LEGACY_WARN_RATIO;
+  if (dangerAt === null) dangerAt = CONTEXT_LEGACY_DANGER_RATIO;
+  let level = "none";
+  if (failed) level = "danger";
+  else if (ratio !== null && ratio >= dangerAt) level = "danger";
+  else if (ratio !== null && ratio >= warnAt) level = "warn";
+  // 压缩失败或占用过阈值时，手动压缩按钮给「建议」样式（自动压缩开着时也不再硬编码 95%）。
+  const suggest = level !== "none";
+  return { ratio, level, suggest, warnAt, dangerAt, compactionOn };
+}
+
 /** 占用条：一行文字 + 压缩按钮。数据没到就显示「正在计算」。 */
 function renderContextBar(conv) {
   const key = String(conv.id);
@@ -2164,7 +2209,8 @@ function renderContextBar(conv) {
   const tokens = summary.tokens ?? {};
   const used = Number.isFinite(tokens.measured) ? tokens.measured : tokens.estimated;
   const window = summary.contextWindow;
-  const ratio = Number.isFinite(used) && window ? used / window : null;
+  const state = contextUsageState(summary);
+  const ratio = state.ratio;
   const parts = [];
   parts.push(ratio === null ? `上下文 ${formatTokens(used)}` : `上下文 ${(ratio * 100).toFixed(ratio < 0.1 ? 1 : 0)}%`);
   parts.push(ratio === null ? "上限未知" : `${formatTokens(used)} / ${formatTokens(window)}`);
@@ -2185,12 +2231,12 @@ function renderContextBar(conv) {
     text.classList.add("failed");
     text.textContent = `${parts.join(" · ")} · 上次压缩失败：${summary.failure.error}`;
   }
-  // 只是提醒，不自动做任何事：80% 黄、95% 红。
-  if (ratio !== null && ratio >= 0.95) wrap.classList.add("danger");
-  else if (ratio !== null && ratio >= 0.8) wrap.classList.add("warn");
+  // 只是提醒，不自动做任何事：颜色阈值来自该会话的压缩配置（票 #114）。
+  if (state.level === "danger") wrap.classList.add("danger");
+  else if (state.level === "warn") wrap.classList.add("warn");
   wrap.appendChild(text);
 
-  const nearLimit = ratio !== null && ratio >= 0.95;
+  const nearLimit = state.suggest;
   const compactBtn = el(
     "button",
     `btn view-context-compact${nearLimit && !busy ? " suggest" : ""}`,
@@ -2198,9 +2244,15 @@ function renderContextBar(conv) {
   );
   compactBtn.type = "button";
   compactBtn.disabled = busy;
+  // 提示文案：自动压缩开着时把「何时该手动压」说清（失败 / 已达后台起点）；未开时沿用旧说法。
+  const compactHint = summary.failure?.error
+    ? `上次压缩失败（${summary.failure.error}），建议手动压一次`
+    : state.compactionOn
+      ? `自动压缩起点 ${Math.round(state.warnAt * 100)}%、阻塞阈值 ${Math.round(state.dangerAt * 100)}%；达到起点后按钮会变「建议」`
+      : "把早期历史摘要成一段文字（原始记录仍保留在页面历史里，但不再发给模型）";
   compactBtn.title = busy
     ? "压缩任务正在跑，完成后这里会自动刷新"
-    : "把早期历史摘要成一段文字（原始记录仍保留在页面历史里，但不再发给模型）";
+    : compactHint;
   compactBtn.onclick = async () => {
     const ok = confirm(
       "把早期历史压缩成一段摘要？\n\n" +
@@ -4334,6 +4386,86 @@ function formRow(label, control) {
   return row;
 }
 
+// ── 自动压缩配置表单（票 #114）───────────────────────────────────────────────
+// Agent 配置弹窗与项目助理配置弹窗共用同一套字段：开关 + 三个百分比（默认 90/80/30）。
+// 百分比区间的唯一口径：后端 COMPACTION_PERCENT_RANGE（1~99 的整数），保存端也再校验一次。
+const COMPACTION_PERCENT_RANGE = { min: 1, max: 99 };
+const COMPACTION_DEFAULTS = Object.freeze({ enabled: false, threshold: 90, backgroundStart: 80, keepRatio: 30 });
+
+/** 把定义上的 compaction（可能只声明了一部分）补成表单值；未声明 = 默认 90/80/30（AC-1）。 */
+function deriveCompactionForm(compaction) {
+  const source = compaction && typeof compaction === "object" ? compaction : {};
+  const pick = (key) => (Number.isInteger(source[key]) ? source[key] : COMPACTION_DEFAULTS[key]);
+  return {
+    enabled: typeof source.enabled === "boolean" ? source.enabled : COMPACTION_DEFAULTS.enabled,
+    threshold: pick("threshold"),
+    backgroundStart: pick("backgroundStart"),
+    keepRatio: pick("keepRatio"),
+  };
+}
+
+/** 读表单里的百分比：空/非整数/越界（1~99）→ 返回错误提示，不默默回落。 */
+function readCompactionPercent(raw, label) {
+  const text = String(raw ?? "").trim();
+  if (!/^[+-]?\d+$/.test(text)) return { error: `${label}必须是 ${COMPACTION_PERCENT_RANGE.min}~${COMPACTION_PERCENT_RANGE.max} 的整数（百分比）` };
+  const value = Number.parseInt(text, 10);
+  if (!Number.isSafeInteger(value) || value < COMPACTION_PERCENT_RANGE.min || value > COMPACTION_PERCENT_RANGE.max) {
+    return { error: `${label}必须是 ${COMPACTION_PERCENT_RANGE.min}~${COMPACTION_PERCENT_RANGE.max} 的整数（百分比）` };
+  }
+  return { value };
+}
+
+/** 自动压缩配置模块：返回容器与读值函数。表单里三个输入框允许留空（→ 用默认值）。 */
+function appendCompactionSection(container, { compaction, readOnly = false } = {}) {
+  const initial = deriveCompactionForm(compaction);
+  const section = el("section", "agent-editor-section compaction-section");
+  section.appendChild(el("div", "agent-editor-section-title", "🗜 自动压缩"));
+  section.appendChild(el("div", "muted agent-editor-section-desc", "上下文占到窗口的百分比时由后台/请求边界自动压缩（durable 的阈值压缩）。未开启时只能用会话页顶部的手动「压缩上下文」。"));
+
+  const enabledWrap = el("label", "checkbox-item");
+  const enabledInput = document.createElement("input");
+  enabledInput.type = "checkbox";
+  enabledInput.checked = initial.enabled;
+  enabledInput.disabled = readOnly;
+  enabledWrap.append(enabledInput, el("span", "", "开启自动压缩"));
+  container.appendChild(section);
+  section.appendChild(enabledWrap);
+
+  const field = (label, value, placeholder) => {
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = String(COMPACTION_PERCENT_RANGE.min);
+    input.max = String(COMPACTION_PERCENT_RANGE.max);
+    input.step = "1";
+    input.value = String(value);
+    input.placeholder = placeholder;
+    input.disabled = readOnly;
+    input.className = "compaction-percent-input";
+    section.appendChild(formRow(label, input));
+    return input;
+  };
+  const thresholdInput = field("压缩阈值（%）", initial.threshold, "默认 90");
+  const backgroundInput = field("后台压缩起点（%）", initial.backgroundStart, "默认 80");
+  const keepInput = field("压缩保留比例（%）", initial.keepRatio, "默认 30");
+  section.appendChild(el("div", "muted", "保留比例 = 摘要后原样保留的最近上下文占窗口的百分比；起点 ≥ 阈值时不启用后台压缩（只在请求边界阻塞压缩）。"));
+
+  /** 读出 { compaction } 或 { error }。留空的百分比按默认值提交（不写空值让后端报错）。 */
+  function collect() {
+    const read = (input, label, fallback) => {
+      if (String(input.value ?? "").trim() === "") return { value: fallback };
+      return readCompactionPercent(input.value, label);
+    };
+    const t = read(thresholdInput, "压缩阈值", COMPACTION_DEFAULTS.threshold);
+    if (t.error) return { error: t.error };
+    const b = read(backgroundInput, "后台压缩起点", COMPACTION_DEFAULTS.backgroundStart);
+    if (b.error) return { error: b.error };
+    const k = read(keepInput, "压缩保留比例", COMPACTION_DEFAULTS.keepRatio);
+    if (k.error) return { error: k.error };
+    return { compaction: { enabled: enabledInput.checked, threshold: t.value, backgroundStart: b.value, keepRatio: k.value } };
+  }
+  return { section, collect, initial };
+}
+
 /**
  * 项目助理编辑器：与Agent 编辑器同一套两栏弹窗（左侧模块导航 + 右侧内容）。
  * 模块：基本信息 / 工具 / Skills / MCP / Agent / 报告组 / 提示词。
@@ -4370,6 +4502,7 @@ async function openAssistantEditor(proj) {
   // 因此模块顺序必须保持 工具 → Skills。
   let toolsGroup = null;
   let mcpPicker = null;
+  let compactionForm = null;
   const sections = [
     {
       id: "basic",
@@ -4383,6 +4516,8 @@ async function openAssistantEditor(proj) {
           // 元项目助理的维护说明放模块里（底部条只留按钮，长文本会挤掉按钮）。
           container.appendChild(el("div", "form-status", "元项目助理由平台维护：工具固定为 read / write / edit / bash，提示词与技能不可修改。如需调整，请在宿主机编辑 /home/agent/.pi/agent/meta/assistant.md。"));
         }
+        // 票 #114 AC-1：自动压缩开关 + 三个百分比（默认 90/80/30）。
+        compactionForm = appendCompactionSection(container, { compaction: asst.compaction, readOnly: isMeta });
       },
     },
     {
@@ -4484,6 +4619,14 @@ async function openAssistantEditor(proj) {
       return;
     }
     save.disabled = true;
+    // 票 #114 AC-1：自动压缩开关 + 三个百分比随表单一起提交（走 /api/assistant）。
+    const compactionPicked = compactionForm ? compactionForm.collect() : { compaction: undefined };
+    if (compactionPicked.error) {
+      save.disabled = false;
+      status.className = "form-status err";
+      status.textContent = `❌ ${compactionPicked.error}`;
+      return;
+    }
     const res = await fetch("/api/assistant", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -4495,6 +4638,7 @@ async function openAssistantEditor(proj) {
         skills: [...selectedSkills],
         agents: [...selectedGlobals],
         reports: [...selectedReports],
+        compaction: compactionPicked.compaction,
         instructions: prompt,
       }),
     });
@@ -6206,6 +6350,7 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
   // 因此模块顺序必须保持 工具 → Skills。
   let toolsGroup = null;
   let mcpPicker = null;
+  let compactionForm = null;
   const sections = [
     {
       id: "basic",
@@ -6232,6 +6377,8 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
         )));
         container.appendChild(formRow("模型", modelSelect));
         container.appendChild(el("div", "muted", "只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
+        // 票 #114 AC-1：自动压缩开关 + 三个百分比（默认 90/80/30）。
+        compactionForm = appendCompactionSection(container, { compaction: existing?.compaction });
       },
     },
     {
@@ -6340,6 +6487,14 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
       return;
     }
     save.disabled = true;
+    // 票 #114 AC-1：自动压缩开关 + 三个百分比随表单一起提交（走 /api/agents）。
+    const compactionPicked = compactionForm ? compactionForm.collect() : { compaction: undefined };
+    if (compactionPicked.error) {
+      save.disabled = false;
+      status.className = "form-status err";
+      status.textContent = `❌ ${compactionPicked.error}`;
+      return;
+    }
     // 身份是路径：上级为空 → 根层（助理的直属 Agent）；否则落到上级对应的子目录。
     // 上级只读（currentParent），保存不会改变上级。
     const agentPath = currentParent ? `${currentParent}/${name}` : name;
@@ -6358,6 +6513,7 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
         ...(() => { const picked = mcpPicker.collect(); return { mcps: picked.mcps, mcpTools: picked.mcpTools }; })(),
         skills: [...selectedSkills],
         reports: [...selectedReports],
+        compaction: compactionPicked.compaction,
         instructions: prompt,
       }),
     });

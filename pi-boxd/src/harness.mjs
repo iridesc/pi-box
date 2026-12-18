@@ -604,7 +604,26 @@ export function summarizeContext({ messages, contextWindow, compactions = [], fa
   };
 }
 
-/** 某个会话的上下文占用：取当前活跃上下文 + 正在跑的压缩任务。 */
+/** 会话的压缩策略摘要（票 #114）：前端上下文占用的黄/红颜色要跟「该会话实际生效的自动压缩时刻」一致，
+ *  所以这里把 durable 按同一套百分比（#111 换算 → #112 写进 AgentDoc.compaction）算出的 token 阈值原样透出。
+ *  - enabled：该会话是否开着自动压缩（false 时前端沿用原有 0.8 / 0.95 提醒语义）；
+ *  - reserveTokens / backgroundTokens：durable 的 CompactionPolicy 字段（生成阻塞 = contextWindow − reserveTokens，
+ *    后台压缩起点 = 阻塞 − backgroundTokens，与 durable 的 thresholdCompaction 同一口径）；
+ *  - 未配置（旧会话没有 AgentDoc.compaction）→ 仍返回同一形状 { enabled:false, reserveTokens:null, backgroundTokens:null }，
+ *    前端据此回落原有提醒语义（不靠缺字段判断）。
+ *  纯取值，不另算百分比：阈值就是后台已经换算并写入会话的那一份。 */
+function contextCompactionOf(agent) {
+  const compaction = agent?.compaction;
+  const nonNegativeInt = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
+  const reserveTokens = nonNegativeInt(compaction?.reserveTokens);
+  const backgroundTokens = nonNegativeInt(compaction?.backgroundTokens);
+  if (compaction?.enabled !== true || reserveTokens === null || backgroundTokens === null) {
+    return { enabled: false, reserveTokens: null, backgroundTokens: null };
+  }
+  return { enabled: true, reserveTokens, backgroundTokens };
+}
+
+/** 某个会话的上下文占用：取当前活跃上下文 + 正在跑的压缩任务 + 该会话的压缩策略（#114）。 */
 export async function conversationContextSummary(harness, conversation) {
   const conversationId = Number(conversation.id);
   const view = await conversation.context(context);
@@ -621,6 +640,8 @@ export async function conversationContextSummary(harness, conversation) {
       compactions: live?.compactions ?? [],
       failure: live?.compactionFailure ?? null,
     }),
+    // 票 #114 AC-2/AC-3：颜色阈值取自该会话的压缩配置（与后端换算同一份 token 数），不是前端硬编码。
+    compaction: contextCompactionOf(agent),
   };
 }
 
