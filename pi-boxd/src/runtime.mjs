@@ -7,10 +7,13 @@
 // 为了让 routes / web 层不用改成 getter，这里导出 `harness` / `context` / `mcpBridge`
 // 三个**转发 Proxy**：读取时总是取当前运行时的目标对象并绑定 this。
 import { cleanDatabase, dueForAutoClean, loadCleanupConfig, pruneAllLogs } from "./cleanup.mjs";
+import { backupDatabase, dueForAutoBackup, loadBackupConfig } from "./backup.mjs";
 import { cleanDestroyedProjects, cleanOrphanConversations, loadPendingDestroy } from "./project-destroy.mjs";
-import { ensureProjectConversations, createHarness, syncAllConfig } from "./harness.mjs";
+import { boxSnapshot, boxSnapshotParts, ensureProjectConversations, createHarness, syncAllConfig } from "./harness.mjs";
 import { listProjects } from "./agents.mjs";
 import { startProjectScheduler } from "./schedules.mjs";
+import { listDegraded, repairGuidance, setRecoveryTrigger } from "./resilience.mjs";
+import { versionOf } from "./snapshot-cache.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -76,12 +79,24 @@ export function isMaintenance() {
 }
 
 async function boot() {
-  const rt = await createHarness();
-  await ensureProjectConversations(rt.harness);
-  rt.harness.resume();
-  scheduler = startProjectScheduler({ harness: rt.harness, context: rt.context, listProjects });
-  current = rt;
-  return rt;
+  // 会话级故障隔离（票 #75）：启动对账时若撞上坏会话，它会被标成降级（从正常列表隔离）；
+  // 但那次失败已经把刚开的 durable 会话打成 failed —— 关掉、重建 harness 再来一次（这次跳过降级会话）。
+  // 最多重试 3 次（对应最多 3 个坏会话），避免坏数据把启动卡死。
+  for (let attempt = 0; ; attempt += 1) {
+    const rt = await createHarness();
+    try {
+      await ensureProjectConversations(rt.harness);
+      rt.harness.resume();
+      scheduler = startProjectScheduler({ harness: rt.harness, context: rt.context, listProjects });
+      current = rt;
+      return rt;
+    } catch (error) {
+      await rt.harness.close(rt.context).catch(() => {});
+      await rt.mcpBridge.close?.().catch?.(() => {});
+      if (error?.code !== "CONVERSATION_DEGRADED" || attempt >= 2) throw error;
+      console.error(`[boot] 启动时发现坏会话，重建 harness 后重试（第 ${attempt + 1} 次）`);
+    }
+  }
 }
 
 /** 首次启动。 */
@@ -94,7 +109,7 @@ export async function bootRuntime() {
  * 维护窗口：停调度 → 中止任务 → 关 Harness → 清理 + VACUUM → 重建 Harness。
  * 任何一步失败都保证服务被重新拉起（finally 里补齐 boot）。
  */
-export async function restartRuntime({ reason = "manual", retentionDays, vacuum, orphanConversationIds, onStep = () => {} } = {}) {
+export async function restartRuntime({ reason = "manual", retentionDays, vacuum, orphanConversationIds, skipClean = false, onStep = () => {} } = {}) {
   if (maintenance) throw new MaintenanceError("已有维护任务在进行中");
   const startedAt = new Date();
   maintenance = { startedAt: startedAt.toISOString(), reason, step: "stopping-scheduler" };
@@ -141,18 +156,20 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
     }
     current = null;
 
-    // 3) 清理 + 压缩
-    step("cleaning-database");
-    cleaned = await cleanDatabase({ retentionDays, vacuum });
+    // 3) 清理 + 压缩（skipClean：会话级故障恢复只重建运行时不清理 —— 不删/不改会话数据，保留现场）
+    if (!skipClean) {
+      step("cleaning-database");
+      cleaned = await cleanDatabase({ retentionDays, vacuum });
 
-    // 4) 已删项目的离线物理清理（ADR 0004：按待销毁记录清库，成功后摘账；幂等）
-    step("cleaning-destroyed-projects");
-    destroyed = await cleanDestroyedProjects();
+      // 4) 已删项目的离线物理清理（ADR 0004：按待销毁记录清库，成功后摘账；幂等）
+      step("cleaning-destroyed-projects");
+      destroyed = await cleanDestroyedProjects();
 
-    // 5) 人工确认的孤儿会话清理（票 #42）：只删请求时明确携带的会话 id；幂等。
-    if (orphanConversationIds?.length > 0) {
-      step("cleaning-orphan-conversations");
-      orphans = await cleanOrphanConversations(orphanConversationIds);
+      // 5) 人工确认的孤儿会话清理（票 #42）：只删请求时明确携带的会话 id；幂等。
+      if (orphanConversationIds?.length > 0) {
+        step("cleaning-orphan-conversations");
+        orphans = await cleanOrphanConversations(orphanConversationIds);
+      }
     }
 
     step("starting-harness");
@@ -175,6 +192,102 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
     result: cleaned,
     destroyedProjects: destroyed,
     orphanConversations: orphans,
+  };
+}
+
+// ── 会话级故障后的自动恢复（票 #75 / ADR 0010）────────────────────────────
+// 单个会话的文档物化失败会把整个 durable 会话置为 failed（storage_failed）—— 之后所有提交
+// 都报 "Session failed after a storage error"。恢复方式只有「关掉再重建运行时」：
+//   restartRuntime({ reason: "session-failed", skipClean: true })  —— 不清理数据，保留现场
+// 恢复期间 maintenance 状态被置上 → 路由 503 + 状态接口返回维护态快照（不是 500）。
+// 恢复失败时记下失败状态，供运维看可执行的修复指引（resilience.repairGuidance）。
+let recoveryPromise = null;
+let recoveryState = { failed: false, error: null, at: null, conversationId: null };
+
+/** 取自动恢复的状态（failed / error / at / conversationId）。 */
+export function getRecoveryState() {
+  return recoveryState;
+}
+
+/** 清掉恢复失败记录（人工重试 / 重新检查通过后）。 */
+export function clearRecoveryFailure() {
+  recoveryState = { failed: false, error: null, at: null, conversationId: null };
+}
+
+/**
+ * 会话级故障触发的自动恢复：重建运行时（不清理数据）。
+ * 并发请求合并到同一次恢复上；返回 Promise<boolean>：true=恢复后运行时已可用，
+ * false=恢复失败（详情在 getRecoveryState）或当前已有其它维护在跑。
+ */
+export function requestRuntimeRecovery({ reason = "session-failed", conversationId = null } = {}) {
+  if (recoveryPromise) return recoveryPromise;
+  if (maintenance) return Promise.resolve(false);
+  recoveryPromise = restartRuntime({ reason, skipClean: true })
+    .then(() => {
+      recoveryState = { failed: false, error: null, at: null, conversationId: null };
+      console.log(`[recovery] 运行时已重建（${reason}${conversationId === null ? "" : `，会话 #${conversationId}`}）`);
+      return true;
+    })
+    .catch((error) => {
+      recoveryState = {
+        failed: true,
+        error: error instanceof Error ? error.message : String(error),
+        at: new Date().toISOString(),
+        conversationId,
+      };
+      console.error(`[recovery] 运行时重建失败：${recoveryState.error}`);
+      return false;
+    })
+    .finally(() => {
+      recoveryPromise = null;
+    });
+  return recoveryPromise;
+}
+
+/** 恢复中（有恢复任务在跑）？ */
+export function isRecovering() {
+  return recoveryPromise !== null;
+}
+
+// 把自动恢复能力注册进 resilience：harness.boxSnapshot 遇到会话级故障时通过它请求重建运行时
+// （harness 不直接 import runtime，避开循环依赖）。
+setRecoveryTrigger((info) => requestRuntimeRecovery(info));
+
+/**
+ * 维护态快照：维护窗口（数据清理 / 故障恢复的运行时重建）期间 `/api/state` 的响应。
+ * 「界面可用或处于明确维护态，不是 500」：200 + 空的可用快照 + maintenance / recovery 信息。
+ */
+export function maintenanceSnapshot() {
+  const failed = recoveryState.failed;
+  // 维护态也走 #57 的动静分离 shapes（{ dynamic, static: { blocks, versions } }）：SSE parts 通道
+  // 与 /api/state 共用同一入口，形状不一致会让客户端合并出错。空的静态块（版本号空）等价于
+  // 旧版的空字段（agentsByProject: {} / availableTools: [] ...）。
+  const staticBlocks = {
+    agents: { agentsByProject: {}, metaAgents: [], globalAgents: [] },
+    assistants: { assistantByProject: {} },
+    icons: { projectIcons: {} },
+    schedules: { schedulesByProject: {} },
+    tools: { availableTools: [], toolCatalog: [], mcpCatalog: [] },
+  };
+  const versions = {};
+  for (const [name, data] of Object.entries(staticBlocks)) versions[name] = versionOf(data);
+  return {
+    dynamic: {
+      conversations: [],
+      taskGraph: null,
+      model: null,
+      hasKey: false,
+      projects: [],
+      metaProject: "meta",
+      metaDir: null,
+      agentsStatus: {},
+      assistantStatus: {},
+      degradedConversations: listDegraded(),
+      repair: repairGuidance(),
+      maintenance: maintenance ? { ...maintenance, recovering: isRecovering() } : null,
+      recovery: failed ? { ...recoveryState } : { failed: false, error: null, at: null, conversationId: null },
+    },
+    static: { blocks: staticBlocks, versions },
   };
 }
 
@@ -272,6 +385,83 @@ export function startCleanupScheduler({ intervalMs = 60_000 } = {}) {
       );
     } catch (error) {
       console.error("[cleanup] 自动清理失败:", error?.message ?? error);
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(() => tick().catch(console.error), intervalMs);
+  timer.unref?.();
+  return { close: () => { closed = true; clearInterval(timer); }, tick };
+}
+
+/**
+ * 状态快照入口（/api/state 用，展平形状）：
+ * - 维护窗口 / 会话级故障自动恢复期间：给「明确维护态」快照（200 + maintenance），不是 500；
+ * - 其余：走 boxSnapshot（已逐会话容错：坏会话降级、其余会话照常）；
+ * - boxSnapshot 本身仍抛错（例：会话已 failed 但恢复还没来得及跑）→ 也给维护态快照，不 500。
+ * options.staticFresh=true 时强制重建静态块缓存（用户触发的读取不走缓存，#57 语义）。
+ */
+export function createSnapshotGetter({ staticFresh = false } = {}) {
+  return async () => {
+    if (maintenance) return flattenMaintenanceSnapshot();
+    try {
+      return await boxSnapshot(harness, { staticFresh });
+    } catch (error) {
+      console.error("[snapshot] 快照失败，返回维护态快照:", error?.message ?? error);
+      return flattenMaintenanceSnapshot();
+    }
+  };
+}
+
+/**
+ * 状态快照入口（SSE 动静分离通道，parts 形状 { dynamic, static: { blocks, versions } }）：
+ * 与 createSnapshotGetter 同语义（维护态 / 逐会话容错 / 恢复），只是返回 parts 供 SSE 只推变化块。
+ */
+export function createSnapshotPartsGetter({ staticFresh = false } = {}) {
+  return async () => {
+    if (maintenance) return maintenanceSnapshot();
+    try {
+      return await boxSnapshotParts(harness, { staticFresh });
+    } catch (error) {
+      console.error("[snapshot] 快照失败，返回维护态快照:", error?.message ?? error);
+      return maintenanceSnapshot();
+    }
+  };
+}
+
+/** 维护态快照的展平形状（/api/state 等一次性读取用，同 boxSnapshot 的字段布局）。 */
+function flattenMaintenanceSnapshot() {
+  const parts = maintenanceSnapshot();
+  const { agents, assistants, icons, schedules, tools } = parts.static.blocks;
+  return {
+    ...parts.dynamic,
+    agentsByProject: agents.agentsByProject,
+    projectIcons: icons.projectIcons,
+    globalAgents: agents.globalAgents,
+    metaAgents: agents.metaAgents,
+    assistantByProject: assistants.assistantByProject,
+    schedulesByProject: schedules.schedulesByProject,
+    availableTools: tools.availableTools,
+    toolCatalog: tools.toolCatalog,
+    mcpCatalog: tools.mcpCatalog,
+    staticVersions: parts.static.versions,
+  };
+}
+
+/** 会话库定期备份（票 #75）：按配置的时间每天备份一次；维护窗口内不插手。 */
+export function startBackupScheduler({ intervalMs = 60_000 } = {}) {
+  let running = false;
+  let closed = false;
+  const tick = async () => {
+    if (running || closed || maintenance) return;
+    running = true;
+    try {
+      const config = await loadBackupConfig();
+      if (!dueForAutoBackup(config, config.lastRun)) return;
+      const record = await backupDatabase();
+      console.log(`[backup] 已备份会话库：${record.name}（${(record.bytes / 1024).toFixed(1)} KB）`);
+    } catch (error) {
+      console.error("[backup] 自动备份失败:", error?.message ?? error);
     } finally {
       running = false;
     }

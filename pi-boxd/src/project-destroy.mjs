@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import { DATA_DIR, projectCwd } from "./paths.mjs";
 import { releaseConversationSandboxes } from "./runtime-guard.mjs";
+import { isDegraded } from "./resilience.mjs";
 import { listProjects } from "./agents.mjs";
 import { ConversationMeta } from "./conversation-meta.mjs";
 
@@ -79,6 +80,7 @@ export async function collectProjectConversationIds(harness, context, projectNam
   const ids = [];
   for (const record of items) {
     if (exclusionReason(record.id, null, existing, state)) continue;
+    if (isDegraded(record.id)) continue; // 降级会话不读它的文档（会把 durable 会话再打 failed）
     const meta = await harness.snapshot(ConversationMeta, record.id, context);
     if (exclusionReason(record.id, meta, existing, state)) continue;
     const agent = await harness.snapshot(AgentDoc, record.id, context);
