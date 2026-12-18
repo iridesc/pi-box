@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { McpClient, StdioTransport, StreamableHttpTransport, toLlmContent } from "@earendil-works/pi-mcp";
+import { McpClient, McpSessionExpiredError, StdioTransport, StreamableHttpTransport, toLlmContent } from "@earendil-works/pi-mcp";
 
 import { loadMcpConfig } from "./io.mjs";
 import { PROJECTS_DIR } from "./paths.mjs";
@@ -33,11 +33,13 @@ export function validatePublicMcpConfig(name, config) {
   return { ...config, exposure };
 }
 
-function transportFor(name, config) {
+/** 传输对象工厂（可注入：测试用假传输，不必真连远程 MCP）。 */
+export function transportFor(name, config) {
   if (config.url) {
     return new StreamableHttpTransport({
       url: expandValue(config.url),
       headers: resolvedRecord(config.headers),
+      // 既有的 GET 流重连不动（AC-6 只涉及 stdio/stateless 语义，这里不改）。
       openGetStream: true,
     });
   }
@@ -103,11 +105,29 @@ function exposureFor(config, toolName) {
   return config.exposure === "codemode-deferred" ? "codemode" : config.exposure;
 }
 
-function durableTool(serverName, config, client, mcpTool, used) {
+/**
+ * 会话过期错误识别（票 #139）：
+ * Streamable HTTP 的 session 被服务端回收后，客户端带旧 `Mcp-Session-Id` 再调 → HTTP 404 →
+ * 上游 `StreamableHttpTransport.checkResponse` 抛 `McpSessionExpiredError`（`McpHttpError` 子类，
+ * status=404、name="McpSessionExpiredError"）。
+ *
+ * 除了 `instanceof`，再按 name/status 兜一层：错误可能来自传输回调（transport.onError）而不是
+ * 同一次调用，不能依赖同一个类实例。
+ */
+export function isMcpSessionExpiredError(error) {
+  if (!error || typeof error !== "object") return false;
+  if (error instanceof McpSessionExpiredError) return true;
+  if (error.name === "McpSessionExpiredError") return true;
+  return error.status === 404 && /session expired/i.test(String(error.message ?? ""));
+}
+
+function durableTool(serverName, config, fallbackClient, mcpTool, used, clientRef, recover) {
   const exposure = exposureFor(config, mcpTool.name);
   if (exposure === "hidden") return null;
   const name = toolName(serverName, mcpTool.name, used);
   used.add(name);
+  // 每个 server 一个共享的连接引用对象（重连后写进同一个对象，既有工具定义立即用上新连接）。
+  const ref = clientRef ?? { client: fallbackClient };
   return defineTool({
     name,
     description: mcpTool.description || mcpTool.title || `${serverName}: ${mcpTool.name}`,
@@ -123,10 +143,12 @@ function durableTool(serverName, config, client, mcpTool, used) {
     ...(exposure === "codemode" ? { callers: ["tools"] } : {}),
     ...(exposure === "deferred" ? { deferred: true } : {}),
     async execute(args, api) {
-      const result = await client.callTool(mcpTool.name, args, {
+      const call = () => (ref.client ?? fallbackClient).callTool(mcpTool.name, args, {
         timeoutMs: (config.timeout ?? 60) * 1000,
         onProgress: (progress) => api.output(`MCP ${serverName}/${mcpTool.name}: ${progress.progress}${progress.total ? `/${progress.total}` : ""}\n`),
       });
+      // 没有 recovery 钩子（直接调 createDurableMcpTools 的旧调用方）时保持原样：直接调当前连接。
+      const result = recover ? await recover(call) : await call();
       return {
         output: toLlmContent(result),
         isError: result.isError === true,
@@ -136,17 +158,27 @@ function durableTool(serverName, config, client, mcpTool, used) {
   });
 }
 
-export function createDurableMcpTools(serverName, config, client, listedTools, used = new Set()) {
-  return listedTools.map((tool) => durableTool(serverName, config, client, tool, used)).filter(Boolean);
+export function createDurableMcpTools(serverName, config, client, listedTools, used = new Set(), clientRef, recover) {
+  if (clientRef) clientRef.client = client;
+  return listedTools.map((tool) => durableTool(serverName, config, client, tool, used, clientRef, recover)).filter(Boolean);
 }
 
 export class McpDurableBridge {
-  constructor(registry) {
+  constructor(registry, options = {}) {
     this.registry = registry;
     this.connections = new Map();
     this.extensions = new Map();
     this.toolsByServer = new Map();
     this.status = new Map();
+    // 每个 server 当前的「连接引用」对象：工具定义与扩展都读它，重建后写进同一个对象，
+    // 既有的工具定义与定时任务快照不用重装就自动用上新连接（票 #139）。
+    this.clientRefs = new Map();
+    // server → 正在进行的重建 Promise（同一 server 并发调用只重建一次）。
+    this.rebuilding = new Map();
+    // 传输工厂（可注入：测试用假传输，不必真连远程 MCP）。
+    this.transportFor = options.transportFor ?? transportFor;
+    // 连接对象工厂（可注入）。
+    this.createClient = options.createClient ?? ((opts) => new McpClient(opts));
     // 声明「连不上的 server 的 namespace」的扩展（pending）；连接状态每次变化后重建。
     this.pendingExtension = null;
   }
@@ -188,11 +220,20 @@ export class McpDurableBridge {
     let transport = null;
     try {
       const config = validatePublicMcpConfig(name, rawConfig);
-      client = new McpClient({ name: "pi-box", version: "0.1.0", requestTimeoutMs: (config.timeout ?? 60) * 1000 });
-      transport = transportFor(name, config);
+      client = this.createClient({ name: "pi-box", version: "0.1.0", requestTimeoutMs: (config.timeout ?? 60) * 1000 });
+      transport = this.transportFor(name, config);
       await client.connect(transport);
+      // 会话过期也可能从后台 GET 流报上来（transport.onError）。它没有调用栈可抛，只记状态：
+      // 下一次调用走 callWithSessionRecovery 触发重建，看门狗/`/api/mcp/retry` 也能看到它（AC-3）。
+      client.onError?.((error) => {
+        if (isMcpSessionExpiredError(error)) this.markSessionExpired(name, error);
+      });
       const listed = await client.listTools();
-      const tools = createDurableMcpTools(name, config, client, listed, used);
+      const ref = this.clientRefs.get(name) ?? { client };
+      ref.client = client;
+      this.clientRefs.set(name, ref);
+      const tools = createDurableMcpTools(name, config, client, listed, used, ref, (call) =>
+        this.callWithSessionRecovery(name, call));
       const extension = defineExtension({
         name: `mcp:${name}`,
         tools,
@@ -206,6 +247,7 @@ export class McpDurableBridge {
       const stale = this.extensions.get(name);
       if (stale) this.registry.uninstall(stale);
       this.registry.install(extension);
+      const superseded = this.connections.get(name);
       this.connections.set(name, client);
       this.extensions.set(name, extension);
       this.toolsByServer.set(name, tools);
@@ -216,11 +258,14 @@ export class McpDurableBridge {
         attempts,
         at: new Date().toISOString(),
       });
+      // 旧连接已经不需要了（重建场景）：关掉它，免得留着一条过期会话继续收错误。
+      if (superseded && superseded !== client) await superseded.close().catch(() => {});
       this.refreshPendingNamespaces();
       return { ok: true, tools };
     } catch (error) {
       const message = describeMcpError(error, transport);
       if (client) await client.close().catch(() => {});
+      // 重建失败（AC-4）：状态回落为 connected: false 并带可读 error。
       this.status.set(name, {
         connected: false,
         tools: [],
@@ -258,11 +303,111 @@ export class McpDurableBridge {
   }
 
   /**
+   * 该 server 是否值得纳入重连候选（AC-3）：
+   * - 断开的（`connected === false`）；
+   * - 看上去连着、但最后一次调用报过 session 过期的（`sessionExpired: true`）。
+   *   只看 `!connected` 会把它跳过，看门狗每轮白跑（票 #139）。
+   */
+  isRetryCandidate(state) {
+    if (!state) return false;
+    if (state.permanent) return false;
+    return !state.connected || state.sessionExpired === true;
+  }
+
+  /**
+   * 标记 session 过期（AC-3）：给重连候选筛选一个信号。
+   * 如果 server 还连着，工具仍可用（重建会换新连接），但看门狗与 `/api/mcp/retry` 必须能看到它。
+   */
+  markSessionExpired(name, error) {
+    const state = this.status.get(name);
+    if (!state) return;
+    this.status.set(name, {
+      ...state,
+      sessionExpired: true,
+      error: describeMcpError(error, null),
+      at: new Date().toISOString(),
+    });
+  }
+
+  /**
+   * 重建单个 server 的会话（AC-1 / AC-2）：重新 connect + listTools + 刷新 registry / 工具目录。
+   * 同一 server 并发调用只重建一次（共用同一个 Promise）；建好的连接写进同一个 clientRef，
+   * 既有工具定义立即用上新连接。
+   * 失败时状态回落为 `connected: false` 并带可读 error（AC-4）。
+   */
+  async rebuildServer(name) {
+    const inflight = this.rebuilding.get(name);
+    if (inflight) return inflight;
+    const run = (async () => {
+      const { mcpServers = {} } = await loadMcpConfig();
+      const raw = mcpServers[name];
+      if (!raw || raw.enabled === false) {
+        // 配置已删或已停用：不能重建。保持/回落为断开状态，并让看门狗不再反复尝试。
+        const state = this.status.get(name) ?? { connected: false, tools: [], attempts: 0 };
+        this.status.set(name, {
+          ...state,
+          connected: false,
+          sessionExpired: false,
+          error: state.error ?? `MCP server "${name}" 已停用或配置已删除`,
+          at: new Date().toISOString(),
+        });
+        this.refreshPendingNamespaces();
+        return { ok: false, error: `MCP server "${name}" 不可用` };
+      }
+      // 工具名全局唯一：重建时要避开其它已连接 server 已占用的名字。
+      const used = new Set();
+      for (const [other, tools] of this.toolsByServer) {
+        if (other === name) continue;
+        for (const tool of tools) used.add(tool.name);
+      }
+      const result = await this.connectServer(name, raw, used);
+      if (result.ok) setMcpToolsByServer(this.toolsByServer);
+      this.refreshPendingNamespaces();
+      return result;
+    })();
+    this.rebuilding.set(name, run);
+    try {
+      return await run;
+    } finally {
+      if (this.rebuilding.get(name) === run) this.rebuilding.delete(name);
+    }
+  }
+
+  /**
+   * 调用工具，遇 session 过期时重建该 server 的会话并重试一次（AC-1 / AC-2）。
+   * 本次调用就能成功返回，不会把 404 当普通错误抛给模型。
+   *
+   * `call` 每次被调用都从 `clientRefs` 取**当时**的连接（重建换掉连接后，重试自动用新连接）。
+   *
+   * @param {string} serverName
+   * @param {() => Promise<any>} call
+   */
+  async callWithSessionRecovery(serverName, call) {
+    try {
+      return await call();
+    } catch (error) {
+      if (!isMcpSessionExpiredError(error)) throw error;
+      this.markSessionExpired(serverName, error);
+      const rebuilt = await this.rebuildServer(serverName);
+      if (!rebuilt.ok) {
+        // 重建失败：状态已回落为 connected: false + 可读 error（AC-4），把重建失败原因给调用方。
+        throw new Error(`MCP server "${serverName}" 会话重建失败：${rebuilt.error}`);
+      }
+      // 重试用重建后的新连接（clientRefs 在 connectServer 里已经换成新 client）。
+      return await call();
+    }
+  }
+
+  /**
    * 只重连失败的 server（已经连上的保持不动，免得打断正在跑的工具调用）。
    * 用途：外部服务比 pi-boxd 晚启动、或临时掉线时，不必重启容器就能自愈。
+   * 票 #139：已连接但最后一次调用报过 session 过期的 server 也在候选里（AC-3），
+   * 否则看门狗每轮都会跳过它，永远不会自愈。
    */
   async retryFailed() {
-    const failed = [...this.status.entries()].filter(([, state]) => !state.connected).map(([name]) => name);
+    const failed = [...this.status.entries()]
+      .filter(([, state]) => this.isRetryCandidate(state))
+      .map(([name]) => name);
     if (failed.length === 0) return { attempted: [], recovered: [] };
     const { mcpServers = {} } = await loadMcpConfig();
     // 工具名全局唯一：重连时要避开已连接 server 已占用的名字。
@@ -302,6 +447,7 @@ export class McpDurableBridge {
         error: enabled ? (state?.error ?? null) : "已停用",
         attempts: state?.attempts ?? 0,
         at: state?.at ?? null,
+        sessionExpired: enabled && state?.sessionExpired === true,
         tools: tools.map((tool) => mcpToolEntry(name, tool)),
       });
     }
@@ -330,6 +476,8 @@ export class McpDurableBridge {
     this.connections.clear();
     this.extensions.clear();
     this.toolsByServer.clear();
+    this.clientRefs.clear();
+    this.rebuilding.clear();
     this.status.clear();
     setMcpToolsByServer(this.toolsByServer);
   }
