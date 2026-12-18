@@ -240,6 +240,56 @@ async function renameConversation(conversation) {
   await refresh();
 }
 
+// 正在删除中的会话 id（请求在途期间禁用 🗑，避免重复点击，票 #123 AC-3）。
+const deletingConversations = new Set();
+
+/** 删除会话（票 #123）：二次确认 → POST /api/conversation/delete → 成功后清理选中/缓存/未读。 */
+async function deleteConversation(conversation, button) {
+  if (conversationBusy(conversation)) return; // 忙碌会话不可删（同时有按钮置灰兜底）
+  const id = String(conversation.id);
+  if (deletingConversations.has(id)) return;
+  const ok = confirm(
+    `删除会话「${conversationDisplayTitle(conversation)}」？\n`
+    + "删除后不可恢复，该会话的全部历史都会一并删除。",
+  );
+  if (!ok) return;
+  deletingConversations.add(id);
+  if (button) button.disabled = true;
+  try {
+    const response = await fetch("/api/conversation/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: conversation.id }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      // 409 / 404 / 503 / 400 等：提示服务端文案，界面状态保持不变（AC-3）。
+      alert(data.error || `删除失败（HTTP ${response.status}）`);
+      return;
+    }
+    forgetDeletedConversation(id);
+    await refresh();
+  } catch (error) {
+    alert(error?.message ?? String(error));
+  } finally {
+    deletingConversations.delete(id);
+    if (button) button.disabled = false;
+  }
+}
+
+/** 删除成功后的前端清理（票 #123 AC-5/AC-6）：清空选中、详情/渲染/输入框/草稿缓存、未读标记。 */
+function forgetDeletedConversation(id) {
+  const key = String(id);
+  conversationDetailCache.delete(key);
+  conversationRenderCache.delete(key);
+  composerCache.delete(key);
+  draftCache.delete(key);
+  previousConvStatus.delete(key);
+  if (selected?.type === "conversation" && String(selected.id) === key) selected = null;
+  if (unreadConversations.delete(key)) saveUnread();
+  updateTitleBadge();
+}
+
 /** agent 状态 → 中文提示词（用于圆点 tooltip / flash hint）。 */
 function agentStatusLabel(status) {
   return {
@@ -2420,16 +2470,25 @@ function createSessionItemNode(conversation) {
   const renameBtn = el("button", "session-rename", "✎");
   renameBtn.type = "button";
   renameBtn.title = "重命名会话";
+  const deleteBtn = el("button", "session-delete", "🗑");
+  deleteBtn.type = "button";
+  deleteBtn.title = "删除会话";
   titleDiv.appendChild(titleText);
   titleDiv.appendChild(renameBtn);
+  titleDiv.appendChild(deleteBtn);
   item.appendChild(dot);
   item.appendChild(titleDiv);
   const meta = el("div", "session-meta");
   item.appendChild(meta);
-  const entry = { node: item, dot, titleText, meta, conv: conversation };
+  const entry = { node: item, dot, titleText, meta, conv: conversation, deleteBtn };
   renameBtn.onclick = (ev) => {
     ev.stopPropagation();
     renameConversation(entry.conv);
+  };
+  deleteBtn.onclick = (ev) => {
+    ev.stopPropagation();
+    // 忙碌时点击不触发确认、不发请求（AC-4）；禁用态下浏览器不会派发 click，这里再兜一层。
+    deleteConversation(entry.conv, entry.deleteBtn);
   };
   item.onclick = () => {
     selected = { type: "conversation", project: entry.conv.project, id: entry.conv.id };
@@ -2454,6 +2513,17 @@ function patchSessionItemNode(entry, conversation) {
   if (entry.meta.textContent !== metaText) entry.meta.textContent = metaText;
   const itemClass = selected?.type === "conversation" && selected.id === conversation.id ? "session-item selected" : "session-item";
   if (entry.node.className !== itemClass) entry.node.className = itemClass;
+  // 🗑 的忙碌置灰态（AC-4）与请求在途禁用态（AC-3）随快照同步。
+  if (entry.deleteBtn) {
+    const busy = conversationBusy(conversation);
+    const pending = deletingConversations.has(String(conversation.id));
+    const disabled = busy || pending;
+    if (entry.deleteBtn.disabled !== disabled) entry.deleteBtn.disabled = disabled;
+    const busyClass = disabled ? "session-delete session-delete-disabled" : "session-delete";
+    if (entry.deleteBtn.className !== busyClass) entry.deleteBtn.className = busyClass;
+    const tip = busy ? "先终止会话" : "删除会话";
+    if (entry.deleteBtn.title !== tip) entry.deleteBtn.title = tip;
+  }
 }
 
 /** 把一组会话渲染到容器：复用已有节点，按需插入/移除，避免整列表重建。 */
