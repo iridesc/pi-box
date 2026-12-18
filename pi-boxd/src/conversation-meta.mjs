@@ -23,6 +23,9 @@ export const ConversationMeta = defineDoc({
     scheduleId: null,
     scheduleRunId: null,
     createdAt: null,
+    // 票 #149：人类是否经「发送消息」入口发过消息。只有 /api/send 打标；
+    // 派发 / 定时任务 / 平台自身写入不打标。旧会话缺该字段时按 false 读（见读取侧 ?? false）。
+    humanIntervened: false,
   }),
 });
 
