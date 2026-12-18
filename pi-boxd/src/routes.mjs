@@ -9,7 +9,7 @@ import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR, projectCwd } f
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
 import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
@@ -689,14 +689,18 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         await mkdir(cwd, { recursive: true });
         const assistant = await loadAssistant(name);
         const agents = await listAgents(name);
+        const mainModel = resolveAgentModel(assistant.model);
+        // 票 #112 AC-1：新建项目的主会话同样按助理定义 + 目标模型窗口换算压缩配置（未启用 → 不写）。
+        const mainCompaction = compactionForModel(assistant, mainModel);
         const conv = await harness.createConversation(
           {
             ownership: { kind: "ownerless" },
             agent: {
-              model: resolveAgentModel(assistant.model),
+              model: mainModel,
               instructions: await assistantInstructions(name, assistant, agents),
               tools: resolveAssistantTools(assistant.tools, assistant.mcps),
               cwd,
+              ...(mainCompaction ? { compaction: mainCompaction } : {}),
             },
             init: (tx, conversationId) => setConversationMeta(tx, conversationId, {
               project: name, actorType: "assistant", actorName: "助理", source: "main",

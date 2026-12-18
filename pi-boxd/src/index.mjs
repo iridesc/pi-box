@@ -62,6 +62,8 @@ const server = createWebServer({
   // 300ms 热循环走下面的 SSE 动静分离通道（命中缓存）。
   // 维护态 / 逐会话容错都在 createSnapshotGetter 里（票 #75），见 runtime.mjs。
   getSnapshot: getSnapshotState,
+  // 票 #112 AC-1：手动（页面）新建的普通会话没有对应 Agent 定义 → 不带 compaction（不写 = 未配置的会话保持现状）。
+  // 有角色归属的手动会话走 /api/role-conversations（createRoleConversation），那里按定义换算压缩配置。
   createConversation: () =>
     harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: currentModel, cwd: PROJECTS_DIR } }, context),
   extraRoutes: buildExtraRoutes(harness, context, mcpBridge),

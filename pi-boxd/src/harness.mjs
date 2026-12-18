@@ -26,6 +26,7 @@ import {
   loadAgentDef,
   resolveAssistantTools,
   resolveSessionToolsForAgent,
+  compactionForModel,
   setAssistantRequiredTools,
   setMcpToolsByServer,
   setToolCatalog,
@@ -48,6 +49,12 @@ import { isDegraded, listDegraded, markDegraded, requestRecovery, repairGuidance
 
 const context = BACKGROUND_CONTEXT;
 export { context };
+
+/** 会话的自动压缩配置（票 #112）：按该会话当前目标模型的 contextWindow 换算 Agent 定义上的百分比配置；
+ *  未启用 / 模型窗口未知 → null（configure 不传 compaction = 不改动会话既有配置）。 */
+function compactionFor(def, modelRef) {
+  return compactionForModel(def, modelRef);
+}
 
 /** 环境变量里的正整数 token 数（PI_BOX_COMPACT_KEEP_TOKENS 等）；无效或未设时用默认值。 */
 function envTokens(name, fallback) {
@@ -176,14 +183,18 @@ export async function ensureProjectConversations(harness) {
     if (name !== META_PROJECT) await mkdir(cwd, { recursive: true });
     const assistant = await loadAssistant(name);
     const agents = await listAgents(name);
+    const mainModel = resolveAgentModel(assistant.model);
+    const mainCompaction = compactionFor(assistant, mainModel);
     const conv = await harness.createConversation(
       {
         ownership: { kind: "ownerless" },
         agent: {
-          model: resolveAgentModel(assistant.model),
+          model: mainModel,
           instructions: await assistantInstructions(name, assistant, agents),
           tools: resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools),
           cwd,
+          // 票 #112 AC-1：新建项目主会话按该模型的窗口换算压缩配置写入（未启用时 null = 不写）。
+          ...(mainCompaction ? { compaction: mainCompaction } : {}),
         },
         init: (tx, conversationId) => setConversationMeta(tx, conversationId, {
           project: name, actorType: "assistant", actorName: "助理", agentPath: null, agentDepth: 0,
@@ -228,11 +239,14 @@ export async function createRoleConversation(harness, projectName, actorType, ac
   if (actorType === "assistant") {
     const assistant = await loadAssistant(projectName);
     const agents = await listAgents(projectName);
+    const assistantModel = resolveAgentModel(assistant.model);
+    const assistantCompaction = compactionFor(assistant, assistantModel);
     config = {
-      model: resolveAgentModel(assistant.model),
+      model: assistantModel,
       instructions: await assistantInstructions(projectName, assistant, agents),
       tools: resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools),
       cwd,
+      ...(assistantCompaction ? { compaction: assistantCompaction } : {}),
     };
     resolvedActorName = "助理";
   } else if (actorType === "agent") {
@@ -244,11 +258,14 @@ export async function createRoleConversation(harness, projectName, actorType, ac
         ? `Agent“${actorName}”是嵌套 Agent，暂不能直接作为会话角色；请等它的上级派发`
         : `Agent“${actorName || ""}”不存在或未在当前项目启用`);
     }
+    const agentModel = resolveAgentModel(def.model);
+    const agentCompaction = compactionFor(def, agentModel);
     config = {
-      model: resolveAgentModel(def.model),
+      model: agentModel,
       instructions: def.instructions,
       tools: await resolveSessionToolsForAgent(projectName, def.path, def),
       cwd,
+      ...(agentCompaction ? { compaction: agentCompaction } : {}),
     };
     resolvedActorName = def.name;
     agentPath = def.path ?? def.name;
@@ -290,6 +307,7 @@ async function syncProjectAssistant(harness, projectName) {
   const instructions = await assistantInstructions(projectName, assistant, agents);
   const assistantModel = resolveAgentModel(assistant.model);
   const assistantTools = resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools);
+  const assistantCompaction = compactionFor(assistant, assistantModel);
   const existing = new Set(await listProjects());
   const state = await pendingDestroyState();
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
@@ -306,6 +324,8 @@ async function syncProjectAssistant(harness, projectName) {
       instructions,
       model: assistantModel,
       tools: assistantTools,
+      // 票 #112 AC-2 / AC-5：定义改了压缩配置 → 同步时写入新换算值；未启用时不传（不改动会话既有配置）。
+      ...(assistantCompaction ? { compaction: assistantCompaction } : {}),
     }), context);
     n++;
   }
@@ -317,6 +337,8 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
   if (!def) return;
   const cwd = projectCwd(projectName);
   const tools = await resolveSessionToolsForAgent(projectName, agentName, def);
+  const agentModel = resolveAgentModel(def.model);
+  const agentCompaction = compactionFor(def, agentModel);
   const existing = new Set(await listProjects());
   const state = await pendingDestroyState();
   const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
@@ -348,8 +370,10 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
     await harness.commit(
       (tx) => configure(tx, conversationId, {
         instructions: def.instructions,
-        model: resolveAgentModel(def.model),
+        model: agentModel,
         tools,
+        // 票 #112 AC-2 / AC-5：同步时重算并写入压缩配置；未启用时不传（不改动会话既有配置）。
+        ...(agentCompaction ? { compaction: agentCompaction } : {}),
       }),
       context,
     );
@@ -379,6 +403,8 @@ async function snapshotConversationConfigs(harness, projects) {
         instructions: agent.instructions ?? null,
         model: agent.model ?? null,
         tools: agent.tools ?? null,
+        // 票 #112：压缩配置也是会话配置的一部分，同步失败回滚时一并恢复（null = 清除持久化的 compaction）。
+        compaction: agent.compaction ?? null,
       },
     });
   }

@@ -18,6 +18,7 @@ import {
   loadDirectChildDef,
   resolveAgentModel,
   resolveSessionToolsForAgent,
+  compactionForModel,
 } from "./agents.mjs";
 import { AgentPathError, assertDirectChild } from "./agent-paths.mjs";
 import { buildHeredityChain, renderAgentHeredityPrompt } from "./heredity.mjs";
@@ -364,11 +365,16 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
           // 所以直属 Agent 自己的派发能力不会被摘掉。
           const piBoxExtension = getPiBoxExtension?.();
           const extensions = piBoxExtension ? { remove: [piBoxExtension] } : undefined;
+          const childModel = resolveAgentModel(def.model);
+          // 票 #112 AC-1：新子会话按该 Agent 定义 + 目标模型的 contextWindow 换算压缩配置；
+          // 未启用（null）→ 不传（保留从上级会话复制来的旧配置，未配置的会话不受影响）。
+          const childCompaction = compactionForModel(def, childModel);
           await configure(tx, child.id, {
-            model: resolveAgentModel(def.model),
+            model: childModel,
             instructions: def.instructions,
             tools: await resolveSessionToolsForAgent(projectName, childPath),
             ...(extensions ? { extensions } : {}),
+            ...(childCompaction ? { compaction: childCompaction } : {}),
             cwd,
           });
           const depth = ownPath ? ownPath.split("/").length + 1 : 1;
