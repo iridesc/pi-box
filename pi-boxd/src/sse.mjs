@@ -19,6 +19,23 @@ const MAX_FAIL_STREAK = 5;
 /** 客户端回报的静态块版本（sv= 查询参数）长度上限，超过视为无效。 */
 const MAX_SV_CHARS = 2048;
 
+// 心跳帧（票 #163，spec #162 心跳语义）：从 SSE 注释行改为**具名事件帧**。
+// 帧格式（后续增量推送 / 压缩 / 瘦身票的接口约定，命名与语义冻结）：
+//   event: heartbeat\n
+//   data: {"t":<服务端写帧时刻，Unix ms>}\n
+// 事件名 `heartbeat` 与数据帧（未指定事件名，走 message）不同：
+//   - 客户端显式 addEventListener("heartbeat") 即可刷新「最后一次收到事件流数据的时间」；
+//   - 不认识的旧客户端：EventSource 只为未指定事件名的帧派发 message，具名帧既不进
+//     onmessage 也不进 onerror —— 不触发通用消息处理、不解析失败、不重连（AC-5）。
+// 注释行（`: connected` / `: snapshot-error`）继续保留，但只承担连接建立痕迹与中间
+// 代理保活，不再承载任何客户端语义（AC-1）。
+export const HEARTBEAT_EVENT = "heartbeat";
+
+/** 构造一帧心跳（具名事件帧）。now 仅供测试注入，生产用 Date.now()。 */
+export function heartbeatFrame(now = Date.now()) {
+  return `event: ${HEARTBEAT_EVENT}\ndata: {"t":${Number(now)}}\n\n`;
+}
+
 /** 解析客户端回报的已持有静态块版本（{ [块名]: 版本号 }）；缺失/非法一律当“什么都没持有”。 */
 export function readClientStaticVersions(url) {
   try {
@@ -173,8 +190,9 @@ export function installSseHeartbeat(server, { getSnapshot, getSnapshotParts, ...
       write(`data: ${payloadJson}\n\n`);
     }, timing.tickMs);
 
-    // 心跳：真实半开的连接会在写入时暴露出来，顺便让反代不判定空闲。
-    const beat = setInterval(() => write(": ping\n\n"), timing.heartbeatMs);
+    // 心跳：具名事件帧（票 #163）。真实半开的连接会在写入时暴露出来，顺便让反代不判定空闲；
+    // 前端认它为「连接健康」信号，安静期（只有心跳、没有数据变化）不再被看门狗判死。
+    const beat = setInterval(() => write(heartbeatFrame()), timing.heartbeatMs);
 
     write(": connected\n\n");
     req.on("close", stop);

@@ -8222,7 +8222,9 @@ function applySnapshotDiff(prev, diff) {
 // 浏览器只在「正常断开」时自动重连。以下三种情况它不重连、UI 也看不出来：
 //   TCP 半开、服务端持续报错只剩 event: error、解析失败被判 fail the connection。
 // 表现统一是「页面不动了，刷新才有结果」。所以这里自己看着办：
-//   - 25s 收不到任何字节 → 判定假死，重建连接；
+//   - 25s 收不到任何字节（心跳或数据都没有）→ 判定假死，重建连接；
+//   - 心跳（具名事件帧，票 #163）与数据一样刷新「最后一次收到事件流的时间」：
+//     只有心跳、没有数据变化的安静期不判死、不重连，指示器保持「已连接」；
 //   - onerror 且 readyState 已是 CLOSED → 立即重建（1s/2s/5s/10s 退避）；
 //   - 回到前台 / 网络恢复 → 检查一次；
 //   - 指示器可点击，手动救。
@@ -8372,9 +8374,20 @@ function connectSse() {
     if (es.readyState === EventSource.CLOSED) restartSse("连接已关闭");
     else updateSseIndicator("reconnecting");
   };
+  // 心跳（票 #163）：服务端具名事件帧 event: heartbeat，每 15s 一帧。
+  // 与数据帧一样刷新「最后一次收到事件流数据的时间」：安静期只有心跳时
+  // 看门狗不判死、不重连；同时把可能处于退避重连中的指示器拉回「已连接」。
+  es.addEventListener("heartbeat", () => {
+    sseLastRxAt = Date.now();
+    sseRetry = 0;
+    updateSseIndicator("ok");
+  });
 }
 
-/** 看门狗：连接对象可能还「OPEN」，但字节早就不来了。 */
+/** 看门狗：连接对象可能还「OPEN」，但字节早就不来了。
+ *  健康判据（票 #163）：「最近一次收到心跳或数据」超时；
+ *  sseLastRxAt 由 onopen / 数据帧 / heartbeat 事件共同刷新，
+ *  只有真正长时间收不到任何字节（连心跳都没有）才重建。 */
 function startSseWatchdog() {
   if (sseWatchdog) clearInterval(sseWatchdog);
   sseWatchdog = setInterval(() => {
@@ -8384,7 +8397,7 @@ function startSseWatchdog() {
       return;
     }
     if (Date.now() - sseLastRxAt > SSE_SILENCE_MS) {
-      restartSse("超过 25 秒没有收到数据");
+      restartSse("超过 25 秒未收到心跳或数据");
     }
   }, 5000);
 }
