@@ -9,6 +9,7 @@ import {
   resolveAgentModel,
   resolveAgentTools,
   resolveAssistantTools,
+  compactionForModel,
 } from "./agents.mjs";
 import { runCommand } from "./exec.mjs";
 import { ensureSandbox, releaseSandbox, sandboxDirFor } from "./runtime-guard.mjs";
@@ -143,14 +144,18 @@ export async function resolveScheduleRole(project, agentRef) {
   if (!agentRef || agentRef === "assistant") {
     const assistant = await loadAssistant(project);
     const agents = await listAgents(project);
+    const assistantModel = resolveAgentModel(assistant.model);
+    // 票 #112 AC-1：定时任务会话的压缩配置按助理定义 + 目标模型窗口换算（未启用 → null，不写）。
+    const assistantCompaction = compactionForModel(assistant, assistantModel);
     return {
       actorType: "assistant",
       actorName: "助理",
       agentPath: null,
       agentDepth: 0,
       config: {
-        model: resolveAgentModel(assistant.model),
+        model: assistantModel,
         instructions: await assistantInstructions(project, assistant, agents),
+        ...(assistantCompaction ? { compaction: assistantCompaction } : {}),
         tools: resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools),
       },
     };
@@ -159,14 +164,18 @@ export async function resolveScheduleRole(project, agentRef) {
   const def = await loadEnabledAgentDef(project, name);
   if (!def) throw new Error(`定时任务指定的 Agent“${name}”不存在或未在当前项目中启用`);
   const agentPath = def.path ?? name;
+  const agentModel = resolveAgentModel(def.model);
+  // 票 #112 AC-1：Agent 角色同理。
+  const agentCompaction = compactionForModel(def, agentModel);
   return {
     actorType: "agent",
     actorName: def.name,
     agentPath,
     agentDepth: agentPath.split("/").length,
     config: {
-      model: resolveAgentModel(def.model),
+      model: agentModel,
       instructions: def.instructions,
+      ...(agentCompaction ? { compaction: agentCompaction } : {}),
       tools: resolveAgentTools(def.tools, def.mcps, def.mcpTools, { role: "agent" })
         .filter((tool) => tool.name !== "subagent"),
     },

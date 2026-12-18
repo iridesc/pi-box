@@ -9,7 +9,7 @@
 import { readdir, readFile, writeFile, mkdir, unlink, rename, rm, stat, realpath } from "node:fs/promises";
 import { join, dirname, resolve, sep } from "node:path";
 import { PROJECTS_DIR, GLOBAL_AGENTS_DIR, META_PROJECT, META_DIR, META_AGENTS_DIR } from "./paths.mjs";
-import { currentModel, resolveModelRef } from "./model.mjs";
+import { currentModel, models, resolveModelRef } from "./model.mjs";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { AgentPathError, assertDirectChild, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 import { buildHeredityChain, renderAgentHeredityPrompt } from "./heredity.mjs";
@@ -487,6 +487,36 @@ export function resolveCompactionSettings(def, contextWindow) {
   const keepRecentTokens = Math.round(contextWindow * (config.keepRatio / 100));
   const backgroundTokens = Math.max(0, Math.round(contextWindow * (1 - config.backgroundStart / 100)) - reserveTokens);
   return { enabled: true, reserveTokens, keepRecentTokens, backgroundTokens };
+}
+
+/** 模型引用（{ provider, modelId }）→ contextWindow（token 数）。
+ *  引用缺失 / 格式不对 / 模型未注册 / contextWindow 非正数 → 返回 null（调用方据此不写压缩配置，不阻断会话）。 */
+export function contextWindowOfModel(ref) {
+  if (!ref || typeof ref !== "object") return null;
+  if (!ref.provider || !ref.modelId) return null;
+  let model;
+  try {
+    model = models.getModel(ref.provider, ref.modelId);
+  } catch {
+    return null;
+  }
+  const window = model?.contextWindow;
+  return Number.isSafeInteger(window) && window > 0 ? window : null;
+}
+
+/** 会话的自动压缩配置（票 #112 接线，父 spec #109）。
+ *  把 Agent 定义上的百分比配置按该会话「当前模型的 contextWindow」换算成 durable 的 CompactionPolicy，
+ *  供 configure 写入 per-conversation compaction：
+ *  - 定义未启用（resolveCompactionSettings 返回 null）→ 返回 null：调用方不传 compaction（configure 对
+ *    undefined 不改动该字段，保持会话既有配置不变 = AC-5 的「未配置的会话不受影响」）；
+ *  - 定义启用了压缩但模型窗口未知（模型未注册等）→ 也返回 null（不能换算：宁可保持现状，也不写错 token 数，
+ *    更要避免 resolveCompactionSettings 的 RangeError 把会话创建/同步整体打断）；
+ *  - 定义里的百分比非法（手写越界，如 threshold: 0 / 100）→ resolveCompactionSettings 抛 RangeError，原样向上抛。
+ *  纯函数（除读 models 的模型目录外不碰运行时）。 */
+export function compactionForModel(def, modelRef) {
+  const contextWindow = contextWindowOfModel(modelRef);
+  if (contextWindow === null) return null;
+  return resolveCompactionSettings(def, contextWindow);
 }
 
 /** 解析 .md 的 frontmatter + 正文。frontmatter：model / tools / mcps / skills / agents / locked / spawnSession / heredity / 自动压缩四字段 */
