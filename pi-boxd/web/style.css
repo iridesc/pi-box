@@ -899,6 +899,8 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 .agent-editor-section { margin: 14px 0; }
 .agent-editor-section-title { margin-bottom: 3px; color: #c9d1d9; font-size: 12px; font-weight: 600; }
 .agent-editor-section-desc { margin-bottom: 8px; }
+/* 自动压缩表单（票 #114）：中文标签比默认 72px 宽，留够列宽再放输入框。 */
+.compaction-section .form-row label { width: 132px; }
 .agent-option-grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 7px; padding: 10px; border: 1px solid #30363d; border-radius: 6px; background: #0d1117;
