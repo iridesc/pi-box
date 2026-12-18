@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { bootRuntime, closeScheduler, context, createSnapshotGetter, createSnapshotPartsGetter, harness, mcpBridge, startBackupScheduler, startCleanupScheduler, startMcpWatchdog } from "./runtime.mjs";
 import { installBasicAuth } from "./auth.mjs";
 import { installStaticOptimizer } from "./static.mjs";
+import { installApiCompression } from "./compress.mjs";
 import { installReportPages, isPublicReportRequest } from "./report-pages.mjs";
 import { installSseHeartbeat } from "./sse.mjs";
 import { releaseAllSandboxes } from "./runtime-guard.mjs";
@@ -72,6 +73,11 @@ const server = createWebServer({
 
 // 静态资源优化：gzip + ETag + 缓存头。装在认证内侧，认证仍然覆盖静态资源。
 installStaticOptimizer(server, { webDir: WEB_DIR });
+
+// API 响应压缩（票 #128）：按 Accept-Encoding 对 JSON/文本响应做 gzip。
+// 装在静态优化之后、认证之前：静态层直接命中文件就返回，这里只管穿过去的 API 响应；
+// 认证 401 是短文本，小于阈值不会压。
+installApiCompression(server, { threshold: process.env.PI_BOX_API_COMPRESS_MIN_BYTES });
 
 // SSE 加固（心跳 + 错误降级 + 失败自断 + 动静分离，票 #57；维护态/容错同 createSnapshotPartsGetter，票 #75）。
 // 也必须装在 basicAuth 内侧：事件流是登录后的资源，只是把它换成一条不会「假死」的连接。
