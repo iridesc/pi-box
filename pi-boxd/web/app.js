@@ -4553,7 +4553,8 @@ async function openAssistantEditor(proj) {
   // 显式模型：文件里没有 tools 就是零工具（不再默认全选），迁移脚本会把老配置补全。
   const toolCatalogData = await fetchToolCatalog("assistant", proj);
   const selectedTools = new Set(asst.tools ?? []);
-  const enabledMcpNames = new Set(mcpServers.filter(([, config]) => config.enabled !== false).map(([name]) => name));
+  // fetchMcpConfig() 返回「服务器名 → 配置」对象（票 #130），这里按对象枚举而不是当数组 filter。
+  const enabledMcpNames = new Set(Object.entries(mcpServers).filter(([, config]) => config.enabled !== false).map(([name]) => name));
   const selectedMcps = new Set((asst.mcps ?? []).filter((name) => enabledMcpNames.has(name)));
   const skillLibrary = (await fetchSkillLibrary(proj)).skills ?? [];
   const selectedSkills = new Set(asst.skills ?? []);
@@ -6399,7 +6400,8 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
   const editorRole = "agent";
   const toolCatalogData = await fetchToolCatalog(editorRole, project, existing?.path ?? null);
   const selectedTools = new Set(existing ? (existing.tools ?? []) : ["read", "write", "edit", "bash"]);
-  const enabledMcpNames = new Set(mcpServers.filter(([, config]) => config.enabled !== false).map(([name]) => name));
+  // fetchMcpConfig() 返回「服务器名 → 配置」对象（票 #130），这里按对象枚举而不是当数组 filter。
+  const enabledMcpNames = new Set(Object.entries(mcpServers).filter(([, config]) => config.enabled !== false).map(([name]) => name));
   const selectedMcps = new Set((existing?.mcps ?? []).filter((name) => enabledMcpNames.has(name)));
   const skillLibrary = (await fetchSkillLibrary(project)).skills ?? [];
   const selectedSkills = new Set(existing?.skills ?? []);

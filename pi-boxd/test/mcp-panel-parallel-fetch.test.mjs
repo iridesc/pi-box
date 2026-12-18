@@ -3,10 +3,12 @@
 // 覆盖（逐条对应 issue 的 AC）：
 // - AC-1：MCP 面板（renderDrawerMcp）渲染时 /api/mcp 与 /api/mcp/status 并行发起 ——
 //         两个 fetch 在任何一个 resolve 之前都已发出；拿到两份结果后才渲染列表。
-// - AC-2：同一次「打开编辑器」（openAssistantEditor / openAgentEditor）里 /api/mcp 只 fetch 一次。
+// - AC-2：同一次「打开编辑器」（openAssistantEditor / openAgentEditor）里 /api/mcp 只 fetch 一次，
+//         且 fetchMcpConfig() 返回的是「服务器名 → 配置」对象，两个编辑器要按对象消费（曾因仍按数组
+//         .filter(...) 抛 TypeError 导致编辑器打不开，见 AC-2 回归测试）。
 // - AC-3：既有展示行为不变 —— 未连接的 server 置灰并显示失败原因、已连接显示工具数、已停用显示停用
 //         （顺便修掉已连接分支引用未定义变量 stateByServer 的 ReferenceError：改成 statusByServer）。
-// - AC-4：本文件即覆盖「并行发起」与「单次 fetch」两个观察点的前端测试。
+// - AC-4：本文件即覆盖「并行发起」与「单次 fetch」两个观察点的前端测试（含编辑器真实渲染路径）。
 //
 // 沿用既有 seam（同 session-delete-button.test.mjs）：从 web/app.js 逐字切出真实实现，
 // 在 vm 里用极简假 DOM 执行，不起网络/服务。
@@ -114,6 +116,180 @@ function makeFakeDom() {
     querySelectorAll: () => [],
   };
   return { makeNode, document };
+}
+
+/** 切出 openAssistantEditor / openAgentEditor 真实渲染路径需要的全部实现（含它们调用的 helper）。
+ *  编辑器函数体很长，逐个手写桩容易漏，所以这里直接切真实源码；只有网络与 DOM 用桩。 */
+const EDITOR_FUNCTION_NAMES = [
+  "el", "formRow", "appendCompactionSection", "populateAgentModelSelect", "fetchToolCatalog", "fetchSkillLibrary",
+  "skillChoicesFor", "skillReadLinkage", "createPromptEditor", "appendToolGroups", "appendAgentCheckboxGroup",
+  "appendMcpPicker", "appendDirectAgentsSection", "appendReportBindingGroup", "openSectionedModal", "fetchMcpConfig",
+  "fetchMcpPanelData", "openAssistantEditor", "openAgentEditor",
+];
+
+/** 编辑器真实渲染路径的假 DOM：多了 append / 选择器 / 事件监听，够 openSectionedModal 跑完。
+ *  querySelectorAll(".drawer-nav-item") 让 openSectionedModal 能挂上 tab 切换回调，
+ *  测试里点一遍所有 tab 就是把每个模块的 render（含 MCP 模块）真跑起来。 */
+function makeEditorDom() {
+  const makeNode = (tag) => {
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      className: "", textContent: "", title: "", type: "", disabled: false, checked: false, value: "",
+      dataset: {}, style: {}, children: [], parentElement: null, onclick: null, onchange: null, spellcheck: true,
+      classList: {
+        _set: new Set(),
+        add(...names) { for (const name of names) this._set.add(name); },
+        remove(...names) { for (const name of names) this._set.delete(name); },
+        contains(name) { return this._set.has(name); },
+        toggle(name, force) {
+          if (force === undefined) {
+            if (this._set.has(name)) this._set.delete(name);
+            else this._set.add(name);
+            return;
+          }
+          if (force) this._set.add(name);
+          else this._set.delete(name);
+        },
+      },
+      setAttribute() {},
+      addEventListener() {},
+      focus() {},
+      append(...kids) { for (const kid of kids) this.appendChild(kid); },
+      appendChild(child) {
+        if (child && typeof child === "object") {
+          child.parentElement = this;
+          this.children.push(child);
+        }
+        return child;
+      },
+      remove() {
+        if (!this.parentElement) return;
+        this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+        this.parentElement = null;
+      },
+      querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
+      querySelectorAll(selector) {
+        const want = String(selector).replace(/^\./, "");
+        const out = [];
+        const walk = (current) => {
+          for (const child of current.children ?? []) {
+            if (String(child.className ?? "").split(/\s+/).includes(want)) out.push(child);
+            walk(child);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    let html = "";
+    Object.defineProperty(node, "innerHTML", {
+      get() { return html; },
+      set(value) {
+        html = String(value);
+        if (html === "") node.children = [];
+      },
+    });
+    return node;
+  };
+  const document = {
+    title: "",
+    body: makeNode("body"),
+    createElement: makeNode,
+    getElementById: () => null,
+    querySelectorAll: () => [],
+  };
+  return { makeNode, document };
+}
+
+/** 组装编辑器真实渲染路径的 vm 上下文。fetch 按 URL 回固定 JSON；calls 记录每次请求。 */
+function buildEditorRuntime() {
+  const dom = makeEditorDom();
+  const calls = [];
+  const responses = (url) => {
+    if (url === "/api/mcp") {
+      return {
+        mcpServers: {
+          alpha: { url: "http://alpha.mcp" },
+          off: { url: "http://off.mcp", enabled: false },
+        },
+      };
+    }
+    if (url === "/api/mcp/status") {
+      return {
+        servers: [
+          { server: "alpha", connected: true, tools: [{ name: "t1" }] },
+          { server: "off", connected: true, tools: [{ name: "t2" }] },
+        ],
+      };
+    }
+    if (String(url).startsWith("/api/settings")) return { sources: [], catalog: [], currentModel: null };
+    if (String(url).startsWith("/api/tool-catalog")) {
+      return {
+        role: "assistant",
+        groups: [{ name: "内置", tools: [{ name: "read", label: "read", available: true }] }],
+        mcp: [
+          { server: "alpha", tools: [{ name: "t1" }] },
+          { server: "off", tools: [{ name: "t2" }] },
+        ],
+        mcpStatus: [{ server: "alpha", connected: true }, { server: "off", connected: true }],
+      };
+    }
+    if (String(url).startsWith("/api/skills")) return { skills: [] };
+    if (String(url).startsWith("/api/global-agents")) return { agents: [] };
+    if (String(url).startsWith("/api/reports")) return { groups: [] };
+    return {};
+  };
+  const context = {
+    document: dom.document,
+    window: {},
+    console,
+    alert: () => {},
+    confirm: () => true,
+    URLSearchParams,
+    encodeURIComponent,
+    state: { assistantByProject: {}, metaProject: "meta" },
+    refresh: async () => {},
+    settingsLoadedTabs: new Set(),
+    openMcpForm: () => {},
+    fetch: async (url, options) => {
+      calls.push([url, options?.method ?? "GET", options?.body]);
+      return { ok: true, status: 200, json: async () => responses(url) };
+    },
+  };
+  const runtime = `
+  (() => {
+    ${EDITOR_FUNCTION_NAMES.map(sliceFunction).join("\n")}
+    return { ${EDITOR_FUNCTION_NAMES.join(", ")} };
+  })()
+  `;
+  const api = vm.runInNewContext(runtime, context);
+  return { api, calls, dom, context };
+}
+
+const stripParents = (value) => JSON.stringify(value, (key, item) => (key === "parentElement" ? undefined : item));
+
+/** 编辑器弹窗里的「MCP 工具」模块行：拿每个 server 那一行的 head（checkbox + 文案）。 */
+function mcpPickerRows(modal) {
+  const rows = [];
+  const walk = (node) => {
+    for (const child of node.children ?? []) {
+      if (String(child.className ?? "").split(/\s+/).includes("tool-group-head")) rows.push(child);
+      walk(child);
+    }
+  };
+  // 只取 MCP 模块（「MCP 工具」标题所在 section），避免把「工具」模块的行也算进来。
+  const sections = [];
+  const collect = (node) => {
+    for (const child of node.children ?? []) {
+      if (String(child.className ?? "").split(/\s+/).includes("agent-editor-section")) sections.push(child);
+      collect(child);
+    }
+  };
+  collect(modal);
+  const mcpSection = sections.find((section) => stripParents(section).includes("MCP 工具"));
+  if (!mcpSection) return rows;
+  walk(mcpSection);
+  return rows;
 }
 
 /** 组装可被 vm 求值的源码：切出 renderDrawerMcp 需要的真实实现。 */
@@ -271,6 +447,57 @@ test("AC-2/AC-4：openAssistantEditor / openAgentEditor 只 fetch /api/mcp 一�
   }
 });
 
+test("AC-2 回归：openAssistantEditor 真实渲染路径能打开（fetchMcpConfig 返回对象，不得当数组 filter）", async () => {
+  const { api, calls, dom } = buildEditorRuntime();
+  await api.openAssistantEditor("demo");
+  const modal = dom.document.body.children.at(-1);
+  assert.ok(modal, "编辑器弹窗应挂到 body");
+  // 逐个模块点一遍：openSectionedModal 在打开时就调用了每个 section.render，这里再确认没有异步渲染抛错。
+  for (const item of modal.querySelectorAll(".drawer-nav-item")) item.onclick?.();
+  await flush();
+
+  const dump = stripParents(modal);
+  assert.doesNotMatch(dump, /TypeError|filter is not a function/, "编辑器渲染过程不得抛 TypeError");
+  assert.match(dump, /编辑项目助理 · demo/, "弹窗标题正常渲染");
+  assert.match(dump, /alpha（整组）/, "MCP 模块列出已连接 server");
+  assert.match(dump, /off（整组）/, "MCP 模块列出已停用 server");
+  assert.match(dump, /alpha/, "MCP 列表内容可见");
+
+  // 已停用（config.enabled === false）的 server 在 MCP 模块里不可选：enabled 判定来自 fetchMcpConfig 的对象。
+  const rows = mcpPickerRows(modal);
+  assert.equal(rows.length, 2, "MCP 模块应有两行 server（alpha + off）");
+  const byServer = new Map(rows.map((row) => [row.children.find((c) => c.tagName === "SPAN")?.textContent, row.children[0]]));
+  assert.equal(byServer.get("alpha（整组）")?.disabled, false, "启用且已连接的 server 可选");
+  assert.equal(byServer.get("off（整组）")?.disabled, true, "已停用的 server 置灰不可选");
+
+  const mcpCalls = calls.filter(([url]) => url === "/api/mcp");
+  assert.equal(mcpCalls.length, 1, "一次打开编辑器只发一次 GET /api/mcp");
+});
+
+test("AC-2 回归：openAgentEditor 真实渲染路径能打开（fetchMcpConfig 返回对象，不得当数组 filter）", async () => {
+  const { api, calls, dom } = buildEditorRuntime();
+  await api.openAgentEditor({ scope: "global", existing: null });
+  const modal = dom.document.body.children.at(-1);
+  assert.ok(modal, "编辑器弹窗应挂到 body");
+  for (const item of modal.querySelectorAll(".drawer-nav-item")) item.onclick?.();
+  await flush();
+
+  const dump = stripParents(modal);
+  assert.doesNotMatch(dump, /TypeError|filter is not a function/, "编辑器渲染过程不得抛 TypeError");
+  assert.match(dump, /编辑全局 Agent|新建全局 Agent|全局 Agent/, "弹窗标题正常渲染");
+  assert.match(dump, /alpha（整组）/, "MCP 模块列出已连接 server");
+  assert.match(dump, /off（整组）/, "MCP 模块列出已停用 server");
+
+  const rows = mcpPickerRows(modal);
+  assert.equal(rows.length, 2, "MCP 模块应有两行 server（alpha + off）");
+  const byServer = new Map(rows.map((row) => [row.children.find((c) => c.tagName === "SPAN")?.textContent, row.children[0]]));
+  assert.equal(byServer.get("alpha（整组）")?.disabled, false, "启用且已连接的 server 可选");
+  assert.equal(byServer.get("off（整组）")?.disabled, true, "已停用的 server 置灰不可选");
+
+  const mcpCalls = calls.filter(([url]) => url === "/api/mcp");
+  assert.equal(mcpCalls.length, 1, "一次打开编辑器只发一次 GET /api/mcp");
+});
+
 test("AC-2/AC-4：fetchMcpConfig 只发一次请求并在流程内复用同一份结果", async () => {
   const dom = makeFakeDom();
   const calls = { fetch: [] };
@@ -309,6 +536,7 @@ test("AC-2/AC-4：fetchMcpConfig 只发一次请求并在流程内复用同一�
   });
 
   assert.equal(calls.fetch.length, 1, "整个编辑器流程只有一次 /api/mcp 请求");
+  assert.equal(typeof mcpServers, "object", "fetchMcpConfig 返回对象（服务器名 → 配置）");
   assert.equal(calls.fetch[0][0], "/api/mcp");
   assert.deepEqual([...enabledMcpNames], ["alpha"], "启用判定复用同一份 MCP 配置");
   // 面板本身不再额外拉 /api/mcp：MCP 模块用的是 toolCatalogData 里的 mcp/mcpStatus。
