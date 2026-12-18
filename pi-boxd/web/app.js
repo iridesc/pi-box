@@ -1,4 +1,4 @@
-// pi-boxd 前端：项目/角色 → 会话 → 对话 → 当前会话任务图
+// pi-boxd 前端：项目/角色 → 会话 → 对话
 let state = null;
 // selected = { type: "conversation"|"assistant"|"agent", project, id?, name? }
 let selected = null;
@@ -329,7 +329,6 @@ function render() {
   }
   renderSessions();
   renderView();
-  renderTaskGraph();
 }
 
 function renderStatus() {
@@ -361,7 +360,6 @@ function diffSnapshot(prev, next) {
   const diff = {
     projects: false,
     agents: false,
-    tasks: false,
     status: false,
     conversations: new Set(), // 字段发生变化的会话 id
     conversationList: false, // 会话增删（会影响第二栏的列表结构）
@@ -369,7 +367,6 @@ function diffSnapshot(prev, next) {
   if (!prev) {
     diff.projects = true;
     diff.agents = true;
-    diff.tasks = true;
     diff.status = true;
     diff.conversationList = true;
     return diff;
@@ -383,7 +380,6 @@ function diffSnapshot(prev, next) {
   // Agent / 助理运行状态变了也要重绘左栏（⚙ 转速/闪烁）
   if (!sameJson(prev.agentsStatus, next.agentsStatus)) diff.agents = true;
   if (!sameJson(prev.assistantStatus, next.assistantStatus)) diff.agents = true;
-  if (!sameJson(prev.taskGraph, next.taskGraph)) diff.tasks = true;
   if (!sameJson(prev.model, next.model) || prev.hasKey !== next.hasKey) diff.status = true;
 
   const prevMap = new Map((prev.conversations ?? []).map((c) => [String(c.id), c]));
@@ -966,7 +962,7 @@ function iconButton(text, title, onClick, className = "") {
 }
 
 // ─── 项目文件浏览（第二栏：文件树 / 第四栏：预览） ─────────────────────────
-// 方案 B：文件模式下第三栏（对话）让位，预览占据最右侧整块（原任务图位置）。
+// 方案 B：文件模式下第三栏（对话）让位，预览占据最右侧整块。
 const FILE_ICONS = {
   md: "📝", markdown: "📝", mdx: "📝", txt: "📄", log: "📜", csv: "🧮", tsv: "🧮",
   json: "🧾", jsonc: "🧾", yaml: "🧾", yml: "🧾", toml: "🧾", ini: "🧾", conf: "🧾", cfg: "🧾",
@@ -1031,7 +1027,7 @@ let reportsModeMounted = false;
 // 和文件模式一样用 dirty 标记，只有数据/交互变化时才整块重画。
 let reportPanelsDirty = true;
 
-/** 报告模式的栏样式：第二栏加宽放列表，第四栏（任务图）在这个模式下没有意义。 */
+/** 报告模式的栏样式：第二栏加宽放列表；文件预览容器（第四栏）正常态本就隐藏。 */
 function setReportsChrome(on) {
   const sessionsTitle = document.getElementById("sessions-title");
   if (!sessionsTitle) return;
@@ -1288,11 +1284,9 @@ async function openFilePreview(fb, path) {
 /** 文件模式下的面板头（标题 / 上传 / 下载 / 刷新）。幂等，可反复调用。 */
 function setFilesChrome(on) {
   const sessionsTitle = document.getElementById("sessions-title");
-  const tasksTitle = document.getElementById("tasks-title");
   const download = document.getElementById("file-download-btn");
   const refresh = document.getElementById("file-refresh-btn");
-  const tasksNavLabel = document.querySelector('[data-mobile-panel="tasks"] span');
-  if (!sessionsTitle || !tasksTitle) return;
+  if (!sessionsTitle) return;
   document.body.classList.toggle("mode-files", on);
   // 模式切换：重新进入时面板 DOM 已不属于文件浏览器，强制整块重画。
   if (on !== filesModeMounted) {
@@ -1304,18 +1298,14 @@ function setFilesChrome(on) {
   }
   if (on) {
     if (sessionsTitle.textContent !== "文件") sessionsTitle.textContent = "文件";
-    if (tasksTitle.textContent !== "文件预览") tasksTitle.textContent = "文件预览";
     const hasFile = Boolean(fileBrowser?.selected);
     download.hidden = !hasFile;
     // 预览刷新跟文件无关，始终可用（以前跟「选中文件」绑定，没选文件就刷不了目录）
     refresh.hidden = false;
-    if (tasksNavLabel && tasksNavLabel.textContent !== "预览") tasksNavLabel.textContent = "预览";
   } else {
     if (sessionsTitle.textContent !== "会话") sessionsTitle.textContent = "会话";
-    if (!tasksTitle.querySelector("small")) tasksTitle.innerHTML = "任务图 <small>当前会话</small>";
     download.hidden = true;
     refresh.hidden = true;
-    if (tasksNavLabel && tasksNavLabel.textContent !== "任务") tasksNavLabel.textContent = "任务";
   }
   if (download.hidden && refresh.hidden) return;
   download.href = fileBrowser?.selected ? rawFileUrl(fileBrowser.project, fileBrowser.selected, true) : "#";
@@ -4574,51 +4564,6 @@ async function populateAgentModelSelect(select, selectedValue) {
   }
 }
 
-// ─── 第四栏：当前会话任务图 ──────────────────────────────────────────────────
-function renderTaskGraph() {
-  const allTasks = Object.values(state?.taskGraph?.tasks ?? {});
-  const elx = document.getElementById("task-graph");
-  elx.className = "scroll";
-  elx.innerHTML = "";
-  if (selected?.type !== "conversation") {
-    elx.textContent = "（请选择一个会话）";
-    return;
-  }
-  const conversationIds = new Set([String(selected.id)]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const conversation of state?.conversations ?? []) {
-      if (conversation.parentConversationId && conversationIds.has(String(conversation.parentConversationId)) && !conversationIds.has(conversation.id)) {
-        conversationIds.add(conversation.id);
-        changed = true;
-      }
-    }
-    for (const task of allTasks) {
-      if (!conversationIds.has(String(task.conversationId))) continue;
-      for (const childConversationId of task.conversations ?? []) {
-        if (!conversationIds.has(String(childConversationId))) {
-          conversationIds.add(String(childConversationId));
-          changed = true;
-        }
-      }
-    }
-  }
-  const tasks = allTasks.filter((task) => conversationIds.has(String(task.conversationId)));
-  const taskIds = new Set(tasks.map((task) => String(task.id)));
-  const renderNode = (node, depth) => {
-    const div = el("div", "task-node");
-    div.style.paddingLeft = depth * 16 + 8 + "px";
-    const st = node.state;
-    const status = st.status === "waiting" ? `waiting on ${st.on.join(",")}` : st.status;
-    div.innerHTML = `<span class="task-kind">${node.kind}</span> #${node.id} <span class="task-status">[${status}${node.background ? " · bg" : ""}]</span>`;
-    elx.appendChild(div);
-    for (const child of tasks.filter((t) => String(t.owner) === String(node.id))) renderNode(child, depth + 1);
-  };
-  for (const node of tasks.filter((t) => t.owner === undefined || t.owner === null || !taskIds.has(String(t.owner)))) renderNode(node, 0);
-  if (tasks.length === 0) elx.textContent = "（当前会话没有运行中任务）";
-}
-
 // ─── 交互 ───────────────────────────────────────────────────────────────────
 document.getElementById("new-project").onclick = async () => {
   const name = prompt("项目名称（字母 / 数字 / - / _）：");
@@ -7740,11 +7685,11 @@ function refreshConversationDetail(conv, now) {
 
 /**
  * 把快照差异应用到界面（P0-1）。
- * 只重建真正受影响的部分：项目树 / 会话列表 / 任务图 / 会话头部。
+ * 只重建真正受影响的部分：项目树 / 会话列表 / 会话头部。
  */
 function applySnapshotDiff(prev, diff) {
   // 文件 / 报告视图的第二、第四栏由文件浏览器、报告面板接管：#session-list 与 #task-graph
-  // 里放的是文件树和文件预览。不能继续走下面的会话列表 / 任务图重绘，
+  // 里放的是文件树和文件预览。不能继续走下面的会话列表重绘，
   // 否则 agent 一跑起来 SSE 每隔几秒推一次，正在看的文件就被顶掉了。
   if (selected?.type === "files" || selected?.type === "reports") {
     if (diff.status) renderStatus();
@@ -7767,7 +7712,6 @@ function applySnapshotDiff(prev, diff) {
   // 报告数据不在快照里，靠 TTL 自己刷新（agent 刚发完报告能很快看到）。
   if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
   if (diff.conversations.size > 0 || diff.conversationList) renderSessions();
-  if (diff.tasks) renderTaskGraph();
   if (selected?.type !== "conversation") return;
   const key = String(selected.id);
   const conv = state.conversations.find((c) => String(c.id) === key);

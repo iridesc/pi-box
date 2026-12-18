@@ -39,11 +39,15 @@ header h1 { font-size: 15px; margin: 0; color: #58a6ff; }
 main {
   flex: 1;
   display: grid;
-  grid-template-columns: 260px 280px minmax(420px, 1fr) 320px;
+  grid-template-columns: 260px 280px minmax(420px, 1fr);
   min-height: 0;
 }
+/* 第四栏是文件预览专用容器，只在文件模式出现；正常态不占位。 */
+#panel-tasks { display: none; }
 section { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid #21262d; }
 section:last-child { border-right: none; }
+/* 正常态/报告态对话区是最右可见栏，去掉右边框，避免屏幕边缘多出一条线。 */
+body:not(.mode-files) #panel-view { border-right: none; }
 
 .panel-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -400,15 +404,6 @@ section:last-child { border-right: none; }
 .form-status.err { color: #f85149; }
 .modal-hint { color: #8b949e; font-size: 11px; margin-right: auto; }
 
-/* ── 第四栏：任务图 ── */
-.task-node {
-  padding: 5px 8px; border-radius: 4px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.task-node:hover { background: #1f2937; }
-.task-status { color: var(--warn-fg); font-size: 11px; }
-.task-kind { color: #58a6ff; }
-
 /* 设置弹窗 */
 .modal {
   position: fixed; inset: 0; background: rgba(0,0,0,0.5);
@@ -516,7 +511,7 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 }
 
 @media (max-width: 1180px) {
-  main { grid-template-columns: 230px 250px minmax(380px, 1fr) 280px; }
+  main { grid-template-columns: 230px 250px minmax(380px, 1fr); }
 }
 
 /* 手机端不压缩四栏，而是一次展示一栏；操作时由 JS 自动推进到会话和对话。 */
@@ -533,7 +528,7 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
   .sse-indicator { margin-right: 0; }
 
   .mobile-nav {
-    order: 3; flex: 0 0 auto; display: grid; grid-template-columns: repeat(4, 1fr);
+    order: 3; flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, 1fr);
     padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid #30363d;
     background: #161b22; z-index: 20;
   }
@@ -1080,10 +1075,10 @@ body.density-compact .tree-item { padding-top: 3px; padding-bottom: 3px; font-si
 .panel-link:hover { background: #30363d; }
 .panel-link[hidden], .panel-head-actions > button[hidden] { display: none; }
 
-/* 方案 B：文件模式下第三栏让位，预览占据最右侧整块（原第四栏位置） */
-body.mode-files main { grid-template-columns: 260px 340px 0 minmax(0, 1fr); }
+/* 方案 B：文件模式下第三栏（对话）让位，预览占据最右侧整块 */
+body.mode-files main { grid-template-columns: 260px 340px minmax(0, 1fr); }
 body.mode-files #panel-view { display: none; }
-body.mode-files #panel-tasks { grid-column: 4; }
+body.mode-files #panel-tasks { display: flex; }
 body.mode-files #new-conversation { display: none; }
 
 .file-tree { display: flex; flex-direction: column; padding-bottom: 8px; }
@@ -1173,7 +1168,8 @@ body.mode-files #new-conversation { display: none; }
 .file-binary { padding: 16px 14px; color: #8b949e; font-size: 12px; line-height: 1.8; text-align: center; }
 
 @media (max-width: 760px) {
-  body.mode-files #panel-tasks { grid-column: auto; }
+  body.mode-files .mobile-nav { grid-template-columns: repeat(4, 1fr); }
+  body:not(.mode-files) .mobile-nav [data-mobile-panel="tasks"] { display: none; }
   body.mode-reports main { grid-template-columns: none; }
   body.mode-files [data-mobile-panel="view"] { opacity: .35; pointer-events: none; }
 }
@@ -1288,9 +1284,8 @@ body.rp-html-mode .rp-fab:hover, body.rp-html-mode .rp-pop.on ~ .rp-fab { opacit
 }
 
 /* ═══ 报告模式：左栏入口 → 第二栏报告组列表 → 第三栏引导 ══════════════════ */
-/* 第二栏加宽一点才放得下组名 + 份数 + 徽标；第四栏（任务图）在这个模式下没有意义。 */
-body.mode-reports main { grid-template-columns: 260px 330px minmax(0, 1fr) 0; }
-body.mode-reports #panel-tasks { display: none; }
+/* 第二栏加宽一点才放得下组名 + 份数 + 徽标；文件预览容器（第四栏）正常态本就隐藏。 */
+body.mode-reports main { grid-template-columns: 260px 330px minmax(0, 1fr); }
 body.mode-reports #file-upload-btn { display: none; }
 
 .report-group-row {

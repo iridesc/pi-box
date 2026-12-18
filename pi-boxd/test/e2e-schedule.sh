@@ -69,7 +69,7 @@ echo "== 混合任务日志: $LOG2"; cat "$LOG2" 2>/dev/null | head -40
 echo "--- 6) 幂等（同 occurrence 再触发） ---"
 api POST /api/schedules/run "{\"project\":\"demo\",\"id\":\"$SID\"}" >/dev/null
 sleep 3
-echo "任务节点（任务图）："
+echo "系统状态（/api/system）："
 api GET "/api/system" | head -c 300; echo
 
 
