@@ -7,6 +7,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, request as httpRequest } from "node:http";
 import { gunzipSync } from "node:zlib";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   acceptsGzip,
   guardCompression,
@@ -15,6 +18,46 @@ import {
   resolveCompressThreshold,
   wrapResponseForCompression,
 } from "../src/compress.mjs";
+
+// 进程级隔离 env（在任何动态 import 之前设好）：
+// routes.mjs → io.mjs 在「首次 import」那一刻读 PI_BOX_MCP_CONFIG 固化 mcpPath，
+// 之后改 env 不再生效（同 mcp-config-cache.test.mjs 的写法）。所以两个端到端用例
+// 共用这一份一次性临时根目录（DATA_DIR / WORKSPACE / META_DIR / MCP_CONFIG），
+// 不各写一套 env——否则后跑的用例会把 mcpPath 固化到前一个用例的临时目录里。
+const ROOT = await mkdtemp(join(tmpdir(), "pibox-api-compress-"));
+process.env.PI_BOXD_DATA_DIR = join(ROOT, "data");
+process.env.PI_BOX_WORKSPACE = join(ROOT, "workspace");
+process.env.PI_BOX_PROJECTS_DIR = process.env.PI_BOX_WORKSPACE;
+process.env.PI_BOX_META_DIR = join(ROOT, "meta");
+process.env.PI_BOX_MCP_CONFIG = join(ROOT, "mcp.json");
+await mkdir(process.env.PI_BOXD_DATA_DIR, { recursive: true });
+await mkdir(process.env.PI_BOX_WORKSPACE, { recursive: true });
+await mkdir(process.env.PI_BOX_META_DIR, { recursive: true });
+if (!process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())) {
+  throw new Error("api-compress.test 的 DATA_DIR 未隔离（不在 tmpdir 下），拒绝执行");
+}
+
+/** 惰性加载路由表（buildExtraRoutes），放在隔离 env 设好之后。 */
+const buildRoutes = () => import("../src/routes.mjs").then((m) => m.buildExtraRoutes);
+
+/** 给本文件所有端到端用例共用的一份假 harness（不需要真存储）。 */
+const fakeHarness = {
+  async commit(fn) { return fn({ scanConversations: () => ({ items: [] }) }); },
+  async snapshot() { return null; },
+};
+
+/** 用本文件共用的隔离路由表起一个 HTTP server（压缩层已由 buildExtraRoutes 装上）。 */
+async function startRoutesServer() {
+  const routes = (await buildRoutes())(fakeHarness, {}, null);
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://x").pathname;
+    const route = routes[pathname];
+    if (!route) { res.writeHead(404); return res.end("nf"); }
+    return route.handler(req, res);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { server, base: `http://127.0.0.1:${server.address().port}` };
+}
 
 /** 起一个测试用 HTTP server：handler 由各用例给，外面套 installApiCompression。 */
 async function listenWithCompression(handler, options = {}) {
@@ -315,6 +358,131 @@ test("writeHead 的显式 Content-Length 被改成压缩后的长度", async () 
   }
 });
 
+// ── F-1 回归（AC-1）：handler 在 writeHead 头参数里带 Vary 时不能被盖掉 ─────────
+
+test("F-1/AC-1：writeHead 头参数里的 Vary 与 Accept-Encoding 合并，不被覆盖", async () => {
+  const { server, base } = await listenWithCompression((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json", Vary: "Origin" });
+    res.end(bigJson);
+  });
+  try {
+    const { res, body } = await get(`${base}/api/mcp`, { "Accept-Encoding": "gzip" });
+    assert.equal(res.headers.get("content-encoding"), "gzip");
+    const vary = res.headers.get("vary") ?? "";
+    assert.match(vary, /\bOrigin\b/, "handler 自己的 Vary 要保留");
+    assert.match(vary, /\bAccept-Encoding\b/i, "Vary: Accept-Encoding 不能被 writeHead 盖掉");
+    assert.equal(JSON.parse(gunzipSync(body).toString("utf8")).items.length, 200);
+  } finally {
+    server.close();
+  }
+});
+
+test("F-1/AC-1：writeHead 头参数里的 Vary 已含（小写）accept-encoding 时不重复", async () => {
+  const { server, base } = await listenWithCompression((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json", vary: "accept-encoding, Origin" });
+    res.end(bigJson);
+  });
+  try {
+    const { res } = await get(`${base}/api/mcp`, { "Accept-Encoding": "gzip" });
+    const vary = res.headers.get("vary") ?? "";
+    assert.equal(vary.match(/accept-encoding/gi)?.length, 1, `Vary 不应重复：${vary}`);
+    assert.match(vary, /\bOrigin\b/);
+  } finally {
+    server.close();
+  }
+});
+
+test("F-1/AC-1：setHeader 里的 Vary 与 writeHead（数组头形式）里的 Vary 合并去重", async () => {
+  const { server, base } = await listenWithCompression((req, res) => {
+    res.setHeader("Vary", "Origin");
+    res.writeHead(200, ["Content-Type", "application/json", "Vary", "Accept-Language"]);
+    res.end(bigJson);
+  });
+  try {
+    const { res } = await get(`${base}/api/mcp`, { "Accept-Encoding": "gzip" });
+    const vary = res.headers.get("vary") ?? "";
+    assert.match(vary, /\bOrigin\b/);
+    assert.match(vary, /\bAccept-Language\b/);
+    assert.match(vary, /\bAccept-Encoding\b/i);
+  } finally {
+    server.close();
+  }
+});
+
+// ── F-2 回归：文件下载式的流式响应不被接管缓冲 ─────────────────────────────
+
+test("F-2：带 Content-Disposition + Accept-Ranges 的流式文件下载不被压缩/不缓冲", async () => {
+  // 复刻 files.mjs sendProjectFile：writeHead(带 Content-Length) + createReadStream().pipe(res)。
+  const { createReadStream, writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "pibox-file-stream-"));
+  const file = join(dir, "big.txt");
+  // 大文本：接管了会明显被压缩，也就能看出有没有被整份缓冲。
+  const payload = "line of plain text file\n".repeat(80000);
+  writeFileSync(file, payload, "utf8");
+  const size = Buffer.byteLength(payload);
+  const { server, base } = await listenWithCompression((req, res) => {
+    res.writeHead(200, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Disposition": "attachment; filename*=UTF-8''big.txt",
+      "Accept-Ranges": "bytes",
+      "Content-Length": String(size),
+    });
+    createReadStream(file).pipe(res);
+  });
+  try {
+    const { res, body } = await get(`${base}/api/files/raw?project=p&path=big.txt`, { "Accept-Encoding": "gzip" });
+    assert.equal(res.headers.get("content-encoding"), null, "文件下载不该被压缩");
+    assert.equal(body.length, size, "应原样按 Content-Length 流式发出");
+    assert.equal(body.toString("utf8"), payload);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F-2：仅带 Content-Disposition（无 Accept-Ranges）也不接管", async () => {
+  const { server, base } = await listenWithCompression((req, res) => {
+    res.writeHead(200, {
+      "Content-Type": "application/json",
+      "Content-Disposition": "attachment; filename*=UTF-8''dump.json",
+    });
+    res.end(bigJson);
+  });
+  try {
+    const { res, body } = await get(`${base}/api/download`, { "Accept-Encoding": "gzip" });
+    assert.equal(res.headers.get("content-encoding"), null);
+    assert.equal(body.toString("utf8"), bigJson);
+  } finally {
+    server.close();
+  }
+});
+
+test("F-2 端到端：真实 sendProjectFile（/api/files/raw）不被压缩", async () => {
+  // 用本文件共用的隔离 ROOT（见文件头 env 说明）：项目目录在 PI_BOX_PROJECTS_DIR 下。
+  const projDir = join(process.env.PI_BOX_WORKSPACE, "gzip-demo", "sub");
+  await mkdir(projDir, { recursive: true });
+  const textPayload = "plain text file line\n".repeat(6000);
+  await writeFile(join(projDir, "notes.txt"), textPayload, "utf8");
+  const jsonPayload = JSON.stringify({ items: Array.from({ length: 200 }, (_, i) => ({ id: i, name: `项目 ${i}` })) });
+  await writeFile(join(projDir, "data.json"), jsonPayload, "utf8");
+
+  const { server, base } = await startRoutesServer();
+  try {
+    for (const [name, expected] of [["notes.txt", textPayload], ["data.json", jsonPayload]]) {
+      const q = `project=gzip-demo&path=${encodeURIComponent(`sub/${name}`)}`;
+      const { res, body } = await get(`${base}/api/files/raw?${q}`, { "Accept-Encoding": "gzip" });
+      assert.equal(res.status, 200, name);
+      assert.equal(res.headers.get("content-encoding"), null, `${name} 是文件下载，不该被压缩`);
+      assert.equal(body.toString("utf8"), expected, name);
+      assert.match(res.headers.get("content-disposition") ?? "", /filename\*=UTF-8''/, name);
+    }
+  } finally {
+    server.close();
+  }
+});
+
 test("wrapResponseForCompression：非压缩类 Content-Type 原样返回", async () => {
   const { server, base } = await listenWithCompression((req, res) => {
     res.writeHead(200, { "Content-Type": "image/png" });
@@ -356,33 +524,15 @@ test("wrapResponseForCompression 可单独用于 mock res（同 guardErrors 的�
 // AC-1 点名了 `/api/mcp`：这里用隔离的临时 DATA_DIR / WORKSPACE / META_DIR 起一份
 // 真实路由表（不碰生产路径），验证「统一的一层」确实覆盖到真实 handler。
 test("端到端：buildExtraRoutes 的 /api/mcp 带 gzip → Content-Encoding: gzip + Vary + 可解压", async () => {
-  const { mkdtemp, mkdir, rm, writeFile } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const root = await mkdtemp(join(tmpdir(), "pibox-api-compress-"));
-  process.env.PI_BOXD_DATA_DIR = join(root, "data");
-  process.env.PI_BOX_WORKSPACE = join(root, "workspace");
-  process.env.PI_BOX_META_DIR = join(root, "meta");
-  process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
-  await mkdir(process.env.PI_BOXD_DATA_DIR, { recursive: true });
-  await mkdir(join(root, "workspace"), { recursive: true });
-  await mkdir(join(root, "meta"), { recursive: true });
-  assert.ok(process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir()), "必须是隔离的临时数据目录");
+  // 本文件共用的隔离 ROOT（文件头已设 env）；写一份 40 个 server 的 MCP 配置。
   const servers = {};
   for (let i = 0; i < 40; i += 1) servers[`s${i}`] = { command: "echo", args: ["hello-world-".repeat(20)] };
   await writeFile(process.env.PI_BOX_MCP_CONFIG, JSON.stringify({ mcpServers: servers }), "utf8");
 
-  const { buildExtraRoutes } = await import("../src/routes.mjs");
-  const fakeHarness = { async commit(fn) { return fn({ scanConversations: () => ({ items: [] }) }); }, async snapshot() { return null; } };
-  const routes = buildExtraRoutes(fakeHarness, {}, null);
-  const server = createServer((req, res) => {
-    const pathname = new URL(req.url ?? "/", "http://x").pathname;
-    const route = routes[pathname];
-    if (!route) { res.writeHead(404); return res.end("nf"); }
-    return route.handler(req, res);
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const { invalidateMcpConfigCache } = await import("../src/mcp-config-cache.mjs");
+  invalidateMcpConfigCache(); // 票 #129 的 TTL 缓存：先失效，保证读到本用例写的配置
+
+  const { server, base } = await startRoutesServer();
   try {
     const gz = await get(`${base}/api/mcp`, { "Accept-Encoding": "gzip" });
     assert.equal(gz.res.status, 200);
@@ -395,6 +545,10 @@ test("端到端：buildExtraRoutes 的 /api/mcp 带 gzip → Content-Encoding: g
     assert.equal(Object.keys(JSON.parse(raw.body.toString("utf8")).mcpServers).length, 40);
   } finally {
     server.close();
-    await rm(root, { recursive: true, force: true });
   }
+});
+
+// 本文件共用的隔离根目录收尾（node:test 在所有用例跑完后执行 after 钩子）。
+test.after(async () => {
+  await rm(ROOT, { recursive: true, force: true });
 });
