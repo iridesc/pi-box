@@ -4906,6 +4906,21 @@ function modelLimitRow(sourceId, modelId) {
 }
 
 /**
+ * 票 #210 F-1：从已存配置（GET /api/settings 响应的 modelLimits）回填上限输入。
+ * 没有这一步：已配上限的输入框显示空，且保存无关字段时会把已存上限静默抹掉。
+ * 返回 `{ 模型ID: 字符串值 }`；未配置的模型为空（= 不限）。
+ */
+function initModelLimits(source) {
+  const out = {};
+  if (!source) return out;
+  for (const id of sourceModelIds(source)) {
+    const limit = cfgSettings?.modelLimits?.[`${source.id}/${id}`]?.maxConcurrency;
+    if (limit) out[id] = String(limit);
+  }
+  return out;
+}
+
+/**
  * 收集当前来源各模型的并发上限输入：
  * - 留空 → 不写（不限）；正整数字符串 → 写入；其它非法输入 → 返回错误文本
  *   （AC-1：界面上拒绝，不允许把坏值存进配置）。
@@ -5219,7 +5234,8 @@ function selectSource(id) {
   const source = sourceById(id);
   cfgEnabledModels = source ? [...sourceModelIds(source)] : [];
   cfgSourceModels = source && !source.builtin ? (source.models ?? []).map((m) => ({ ...m })) : [];
-  cfgModelLimits = {}; // 票 #210：切来源时上限输入从已存配置重新初始化（渲染时读 cfgSettings）
+  // 票 #210 F-1：上限输入从已存配置回填（不回填会把已存上限在下次保存时抹掉）。
+  cfgModelLimits = initModelLimits(source);
   cfgModelsCatalog = [];
   renderSourceTree();
   renderSourceForm();

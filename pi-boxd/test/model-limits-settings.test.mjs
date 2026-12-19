@@ -234,3 +234,58 @@ test("前端 AC-2 / AC-4：未配上限显示「不限」；已配显示占用/�
     "已配置 → 占用/上限/排队（AC-2）",
   );
 });
+// ── F-1 回归（真实加载路径）：已存上限回填 → 未动表单保存不丢配置 ─────────
+
+/** 在同一个 vm 沙箱里跑多个 app.js 顶层函数（共享状态），返回调用结果。 */
+function runAppFunctions(names, callName, args) {
+  const sandbox = {};
+  vm.createContext(sandbox);
+  for (const name of names) vm.runInContext(sliceFunction(name), sandbox);
+  sandbox.cfgSettings = runAppFunctions._settings;
+  const out = sandbox[callName](...args);
+  return JSON.parse(JSON.stringify(out ?? null));
+}
+
+test("F-1：已存上限从 GET 响应回填；未动表单再保存不丢配置（真实加载路径）", async () => {
+  const routes = buildExtraRoutes(fakeHarness(), {}, null);
+  // 1) 保存带上限的来源。
+  await post(routes, {
+    id: "roundtrip-src", api: "openai-completions",
+    baseUrl: "http://127.0.0.1:9/v1",
+    models: [{ id: "m1" }, { id: "m2" }],
+    modelLimits: { m1: 2, m2: 3 },
+  });
+
+  // 2) 真实加载：GET /api/settings 的响应就是前端的 cfgSettings。
+  const settings = JSON.parse((await get(routes)).body);
+  const source = settings.sources.find((s) => s.id === "roundtrip-src");
+
+  // 3) 回填（F-1 修复点）：selectSource 走的就是 initModelLimits(source)。
+  runAppFunctions._settings = settings;
+  const backfilled = runAppFunctions(["sourceModelIds", "initModelLimits"], "initModelLimits", [source]);
+  assert.deepEqual(backfilled, { m1: "2", m2: "3" }, "已存上限回填到输入状态（不再恒为空）");
+
+  // 4) 用户没动上限输入、只改了别的字段 → 收集到的仍是已存值 → 再保存不丢。
+  runAppFunctions._settings = settings;
+  const sandbox = {};
+  vm.createContext(sandbox);
+  for (const name of ["sourceModelIds", "initModelLimits", "collectModelLimits"]) {
+    vm.runInContext(sliceFunction(name), sandbox);
+  }
+  sandbox.cfgSettings = settings;
+  sandbox.cfgModelLimits = sandbox.initModelLimits(source);
+  const collected = JSON.parse(JSON.stringify(sandbox.collectModelLimits(source.models.map((m) => m.id))));
+  assert.deepEqual(collected.limits, { m1: "2", m2: "3" }, "未动表单收集到已存值（不是空 → 不会抹掉）");
+
+  // 5) 带着收集结果再保存一次（模拟改无关字段后保存）→ 上限原样保留。
+  await post(routes, {
+    id: "roundtrip-src", api: "openai-completions",
+    baseUrl: "http://127.0.0.1:9/v1",
+    name: "改了个名字",
+    models: [{ id: "m1" }, { id: "m2" }],
+    modelLimits: collected.limits,
+  });
+  const after = JSON.parse((await get(routes)).body);
+  assert.deepEqual(after.modelLimits["roundtrip-src/m1"], { maxConcurrency: 2 }, "保存无关字段后上限不丢");
+  assert.deepEqual(after.modelLimits["roundtrip-src/m2"], { maxConcurrency: 3 });
+});
