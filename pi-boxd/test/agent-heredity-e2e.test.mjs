@@ -40,6 +40,11 @@ const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-
 
 const project = "hered-e2e";
 await mkdir(join(root, "workspace", project), { recursive: true });
+
+// 票 #156：定义存储在数据库；种子写入之前先绑定存储层（createHarness 内部接线）。
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
 await saveSystemHeredity(["系统约定-外"]);
 await saveAssistantFile(project, {
   tools: ["read"], mcps: [], agents: [],
@@ -52,7 +57,6 @@ await saveAgentFile(project, "worker", "project",
 await saveAgentFile(project, "sibling", "project",
   { tools: ["read"], instructions: "兄弟SIBLING", heredity: ["兄弟约定"] });
 
-await initProvider();
 const faux = getFaux();
 
 /** 各角色第一次请求模型时的 system sections（heredity 注入段就在其中）。 */
@@ -115,9 +119,14 @@ faux.appendResponses(
   }),
 );
 
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true }).catch(() => {});
+});
+
 test("AC-1：真实 durable 会话按系统→助理→祖先→自己注入 heredity 链（外→内），兄弟/祖先不可见", async () => {
-  const { harness, context, mcpBridge } = await createHarness();
-  try {
+  {
     await ensureProjectConversations(harness);
     harness.resume();
     const snap = await boxSnapshot(harness);
@@ -180,9 +189,5 @@ test("AC-1：真实 durable 会话按系统→助理→祖先→自己注入 her
     );
     assert.doesNotMatch(assistantInstructions, /Lead约定|Worker约定|兄弟约定/, "Agent 层条目不进助理 instructions");
     assert.equal(captured.assistant["agent-heredity"], undefined, "助理会话不单独渲染 agent-heredity 段");
-  } finally {
-    await harness.close(context);
-    await mcpBridge.close();
-    await rm(root, { recursive: true, force: true });
   }
 });
