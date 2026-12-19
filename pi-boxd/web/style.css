@@ -1,4 +1,6 @@
 :root {
+  /* 处理过程框的步骤列表高度上限（#171）：限高与内滚由滚动容器自身承担，集中在这一处。 */
+  --agent-process-list-max-height: min(60vh, 560px);
   --warn-fg: #d29922;
   --warn-fg-strong: #e3b341;
   --warn-fg-hover: #f0883e;
@@ -319,22 +321,24 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .agent-process { margin: 8px 10px; border: 1px solid #30363d; border-radius: 7px; background: #161b22; }
 .agent-process-summary, .agent-step-summary { cursor: pointer; user-select: none; list-style: none; }
 .agent-process-summary::-webkit-details-marker, .agent-step-summary::-webkit-details-marker { display: none; }
-.agent-process-summary { padding: 8px 10px; color: #8b949e; font-size: 12px; }
-/* 步骤多时框内滚动：整块高度封顶，标题固定在顶部，只让步骤列表滚动。 */
-.agent-process[open] { display: flex; flex-direction: column; max-height: min(60vh, 560px); }
-.agent-process[open] > .agent-process-summary { flex: 0 0 auto; background: #161b22; border-radius: 6px 6px 0 0; }
-.agent-process[open] > .agent-process-list {
-  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+.agent-process-summary { padding: 8px 10px; color: #8b949e; font-size: 12px; background: #161b22; border-radius: 6px 6px 0 0; }
+.agent-process-summary::before, .agent-step-summary::before { content: "▶"; display: inline-block; width: 16px; font-size: 9px; transition: transform .15s; }
+.agent-process[open] > .agent-process-summary::before, .agent-step[open] > .agent-step-summary::before { transform: rotate(90deg); }
+/* 步骤多时框内滚动（#171）：高度上限与内滚自持在滚动容器（步骤列表）自己身上，
+   不再依赖 <details> 的 flex 布局压扁子项（Chrome 的 ::details-content 会打破那个假设）。
+   处理过程框内只有这一个滚动容器；步骤内容不自带内滚（见 .agent-step-content）。 */
+.agent-process-list {
+  display: flex; flex-direction: column; gap: 6px; padding: 0 8px 8px;
+  max-height: var(--agent-process-list-max-height);
+  overflow-y: auto;
   overscroll-behavior: contain; scrollbar-gutter: stable;
   border-radius: 0 0 6px 6px;
 }
-.agent-process-summary::before, .agent-step-summary::before { content: "▶"; display: inline-block; width: 16px; font-size: 9px; transition: transform .15s; }
-.agent-process[open] > .agent-process-summary::before, .agent-step[open] > .agent-step-summary::before { transform: rotate(90deg); }
-.agent-process-list { display: flex; flex-direction: column; gap: 6px; padding: 0 8px 8px; }
 .agent-step { border: 1px solid #30363d; border-radius: 5px; background: #0d1117; overflow: hidden; }
 .agent-step-summary { padding: 6px 8px; color: #79c0ff; font-size: 11px; }
 .agent-step-toolResult > .agent-step-summary { color: #7ee787; }
-.agent-step-content { padding: 8px 10px; border-top: 1px solid #21262d; max-height: 420px; overflow: auto; }
+/* 步骤内容不自带内滚（#171）：展开后随步骤列表一起滚，避免出现嵌套滚动条。 */
+.agent-step-content { padding: 8px 10px; border-top: 1px solid #21262d; }
 .agent-final { padding: 5px 14px 12px; color: #c9d1d9; }
 
 /* 安全 DOM Markdown 渲染，不使用 innerHTML。 */

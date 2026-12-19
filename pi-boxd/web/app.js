@@ -3668,7 +3668,7 @@ function renderAttachmentList(attachments, conversationId) {
 
 /**
  * 处理过程框的贴底滚动。
- * 步骤多时框内自带滚动条（见 style.css 的 .agent-process[open]），
+ * 步骤多时步骤列表自己带高度上限与内滚（见 style.css 的 .agent-process-list），
  * 默认跟随最新步骤贴底；用户一旦手动上翻（dataset.stick = "0"）就不再打扰，
  * 翻回底部后自动恢复跟随。
  */
@@ -3681,6 +3681,28 @@ function processListStuck(list) {
 function stickProcessList(list) {
   if (list.dataset.stick === "0") return;
   list.scrollTop = list.scrollHeight;
+}
+
+/**
+ * 展开某个步骤时把它滚进列表可视区（#171 / 父 spec #170）。
+ * 高度上限与内滚都自持在步骤列表自己身上，所以这里只调 list.scrollTop，
+ * 不用 scrollIntoView（那会连带滚外层会话正文）。
+ * 程序滚动期间用 dataset.stickScroll 标记，scroll 处理器不会因此关掉跟随模式
+ * （跟随只在用户手动上翻时关）。
+ */
+function revealStepInList(list, step) {
+  if (!list || !step || typeof list.getBoundingClientRect !== "function") return;
+  const listRect = list.getBoundingClientRect();
+  const stepRect = step.getBoundingClientRect();
+  let delta = 0;
+  if (stepRect.top < listRect.top) delta = stepRect.top - listRect.top;
+  else if (stepRect.bottom > listRect.bottom) delta = stepRect.bottom - listRect.bottom;
+  if (delta === 0) return;
+  const before = list.scrollTop;
+  list.dataset.stickScroll = "1";
+  list.scrollTop = before + delta;
+  // 滚程不够、实际没动：不会有 scroll 事件，标记就地清掉避免吞掉下一次用户滚动。
+  if (list.scrollTop === before) delete list.dataset.stickScroll;
 }
 
 /** 在指定子树里把所有该贴底的处理过程列表拉到底（节点需已挂进 DOM）。 */
@@ -3733,8 +3755,10 @@ function renderConversationTurn(turn) {
     process.appendChild(summary);
     const list = el("div", "agent-process-list");
     // 默认贴底；用户手动上翻后本轮刷新不再把他拽回底部。
+    // 程序滚动（展开步骤定位）不算用户上翻，不关跟随模式（#171）。
     list.dataset.stick = "1";
     list.addEventListener("scroll", () => {
+      if (list.dataset.stickScroll === "1") { delete list.dataset.stickScroll; return; }
       list.dataset.stick = processListStuck(list) ? "1" : "0";
     }, { passive: true });
     processItems.forEach(({ entry, msg }) => {
@@ -3743,6 +3767,8 @@ function renderConversationTurn(turn) {
       const content = el("div", "agent-step-content");
       content.appendChild(markdownBlock(messageText(msg)));
       step.appendChild(content); list.appendChild(step);
+      // 展开时把该步骤滚进列表可视区；只滚列表自身，不带动外层页面（#171）。
+      step.addEventListener("toggle", () => { if (step.open) revealStepInList(list, step); });
     });
     process.appendChild(list);
     // 折叠着的时候量不到高度；展开时补一次贴底。
