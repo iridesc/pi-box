@@ -128,9 +128,17 @@ test("AC-5：会话状态标签把 queued 与 running / waiting-tool / idle 区�
   assert.notEqual(agentStatusLabel("queued"), agentStatusLabel("idle"));
 });
 
-test("会话列表徽标有独立的 queued 样式（CSS 里存在 .session-dot-queued）", async () => {
+test("会话行排队徽标样式随票 #150 删除（queued 不再渲染行内状态点）", async () => {
+  // 票 #211 AC-5 的「排队中等额度行内黄色徽标」被票 #150 AC-2/AC-6 修订：
+  // 会话行只剩三色状态点，排队不属于「在动」→ 不渲染点；排队信息仍由
+  // 「模型运行」视图的 queued 区块承载（deriveModelRuns 的断言见上文）。
   const css = await readFile(STYLE_CSS, "utf8");
-  assert.ok(css.includes(".session-dot-queued"), "style.css 应有排队中徽标样式");
+  assert.ok(!css.includes(".session-dot-queued"), "style.css 不应再有旧的排队行内徽标样式");
+  const presentationSrc = sliceFunction("conversationStatusDotPresentation");
+  const { conversationStatusDotPresentation } = new Function(
+    `${sliceFunction("isHumanFacingConversation")}\n${presentationSrc}\nreturn { conversationStatusDotPresentation };`,
+  )();
+  assert.equal(conversationStatusDotPresentation({ status: "queued" }), null, "排队中不渲染状态点");
 });
 
 test("无数据 / 脏数据：空 groups 与缺字段不炸", () => {
