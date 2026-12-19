@@ -824,6 +824,10 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 .drawer-content .form-actions .modal-hint { flex: 1 1 100%; margin-right: 0; }
 .cfg-model-item { border: 1px solid #30363d; border-radius: 6px; background: #161b22; padding: 6px 8px; }
 .cfg-model-head { display: flex; align-items: center; gap: 8px; }
+.cfg-model-limit-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.cfg-model-limit-row label { font-size: 12px; }
+.cfg-model-limit-input { width: 72px; }
+.cfg-model-limit-stats { font-size: 12px; }
 .cfg-model-id { font-family: ui-monospace, monospace; font-size: 12px; color: #c9d1d9; }
 .cfg-model-tags { display: flex; align-items: center; gap: 6px; flex: 1; font-size: 11px; white-space: nowrap; overflow: hidden; }
 .cfg-model-detail {
