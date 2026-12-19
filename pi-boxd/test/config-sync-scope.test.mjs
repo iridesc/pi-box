@@ -38,9 +38,16 @@ const { Subagents } = await import("../src/subagent-extension.mjs");
 const { projectCwd } = await import("../src/paths.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 
-initProvider();
+await initProvider();
+// 票 #156：定义存储在数据库；绑定真实 harness（临时 DATA_DIR）。
+const { createHarness } = await import("../src/harness.mjs");
+const { harness, context, mcpBridge } = await createHarness();
 
-test.after(async () => { await rm(root, { recursive: true, force: true }); });
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true });
+});
 
 const PROJECT = "scope-demo";
 const OTHER = "scope-other";
@@ -265,8 +272,10 @@ test("AC-5：POST /api/assistant 返回 { ok: true, file }，GET 读回新配置
   assert.equal(saved.status, 200, `POST /api/assistant 应成功，实际 ${saved.status} ${saved.body}`);
   const savedBody = JSON.parse(saved.body);
   assert.equal(savedBody.ok, true, "响应应含 ok: true");
-  assert.equal(typeof savedBody.file, "string", "响应应含 file 路径");
-  assert.match(await readFile(savedBody.file, "utf-8"), /端到端新提示词/);
+  assert.equal(typeof savedBody.file, "string", "响应应含 file 字段（票 #156 起为定义 key）");
+  const { getAgentDef } = await import("../src/agent-def-store.mjs");
+  const stored = await getAgentDef(E2E, null);
+  assert.equal(stored.instructions, "端到端新提示词");
 
   // 保存后同步：本项目会话刷新为新提示词；其它项目会话不受影响。
   assert.match(harness.states[1700].instructions, /^端到端新提示词/);

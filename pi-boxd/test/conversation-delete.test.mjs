@@ -45,12 +45,15 @@ const { loadPendingDestroy, isConversationPendingDestroy, markConversationDestro
 const { defineTask } = await import("@earendil-works/pi-durable");
 const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
 
-await saveAssistantFile(PROJECT, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
 await initProvider();
 
+// bootRuntime 装配运行时模块状态（restartRuntime 的维护通道依赖它）。
+// 票 #156：createHarness 内部绑定定义存储层，种子写入必须放在其后。
 const rt = await bootRuntime();
 let harness = rt.harness;
 let context = rt.context;
+
+await saveAssistantFile(PROJECT, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
 harness.resume();
 
 let routes = buildExtraRoutes(harness, context, null);
