@@ -35,6 +35,32 @@ async function savePendingDestroy(records) {
   await rename(temporary, LEDGER_PATH);
 }
 
+/**
+ * 记账：把单条会话标记为待销毁（ADR 0016 / 票 #184：先记账后隐藏，写失败必须抛出，
+ * 由调用方中止删除、会话保持可见）。幂等：同一会话重复记账替换旧记录，不产生重复条目。
+ * 记录形状 { kind: "conversation", conversationId, recordedAt }——与项目记录（{ project, cwd,
+ * conversationIds, recordedAt }）共用同一账本文件，靠 kind 区分清理路径。
+ */
+export async function markConversationDestroyed({ conversationId }) {
+  const id = Number(conversationId);
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    throw new Error(`conversationId 无效：必须为正整数（收到 ${String(conversationId)}）`);
+  }
+  const records = (await loadPendingDestroy()).filter(
+    (record) => !(record?.kind === "conversation" && Number(record.conversationId) === id),
+  );
+  const record = { kind: "conversation", conversationId: id, recordedAt: new Date().toISOString() };
+  records.push(record);
+  await savePendingDestroy(records);
+  return { conversationId: id, recordedAt: record.recordedAt };
+}
+
+/** 测试 seam（AC-5）：判断某会话是否已被记入待销毁账本（含项目记录里的会话 id）。 */
+export async function isConversationPendingDestroy(conversationId) {
+  const state = await pendingDestroyState();
+  return state.conversationIds.has(Number(conversationId));
+}
+
 /** 记账：把项目标记为待销毁（先记账、后删目录；写失败必须抛出，由调用方中止删除）。 */
 export async function markProjectDestroyed({ project, conversationIds }) {
   const records = (await loadPendingDestroy()).filter((record) => record.project !== project);
@@ -54,7 +80,13 @@ export async function pendingDestroyState() {
   return {
     records,
     projects: new Set(records.map((record) => record.project)),
-    conversationIds: new Set(records.flatMap((record) => (record.conversationIds ?? []).map(Number))),
+    // 会话级待销毁记录（kind: "conversation"）与项目记录里的会话 id 都进入隐藏集合：
+    // 快照 / 详情 / 列表按此过滤（ADR 0016：记账成功即对用户侧不可见）。
+    conversationIds: new Set(records.flatMap((record) => (
+      record?.kind === "conversation" && record.conversationId != null
+        ? [Number(record.conversationId)]
+        : (record?.conversationIds ?? []).map(Number)
+    ))),
   };
 }
 
@@ -182,7 +214,51 @@ export async function cleanDestroyedProjects() {
 }
 
 function cleanOneRecord(db, record) {
+  // 会话级待销毁记录（ADR 0016）：零连带清理——只删该会话自身与它自己的数据。
+  if (record?.kind === "conversation") {
+    return deleteConversationRowsFromDb(db, record.conversationId);
+  }
   return deleteConversationsFromDb(db, record.conversationIds ?? []);
+}
+
+/**
+ * 单条会话的零连带物理销毁（ADR 0016 / 票 #184 AC-6）：只删该会话自己的
+ * tasks（tasks.conversation_id 指向它）/ documents（conversation scope，含 revisions）/
+ * entries / submissions。不触碰属主任务（owner_task）与同属主任务下的兄弟会话——
+ * 删 A 不得连带丢 B；主会话（owner_task_id 为 NULL）与角色会话一视同仁。
+ * 幂等：会话已不在库中时照常返回 0。只应在 Harness 关闭后调用（维护窗口）。
+ */
+function deleteConversationRowsFromDb(db, conversationId) {
+  const id = Number(conversationId);
+  const outcome = { conversations: 0, entries: 0, submissions: 0, documents: 0, tasks: 0 };
+  if (!Number.isSafeInteger(id) || id <= 0) return outcome;
+  const taskIds = db.prepare("SELECT id FROM tasks WHERE conversation_id = ?").all(id).map((row) => Number(row.id));
+  const documentIds = db
+    .prepare("SELECT id FROM documents WHERE scope_kind = 'conversation' AND owner_id = ?")
+    .all(id)
+    .map((row) => Number(row.id));
+  db.exec("BEGIN");
+  try {
+    if (documentIds.length > 0) {
+      const docClause = placeholders(documentIds.length);
+      db.prepare(`DELETE FROM document_revisions WHERE document_id IN (${docClause})`).run(...documentIds);
+      outcome.documents = Number(db.prepare(`DELETE FROM documents WHERE id IN (${docClause})`).run(...documentIds).changes ?? 0);
+    }
+    outcome.entries = Number(db.prepare("DELETE FROM entries WHERE conversation_id = ?").run(id).changes ?? 0);
+    outcome.submissions = Number(db.prepare("DELETE FROM submissions WHERE conversation_id = ?").run(id).changes ?? 0);
+    outcome.conversations = Number(db.prepare("DELETE FROM conversations WHERE id = ?").run(id).changes ?? 0);
+    if (taskIds.length > 0) {
+      const taskClause = placeholders(taskIds.length);
+      outcome.tasks = Number(db.prepare(`DELETE FROM tasks WHERE id IN (${taskClause})`).run(...taskIds).changes ?? 0);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  // 会话被销毁了，它的一次性沙箱也一并回收（即发即忘，不阻塞清理主流程）。
+  releaseConversationSandboxes([id]);
+  return outcome;
 }
 
 /**
