@@ -4851,6 +4851,7 @@ let cfgEnabledModels = [];   // 当前来源启用的模型 id
 let cfgModelsCatalog = [];   // 目录缓存（与来源相关，切换时清空）
 let cfgEditingModel = "";    // 正在编辑能力的模型 id
 let cfgNewSource = null;     // 新建中的来源草稿 {id,name,baseUrl,api,builtin}
+let cfgModelLimits = {};     // 票 #210：当前来源的并发上限输入（模型 id → 输入框原值；空 = 不限）
 
 function sourceById(id) {
   return cfgSources.find((s) => s.id === id) ?? null;
@@ -4875,6 +4876,51 @@ function sourceModelDefs(source) {
 }
 function isDefaultSource(id) {
   return cfgSettings?.defaultModel?.provider === id;
+}
+
+/**
+ * 票 #210：某模型的「占用 / 上限 / 排队」展示文本。
+ * 未配上限 → 「不限」（AC-4：与显式设大数字的差别只在数字，未配就是不限口径）。
+ */
+function modelLimitStatsText(sourceId, modelId) {
+  const key = `${sourceId}/${modelId}`;
+  const limit = cfgSettings?.modelLimits?.[key]?.maxConcurrency;
+  if (!limit) return "不限";
+  const stats = cfgSettings?.gateStats?.[key] ?? { holders: 0, queued: 0 };
+  return `占用 ${stats.holders} / 上限 ${limit} / 排队 ${stats.queued}`;
+}
+
+/** 某模型的并发上限输入行（AC-1：只接受正整数，留空 = 不限）。 */
+function modelLimitRow(sourceId, modelId) {
+  const row = el("div", "cfg-model-limit-row");
+  row.appendChild(el("label", "muted", "并发上限"));
+  const input = el("input", "cfg-model-limit-input");
+  input.type = "text";
+  input.inputMode = "numeric";
+  input.placeholder = "不限";
+  input.value = cfgModelLimits[modelId] ?? "";
+  input.oninput = () => { cfgModelLimits[modelId] = input.value; };
+  row.appendChild(input);
+  row.appendChild(el("span", "cfg-model-limit-stats muted", modelLimitStatsText(sourceId, modelId)));
+  return row;
+}
+
+/**
+ * 收集当前来源各模型的并发上限输入：
+ * - 留空 → 不写（不限）；正整数字符串 → 写入；其它非法输入 → 返回错误文本
+ *   （AC-1：界面上拒绝，不允许把坏值存进配置）。
+ */
+function collectModelLimits(modelIds) {
+  const limits = {};
+  for (const id of modelIds ?? []) {
+    const raw = String(cfgModelLimits[id] ?? "").trim();
+    if (raw === "") continue;
+    if (!/^[1-9][0-9]*$/.test(raw)) {
+      return { error: `模型 ${id} 的并发上限只能是正整数，或留空（不限）` };
+    }
+    limits[id] = raw;
+  }
+  return { limits };
 }
 
 /** 左侧来源树：来源为父节点，模型为子节点。 */
@@ -5023,6 +5069,9 @@ function renderSourceModels() {
       wrap.appendChild(chip);
     });
     box.appendChild(wrap);
+    // 票 #210：内置来源的每个已勾选模型也有一行并发上限（AC-3：内置来源同样可配）。
+    const limitSourceId = source?.id ?? cfgNewSource?.id ?? "";
+    for (const id of cfgEnabledModels) box.appendChild(modelLimitRow(limitSourceId, id));
     return;
   }
 
@@ -5057,6 +5106,8 @@ function renderSourceModels() {
     };
     head.appendChild(rm);
     item.appendChild(head);
+    // 票 #210：每个模型一行并发上限（AC-1）+ 占用/上限/排队展示（AC-2）。
+    item.appendChild(modelLimitRow(source.id, m.id));
     if (cfgEditingModel === m.id) item.appendChild(modelCapabilityEditor(m));
     box.appendChild(item);
   }
@@ -5168,6 +5219,7 @@ function selectSource(id) {
   const source = sourceById(id);
   cfgEnabledModels = source ? [...sourceModelIds(source)] : [];
   cfgSourceModels = source && !source.builtin ? (source.models ?? []).map((m) => ({ ...m })) : [];
+  cfgModelLimits = {}; // 票 #210：切来源时上限输入从已存配置重新初始化（渲染时读 cfgSettings）
   cfgModelsCatalog = [];
   renderSourceTree();
   renderSourceForm();
@@ -5204,6 +5256,11 @@ function sourceFormPayload() {
   // 默认模型只由顶部的「默认模型」下拉设置（全局唯一入口），表单不重复提供。
   payload.setDefault = false;
   payload.defaultModelId = undefined;
+  // 票 #210：并发上限按「该来源可见的模型」收集；非法输入在保存时被拒绝（AC-1）。
+  const visibleIds = builtin ? cfgEnabledModels : cfgSourceModels.map((m) => m.id);
+  const collected = collectModelLimits(visibleIds);
+  payload.modelLimits = collected.limits ?? {};
+  payload.modelLimitsError = collected.error ?? null;
   return payload;
 }
 
@@ -7865,6 +7922,12 @@ document.getElementById("source-save").onclick = async () => {
   if (!payload.id) {
     status.className = "form-status err";
     status.textContent = "❌ 请填写来源 ID";
+    return;
+  }
+  // 票 #210 AC-1：非法并发上限在界面上拒绝，不发起保存（不允许写入坏值）。
+  if (payload.modelLimitsError) {
+    status.className = "form-status err";
+    status.textContent = `❌ ${payload.modelLimitsError}`;
     return;
   }
   const isBuiltin = !!(cfgSources.find((s) => s.id === payload.id)?.builtin

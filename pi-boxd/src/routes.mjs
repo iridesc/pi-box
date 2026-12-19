@@ -3,14 +3,14 @@ import { mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { AgentDoc, configure } from "@earendil-works/pi-durable";
-import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, loadMcpConfigCached, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME } from "./io.mjs";
+import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, loadMcpConfigCached, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME, mergeSourceModelLimits, dropSourceModelLimits } from "./io.mjs";
 import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, resolveSkills, projectSkillsDir, USER_SKILLS_DIR, BUILTIN_SKILLS_DIR } from "./skills.mjs";
 import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR, projectCwd } from "./paths.mjs";
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
-import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
+import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig, modelGateOf } from "./harness.mjs";
 import { setConversationMeta } from "./extension.mjs";
 import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
 import { mcpConfigCacheStats } from "./mcp-config-cache.mjs";
@@ -1120,6 +1120,12 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
             sources,
             catalog: PROVIDER_LIST,
             apis: CUSTOM_API_LIST,
+            // 票 #210：并发上限配置 + 每个已配上限模型的实时占用/排队数（闸门账本）。
+            modelLimits: cfg.modelLimits ?? {},
+            gateStats: Object.fromEntries(Object.keys(cfg.modelLimits ?? {}).map((key) => {
+              const snap = modelGateOf(harness)?.gate?.snapshot?.(key);
+              return [key, { holders: snap?.holders?.length ?? 0, queued: snap?.queued?.length ?? 0 }];
+            })),
           }));
           return;
         }
@@ -1142,8 +1148,14 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           version: 4,
           defaultModel: old.defaultModel ?? null,
           providers: { ...(old.providers ?? {}), [id]: entry },
-          // 保存来源配置时也要保住顶层 modelLimits（票 #209 AC-1）：不能因为换个字段就把它抹掉。
-          ...(old.modelLimits ? { modelLimits: old.modelLimits } : {}),
+          // 并发上限（票 #210）：按该来源最终可见的模型合并——合法新值写入，
+          // 非法/空值不写（=不限），被移除模型的旧条目自动消失。
+          modelLimits: mergeSourceModelLimits(
+            old.modelLimits,
+            id,
+            entry.models?.map((m) => m.id) ?? entry.enabledModels ?? [],
+            input.modelLimits,
+          ),
         };
         // 设为全局默认：模型优先取表单指定，其次该来源第一个可用模型。
         if (input.setDefault) {
@@ -1194,6 +1206,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         const next = { ...old, providers: { ...(old.providers ?? {}) } };
         delete next.providers[provider];
         if (next.defaultModel?.provider === provider) next.defaultModel = null;
+        // 票 #210 AC-5：删除来源后，它的并发上限配置不残留。
+        next.modelLimits = dropSourceModelLimits(old.modelLimits, provider);
         await saveConfig(next);
         await refreshProvider();
         await syncAllConfig(harness);

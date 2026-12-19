@@ -212,6 +212,40 @@ export function modelLimitOf(cfg, provider, modelId) {
   return Number.isInteger(value) && value > 0 ? value : null;
 }
 
+/**
+ * 把某来源的并发上限设置合并进 modelLimits 表（票 #210）。
+ * 口径：先去掉该来源的全部既有条目，再按「该来源最终可见的模型列表」写入合法新值：
+ * - 值为正整数 → 写入；空 / 非法（0、负数、非数字）→ 不写（= 不限，AC-1）；
+ * - 模型已从来源移除 → 它的条目自然消失（AC-5：失效配置自动清理）。
+ * raw 形状是来源作用域的 `{ 模型ID: 值 }`（值可以是字符串，界面上输入框的值）。
+ * 返回新的 modelLimits 表（不改入参）。
+ */
+export function mergeSourceModelLimits(limits, provider, modelIds, raw) {
+  const out = {};
+  const prefix = `${provider ?? ""}/`;
+  for (const [key, entry] of Object.entries(limits ?? {})) {
+    if (!key.startsWith(prefix)) out[key] = entry;
+  }
+  for (const modelId of modelIds ?? []) {
+    const id = String(modelId ?? "").trim();
+    if (!id) continue;
+    const value = Number(String(raw?.[id] ?? "").trim());
+    if (!Number.isInteger(value) || value <= 0) continue; // 空 / 非法 → 不限（不写）
+    out[`${prefix}${id}`] = { maxConcurrency: value };
+  }
+  return out;
+}
+
+/** 删掉某来源的全部并发上限条目（删除来源时用，票 #210 AC-5）。 */
+export function dropSourceModelLimits(limits, provider) {
+  const prefix = `${provider ?? ""}/`;
+  const out = {};
+  for (const [key, entry] of Object.entries(limits ?? {})) {
+    if (!key.startsWith(prefix)) out[key] = entry;
+  }
+  return out;
+}
+
 export async function loadConfig() {
   try {
     return normalizeConfig(JSON.parse(await readFile(configPath, "utf-8")));
