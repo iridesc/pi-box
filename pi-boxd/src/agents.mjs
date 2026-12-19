@@ -14,6 +14,7 @@ import { AgentPathError, assertDirectChild, canonicalAgentPath, normalizeAgentPa
 import { buildHeredityChain, renderAgentHeredityPrompt } from "./heredity.mjs";
 import {
   agentDefKey,
+  isAgentDefStoreBound,
   getAgentDef,
   createAgentDef,
   updateAgentDef,
@@ -648,6 +649,7 @@ export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, age
  *  路径规范化与写入路径完全一致（都走 canonicalAgentPath）。 */
 export async function loadAgentDef(projectName, agentPath) {
   const canonical = canonicalAgentPath(agentPath);
+  if (!isAgentDefStoreBound()) return null; // 纯逻辑场景：存储层未绑定 = 没有定义
   const def = await getAgentDef(projectName, canonical);
   if (def === null) return null;
   return {
@@ -685,6 +687,7 @@ function withChildren(nodes) {
  * shadowsGlobal；层级完全由定义 key 的路径决定。
  */
 export async function listAgentTree(projectName) {
+  if (!isAgentDefStoreBound()) return []; // 纯逻辑场景：存储层未绑定 = 没有定义
   const defs = await listProjectAgentDefs(projectName);
   const nodes = [];
   for (const { agentPath, def } of defs) {
@@ -835,7 +838,7 @@ const DEFAULT_ASSISTANT_TOOLS = ["read", "write", "edit", "bash"];
 /** 读助理定义（数据库保留 key <项目>/@assistant）。
  *  定义不存在（而非字段缺失）时给默认内置工具，保证助理至少能读写文件。 */
 export async function loadAssistant(projectName) {
-  const def = await getAgentDef(projectName, null);
+  const def = isAgentDefStoreBound() ? await getAgentDef(projectName, null) : null;
   if (def === null) {
     return {
       model: null,

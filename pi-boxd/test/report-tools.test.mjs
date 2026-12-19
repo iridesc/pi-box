@@ -11,6 +11,9 @@ process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 process.env.PI_BOX_REPORT_ALLOW_PUBLIC = "1";
 const PROJECT = "demo";
 const projectDir = join(root, "workspace", PROJECT);
@@ -18,10 +21,19 @@ await mkdir(join(projectDir, ".pi", "agents"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
 await mkdir(join(root, "data"), { recursive: true });
 
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+const { parseAgentDef, saveAgentFile, saveAssistantFile } = await import("../src/agents.mjs");
 const { ReportExtension } = await import("../src/report-tools.mjs");
 const { createGroup, setGroupVisibility, loadGroupMeta } = await import("../src/reports.mjs");
 
+// 票 #156：定义存储在数据库；绑定真实 harness（临时 DATA_DIR）。
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
 test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
   await rm(root, { recursive: true, force: true });
 });
 
@@ -44,7 +56,7 @@ const textOf = (result) => (result?.output ?? []).map((part) => part.text ?? "")
 
 async function writeAgent(name, frontmatter) {
   const body = `---\n${frontmatter}\n---\n\n你是测试 agent。\n`;
-  await writeFile(join(projectDir, ".pi", "agents", `${name}.md`), body, "utf-8");
+  await saveAgentFile(PROJECT, name, "project", parseAgentDef(body));
 }
 
 test("没绑定报告组时明确拒绝，并告诉怎么绑", async () => {
@@ -127,10 +139,9 @@ test("report_read 返回正文与位置；report_delete 只能删自己的", asy
 });
 
 test("助理会话走 assistant 分支（读 assistant.md 的 reports）", async () => {
-  await writeFile(
-    join(projectDir, ".pi", "assistant.md"),
-    "---\nreports: [daily-audit]\n---\n\n你是项目助理。\n",
-    "utf-8",
+  await saveAssistantFile(
+    PROJECT,
+    parseAgentDef("---\nreports: [daily-audit]\n---\n\n你是项目助理。\n"),
   );
   const api = {
     conversationId: "conv-main",

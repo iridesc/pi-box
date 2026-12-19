@@ -66,6 +66,13 @@ export function initAgentDefStore({ harness, context }) {
   bound = { harness, context };
 }
 
+/** 存储层是否已绑定（createHarness 会绑定；纯逻辑测试场景可能未绑定，
+ *  agents.mjs 的读路径据此把「未绑定」视作「没有定义」，与文件时代
+ *  「文件不存在」等价；写路径不豁免——未绑定就是误用，照旧报错）。 */
+export function isAgentDefStoreBound() {
+  return bound !== null;
+}
+
 function requireStore() {
   if (!bound) {
     throw new Error("agent-def-store 未初始化：先调用 initAgentDefStore({ harness, context })");
