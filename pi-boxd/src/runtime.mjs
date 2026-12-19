@@ -15,6 +15,7 @@ import { startProjectScheduler } from "./schedules.mjs";
 import { listDegraded, repairGuidance, setRecoveryTrigger } from "./resilience.mjs";
 import { versionOf } from "./snapshot-cache.mjs";
 import { emptyModelRuns } from "./model-runs.mjs";
+import { getHasKey, currentModel } from "./model.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -261,15 +262,80 @@ export function isRecovering() {
 // （harness 不直接 import runtime，避开循环依赖）。
 setRecoveryTrigger((info) => requestRuntimeRecovery(info));
 
+// ── 票 #185：上一份可用快照缓存（维护态快照 = 上一份可用快照 + 维护标记）──────────
+// 每次快照入口（/api/state 展平读取 / SSE parts 通道）成功后把结果缓存下来（parts 形状）；
+// 维护窗口期间 maintenanceSnapshot() 复用这份缓存而不是返回空壳（GLOSSARY「维护态快照」：
+// 不以空值冒充正常语义——不返回空的项目/会话列表、不把凭据置成未配置）。
+// 只缓存成功的快照；维护结束后入口自动恢复实时快照（缓存随之刷新）。
+let lastGoodParts = null;
+
+/** 展平形状（/api/state）→ parts 形状：静态块字段名与块内字段名一致（#57 约定），可直接还原。 */
+function partsFromFlat(flat) {
+  const {
+    agentsByProject, projectIcons, globalAgents, metaAgents,
+    assistantByProject, schedulesByProject,
+    availableTools, toolCatalog, mcpCatalog,
+    staticVersions,
+    ...dynamic
+  } = flat;
+  return {
+    dynamic,
+    static: {
+      blocks: {
+        agents: { agentsByProject, metaAgents, globalAgents },
+        assistants: { assistantByProject },
+        icons: { projectIcons },
+        schedules: { schedulesByProject },
+        tools: { availableTools, toolCatalog, mcpCatalog },
+      },
+      versions: staticVersions ?? {},
+    },
+  };
+}
+
 /**
- * 维护态快照：维护窗口（数据清理 / 故障恢复的运行时重建）期间 `/api/state` 的响应。
- * 「界面可用或处于明确维护态，不是 500」：200 + 空的可用快照 + maintenance / recovery 信息。
+ * 维护标记（票 #185 AC-4：形状稳定可断言，事件流与一次性读取同一套语义）：
+ *   { startedAt: ISO 时间, reason: 原因, step: 当前步骤, recovering: 是否故障恢复 } | null
+ */
+function maintenanceMarker() {
+  return maintenance
+    ? {
+        startedAt: maintenance.startedAt,
+        reason: maintenance.reason,
+        step: maintenance.step,
+        recovering: isRecovering(),
+      }
+    : null;
+}
+
+/**
+ * 维护态快照：维护窗口（数据清理 / 故障恢复的运行时重建）期间 `/api/state` 与 SSE parts
+ * 通道的响应。200 + 上一份可用快照 + maintenance / recovery 信息（不是 500，也不是空壳）。
+ * 没有缓存时（启动后还没成功过快照）退回空形状，但凭据 / 模型状态取 model.mjs 的进程级
+ * 实时状态（票 #185 AC-2：维护期间不出现「凭据未配置」语义）。
  */
 export function maintenanceSnapshot() {
   const failed = recoveryState.failed;
-  // 维护态也走 #57 的动静分离 shapes（{ dynamic, static: { blocks, versions } }）：SSE parts 通道
-  // 与 /api/state 共用同一入口，形状不一致会让客户端合并出错。空的静态块（版本号空）等价于
-  // 旧版的空字段（agentsByProject: {} / availableTools: [] ...）。
+  const marker = maintenanceMarker();
+  const recovery = failed
+    ? { failed: true, error: recoveryState.error, at: recoveryState.at, conversationId: recoveryState.conversationId }
+    : { failed: false, error: null, at: null, conversationId: null };
+
+  if (lastGoodParts) {
+    // 票 #185 AC-1：动态块内容取上一份可用快照；降级登记 / 修复指引是进程级状态，取实时值。
+    return {
+      dynamic: {
+        ...lastGoodParts.dynamic,
+        degradedConversations: listDegraded(),
+        repair: repairGuidance(),
+        maintenance: marker,
+        recovery,
+      },
+      static: lastGoodParts.static,
+    };
+  }
+
+  // 无缓存兜底：空的静态块（版本号空）等价于旧版的空字段（agentsByProject: {} / availableTools: [] ...）。
   const staticBlocks = {
     agents: { agentsByProject: {}, metaAgents: [], globalAgents: [] },
     assistants: { assistantByProject: {} },
@@ -283,8 +349,9 @@ export function maintenanceSnapshot() {
     dynamic: {
       conversations: [],
       taskGraph: null,
-      model: null,
-      hasKey: false,
+      // 票 #185 AC-2：凭据 / 模型状态是进程级的（model.mjs），维护窗口不清空它们。
+      model: currentModel,
+      hasKey: getHasKey(),
       projects: [],
       metaProject: "meta",
       metaDir: null,
@@ -294,8 +361,8 @@ export function maintenanceSnapshot() {
       modelRuns: emptyModelRuns(),
       degradedConversations: listDegraded(),
       repair: repairGuidance(),
-      maintenance: maintenance ? { ...maintenance, recovering: isRecovering() } : null,
-      recovery: failed ? { ...recoveryState } : { failed: false, error: null, at: null, conversationId: null },
+      maintenance: marker,
+      recovery,
     },
     static: { blocks: staticBlocks, versions },
   };
@@ -408,8 +475,10 @@ export function startCleanupScheduler({ intervalMs = 60_000 } = {}) {
 
 /**
  * 状态快照入口（/api/state 用，展平形状）：
- * - 维护窗口 / 会话级故障自动恢复期间：给「明确维护态」快照（200 + maintenance），不是 500；
- * - 其余：走 boxSnapshot（已逐会话容错：坏会话降级、其余会话照常）；
+ * - 维护窗口 / 会话级故障自动恢复期间：给「明确维护态」快照（票 #185：上一份可用快照 +
+ *   maintenance 标记，不是 500 也不是空壳）；
+ * - 其余：走 boxSnapshot（已逐会话容错：坏会话降级、其余会话照常），成功后缓存为
+ *   「上一份可用快照」（票 #185，供维护窗口复用）；
  * - boxSnapshot 本身仍抛错（例：会话已 failed 但恢复还没来得及跑）→ 也给维护态快照，不 500。
  * options.staticFresh=true 时强制重建静态块缓存（用户触发的读取不走缓存，#57 语义）。
  */
@@ -417,7 +486,9 @@ export function createSnapshotGetter({ staticFresh = false } = {}) {
   return async () => {
     if (maintenance) return flattenMaintenanceSnapshot();
     try {
-      return await boxSnapshot(harness, { staticFresh });
+      const flat = await boxSnapshot(harness, { staticFresh });
+      lastGoodParts = partsFromFlat(flat);
+      return flat;
     } catch (error) {
       console.error("[snapshot] 快照失败，返回维护态快照:", error?.message ?? error);
       return flattenMaintenanceSnapshot();
@@ -427,13 +498,16 @@ export function createSnapshotGetter({ staticFresh = false } = {}) {
 
 /**
  * 状态快照入口（SSE 动静分离通道，parts 形状 { dynamic, static: { blocks, versions } }）：
- * 与 createSnapshotGetter 同语义（维护态 / 逐会话容错 / 恢复），只是返回 parts 供 SSE 只推变化块。
+ * 与 createSnapshotGetter 同语义（维护态 / 逐会话容错 / 恢复 / 缓存上一份可用快照），
+ * 只是返回 parts 供 SSE 只推变化块。
  */
 export function createSnapshotPartsGetter({ staticFresh = false } = {}) {
   return async () => {
     if (maintenance) return maintenanceSnapshot();
     try {
-      return await boxSnapshotParts(harness, { staticFresh });
+      const parts = await boxSnapshotParts(harness, { staticFresh });
+      lastGoodParts = parts;
+      return parts;
     } catch (error) {
       console.error("[snapshot] 快照失败，返回维护态快照:", error?.message ?? error);
       return maintenanceSnapshot();
@@ -441,7 +515,8 @@ export function createSnapshotPartsGetter({ staticFresh = false } = {}) {
   };
 }
 
-/** 维护态快照的展平形状（/api/state 等一次性读取用，同 boxSnapshot 的字段布局）。 */
+/** 维护态快照的展平形状（/api/state 等一次性读取用，同 boxSnapshot 的字段布局）。
+ * 票 #185 AC-4：maintenance 标记随 dynamic 一起展平，与 SSE parts 通道给出同一套语义。 */
 function flattenMaintenanceSnapshot() {
   const parts = maintenanceSnapshot();
   const { agents, assistants, icons, schedules, tools } = parts.static.blocks;
