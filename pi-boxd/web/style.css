@@ -1,6 +1,17 @@
 :root {
   /* 处理过程框的步骤列表高度上限（#171）：限高与内滚由滚动容器自身承担，集中在这一处。 */
   --agent-process-list-max-height: min(60vh, 560px);
+  /* 四栏宽度唯一来源（#143 收口）：变量按「轨道槽位」命名而非按面板——
+     第 1 槽 --col-tree / 第 2 槽 --col-sessions / 第 3 槽 --col-view /
+     第 4 槽 --col-tasks。display:none 的面板不产生盒子，后续可见面板按
+     DOM 顺序自动填充剩余槽位，因此某模式的面板显隐组合变化时，需在对应
+     模式块里按「槽位」重设这四个变量（见 mode-files：第 3 槽被文件预览占用）。
+     后续 #144（收起竖窄条）、#145（拖宽 + 记忆）只允许覆盖这四个变量，
+     不要再新增硬编码列宽，并注意各自模式下的实际落位面板。 */
+  --col-tree: 260px;
+  --col-sessions: 280px;
+  --col-view: minmax(420px, 1fr);
+  --col-tasks: 0px;
   --warn-fg: #d29922;
   --warn-fg-strong: #e3b341;
   --warn-fg-hover: #f0883e;
@@ -41,7 +52,7 @@ header h1 { font-size: 15px; margin: 0; color: #58a6ff; }
 main {
   flex: 1;
   display: grid;
-  grid-template-columns: 260px 280px minmax(420px, 1fr);
+  grid-template-columns: var(--col-tree) var(--col-sessions) var(--col-view) var(--col-tasks);
   min-height: 0;
 }
 /* 第四栏是文件预览专用容器，只在文件模式出现；正常态不占位。 */
@@ -524,7 +535,9 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 }
 
 @media (max-width: 1180px) {
-  main { grid-template-columns: 230px 250px minmax(380px, 1fr); }
+  /* 只覆盖变量，不直接写列宽；mode-files/mode-reports 的选择器优先级更高，
+     会在窄屏下继续用自己的栏宽（与改动前行为一致）。 */
+  main { --col-tree: 230px; --col-sessions: 250px; --col-view: minmax(380px, 1fr); }
 }
 
 /* 手机端不压缩四栏，而是一次展示一栏；操作时由 JS 自动推进到会话和对话。 */
@@ -1094,8 +1107,16 @@ body.density-compact .tree-item { padding-top: 3px; padding-bottom: 3px; font-si
 .panel-link:hover { background: #30363d; }
 .panel-link[hidden], .panel-head-actions > button[hidden] { display: none; }
 
-/* 方案 B：文件模式下第三栏（对话）让位，预览占据最右侧整块 */
-body.mode-files main { grid-template-columns: 260px 340px minmax(0, 1fr); }
+/* 方案 B：文件模式下对话栏让位，预览占据最右侧整块。#panel-view 为 display:none，
+   可见面板 tree/sessions/tasks 自动填充前三个槽位——第 3 槽（--col-view）必须给出
+   剩余宽度 minmax(0,1fr)，第 4 槽（--col-tasks）为 0px，才与改动前三轨渲染逐像素一致。
+   文件模式栏宽不随 ≤1180px 断点缩小（保持改动前行为），故整组变量在此覆盖。 */
+body.mode-files main {
+  --col-tree: 260px;
+  --col-sessions: 340px;
+  --col-view: minmax(0, 1fr);
+  --col-tasks: 0px;
+}
 body.mode-files #panel-view { display: none; }
 body.mode-files #panel-tasks { display: flex; }
 body.mode-files #new-conversation { display: none; }
@@ -1304,7 +1325,12 @@ body.rp-html-mode .rp-fab:hover, body.rp-html-mode .rp-pop.on ~ .rp-fab { opacit
 
 /* ═══ 报告模式：左栏入口 → 第二栏报告组列表 → 第三栏引导 ══════════════════ */
 /* 第二栏加宽一点才放得下组名 + 份数 + 徽标；文件预览容器（第四栏）正常态本就隐藏。 */
-body.mode-reports main { grid-template-columns: 260px 330px minmax(0, 1fr); }
+body.mode-reports main {
+  --col-tree: 260px;
+  --col-sessions: 330px;
+  --col-view: minmax(0, 1fr);
+  --col-tasks: 0px;
+}
 body.mode-reports #file-upload-btn { display: none; }
 
 .report-group-row {
