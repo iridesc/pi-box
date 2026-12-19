@@ -11,7 +11,7 @@ import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProv
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig, modelGateOf } from "./harness.mjs";
-import { setConversationMeta } from "./extension.mjs";
+import { ConversationMeta, setConversationMeta } from "./extension.mjs";
 import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
 import { mcpConfigCacheStats } from "./mcp-config-cache.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
@@ -420,6 +420,16 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           context,
         );
         submission.wait(context).catch(() => {});
+        // 票 #149 AC-2/AC-3：人类经「发送消息」入口提交成功 → 打上「人类介入过」标记。
+        // 只此一条路径打标；先读后写，已打标则跳过（重复发消息不改首次标记）。
+        // 打标失败不影响消息投递，只记日志。
+        const numericId = Number(conversation.id);
+        const existingMeta = await harness.snapshot(ConversationMeta, numericId, context).catch(() => null);
+        if (!existingMeta?.humanIntervened) {
+          // 存储层 ownerId 要求 number（同 /api/conversation/rename 的口径）。
+          await harness.commit((tx) => setConversationMeta(tx, numericId, { humanIntervened: true }), context)
+            .catch((error) => console.error(`[send] 写人类介入标记失败：${error}`));
+        }
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true, submissionId: String(submission.id) }));
       },
