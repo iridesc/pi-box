@@ -124,6 +124,7 @@ function makeRuntime() {
     let heldStaticVersions = {};
     ${sliceConst("SSE_SILENCE_MS")}
     ${sliceConst("SSE_BACKOFF_MS")}
+    ${sliceConst("SSE_DELTA_VERSION")}
     ${["closeSse", "restartSse", "connectSse", "startSseWatchdog"].map(sliceFunction).join("\n")}
     return {
       connectSse, restartSse, closeSse, startSseWatchdog,
