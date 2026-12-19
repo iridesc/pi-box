@@ -52,8 +52,14 @@ import { isDegraded, listDegraded, markDegraded, requestRecovery, repairGuidance
 const context = BACKGROUND_CONTEXT;
 export { context };
 
-/** harness → 它的闸门：状态快照要问「这个会话是不是在排队等额度」（AC-10，票 #209）。 */
-const modelGateByHarness = new WeakMap();
+/**
+ * 挂在 harness 对象上的闸门（非枚举 symbol 属性，AC-10 / 票 #209）。
+ * 生产路径（index.mjs → routes / boxSnapshot）拿到的是 runtime.mjs 的 forwardProxy
+ * 转发代理：代理的 get trap 把属性读取（含 symbol）转发给裸 harness，所以闸门
+ * 必须挂在 harness 本身上；旧实现用 WeakMap（以裸 harness 为键），代理键永远
+ * 查不到 → 排队状态在生产 /api/state 路径恒为 running（tester 定位的缺陷）。
+ */
+const MODEL_GATE = Symbol("pi-box-model-gate");
 
 /** 会话的自动压缩配置（票 #112）：按该会话当前目标模型的 contextWindow 换算 Agent 定义上的百分比配置；
  *  未启用 / 模型窗口未知 → null（configure 不传 compaction = 不改动会话既有配置）。 */
@@ -169,7 +175,8 @@ export async function createHarness() {
     context,
   );
 
-  modelGateByHarness.set(harness, modelGate);
+  // 闸门挂在 harness 本身上（非枚举 symbol）：转发代理也能读到（AC-10，见 MODEL_GATE 注释）。
+  Object.defineProperty(harness, MODEL_GATE, { value: modelGate });
   // 闸门对账探针：读某会话的 durable 活跃情况 —— generation 运行（LiveDoc.run）或
   // 压缩任务（LiveDoc.compactions，压缩从不写 run，评审 finding F-1）任一活跃就续租，
   // 都没了就归还额度（AC-4 的失败 / 中止归还路径 + AC-5 的租约心跳）。
@@ -188,9 +195,13 @@ export function closeModelGate(runtime) {
   try { runtime?.modelGate?.close(); } catch { /* 关停不抛 */ }
 }
 
-/** 取某个 harness 的闸门（没装 / 已关 → null）。 */
+/** 取某个 harness 的闸门（没装 / 已关 → null；转发代理穿透到裸 harness）。 */
 export function modelGateOf(harness) {
-  return modelGateByHarness.get(harness) ?? null;
+  try {
+    return harness?.[MODEL_GATE] ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** 给定 harness，为项目目录里的每个项目确保有一个主会话（项目助理）。
