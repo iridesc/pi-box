@@ -3847,6 +3847,18 @@ function mountOlderEntryButton(body, convKey, hasOlder) {
 const BACKFILL_SLICE_BUDGET_MS = 6;
 /** requestIdleCallback 的兜底超时：一直没空闲也必须在这之前插一片。 */
 const BACKFILL_IDLE_TIMEOUT_MS = 200;
+/** 让路静默期（毫秒）：用户滚动 / 输入 / 点击后这么久没有新操作才继续回填（票 #165 AC-1）。 */
+const BACKFILL_YIELD_QUIET_MS = 120;
+/** 按需回填下限（轮次数）：用户不向上滚动时，最多回填到这么多轮就停，等向上滚动再继续（票 #165 AC-3）。 */
+const BACKFILL_ONDEMAND_MIN_TURNS = 24;
+/**
+ * 回填让路的运行时状态（每个页面运行时一份）：
+ * at=最近一次用户操作时间（初始 -∞，等价于「从未交互，不用让路」）；
+ * autoScroll=回填补偿滚动即将触发的 scroll 事件标记（不算用户操作）；
+ * lastScrollTop=最近一次用户滚动的正文 scrollTop（判断是否向上滚）；
+ * watched=文档级让路监听是否已挂载。
+ */
+const BACKFILL_INTERACTION = { at: Number.NEGATIVE_INFINITY, autoScroll: false, lastScrollTop: null, watched: false };
 
 /** 浏览器 performance 标记（不存在就静默跳过：老浏览器 / 单测环境）。 */
 function conversationPerfMark(name) {
@@ -3941,41 +3953,90 @@ function startConversationBody(entry, turns) {
   if (turns.length > 0) insertConversationTurn(entry, turns[turns.length - 1]);
   entry.pending = turns.slice(0, Math.max(0, turns.length - 1));
   entry.backfillScheduled = false;
+  entry.backfillHalted = false;
+  entry.backfillStopAt = BACKFILL_ONDEMAND_MIN_TURNS;
 }
 
-/** 把 pending 里最靠近已渲染内容的那一轮前插进来（保持滚动位置不跳动，AC-4）。 */
+/** 把 pending 里最靠近已渲染内容的那一轮前插进来（不含布局读取）。
+ * 高度测量与 scrollTop 补偿由分片调度合并做（每片一次，票 #165 AC-2）。 */
 function insertPendingTurn(entry) {
   const turn = entry.pending.pop();
   if (!turn) return false;
-  const body = entry.body;
-  const mounted = body.parentElement !== null;
-  const topBefore = body.scrollTop;
-  const heightBefore = body.scrollHeight;
   insertConversationTurn(entry, turn, { prepend: true });
-  if (mounted) {
-    // 前插把内容整体往下推：把 scrollTop 补回同样多的像素，视线停在原处。
-    const grown = body.scrollHeight - heightBefore;
-    if (grown > 0) body.scrollTop = topBefore + grown;
-  }
   return true;
 }
 
 /**
- * 空闲时段分片前插（AC-1/AC-3）：每片最多干 BACKFILL_SLICE_BUDGET_MS，剩的留给下一片。
+ * 挂载文档级「用户操作」监听（票 #165 AC-1）：滚动 / 点击 / 输入都算操作，
+ * 回填分片在操作后的静默期内暂停。向上滚动还会恢复「按需暂停」的回填（AC-3）。
+ * 测试垫片 / 老浏览器没有 addEventListener 时静默跳过（不让路，也不影响功能）。
+ */
+function installBackfillYieldMonitor() {
+  if (BACKFILL_INTERACTION.watched) return;
+  if (typeof document?.addEventListener !== "function") return;
+  BACKFILL_INTERACTION.watched = true;
+  const mark = () => { BACKFILL_INTERACTION.at = conversationNow(); };
+  for (const type of ["pointerdown", "keydown", "input"]) {
+    document.addEventListener(type, mark, { capture: true, passive: true });
+  }
+  document.addEventListener("scroll", (event) => {
+    // 回填前插的 scrollTop 补偿也会触发 scroll 事件：消费掉这个标记，不算用户操作。
+    if (BACKFILL_INTERACTION.autoScroll) { BACKFILL_INTERACTION.autoScroll = false; return; }
+    mark();
+    const top = event?.target?.scrollTop;
+    // 向上滚动（scrollTop 变小；第一次事件方向未知，按「有意看更早内容」处理）→ 恢复按需回填。
+    const upward = typeof top === "number"
+      && (BACKFILL_INTERACTION.lastScrollTop === null || top < BACKFILL_INTERACTION.lastScrollTop);
+    if (typeof top === "number") BACKFILL_INTERACTION.lastScrollTop = top;
+    if (upward) resumeHaltedBackfill();
+  }, { capture: true, passive: true });
+}
+
+/** 解除「按需暂停」（票 #165 AC-3）：用户向上滚动后继续回填，并放宽一次停止线。 */
+function resumeHaltedBackfill() {
+  for (const [key, entry] of conversationRenderCache) {
+    if (!entry.backfillHalted) continue;
+    entry.backfillHalted = false;
+    entry.backfillStopAt += BACKFILL_ONDEMAND_MIN_TURNS;
+    scheduleConversationBackfill(key);
+  }
+}
+
+/**
+ * 空闲时段分片前插（AC-1/AC-3，票 #165 让路）：
+ * - 每片最多干 BACKFILL_SLICE_BUDGET_MS，剩的留给下一片；
+ * - 用户刚滚动 / 输入 / 点击过：这一片不插，静默期过了再继续（AC-1）；
+ * - 一片里只在插入前 / 插入后各读一次布局（合并成一次测量对），
+ *   插入后的那次读取是本片唯一的强制回流（AC-2，#165）；
+ * - 用户不向上滚动时，回填到 BACKFILL_ONDEMAND_MIN_TURNS 轮就按需暂停，
+ *   向上滚动后继续（AC-3，#165）。
  * 每片都重新读缓存：切换会话 / 重建正文后，旧的那份 pending 就不再继续插了。
  */
 function scheduleConversationBackfill(convKey) {
   const cache = conversationRenderCache.get(convKey);
   if (!cache || !cache.pending?.length || cache.backfillScheduled) return;
   cache.backfillScheduled = true;
+  installBackfillYieldMonitor();
   const run = (deadline) => {
     const entry = conversationRenderCache.get(convKey);
     if (!entry || entry !== cache) return; // 已被替换 / 回收
-    entry.backfillScheduled = false;
+    if (entry.backfillScheduled !== true) return; // 让路等待期间被新调度接管，本链让位
     if (entry.body.dataset.convId !== convKey) return;
-    if (!entry.pending?.length) return;
+    if (!entry.pending?.length || entry.backfillHalted) { entry.backfillScheduled = false; return; }
+    // 用户刚操作过：让路。保持已排程标记，静默期过后从同一个回调重试，不产生第二条链。
+    const waitMs = BACKFILL_YIELD_QUIET_MS - (conversationNow() - BACKFILL_INTERACTION.at);
+    if (waitMs > 0) {
+      if (typeof setTimeout === "function") setTimeout(() => run(undefined), waitMs);
+      return;
+    }
+    entry.backfillScheduled = false;
     const startedAt = conversationNow();
     conversationPerfMark("conversation-backfill:chunk-start");
+    const body = entry.body;
+    const mounted = body.parentElement !== null;
+    // 合并布局测量①：插入前读一次（此时布局是干净的，不产生强制回流）。
+    const topBefore = mounted ? body.scrollTop : 0;
+    const heightBefore = mounted ? body.scrollHeight : 0;
     let inserted = 0;
     while (entry.pending.length > 0) {
       if (inserted > 0) {
@@ -3983,13 +4044,32 @@ function scheduleConversationBackfill(convKey) {
           ? Math.min(deadline.timeRemaining(), BACKFILL_SLICE_BUDGET_MS - (conversationNow() - startedAt))
           : BACKFILL_SLICE_BUDGET_MS - (conversationNow() - startedAt);
         if (remaining <= 0) break;
+        // 用户操作中：本片立即让路，剩下的留给下一片（AC-1，#165）。
+        if (conversationNow() - BACKFILL_INTERACTION.at < BACKFILL_YIELD_QUIET_MS) break;
+        // 按需（AC-3，#165）：已回填到停止线就停，等用户向上滚动再继续。
+        if (entry.turns.length >= entry.backfillStopAt) break;
       }
       if (!insertPendingTurn(entry)) break;
       inserted += 1;
     }
+    if (inserted > 0 && mounted) {
+      // 合并布局测量②：插入后只读这一次 —— 本片由回填引起的唯一一次强制回流（AC-2，#165）。
+      const grown = body.scrollHeight - heightBefore;
+      if (grown > 0) {
+        // 前插把内容整体往下推：把 scrollTop 补回同样多的像素，视线停在原处（AC-4）。
+        BACKFILL_INTERACTION.autoScroll = true; // 这次补偿滚动触发的 scroll 事件不算用户操作
+        body.scrollTop = topBefore + grown;
+      }
+    }
     conversationPerfMark("conversation-backfill:chunk-end");
     conversationPerfMeasure("conversation-backfill:chunk", "conversation-backfill:chunk-start", "conversation-backfill:chunk-end");
-    if (entry.pending.length > 0) scheduleConversationBackfill(convKey);
+    if (entry.pending.length > 0) {
+      if (entry.turns.length >= entry.backfillStopAt) {
+        entry.backfillHalted = true; // 按需暂停：不再排片，等用户向上滚动恢复（AC-3）
+      } else {
+        scheduleConversationBackfill(convKey);
+      }
+    }
   };
   if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: BACKFILL_IDLE_TIMEOUT_MS });
   else setTimeout(() => run(undefined), 0);
@@ -4010,7 +4090,7 @@ function renderConversationBody(convKey, detail) {
   // 首次渲染 / 切换会话：整体重建（首帧只画最后一个轮次，其余分片前插）。
   if (!cache || mounted !== cache.body || mounted.dataset.convId !== convKey) {
     const body = prepareConversationBody(convKey, detail);
-    const entry = { body, turns: [], pending: [], backfillScheduled: false };
+    const entry = { body, turns: [], pending: [], backfillScheduled: false, backfillHalted: false, backfillStopAt: BACKFILL_ONDEMAND_MIN_TURNS };
     startConversationBody(entry, turns);
     conversationRenderCache.set(convKey, entry);
     pruneConversationRenderCache(convKey);
