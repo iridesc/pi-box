@@ -1142,6 +1142,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           version: 4,
           defaultModel: old.defaultModel ?? null,
           providers: { ...(old.providers ?? {}), [id]: entry },
+          // 保存来源配置时也要保住顶层 modelLimits（票 #209 AC-1）：不能因为换个字段就把它抹掉。
+          ...(old.modelLimits ? { modelLimits: old.modelLimits } : {}),
         };
         // 设为全局默认：模型优先取表单指定，其次该来源第一个可用模型。
         if (input.setDefault) {

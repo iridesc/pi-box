@@ -43,6 +43,7 @@ import { createImageSliceExtension } from "./image-slices.mjs";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { SkillsExtension } from "./skills-extension.mjs";
 import { ToolGuardExtension } from "./tool-guard-extension.mjs";
+import { createModelGateExtension } from "./model-gate-hook.mjs";
 import { PathGuardExtension } from "./path-guard-extension.mjs";
 import { getStaticBlocks, invalidateStaticCache } from "./snapshot-cache.mjs";
 import { ensureSandbox, conversationSandboxScope, sandboxDirFor, sandboxEnv } from "./runtime-guard.mjs";
@@ -118,6 +119,11 @@ export async function createHarness() {
   registry.install(ToolGuardExtension);
   // 工具级路径守卫（票 #74）：按会话项目归属判定受保护面的读/写访问，同样独立于 pi-box 主扩展。
   registry.install(PathGuardExtension);
+  // 模型并发闸门（票 #209 / ADR 0015）：generation.beforeRequest 取额度、afterRun 还额度、
+  // compaction.beforeCompact 走同一个闸门函数。同样独立于 pi-box 主扩展：Agent 会话
+  // （会 remove pi-box 主扩展）也要受同一闸门约束。账本只在内存，随 harness 生命周期。
+  const modelGate = createModelGateExtension();
+  registry.install(modelGate.extension);
 
   // MCP 工具先注册为独立 extension（每个 server 自己声明 codemode namespace，连不上的由
   // bridge 以 pending namespace 声明）；codemode/tool_search 使用 Durable 的嵌套工具机制调用它们。
@@ -160,7 +166,15 @@ export async function createHarness() {
     context,
   );
 
-  return { harness, context, PiBoxExtension: piBoxExt, SubagentExtension, mcpBridge };
+  // 闸门心跳：对账 + 租约过期回收（AC-4 / AC-5）。harness 关闭时由 closeModelGate 停掉。
+  modelGate.startHeartbeat();
+
+  return { harness, context, PiBoxExtension: piBoxExt, SubagentExtension, mcpBridge, modelGate };
+}
+
+/** 停掉某个运行时里闸门的心跳（harness 关闭 / 运行时重建时调用；幂等）。 */
+export function closeModelGate(runtime) {
+  try { runtime?.modelGate?.close(); } catch { /* 关停不抛 */ }
 }
 
 /** 给定 harness，为项目目录里的每个项目确保有一个主会话（项目助理）。
