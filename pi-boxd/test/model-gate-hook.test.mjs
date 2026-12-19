@@ -167,3 +167,65 @@ test("导出常量：GATE_POLL_MS / DEFAULT_LEASE_MS 是正整数（等待轮询
   assert.ok(Number.isInteger(GATE_POLL_MS) && GATE_POLL_MS > 0);
   assert.ok(Number.isInteger(DEFAULT_LEASE_MS) && DEFAULT_LEASE_MS > 0);
 });
+
+// —— 评审 finding F-1 回归：压缩不写 live.run，存活判据必须含 compaction ——
+
+test("F-1：空闲会话压缩持有额度 —— reconcile（run 不在）不误回收，压缩结束才归还", async () => {
+  const gate = createModelGateExtension({ readConfig });
+  // 关键：attach 探针（旧测试的盲区）。探针按 F-1 修复后的契约返回 { run, compaction }。
+  let busy = { run: false, compaction: false };
+  gate.attachLiveRunProbe(async () => ({ ...busy }));
+
+  const beforeCompact = handlerOf(gate, "pi.compaction", "beforeCompact");
+  const idleApi = stubApi({ conversationId: 40 });
+  await beforeCompact({ reason: "manual" }, idleApi, ctx);
+  assert.equal(gate.gate.isHolder(KEY, "40"), true, "空闲会话压缩单独占一份");
+
+  // 压缩进行中：live.run 不存在（压缩从不写 run），但 compactions 有它 → 不得误归还。
+  busy = { run: false, compaction: true };
+  for (let i = 0; i < 3; i++) await gate.reconcile();
+  assert.equal(gate.gate.isHolder(KEY, "40"), true, "压缩期间对账不误归还（F-1 核心）");
+
+  // 压缩结束：run 和 compaction 都没了 → 下一轮对账立刻归还（不等租约过期）。
+  busy = { run: false, compaction: false };
+  await gate.reconcile();
+  assert.equal(gate.gate.isHolder(KEY, "40"), false, "压缩结束后额度归还");
+  gate.close();
+});
+
+test("F-1：运行内压缩共享额度 —— afterRun 不因压缩未结束而提前丢失，压缩结束后归还", async () => {
+  const gate = createModelGateExtension({ readConfig });
+  let busy = { run: true, compaction: false };
+  gate.attachLiveRunProbe(async () => ({ ...busy }));
+
+  const beforeRequest = handlerOf(gate, "pi.generation", "beforeRequest");
+  const beforeCompact = handlerOf(gate, "pi.compaction", "beforeCompact");
+  const afterRun = handlerOf(gate, "pi.generation", "afterRun");
+  const api = stubApi({ conversationId: 41 });
+
+  await beforeRequest({ messages: [] }, api, ctx);
+  await beforeCompact({ reason: "auto" }, api, ctx); // 幂等：不额外占
+  assert.equal(gate.gate.snapshot(KEY).holders.length, 1);
+
+  // generation 结束（afterRun），但压缩还在跑：共享的那份额度不能提前释放。
+  busy = { run: false, compaction: true };
+  await afterRun({}, api, ctx);
+  assert.equal(gate.gate.isHolder(KEY, "41"), true, "压缩进行中：afterRun 不提前归还");
+
+  // 压缩结束 → 对账归还。
+  busy = { run: false, compaction: false };
+  await gate.reconcile();
+  assert.equal(gate.gate.isHolder(KEY, "41"), false, "压缩结束后归还");
+  gate.close();
+});
+
+test("F-1：无压缩时 afterRun 仍立即归还（正常路径不劣化）", async () => {
+  const gate = createModelGateExtension({ readConfig });
+  gate.attachLiveRunProbe(async () => ({ run: false, compaction: false }));
+  const api = stubApi({ conversationId: 42 });
+  await handlerOf(gate, "pi.generation", "beforeRequest")({ messages: [] }, api, ctx);
+  assert.equal(gate.gate.isHolder(KEY, "42"), true);
+  await handlerOf(gate, "pi.generation", "afterRun")({}, api, ctx);
+  assert.equal(gate.gate.isHolder(KEY, "42"), false, "无压缩时 afterRun 立即归还");
+  gate.close();
+});

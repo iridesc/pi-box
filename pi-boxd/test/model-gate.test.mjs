@@ -246,3 +246,50 @@ test("setLimit：上限变大立即放行队首；配置删掉回落不限", () 
 test("WAIT_ABORTED 是一个稳定的错误码串（等待被中止时的拒绝码）", () => {
   assert.equal(WAIT_ABORTED, "GATE_WAIT_ABORTED");
 });
+
+// —— 评审 finding F-2 回归：上限被删掉 / 变成非法值时，排队者必须得到确定结局 ——
+
+test("F-2：排队中上限被删掉（setLimit null）→ 等待者 promise 被 settle、等待记录清空", async () => {
+  const gate = createModelGate();
+  assert.equal(gate.acquire(KEY, "c1", 1).granted, true, "c1 持有唯一额度");
+  const w2 = gate.acquire(KEY, "c2", 1);
+  assert.equal(w2.granted, false, "c2 排队");
+
+  // 上限被删掉（配置移除 / 非法值 / 读取失败归为 null）：
+  gate.setLimit(KEY, null);
+
+  // 等待者的 promise 必须 settle（不能永不 resolve 把会话卡死在排队里）：
+  let settled = false;
+  w2.wait.then(() => { settled = true; });
+  await Promise.race([w2.wait, new Promise((r) => setTimeout(r, 100))]);
+  assert.equal(settled, true, "等待者的 promise 得到确定结局");
+  assert.equal(gate.waitingKeyOf("c2"), null, "waiting 记录清空（快照不再显示 queued）");
+  assert.deepEqual(gate.queuedOwners(), [], "没有残留等待者");
+  assert.equal(gate.snapshot(KEY).limit, null, "该组已退场（不限并发）");
+});
+
+test("F-2：排队中新的 acquire 带 limit=null（条目被删/改坏）→ 同样唤醒全部等待者", async () => {
+  const gate = createModelGate();
+  assert.equal(gate.acquire(KEY, "c1", 1).granted, true);
+  const w2 = gate.acquire(KEY, "c2", 1);
+  const w3 = gate.acquire(KEY, "c3", 1);
+  assert.equal(w2.granted, false);
+  assert.equal(w3.granted, false);
+
+  // 有人在满额时带着 null 上限进来（配置刚好在这时变成非法/被删）：
+  const newcomer = gate.acquire(KEY, "c4", null);
+  assert.equal(newcomer.granted, true, "不限并发立即放行");
+
+  let settled2 = false;
+  let settled3 = false;
+  w2.wait.then(() => { settled2 = true; });
+  w3.wait.then(() => { settled3 = true; });
+  await Promise.race([
+    Promise.all([w2.wait, w3.wait]),
+    new Promise((r) => setTimeout(r, 100)),
+  ]);
+  assert.equal(settled2 && settled3, true, "两个等待者都被唤醒");
+  assert.deepEqual(gate.queuedOwners(), [], "队列清空");
+  assert.equal(gate.waitingKeyOf("c2"), null);
+  assert.equal(gate.waitingKeyOf("c3"), null);
+});

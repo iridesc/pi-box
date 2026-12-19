@@ -69,6 +69,22 @@ export function createModelGate({ now = () => Date.now(), leaseMs = DEFAULT_LEAS
   const current = () => now();
   const isExpired = (lease) => current() - lease.renewedAt >= leaseMs;
 
+  /**
+   * 唤醒并清空某组的全部等待者（上限被删掉 / 变成非法值时用，评审 finding F-2）：
+   * 等待者的 promise 必须得到确定结局，不能整组删掉后让他们的 promise 永不 settle
+   * ——那会让会话永久卡在排队、状态快照恒显示 queued。
+   * 语义：上限没了 = 不限并发 = 不再有额度约束，等待者醒来后按「不限」正常继续
+   * （hook 侧把 wait resolve 当作放行；不限并发时本来就不需要记账）。
+   */
+  function wakeAll(group) {
+    if (group.queue.length === 0) return;
+    const items = group.queue.splice(0);
+    for (const item of items) {
+      waiting.delete(item.owner);
+      item.resolve();
+    }
+  }
+
   /** 把队首能拿到额度的人放行（FIFO，不抢占；额度不够就停在队首）。 */
   function drain(key) {
     const group = groups.get(key);
@@ -110,7 +126,13 @@ export function createModelGate({ now = () => Date.now(), leaseMs = DEFAULT_LEAS
     reclaim(key);
     if (limit === null || limit === undefined) {
       // 不限并发：不建组、不排队、立刻放行（AC-9：未配置上限时行为与今天一致）。
-      groups.delete(key);
+      // 但若这一组已经有人排队（上限刚被删掉/改坏），必须先把等待者全部唤醒
+      // 再拆组（F-2）：不能让他们带着永不 settle 的 promise 卡在排队里。
+      const existing = groups.get(key);
+      if (existing) {
+        wakeAll(existing);
+        groups.delete(key);
+      }
       return { granted: true, wait: null, position: 0 };
     }
     let group = groups.get(key);
@@ -191,8 +213,13 @@ export function createModelGate({ now = () => Date.now(), leaseMs = DEFAULT_LEAS
     const group = groups.get(key);
     if (!group) return false;
     if (limit === null || limit === undefined) {
-      // 配置被删掉 / 变成非法值 → 回落成不限：账本里这一组可以消失，持有者口径随之下线。
-      groups.delete(key);
+      // 配置被删掉 / 变成非法值 → 回落成不限：这一组退场。但排队中的等待者
+      // 必须先被唤醒再拆组（F-2）：否则他们的 promise 永不 settle，会话永久卡 queued。
+      const existing = groups.get(key);
+      if (existing) {
+        wakeAll(existing);
+        groups.delete(key);
+      }
       return true;
     }
     group.limit = limit;

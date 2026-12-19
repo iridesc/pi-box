@@ -112,31 +112,36 @@ export function createModelGateExtension(options = {}) {
     return gate.release(key, owner);
   }
 
-  /** 该会话的 durable 活跃 run 还在不在（读不到 → 视为已结束，归还额度）。 */
-  async function liveRunAlive(owner) {
+  /**
+   * 该会话的 durable 活跃情况（探针返回值归一化，F-1）：
+   * `{ run, compaction }` —— run = generation 活跃运行（LiveDoc.run，只有 pi.generation 写）；
+   * compaction = 压缩任务活跃（LiveDoc.compactions，createCompaction 同一 commit 写入、
+   * 结束/中止/失败时移除）。只靠 run 判活会把空闲会话压缩的额度误归还。
+   * 无探针 → null（不下结论）；探针抛错 → 视为已结束（归还）。
+   */
+  async function liveBusyOf(owner) {
     if (!liveRunProbe) return null; // 没有探针：不下结论（只靠 afterRun / 租约过期）
     try {
-      return Boolean(await liveRunProbe(owner));
+      const result = await liveRunProbe(owner);
+      if (result === null || result === undefined) return null;
+      if (typeof result === "boolean") return { run: result, compaction: result };
+      return { run: Boolean(result?.run), compaction: Boolean(result?.compaction) };
     } catch {
-      return false;
+      return { run: false, compaction: false };
     }
   }
 
   /**
    * 对账（AC-4 的失败 / 中止归还 + AC-5 的租约心跳）：
-   * - 持有者核对 durable 的 LiveDoc：run 还在 → 续租；run 没了 → 立刻归还（不等租约过期）；
+   * - 持有者核对 durable 活跃情况（F-1：run 或 compaction 任一活跃都算活着）：
+   *   活着 → 续租；都没了 → 立刻归还（不等租约过期）；
    * - 推进时钟回收过期租约并把空出的额度放行给队首。
    * 返回回收份数。可重复调用（幂等）。
    */
   async function reconcile() {
     for (const [owner, key] of [...holding]) {
-      const alive = await liveRunAlive(owner);
-      if (alive === null) {
-        // 没有探针：只续租，是否该归由 afterRun / 租约过期决定。
-        gate.renew(key, owner);
-        continue;
-      }
-      if (alive) {
+      const busy = await liveBusyOf(owner);
+      if (busy === null || busy.run || busy.compaction) {
         gate.renew(key, owner);
         continue;
       }
@@ -223,11 +228,20 @@ export function createModelGateExtension(options = {}) {
     return { key, limit, granted: true, queued: true, release };
   }
 
-  /** 归还（afterRun 用）：还本会话在该模型上的额度；幂等。 */
-  function gateRelease(conversationId, provider, modelId) {
+  /**
+   * 归还（afterRun 用）：还本会话在该模型上的额度；幂等。
+   * F-1：若该会话还有压缩在跑（压缩从不写 live.run，不能只看 run），不提前归还
+   * ——运行内压缩与 generation 共享的那份额度不能因 afterRun 提前释放，
+   * 由后续对账在压缩结束后归还。
+   */
+  async function gateRelease(conversationId, provider, modelId) {
     const owner = ownerOf(conversationId);
     const key = provider && modelId ? gateKey(provider, modelId) : holding.get(owner);
     if (!key) return false;
+    if (holding.get(owner) === key) {
+      const busy = await liveBusyOf(owner);
+      if (busy?.compaction === true) return false; // 压缩进行中 → 留给对账归还
+    }
     return releaseOwnerKey(owner, key);
   }
 
@@ -345,7 +359,7 @@ export function createModelGateExtension(options = {}) {
         afterRun: async (_run, api, context) => {
           const conversationId = api.conversationId;
           const ref = await modelRefOf(api, conversationId, context);
-          if (ref) gateRelease(conversationId, ref.provider, ref.modelId);
+          if (ref) await gateRelease(conversationId, ref.provider, ref.modelId);
           else gate.releaseOwner(ownerOf(conversationId));
           return undefined;
         },
@@ -355,7 +369,9 @@ export function createModelGateExtension(options = {}) {
          * 压缩同样受闸门约束（AC-7）：走同一个闸门函数（waitForQuota / gateAcquire）。
          * - 会话里已有运行持有额度 → 幂等 acquire（内核幂等），不额外占；
          * - 空闲会话上的压缩 → 单独占一份；
-         * 压缩结束时的归还：该会话的下一轮对账 / 心跳发现 durable 已经没有活跃 run 就归还。
+         * 压缩结束时的归还（F-1）：压缩从不写 live.run，存活判据是 LiveDoc.compactions
+         * （createCompaction 写入、结束/中止/失败移除）；对账把 compaction 活跃也算作活着，
+         * 压缩结束后下一轮对账立即归还。
          */
         beforeCompact: async (_compaction, api, context) => {
           const conversationId = api.conversationId;
