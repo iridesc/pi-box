@@ -40,8 +40,9 @@ function sliceFunction(source, name) {
 
 const source = await readFile(APP_JS, "utf8");
 // eslint-disable-next-line no-new-func
+// 票 #164：差量帧合并依赖 mergeConversationDelta，一并切出真实实现。
 const mergeSnapshotPayload = new Function(
-  `${sliceFunction(source, "mergeSnapshotPayload")}\n return mergeSnapshotPayload;`,
+  `${sliceFunction(source, "mergeConversationDelta")}\n${sliceFunction(source, "mergeSnapshotPayload")}\n return mergeSnapshotPayload;`,
 )();
 
 test("旧版全量快照原样透传（向后兼容）", () => {
@@ -92,6 +93,103 @@ test("dynamic + static 同时推送：两部分都生效", () => {
   assert.deepEqual(merged.state.agentsStatus, { demo: {} });
   assert.deepEqual(merged.state.assistantByProject, { demo: { model: "m" } });
   assert.deepEqual(merged.held, { assistants: "a1" });
+});
+
+// ---- 票 #164：差量帧（delta）合并 —— 三类变更各自断言合并后与全量状态等价 ----
+
+test("差量帧：字段变化（changed）合并后与全量状态等价", () => {
+  const prev = {
+    conversations: [
+      { id: "1", title: "a", status: "idle" },
+      { id: "2", title: "b", status: "idle" },
+    ],
+    agentsByProject: { demo: [] },
+  };
+  // 只有会话 2 的 status 变了 → 服务端只推 changed 里那一条。
+  const payload = { delta: 2, conv: { added: [], changed: [{ id: "2", title: "b", status: "running" }], removed: [] } };
+  const merged = mergeSnapshotPayload(prev, payload, {});
+  assert.deepEqual(merged.state.conversations, [
+    { id: "1", title: "a", status: "idle" },
+    { id: "2", title: "b", status: "running" },
+  ], "合并后应与全量快照一致（changed 按 id 原位替换，顺序稳定）");
+  assert.deepEqual(merged.state.agentsByProject, { demo: [] }, "未推送字段保留本地副本");
+});
+
+test("差量帧：新增会话（added）追加合并", () => {
+  const prev = { conversations: [{ id: "1", title: "a" }] };
+  const payload = { delta: 2, conv: { added: [{ id: "3", title: "c" }], changed: [], removed: [] } };
+  const merged = mergeSnapshotPayload(prev, payload, {});
+  assert.deepEqual(merged.state.conversations, [
+    { id: "1", title: "a" },
+    { id: "3", title: "c" },
+  ], "added 追加到尾部");
+});
+
+test("差量帧：删除会话（removed）按 id 移除", () => {
+  const prev = { conversations: [{ id: "1" }, { id: "2" }, { id: "3" }] };
+  const payload = { delta: 2, conv: { added: [], changed: [], removed: ["2"] } };
+  const merged = mergeSnapshotPayload(prev, payload, {});
+  assert.deepEqual(merged.state.conversations, [{ id: "1" }, { id: "3" }]);
+});
+
+test("差量帧：三类变更同时发生；合并结果 = 对全量快照做同样三类变更", () => {
+  const prev = {
+    conversations: [
+      { id: "1", status: "idle" },
+      { id: "2", status: "idle" },
+      { id: "4", status: "idle" },
+    ],
+  };
+  const payload = {
+    delta: 2,
+    conv: {
+      added: [{ id: "5", status: "idle" }],
+      changed: [{ id: "4", status: "running" }],
+      removed: ["1"],
+    },
+  };
+  const merged = mergeSnapshotPayload(prev, payload, {});
+  // 等价基准：手工对 prev 做同样的三类变更。
+  assert.deepEqual(merged.state.conversations, [
+    { id: "2", status: "idle" },
+    { id: "4", status: "running" },
+    { id: "5", status: "idle" },
+  ]);
+});
+
+test("差量帧：fields 整键覆盖、removedFields 删除本地键", () => {
+  const prev = { conversations: [], taskGraph: { old: true }, model: "m1", hasKey: true };
+  const payload = { delta: 2, fields: { taskGraph: { now: 1 } }, removedFields: ["hasKey"] };
+  const merged = mergeSnapshotPayload(prev, payload, {});
+  assert.deepEqual(merged.state.taskGraph, { now: 1 });
+  assert.equal("hasKey" in merged.state, false, "removedFields 里的键应被删除");
+  assert.equal(merged.state.model, "m1", "未推送键保留");
+});
+
+test("差量帧 + 静态块同帧：两部分都生效", () => {
+  const prev = { conversations: [{ id: "1" }] };
+  const payload = {
+    delta: 2,
+    conv: { added: [{ id: "2" }], changed: [], removed: [] },
+    static: { agents: { version: "v9", data: { agentsByProject: { demo: ["x"] } } } },
+  };
+  const merged = mergeSnapshotPayload(prev, payload, {});
+  assert.deepEqual(merged.state.conversations, [{ id: "1" }, { id: "2" }]);
+  assert.deepEqual(merged.state.agentsByProject, { demo: ["x"] });
+  assert.deepEqual(merged.held, { agents: "v9" });
+});
+
+test("非法差量帧不炸：坏条目跳过，本地状态不被污染", () => {
+  const prev = { conversations: [{ id: "1" }] };
+  const broken = mergeSnapshotPayload(prev, {
+    delta: 2,
+    conv: { added: [null, { noId: true }, { id: "2" }], changed: [null], removed: [null, "9"] },
+    removedFields: null,
+    fields: null,
+  }, {});
+  assert.deepEqual(broken.state.conversations, [{ id: "1" }, { id: "2" }], "坏条目被跳过");
+  const empty = mergeSnapshotPayload(prev, { delta: 2 }, {});
+  assert.deepEqual(empty.state.conversations, [{ id: "1" }]);
 });
 
 test("非法/异常 payload 不炸：透传或跳过坏块", () => {
