@@ -1311,7 +1311,9 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           res.end(JSON.stringify({ project, agents: await listAgentTree(project), compactionDefaults: DEFAULT_COMPACTION }));
           return;
         }
-        const { project, name, oldName, oldPath, path: agentPath, scope = "project", model: m, tools: rawTools, mcps, mcpTools, skills, reports, instructions, icon, spawnSession: rawSpawnSession, compaction: rawCompaction } = await readBody(req);
+        const { project: rawProject, name, oldName, oldPath, path: agentPath, scope = "project", model: m, tools: rawTools, mcps, mcpTools, skills, reports, instructions, icon, spawnSession: rawSpawnSession, compaction: rawCompaction } = await readBody(req);
+        // 票 #156：scope=meta 与业务项目走同一套 API，项目固定为元项目。
+        const project = scope === "meta" ? META_PROJECT : rawProject;
         // 派发工具由系统按“有无直属 Agent”自动装配（票 #8），不写进角色配置；
         // 旧文件/前端锁定项里带 subagent 时落盘前统一剔除。
         const tools = Array.isArray(rawTools) ? rawTools.filter((toolName) => toolName !== "subagent") : rawTools;
@@ -1491,7 +1493,9 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
     "/api/agents/delete": {
       method: "POST",
       async handler(req, res) {
-        const { project, name, path: agentPath, scope = "project", recursive = false } = await readBody(req);
+        const { project: rawProject, name, path: agentPath, scope = "project", recursive = false } = await readBody(req);
+        // 票 #156：scope=meta 与业务项目走同一套 API，项目固定为元项目。
+        const project = scope === "meta" ? META_PROJECT : rawProject;
         if (!name) {
           res.writeHead(400);
           res.end(JSON.stringify({ error: "缺少 name" }));
