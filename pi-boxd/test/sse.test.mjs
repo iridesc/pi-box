@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { defaultSseTiming, installSseHeartbeat } from "../src/sse.mjs";
+import { defaultSseTiming, installSseHeartbeat, heartbeatFrame, HEARTBEAT_EVENT } from "../src/sse.mjs";
 
 function listen(server) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
@@ -77,12 +77,27 @@ test("快照变化推 data，不变不重复推", async () => {
   );
 });
 
-test("心跳按间隔写入（连接不空闲）", async () => {
+test("心跳按间隔写入具名事件帧（票 #163：不再是注释行）", async () => {
   await withServer({ getSnapshot: async () => ({ n: 1 }), tickMs: 5000, heartbeatMs: 40 }, async (port) => {
     const body = await readFor(port, 300);
-    const pings = body.match(/: ping\n\n/g) ?? [];
-    assert.ok(pings.length >= 3, `应至少 3 次心跳，实际 ${pings.length}`);
+    const beats = body.match(/event: heartbeat\ndata: \{"t":\d+\}\n\n/g) ?? [];
+    assert.ok(beats.length >= 3, `应至少 3 次心跳帧，实际 ${beats.length}（body: ${JSON.stringify(body)}）`);
+    assert.doesNotMatch(body, /: ping/, "旧注释行心跳应已移除");
   });
+});
+
+test("心跳帧格式与兼容性（票 #163 AC-1/AC-5）：事件名与数据帧不同，旧客户端不触发 message", () => {
+  const frame = heartbeatFrame(1_700_000_000_000);
+  assert.equal(frame, `event: ${HEARTBEAT_EVENT}\ndata: {"t":1700000000000}\n\n`);
+  assert.equal(HEARTBEAT_EVENT, "heartbeat");
+  // SSE 语义：事件名不是 message → EventSource 不会派发给 onmessage，
+  // 旧客户端的通用消息处理（JSON.parse 快照）永远不会拿到这帧；也不产生解析失败。
+  const [head] = frame.split("\n\n");
+  const [eventLine, dataLine] = head.split("\n");
+  assert.equal(eventLine, "event: heartbeat");
+  assert.notEqual("heartbeat", "message", "事件名必须与数据帧（message）不同");
+  const data = JSON.parse(dataLine.slice("data: ".length));
+  assert.equal(data.t, 1_700_000_000_000);
 });
 
 test("快照报错写成注释，绝不发 event: error（那会让前端误判断线）", async () => {
@@ -245,8 +260,8 @@ test("AC-4：降频后心跳仍按原间隔发出（客户端不假死）", asyn
     { getSnapshot: async () => ({ n: 1 }), heartbeatMs: 40 },
     async (port) => {
       const body = await readFor(port, 300);
-      const pings = body.match(/: ping\n\n/g) ?? [];
-      assert.ok(pings.length >= 3, `默认 1s 快照节奏下心跳仍应 >= 3 次，实际 ${pings.length}`);
+      const beats = body.match(/event: heartbeat\n/g) ?? [];
+      assert.ok(beats.length >= 3, `默认 1s 快照节奏下心跳帧仍应 >= 3 次，实际 ${beats.length}`);
     },
   );
 });
