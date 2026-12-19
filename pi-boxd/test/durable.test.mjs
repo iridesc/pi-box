@@ -6,7 +6,12 @@ import { tmpdir } from "node:os";
 
 const root = await mkdtemp(join(tmpdir(), "pi-boxd-test-"));
 process.env.PI_BOX_WORKSPACE = join(root, "workspace");
+// 票 #156：迁移会扫描项目/元项目目录并导入旧定义 —— 必须显式隔离，
+// 不依赖继承来的沙箱环境变量。
+process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
+process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+await mkdir(join(root, "meta"), { recursive: true });
 // 技能库隔离到临时目录（避免测试碰到镜像内置库或宿主 ~/.pi）
 process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
 process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
