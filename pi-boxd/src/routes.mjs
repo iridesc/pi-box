@@ -3,6 +3,8 @@ import { mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { AgentDoc, configure } from "@earendil-works/pi-durable";
+// 票 #176：提示词只读接口用平台自己的回放口径（pi-ai transcript replay），不另造拼接规则。
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, loadMcpConfigCached, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME, mergeSourceModelLimits, dropSourceModelLimits } from "./io.mjs";
 import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, resolveSkills, projectSkillsDir, USER_SKILLS_DIR, BUILTIN_SKILLS_DIR } from "./skills.mjs";
 import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR, projectCwd } from "./paths.mjs";
@@ -340,6 +342,39 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         const summary = await conversationContextSummary(harness, conversation);
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(JSON.stringify(summary));
+      },
+    },
+    // 会话提示词查看（票 #176）：按会话 id 回放当前上下文的系统消息，返回当前生效的
+    // 提示词全文与工具清单。全程只读：不写任何会话数据、不触发生成。
+    // 回放口径直接用 pi-ai 的 transcript replay（首个全量基线 + 增量补丁，含 null 删除），
+    // 与平台发送路径同一套函数，保证接口返回与平台回放结果逐字相同。
+    "/api/prompt": {
+      method: "GET",
+      async handler(req, res) {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const id = url.searchParams.get("id");
+        const conversation = id ? await harness.conversation(id, context) : undefined;
+        if (!conversation) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "会话不存在" }));
+        }
+        const view = await conversation.context(context);
+        const messages = view.messages ?? [];
+        const prompt = getCurrentSystemPrompt(messages);
+        const tools = getCurrentTools(messages).map((tool) => ({
+          name: tool.name,
+          description: String(tool.description ?? ""),
+        }));
+        // 会话创建时快照的角色提示词（AgentDoc.instructions）：尚无请求时前端拿它做降级展示（AC-7）。
+        const agent = await harness.snapshot(AgentDoc, Number(conversation.id), context).catch(() => undefined);
+        const ref = agent?.model;
+        sendJson(res, 200, {
+          conversationId: String(conversation.id),
+          model: ref ? `${ref.provider}/${ref.modelId}` : null,
+          prompt,
+          tools,
+          instructions: agent?.instructions ?? null,
+        });
       },
     },
     // 手动压缩：唯一的压缩入口（自动压缩已关）。忙碌时 durable 会排到下一个边界落摘要。
