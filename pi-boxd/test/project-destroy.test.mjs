@@ -42,11 +42,16 @@ const FAIL_PROJECT = "fail-proj";
 const BUSY_PROJECT = "busy-proj";
 for (const project of [PROJECT, FAIL_PROJECT, BUSY_PROJECT]) {
   await mkdir(join(WORKSPACE, project), { recursive: true });
-  await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: `助理PROMPT-${project}` });
 }
 
 await initProvider();
+// 票 #156：createHarness 内部绑定定义存储层；先建 harness 再写种子。
 const { harness, context, mcpBridge } = await createHarness();
+for (const project of [PROJECT, FAIL_PROJECT, BUSY_PROJECT]) {
+  await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: `助理PROMPT-${project}` });
+  // 票 #156：助理定义在数据库里，项目目录里放一个真实文件供影响面统计（dirBytes > 0）。
+  await writeFile(join(WORKSPACE, project, "data.txt"), "x".repeat(64), "utf-8");
+}
 await ensureProjectConversations(harness);
 harness.resume();
 const routes = buildExtraRoutes(harness, context, null);
