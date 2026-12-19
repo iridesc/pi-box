@@ -1,7 +1,8 @@
 // S2 seam：删除带后代的 Agent 前先返回影响面，确认后递归清理，locked 后代整次拒绝（票 #10）。
+// 票 #156 起为数据库形态：影响面按定义 key 子树计算，不再有磁盘目录面。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -10,11 +11,26 @@ process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 await mkdir(join(root, "workspace"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
 
+if (!process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())
+    || process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd")) {
+  console.error("DATA_DIR 未隔离，拒绝执行");
+  process.exit(1);
+}
+
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { saveAgentFile, planAgentDeletion, deleteAgentSubtree, listAgentTree } = await import("../src/agents.mjs");
+const { updateAgentDef, getAgentDef } = await import("../src/agent-def-store.mjs");
+
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
 
 const project = "tree-del";
 const cwd = join(root, "workspace", project);
@@ -36,19 +52,15 @@ async function call(route, req) {
   await route.handler(req, res);
   return res;
 }
-const fakeHarness = {
-  commit: async (fn) => fn({ scanConversations: async () => ({ items: [] }) }),
-  snapshot: async () => null,
-};
-const routes = buildExtraRoutes(fakeHarness, {}, { statusCatalog: async () => [] });
+const routes = buildExtraRoutes(harness, {}, { statusCatalog: async () => [] });
 
-const exists = async (p) => {
-  try { await stat(p); return true; } catch { return false; }
-};
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true });
+});
 
-test.after(async () => { await rm(root, { recursive: true, force: true }); });
-
-test("不带 recursive 的删除请求只返回影响面清单，不改动任何文件", async () => {
+test("不带 recursive 的删除请求只返回影响面清单，不改动任何定义", async () => {
   await saveAgentFile(project, "lead", "project", { tools: ["read"], instructions: "第一层" });
   await saveAgentFile(project, "web", "project", { tools: ["read"], instructions: "第二层" }, "lead/web");
   await saveAgentFile(project, "seo", "project", { tools: ["read"], instructions: "第三层" }, "lead/web/seo");
@@ -65,14 +77,12 @@ test("不带 recursive 的删除请求只返回影响面清单，不改动任何
   const payload = JSON.parse(res.body);
   assert.equal(payload.needsConfirm, true);
   assert.deepEqual(payload.affected.map((t) => t.path), ["lead", "lead/web", "lead/web/seo"]);
-  // 文件原封不动
-  assert.ok(await exists(join(cwd, ".pi/agents/lead.md")));
-  assert.ok(await exists(join(cwd, ".pi/agents/lead/web.md")));
-  assert.ok(await exists(join(cwd, ".pi/agents/lead/web/seo.md")));
+  // 定义原封不动
+  assert.ok(await getAgentDef(project, "lead"));
   assert.deepEqual((await listAgentTree(project)).map((n) => n.path), ["lead", "lead/web", "lead/web/seo"]);
 });
 
-test("确认后递归删除整棵子树，磁盘上不留孤儿目录", async () => {
+test("确认后递归删除整棵子树", async () => {
   const res = await call(routes["/api/agents/delete"], {
     method: "POST", headers: { host: "x" },
     body: { project, name: "lead", path: "lead", scope: "project", recursive: true },
@@ -81,8 +91,6 @@ test("确认后递归删除整棵子树，磁盘上不留孤儿目录", async ()
   const payload = JSON.parse(res.body);
   assert.equal(payload.ok, true);
   assert.deepEqual(payload.deleted, ["lead", "lead/web", "lead/web/seo"]);
-  assert.equal(await exists(join(cwd, ".pi/agents/lead.md")), false);
-  assert.equal(await exists(join(cwd, ".pi/agents/lead")), false, "下级目录也应被清除，不留孤儿目录");
   assert.deepEqual(await listAgentTree(project), []);
 });
 
@@ -96,18 +104,14 @@ test("删除单个无后代的 Agent：行为与改造前一致，直接删除",
   const payload = JSON.parse(res.body);
   assert.equal(payload.ok, true);
   assert.equal(payload.needsConfirm, undefined);
-  assert.equal(await exists(join(cwd, ".pi/agents/solo.md")), false);
+  assert.equal(await getAgentDef(project, "solo"), null);
 });
 
 test("子树中存在 locked 后代时删除被拒绝，并列出被锁节点", async () => {
   await saveAgentFile(project, "boss", "project", { tools: ["read"], instructions: "上级" });
   await saveAgentFile(project, "lockedChild", "project", { tools: ["read"], instructions: "锁住的下级" }, "boss/lockedChild");
-  // 直接写 locked: true 到定义文件（saveAgentFile 不暴露 locked 写入语义）
-  await writeFile(
-    join(cwd, ".pi/agents/boss/lockedChild.md"),
-    "---\nlocked: true\ntools: [read]\n---\n\n锁住的下级\n",
-    "utf-8",
-  );
+  // 直接置 locked: true（路由保存链路不暴露 locked 写入语义）
+  await updateAgentDef(project, "boss/lockedChild", { locked: true });
 
   const res = await call(routes["/api/agents/delete"], {
     method: "POST", headers: { host: "x" },
@@ -118,8 +122,8 @@ test("子树中存在 locked 后代时删除被拒绝，并列出被锁节点", 
   assert.match(payload.error, /boss\/lockedChild/);
   assert.deepEqual(payload.locked, ["boss/lockedChild"]);
   // 整次拒绝：上级与下级都还在
-  assert.ok(await exists(join(cwd, ".pi/agents/boss.md")));
-  assert.ok(await exists(join(cwd, ".pi/agents/boss/lockedChild.md")));
+  assert.ok(await getAgentDef(project, "boss"));
+  assert.ok(await getAgentDef(project, "boss/lockedChild"));
 
   await assert.rejects(
     () => deleteAgentSubtree(project, "boss", "project"),
