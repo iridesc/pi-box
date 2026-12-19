@@ -85,15 +85,24 @@ export function withProviderRetry(models, options = {}) {
         const maxRetries = await readMaxRetries(model?.provider);
         let visible = false;
         let finalMessage;
+        let terminalEvent;
         try {
           const inner = models.streamSimple(model, context, requestOptions);
           for await (const event of inner) {
+            // 终止事件（done/error）先扣住：EventStream.push 一个终止事件就会把流标成完成，
+            // 失败尝试的终止事件一旦转发，本次流就无法再重发了。只有最终决策后才转发。
+            if (event.type === "done" || event.type === "error") {
+              terminalEvent = event;
+              continue;
+            }
             outer.push(event);
-            if (event.type === "done") finalMessage = event.message;
-            else if (event.type === "error") finalMessage = event.error;
-            else if ((event.partial?.content?.length ?? 0) > 0) visible = true;
+            if ((event.partial?.content?.length ?? 0) > 0) visible = true;
           }
-          finalMessage ??= await inner.result();
+          if (terminalEvent) {
+            finalMessage = terminalEvent.type === "done" ? terminalEvent.message : terminalEvent.error;
+          } else {
+            finalMessage = await inner.result();
+          }
         } catch (error) {
           // 真实 streamSimple 不抛错（pi-ai 会把 setup 失败转成 error 事件）；
           // 假模型/极端路径抛错时按可分类的错误消息处理。
@@ -109,9 +118,11 @@ export function withProviderRetry(models, options = {}) {
         const retryable =
           finalMessage?.stopReason === "error" && !visible && isRetryableAssistantError(finalMessage);
         if (retryable && attemptsDone - 1 < maxRetries) {
+          // 失败尝试的终止事件不转发（已扣住），退避后重发。
           await sleep(retryDelayMs(attemptsDone, random));
           continue;
         }
+        if (terminalEvent) outer.push(terminalEvent);
         outer.end(finalMessage);
         return;
       }
