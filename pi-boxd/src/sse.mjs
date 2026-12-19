@@ -53,6 +53,95 @@ export function readClientStaticVersions(url) {
     return {};
   }
 }
+// ── 会话集合增量推送（票 #164，spec #162 增量推送）──
+// 客户端在 SSE URL 上带 delta=2 回报「我会合并增量帧」；服务端才走差量通道。
+// 不带 delta= 的旧客户端（#164 之前的 web/app.js）永远只收到旧格式全量帧，
+// 不会收到任何新格式字节（AC-6 兼容分支：靠能力协商，而不是靠客户端容错）。
+export const DELTA_VERSION = 2;
+
+/** 解析客户端回报的增量能力（delta= 查询参数）；>= DELTA_VERSION 才启用差量推送。 */
+export function readDeltaCapability(url) {
+  try {
+    const parsed = new URL(url ?? "/", "http://localhost");
+    const v = Number(parsed.searchParams.get("delta"));
+    return Number.isInteger(v) && v >= DELTA_VERSION;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 每连接差量基线的内存上限（票 #164 AC-4，计算口径）：
+ *   - 基线内容 = 该连接「最后一次推给客户端的完整 dynamic 快照对象」一份；
+ *   - 单连接内存 ≈ 1 × dynamic 快照序列化字节数（字符串形态，UTF-16 码元≈字节）；
+ *   - 总内存上限 ≈ 连接数 × min(dynamic 快照字节数, 本上限)；
+ *   - 快照超过本上限时丢弃基线（=null），该连接退回旧的全量推送模式，
+ *     内存回落到改造前已有的 lastJson 字符串一份，不随会话数增长而无限增长。
+ * 8MB 口径：现网整包约 437KB（spec #162 实测），留 ~18× 余量；超限说明快照
+ * 已经异常膨胀，此时全量推送本身也不可持续，应优先排查快照体积而非撑大基线。
+ */
+export const MAX_DELTA_BASELINE_BYTES = 8 * 1024 * 1024;
+
+/** 会话数组按 id（字符串化）配对求差量：added=新增（整对象）、changed=字段变化（整对象）、removed=被删 id 列表。
+ *  会话摘要本身不做字段级 diff（字段瘦身是另一票 #165 的范围）：一个会话任一字段变化就整条进 changed。 */
+export function computeConversationsDelta(prevList, nextList) {
+  const prevById = new Map();
+  for (const c of Array.isArray(prevList) ? prevList : []) {
+    if (c && typeof c === "object" && c.id !== undefined) prevById.set(String(c.id), c);
+  }
+  const nextById = new Map();
+  for (const c of Array.isArray(nextList) ? nextList : []) {
+    if (c && typeof c === "object" && c.id !== undefined) nextById.set(String(c.id), c);
+  }
+  const added = [];
+  const changed = [];
+  for (const [id, c] of nextById) {
+    const p = prevById.get(id);
+    if (!p) added.push(c);
+    else if (JSON.stringify(p) !== JSON.stringify(c)) changed.push(c);
+  }
+  const removed = [];
+  for (const id of prevById.keys()) {
+    if (!nextById.has(id)) removed.push(id);
+  }
+  return { added, changed, removed };
+}
+
+/**
+ * 计算两个 dynamic 快照之间的差量帧（票 #164）：
+ *   { delta: 2, conv?: { added, changed, removed }, fields?: { 键: 新值 }, removedFields?: [键] }
+ *   - conversations 走会话集合差量（computeConversationsDelta）；
+ *   - 其它 dynamic 顶层键按「整键值变化才推」：变了进 fields，消失进 removedFields；
+ *   - 空段落省略，帧尽量小。
+ * 返回 null 表示无法安全差量（任一侧会话缺 id、或本轮根本没有变化），调用方退回全量帧。
+ */
+export function computeDynamicDelta(prev, next) {
+  const prevList = Array.isArray(prev?.conversations) ? prev.conversations : [];
+  const nextList = Array.isArray(next?.conversations) ? next.conversations : [];
+  // 安全护栏：任何一侧存在无 id 的会话条目就无法按 key 配对，宁走全量。
+  const hasId = (list) => list.every((c) => c && typeof c === "object" && c.id !== undefined);
+  if (!hasId(prevList) || !hasId(nextList)) return null;
+  const conv = computeConversationsDelta(prevList, nextList);
+  const fields = {};
+  const removedFields = [];
+  for (const [k, v] of Object.entries(next ?? {})) {
+    if (k === "conversations") continue;
+    if (!(k in (prev ?? {}))) fields[k] = v;
+    else if (JSON.stringify(prev[k]) !== JSON.stringify(v)) fields[k] = v;
+  }
+  for (const k of Object.keys(prev ?? {})) {
+    if (k === "conversations") continue;
+    if (!(k in (next ?? {}))) removedFields.push(k);
+  }
+  const convChanged = conv.added.length > 0 || conv.changed.length > 0 || conv.removed.length > 0;
+  if (!convChanged && Object.keys(fields).length === 0 && removedFields.length === 0) return null;
+  const delta = { delta: DELTA_VERSION };
+  if (convChanged) delta.conv = conv;
+  if (Object.keys(fields).length > 0) delta.fields = fields;
+  if (removedFields.length > 0) delta.removedFields = removedFields;
+  return delta;
+}
+
 /** 允许测试注入更快的心跳/快照节奏，生产用默认值。 */
 function timingOf(options = {}) {
   return {
@@ -113,6 +202,11 @@ export function installSseHeartbeat(server, { getSnapshot, getSnapshotParts, ...
     // 动静分离模式：本连接已经推出去的静态块版本基线（初值 = 客户端 sv= 回报的持有版本）。
     // 每个连接独立一份：一个客户端收过的块不影响其它客户端的基线。
     const heldStatic = partsMode ? readClientStaticVersions(req.url) : null;
+    // 增量通道（票 #164）：客户端带 delta=2 才启用。基线 = 最后一次推出去的完整
+    // dynamic 快照对象；null = 尚未建立（首推走全量）或因超限/异常放弃（此后一直全量）。
+    // 内存上限口径见 MAX_DELTA_BASELINE_BYTES 注释（AC-4）。
+    const deltaCapable = partsMode && readDeltaCapability(req.url);
+    let deltaBaseline = null;
 
     const stop = () => {
       if (closed) return;
@@ -143,7 +237,8 @@ export function installSseHeartbeat(server, { getSnapshot, getSnapshotParts, ...
         if (partsMode) {
           // 动静分离：dynamic 变化照推（AC-5）；静态块只推客户端未持有的（AC-2）。
           const parts = await getSnapshotParts();
-          const dynamicJson = JSON.stringify(parts?.dynamic ?? null);
+          const dynamic = parts?.dynamic ?? null;
+          const dynamicJson = JSON.stringify(dynamic);
           const dynamicChanged = dynamicJson !== lastJson;
           const changed = Object.entries(parts?.static?.versions ?? {})
             .filter(([name, version]) => heldStatic[name] !== version);
@@ -152,16 +247,42 @@ export function installSseHeartbeat(server, { getSnapshot, getSnapshotParts, ...
             failStreak = 0;
             return;
           }
-          const payload = {};
-          if (dynamicChanged) payload.dynamic = parts.dynamic;
+          const staticPart = {};
           if (changed.length > 0) {
-            payload.static = {};
             for (const [name, version] of changed) {
-              payload.static[name] = { version, data: parts.static.blocks[name] };
+              staticPart[name] = { version, data: parts.static.blocks[name] };
               heldStatic[name] = version;
             }
           }
-          payloadJson = JSON.stringify(payload);
+          // 票 #164：能力协商成立且有基线时先算差量帧；差量帧必须比全量帧小才发，
+          // 否则（大重组/基线不可用/首推）退回旧格式全量帧并重建基线。
+          const hasStatic = Object.keys(staticPart).length > 0;
+          if (deltaCapable && dynamicChanged && deltaBaseline !== null) {
+            const delta = computeDynamicDelta(deltaBaseline, dynamic);
+            if (delta) {
+              if (hasStatic) delta.static = staticPart;
+              const deltaJson = JSON.stringify(delta);
+              // lastJson 在本 tick 已更新为当前 dynamic 的序列化字节数（全量帧大小）；
+              // 差量帧比全量帧小才发，避免「差量帧 ≈ 全量帧」的负优化；
+              // 两者相当或更大（大重组）时退回全量帧并重建基线。
+              if (deltaJson.length < lastJson.length) {
+                payloadJson = deltaJson;
+                deltaBaseline = dynamic;
+              }
+            }
+          }
+          // 全量帧（旧格式，首推 / 基线不可用 / 差量不划算）。
+          if (payloadJson === null) {
+            const payload = {};
+            if (dynamicChanged) payload.dynamic = dynamic;
+            if (hasStatic) payload.static = staticPart;
+            payloadJson = JSON.stringify(payload);
+            // 基线重建：dynamic 变化过才重建（静态块单独变化不动基线）；
+            // 超过内存上限则放弃基线（AC-4），该连接退回纯全量模式。
+            if (deltaCapable && dynamicChanged) {
+              deltaBaseline = dynamicJson.length > MAX_DELTA_BASELINE_BYTES ? null : dynamic;
+            }
+          }
         } else {
           const snapshot = await getSnapshot();
           const json = JSON.stringify(snapshot);
