@@ -146,11 +146,6 @@ export function createModelGateExtension(options = {}) {
     return gate.tick();
   }
 
-  /** 同步对账（心跳里用）：只推进时钟（过期回收），不做异步 LiveDoc 读。 */
-  function reconcileSync() {
-    return gate.tick();
-  }
-
   /** 开始对账心跳（daemon 启动 / harness 建立后调用；幂等）。 */
   function startHeartbeat() {
     if (heartbeat || closed) return;
@@ -380,7 +375,6 @@ export function createModelGateExtension(options = {}) {
     gateRelease,
     waitForQuota,
     reconcile,
-    reconcileSync,
     rebuildFromDurable,
     attachLiveRunProbe,
     startHeartbeat,
