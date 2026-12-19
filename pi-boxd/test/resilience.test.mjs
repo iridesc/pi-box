@@ -325,13 +325,20 @@ test("AC-3：人工隔离入口（/api/degraded/isolate）→ 单查可读；恢
 test("AC-2：维护态下快照入口返回维护态快照（200），不是 500", async () => {
   // 手动进入维护窗口（走真实的 restartRuntime），期间读快照。
   const { restartRuntime } = await import("../src/runtime.mjs");
+  const before = await createSnapshotGetter()();
   const pending = restartRuntime({ reason: "test-maintenance", skipClean: true });
   //  Maintenance 窗口是同步置上的：wait 一个 tick 让 restartRuntime 进入维护态。
   await new Promise((resolve) => setImmediate(resolve));
   if (isMaintenance()) {
     const snap = await createSnapshotGetter()();
-    assert.deepEqual(snap.conversations, [], "维护态快照：会话列表为空但不报错");
+    // 票 #185：维护态快照 = 上一份可用快照 + 维护标记（不再返回空壳）。
+    assert.deepEqual(
+      snap.conversations.map((c) => String(c.id)).sort(),
+      before.conversations.map((c) => String(c.id)).sort(),
+      "维护态快照：会话列表取上一份可用快照（不被清空）",
+    );
     assert.ok(snap.maintenance, "维护态快照带 maintenance 信息");
+    assert.equal(snap.maintenance.reason, "test-maintenance", "维护标记带原因");
   }
   await pending;
   assert.equal(isMaintenance(), false, "维护完成后退出维护态");

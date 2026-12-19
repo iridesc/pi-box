@@ -965,6 +965,8 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
       parentAgentPath: directParentAgentPath(meta),
       scheduleId: meta.scheduleId ?? null,
       createdAt: meta.createdAt ?? null,
+      // 票 #149 AC-4：「人类介入过」标记随快照下发；旧会话缺字段按 false（未介入）读。
+      humanIntervened: meta.humanIntervened ?? false,
       status: info.status ?? "idle",
     };
   });

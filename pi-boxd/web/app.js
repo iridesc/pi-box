@@ -127,6 +127,9 @@ const conversationRenderCache = new Map();
 const sessionItemNodes = new Map();
 // 会话分组节点缓存：分组 key -> details 节点（折叠分组复用）。
 const sessionBucketNodes = new Map();
+// 抽屉展开/折叠的用户手动选择：分组 key -> 是否展开（票 #160）。
+// 列表重渲染时优先沿用这里的用户选择，不再每次强制重置；仅内存态，不跨页面刷新记忆。
+const sessionBucketOpen = new Map();
 // Markdown 渲染缓存：原始文本 -> DOM 模板（用 cloneNode 复用，避免重复解析）。
 const markdownCache = new Map();
 // 会话详情拉取节流状态：conversation id -> { lastFetch, status }
@@ -2452,15 +2455,58 @@ async function loadOlderConversationDetail(id) {
   return request;
 }
 
-function conversationAgeBucket(conversation) {
-  if (["running", "waiting-tool", "pending", "queued"].includes(conversation.status)) return "recent";
-  const createdAt = new Date(conversation.createdAt ?? 0).getTime();
-  if (!createdAt) return "older";
-  const age = Date.now() - createdAt;
-  if (age < 3 * 86400000) return "recent";
-  if (age < 7 * 86400000) return "threeDays";
-  if (age < 30 * 86400000) return "sevenDays";
-  return "older";
+// ─── 会话列表按时间分桶（票 #160 / 父 spec #159） ───
+// 阈值为写死常量（spec 决策，本期不提供配置）：
+// 默认区 = 待读 ∪ 活跃 ∪ 3 小时内创建的普通会话；
+// 抽屉 = 一天以内（3 小时～1 天）、一周以内（1 天～7 天）、更早（> 7 天或无合法创建时间）。
+const SESSION_BUCKET_FRESH_MS = 3 * 3600 * 1000;
+const SESSION_BUCKET_DAY_MS = 86400000;
+const SESSION_BUCKET_WEEK_MS = 7 * 86400000;
+// 抽屉自上而下顺序：一天以内 → 一周以内 → 更早。
+const SESSION_DRAWER_DEFS = [
+  ["withinDay", "一天以内"],
+  ["withinWeek", "一周以内"],
+  ["older", "更早"],
+];
+
+/** 会话创建时间的毫秒时间戳；无合法创建时间返回 null（分组口径见 spec #159）。 */
+function conversationCreatedAtMs(conversation) {
+  const time = new Date(conversation.createdAt ?? 0).getTime();
+  return Number.isFinite(time) && time > 0 ? time : null;
+}
+
+/**
+ * 把一组会话划分进「默认区 + 三个时间抽屉」（纯函数，当前时间可注入，测试不依赖墙钟）。
+ * - 默认区顺序：待读 → 活跃 → 普通（3 小时内）；待读与活跃无论创建时间都常驻默认区，
+ *   同时满足待读与活跃的按待读处理；
+ * - 抽屉按创建时间落入且仅落入一个：一天以内（3 小时～1 天）、一周以内（1 天～7 天）、
+ *   更早（> 7 天）；无合法创建时间的普通会话归入「更早」；
+ * - 各块内按创建时间倒序（创建时间相同的按 id 倒序，保证稳定）。
+ */
+function bucketSessions(conversations, { now = Date.now(), isUnread } = {}) {
+  const unreadOf = isUnread ?? (() => false);
+  const groups = { unread: [], active: [], fresh: [], withinDay: [], withinWeek: [], older: [] };
+  for (const conversation of conversations ?? []) {
+    if (unreadOf(conversation)) { groups.unread.push(conversation); continue; }
+    if (isActiveConversationStatus(conversation.status)) { groups.active.push(conversation); continue; }
+    const createdAtMs = conversationCreatedAtMs(conversation);
+    if (createdAtMs === null) { groups.older.push(conversation); continue; }
+    const age = now - createdAtMs;
+    if (age > SESSION_BUCKET_WEEK_MS) groups.older.push(conversation);
+    else if (age >= SESSION_BUCKET_DAY_MS) groups.withinWeek.push(conversation);
+    else if (age >= SESSION_BUCKET_FRESH_MS) groups.withinDay.push(conversation);
+    else groups.fresh.push(conversation);
+  }
+  const byCreatedDesc = (a, b) => {
+    const ta = conversationCreatedAtMs(a) ?? 0;
+    const tb = conversationCreatedAtMs(b) ?? 0;
+    if (tb !== ta) return tb - ta;
+    return String(b.id ?? "").localeCompare(String(a.id ?? ""));
+  };
+  return {
+    default: [...groups.unread.sort(byCreatedDesc), ...groups.active.sort(byCreatedDesc), ...groups.fresh.sort(byCreatedDesc)],
+    drawers: SESSION_DRAWER_DEFS.map(([key, label]) => ({ key, label, items: groups[key].sort(byCreatedDesc) })),
+  };
 }
 
 /** 创建一个会话列表条目节点（结构固定，后续只 patch 文本与 class）。 */
@@ -2580,40 +2626,49 @@ function renderSessions() {
   const actorIdentity = actor.agentPath ?? actor.actorName;
   const conversations = (state?.conversations ?? [])
     .filter((item) => item.project === actor.project && item.actorType === actor.actorType
-      && (actor.actorType !== "agent" || (item.agentPath ?? item.actorName) === actorIdentity))
-    .sort((a, b) => {
-      const active = (value) => value.status === "running" || value.status === "waiting-tool" || value.status === "queued" ? 1 : 0;
-      return active(b) - active(a) || String(b.createdAt ?? b.id).localeCompare(String(a.createdAt ?? b.id));
-    });
+      && (actor.actorType !== "agent" || (item.agentPath ?? item.actorName) === actorIdentity));
   if (conversations.length === 0) {
     body.appendChild(el("div", "session-empty", actor.actorType === "agent" ? "这个 Agent 还没有会话；助理首次派发任务后会自动创建。" : "暂无会话。"));
     sessionItemNodes.clear();
     sessionBucketNodes.clear();
     return;
   }
-  const buckets = { recent: [], threeDays: [], sevenDays: [], older: [] };
-  for (const conversation of conversations) buckets[conversationAgeBucket(conversation)].push(conversation);
-  renderSessionItemsInto(body, buckets.recent);
-  for (const [key, label] of [["threeDays", "3 天以前"], ["sevenDays", "7 天以前"], ["older", "一个月以前"]]) {
-    const items = buckets[key];
-    if (items.length === 0) continue;
-    let folded = sessionBucketNodes.get(key);
+  // 按创建时间分桶：默认区（待读 → 活跃 → 3 小时内普通）+ 三个时间抽屉（票 #160）。
+  const grouped = bucketSessions(conversations, { isUnread: (conversation) => unreadConversations.has(String(conversation.id)) });
+  renderSessionItemsInto(body, grouped.default);
+  for (const drawer of grouped.drawers) {
+    const items = drawer.items;
+    if (items.length === 0) continue; // 会话数为 0 的抽屉不渲染（AC-4）。
+    let folded = sessionBucketNodes.get(drawer.key);
     if (!folded) {
       folded = el("details", "session-history-group");
       folded.appendChild(el("summary", "session-history-summary", ""));
       folded.appendChild(el("div", "session-history-list"));
-      sessionBucketNodes.set(key, folded);
+      // 用户手动展开/折叠时记录选择（AC-6）；程序化设置的开合（open 与 __expectedOpen 一致）不算用户选择。
+      folded.addEventListener("toggle", () => {
+        if (folded.open === folded.__expectedOpen) return;
+        sessionBucketOpen.set(drawer.key, folded.open);
+        // 抽屉收起时不渲染组内会话行、展开时补渲染（AC-8）。
+        renderSessionItemsInto(folded.querySelector(".session-history-list"), folded.open ? (folded.__items ?? []) : []);
+      });
+      sessionBucketNodes.set(drawer.key, folded);
     }
     const summary = folded.querySelector(".session-history-summary");
-    const summaryText = `${label} · ${items.length} 个会话`;
+    const summaryText = `${drawer.label} · ${items.length} 个会话`;
     if (summary.textContent !== summaryText) summary.textContent = summaryText;
-    folded.open = items.some((conversation) => selected?.type === "conversation" && selected.id === conversation.id);
-    renderSessionItemsInto(folded.querySelector(".session-history-list"), items);
+    folded.__items = items;
+    const selectedIn = items.some((conversation) => selected?.type === "conversation" && String(selected.id) === String(conversation.id));
+    // 展开状态：用户手动选择优先；用户没动过的抽屉，仅当选中会话落在其中时自动展开（AC-6）。
+    const open = sessionBucketOpen.has(drawer.key) ? sessionBucketOpen.get(drawer.key) : selectedIn;
+    folded.__expectedOpen = open;
+    if (folded.open !== open) folded.open = open;
+    const list = folded.querySelector(".session-history-list");
+    renderSessionItemsInto(list, open ? items : []);
     // 分组节点位置可能变化（新建分组时需要挂到列表末尾）。
     if (folded.parentElement !== body) body.appendChild(folded);
   }
   // 清掉本次不再出现的折叠分组。
-  const liveGroups = new Set(["threeDays", "sevenDays", "older"].filter((key) => buckets[key].length > 0));
+  const liveGroups = new Set(grouped.drawers.filter((drawer) => drawer.items.length > 0).map((drawer) => drawer.key));
   for (const [key, node] of [...sessionBucketNodes]) {
     if (liveGroups.has(key)) continue;
     node.remove();
@@ -3876,6 +3931,18 @@ function mountOlderEntryButton(body, convKey, hasOlder) {
 const BACKFILL_SLICE_BUDGET_MS = 6;
 /** requestIdleCallback 的兜底超时：一直没空闲也必须在这之前插一片。 */
 const BACKFILL_IDLE_TIMEOUT_MS = 200;
+/** 让路静默期（毫秒）：用户滚动 / 输入 / 点击后这么久没有新操作才继续回填（票 #165 AC-1）。 */
+const BACKFILL_YIELD_QUIET_MS = 120;
+/** 按需回填下限（轮次数）：用户不向上滚动时，最多回填到这么多轮就停，等向上滚动再继续（票 #165 AC-3）。 */
+const BACKFILL_ONDEMAND_MIN_TURNS = 24;
+/**
+ * 回填让路的运行时状态（每个页面运行时一份）：
+ * at=最近一次用户操作时间（初始 -∞，等价于「从未交互，不用让路」）；
+ * autoScroll=回填补偿滚动即将触发的 scroll 事件标记（不算用户操作）；
+ * lastScrollTop=最近一次用户滚动的正文 scrollTop（判断是否向上滚）；
+ * watched=文档级让路监听是否已挂载。
+ */
+const BACKFILL_INTERACTION = { at: Number.NEGATIVE_INFINITY, autoScroll: false, lastScrollTop: null, watched: false };
 
 /** 浏览器 performance 标记（不存在就静默跳过：老浏览器 / 单测环境）。 */
 function conversationPerfMark(name) {
@@ -3970,41 +4037,90 @@ function startConversationBody(entry, turns) {
   if (turns.length > 0) insertConversationTurn(entry, turns[turns.length - 1]);
   entry.pending = turns.slice(0, Math.max(0, turns.length - 1));
   entry.backfillScheduled = false;
+  entry.backfillHalted = false;
+  entry.backfillStopAt = BACKFILL_ONDEMAND_MIN_TURNS;
 }
 
-/** 把 pending 里最靠近已渲染内容的那一轮前插进来（保持滚动位置不跳动，AC-4）。 */
+/** 把 pending 里最靠近已渲染内容的那一轮前插进来（不含布局读取）。
+ * 高度测量与 scrollTop 补偿由分片调度合并做（每片一次，票 #165 AC-2）。 */
 function insertPendingTurn(entry) {
   const turn = entry.pending.pop();
   if (!turn) return false;
-  const body = entry.body;
-  const mounted = body.parentElement !== null;
-  const topBefore = body.scrollTop;
-  const heightBefore = body.scrollHeight;
   insertConversationTurn(entry, turn, { prepend: true });
-  if (mounted) {
-    // 前插把内容整体往下推：把 scrollTop 补回同样多的像素，视线停在原处。
-    const grown = body.scrollHeight - heightBefore;
-    if (grown > 0) body.scrollTop = topBefore + grown;
-  }
   return true;
 }
 
 /**
- * 空闲时段分片前插（AC-1/AC-3）：每片最多干 BACKFILL_SLICE_BUDGET_MS，剩的留给下一片。
+ * 挂载文档级「用户操作」监听（票 #165 AC-1）：滚动 / 点击 / 输入都算操作，
+ * 回填分片在操作后的静默期内暂停。向上滚动还会恢复「按需暂停」的回填（AC-3）。
+ * 测试垫片 / 老浏览器没有 addEventListener 时静默跳过（不让路，也不影响功能）。
+ */
+function installBackfillYieldMonitor() {
+  if (BACKFILL_INTERACTION.watched) return;
+  if (typeof document?.addEventListener !== "function") return;
+  BACKFILL_INTERACTION.watched = true;
+  const mark = () => { BACKFILL_INTERACTION.at = conversationNow(); };
+  for (const type of ["pointerdown", "keydown", "input"]) {
+    document.addEventListener(type, mark, { capture: true, passive: true });
+  }
+  document.addEventListener("scroll", (event) => {
+    // 回填前插的 scrollTop 补偿也会触发 scroll 事件：消费掉这个标记，不算用户操作。
+    if (BACKFILL_INTERACTION.autoScroll) { BACKFILL_INTERACTION.autoScroll = false; return; }
+    mark();
+    const top = event?.target?.scrollTop;
+    // 向上滚动（scrollTop 变小；第一次事件方向未知，按「有意看更早内容」处理）→ 恢复按需回填。
+    const upward = typeof top === "number"
+      && (BACKFILL_INTERACTION.lastScrollTop === null || top < BACKFILL_INTERACTION.lastScrollTop);
+    if (typeof top === "number") BACKFILL_INTERACTION.lastScrollTop = top;
+    if (upward) resumeHaltedBackfill();
+  }, { capture: true, passive: true });
+}
+
+/** 解除「按需暂停」（票 #165 AC-3）：用户向上滚动后继续回填，并放宽一次停止线。 */
+function resumeHaltedBackfill() {
+  for (const [key, entry] of conversationRenderCache) {
+    if (!entry.backfillHalted) continue;
+    entry.backfillHalted = false;
+    entry.backfillStopAt += BACKFILL_ONDEMAND_MIN_TURNS;
+    scheduleConversationBackfill(key);
+  }
+}
+
+/**
+ * 空闲时段分片前插（AC-1/AC-3，票 #165 让路）：
+ * - 每片最多干 BACKFILL_SLICE_BUDGET_MS，剩的留给下一片；
+ * - 用户刚滚动 / 输入 / 点击过：这一片不插，静默期过了再继续（AC-1）；
+ * - 一片里只在插入前 / 插入后各读一次布局（合并成一次测量对），
+ *   插入后的那次读取是本片唯一的强制回流（AC-2，#165）；
+ * - 用户不向上滚动时，回填到 BACKFILL_ONDEMAND_MIN_TURNS 轮就按需暂停，
+ *   向上滚动后继续（AC-3，#165）。
  * 每片都重新读缓存：切换会话 / 重建正文后，旧的那份 pending 就不再继续插了。
  */
 function scheduleConversationBackfill(convKey) {
   const cache = conversationRenderCache.get(convKey);
   if (!cache || !cache.pending?.length || cache.backfillScheduled) return;
   cache.backfillScheduled = true;
+  installBackfillYieldMonitor();
   const run = (deadline) => {
     const entry = conversationRenderCache.get(convKey);
     if (!entry || entry !== cache) return; // 已被替换 / 回收
-    entry.backfillScheduled = false;
+    if (entry.backfillScheduled !== true) return; // 让路等待期间被新调度接管，本链让位
     if (entry.body.dataset.convId !== convKey) return;
-    if (!entry.pending?.length) return;
+    if (!entry.pending?.length || entry.backfillHalted) { entry.backfillScheduled = false; return; }
+    // 用户刚操作过：让路。保持已排程标记，静默期过后从同一个回调重试，不产生第二条链。
+    const waitMs = BACKFILL_YIELD_QUIET_MS - (conversationNow() - BACKFILL_INTERACTION.at);
+    if (waitMs > 0) {
+      if (typeof setTimeout === "function") setTimeout(() => run(undefined), waitMs);
+      return;
+    }
+    entry.backfillScheduled = false;
     const startedAt = conversationNow();
     conversationPerfMark("conversation-backfill:chunk-start");
+    const body = entry.body;
+    const mounted = body.parentElement !== null;
+    // 合并布局测量①：插入前读一次（此时布局是干净的，不产生强制回流）。
+    const topBefore = mounted ? body.scrollTop : 0;
+    const heightBefore = mounted ? body.scrollHeight : 0;
     let inserted = 0;
     while (entry.pending.length > 0) {
       if (inserted > 0) {
@@ -4012,13 +4128,32 @@ function scheduleConversationBackfill(convKey) {
           ? Math.min(deadline.timeRemaining(), BACKFILL_SLICE_BUDGET_MS - (conversationNow() - startedAt))
           : BACKFILL_SLICE_BUDGET_MS - (conversationNow() - startedAt);
         if (remaining <= 0) break;
+        // 用户操作中：本片立即让路，剩下的留给下一片（AC-1，#165）。
+        if (conversationNow() - BACKFILL_INTERACTION.at < BACKFILL_YIELD_QUIET_MS) break;
+        // 按需（AC-3，#165）：已回填到停止线就停，等用户向上滚动再继续。
+        if (entry.turns.length >= entry.backfillStopAt) break;
       }
       if (!insertPendingTurn(entry)) break;
       inserted += 1;
     }
+    if (inserted > 0 && mounted) {
+      // 合并布局测量②：插入后只读这一次 —— 本片由回填引起的唯一一次强制回流（AC-2，#165）。
+      const grown = body.scrollHeight - heightBefore;
+      if (grown > 0) {
+        // 前插把内容整体往下推：把 scrollTop 补回同样多的像素，视线停在原处（AC-4）。
+        BACKFILL_INTERACTION.autoScroll = true; // 这次补偿滚动触发的 scroll 事件不算用户操作
+        body.scrollTop = topBefore + grown;
+      }
+    }
     conversationPerfMark("conversation-backfill:chunk-end");
     conversationPerfMeasure("conversation-backfill:chunk", "conversation-backfill:chunk-start", "conversation-backfill:chunk-end");
-    if (entry.pending.length > 0) scheduleConversationBackfill(convKey);
+    if (entry.pending.length > 0) {
+      if (entry.turns.length >= entry.backfillStopAt) {
+        entry.backfillHalted = true; // 按需暂停：不再排片，等用户向上滚动恢复（AC-3）
+      } else {
+        scheduleConversationBackfill(convKey);
+      }
+    }
   };
   if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: BACKFILL_IDLE_TIMEOUT_MS });
   else setTimeout(() => run(undefined), 0);
@@ -4039,7 +4174,7 @@ function renderConversationBody(convKey, detail) {
   // 首次渲染 / 切换会话：整体重建（首帧只画最后一个轮次，其余分片前插）。
   if (!cache || mounted !== cache.body || mounted.dataset.convId !== convKey) {
     const body = prepareConversationBody(convKey, detail);
-    const entry = { body, turns: [], pending: [], backfillScheduled: false };
+    const entry = { body, turns: [], pending: [], backfillScheduled: false, backfillHalted: false, backfillStopAt: BACKFILL_ONDEMAND_MIN_TURNS };
     startConversationBody(entry, turns);
     conversationRenderCache.set(convKey, entry);
     pruneConversationRenderCache(convKey);
