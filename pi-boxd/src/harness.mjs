@@ -166,6 +166,12 @@ export async function createHarness() {
     context,
   );
 
+  // 闸门对账探针：读某会话的 durable 活跃运行（LiveDoc.run）—— 有 run 就续租，没了就归还
+  // 额度（AC-4 的失败 / 中止归还路径 + AC-5 的租约心跳）。liveRunProbe 读的是本 harness 的会话。
+  modelGate.attachLiveRunProbe(async (conversationId) => {
+    const live = await harness.snapshot(LiveDoc, Number(conversationId), context);
+    return Boolean(live?.run);
+  });
   // 闸门心跳：对账 + 租约过期回收（AC-4 / AC-5）。harness 关闭时由 closeModelGate 停掉。
   modelGate.startHeartbeat();
 

@@ -5,31 +5,40 @@
 //   generation.afterRun       → 还额度（「正常回答」这一条结束路径）
 //   compaction.beforeCompact  → 走同一个闸门函数（AC-7）
 //
-// 还有两条 beforeRequest/afterRun 覆盖不到的归还路径（AC-4）：
-//   1) 失败 / 中止：durable 不打 afterRun。下一次任何 hook 运行时先对账 —— 本进程记着的持有者
-//      如果它的存活标记没了（该会话的 hook 已经不跑了），立刻把额度还回去（不等租约过期）；
-//   2) 进程崩溃后的残留：daemon 心跳对账，加上内核的租约过期兜底（AC-5）。
+// beforeRequest / afterRun 覆盖不到的两条归还路径（AC-4）：
+//   1) 失败 / 中止：durable 不打 afterRun。所以闸门之外还有一个「核对持有者」的口子：
+//      对本进程里的持有者，读 durable 的 LiveDoc —— `live.run` 还在就续租（AC-5 的心跳），
+//      run 没了就立刻归还（不等租约过期）。触发点：每次取额度前、每次心跳、以及
+//      waitForIdle / 观察者触发的 reconcile（见 reconcile()）。
+//   2) 进程崩掉后的残留：内存账本随进程消失；重启后按 durable 活跃运行重建（AC-8）。
 //
 // 等待期被中止（AC-6）：durable 的 abort 标记落在 task 上（`abortRequested`），而 hook 里的等待
-// 不会立刻被 runtime.signal 打断 —— hook 只有跑完才收 abort。所以排队循环每一轮都读一次
-// `api.getTask(api.taskId).abortRequested`：一旦置位就放弃等待（取消排队、不占额度）并抛出
+// 不会被立刻打断 —— hook 只有跑完才收 abort。所以排队循环每一轮都读一次
+// `api.getTask(api.taskId).abortRequested`：一旦置位就放弃等待（取消排队、不占额度）并抛
 // WAIT_ABORTED，让 hook 结束、中止正常生效。
 //
-// 租约心跳（AC-5）：持有者每 leaseMs/4 续租一次；同时每次续租都核对 durable 的 LiveDoc 里
-// 该会话的 run 还在不在 —— 没了就立刻归还（失败 / 中止 / 被别的路径收尾的兜底）。
+// 租约（AC-5）：持有者每 leaseMs/4 续租一次（心跳）；续租时同时核对 LiveDoc 里的 run 还在不在。
 
 import { AgentDoc, CompactionTask, GenerationTask, LiveDoc, defineExtension, hook } from "@earendil-works/pi-durable";
 import { loadConfig, modelLimitOf } from "./io.mjs";
 import { createModelGate, gateKey, DEFAULT_LEASE_MS, WAIT_ABORTED } from "./model-gate.mjs";
 
-/** 排队等待的中止检查轮询间隔（毫秒）。只是检查条件，条件满足立刻返回，不是「硬等」。 */
+/** 排队等待时的中止检查轮询间隔（毫秒）。只是检查条件，条件满足立刻返回。 */
 export const GATE_POLL_MS = 50;
-/** 租约心跳/对账周期的默认值：租约时长的 1/4。 */
+
+/** 租约心跳周期：租约时长的 1/4（持有者每隔这么久续租一次，正常的长运行不会被回收）。 */
 export function gateHeartbeatMs(leaseMs = DEFAULT_LEASE_MS) {
   return Math.max(10, Math.floor(leaseMs / 4));
 }
 
-/** 等待被中止时的错误：带稳定 code（调用方据此识别并吞掉，让中止正常生效）。 */
+/**
+ * 对账周期：多久核对一次「持有者的 durable 活跃运行还在不在」（AC-4 的失败 / 中止归还 +
+ * AC-5 的失联兜底）。比租约短得多：失败 / 中止后额度不该等一个租约周期才空出来。
+ * 一次对账只是读每个持有者的 LiveDoc（内存里的文档快照），很便宜。
+ */
+export const GATE_RECONCILE_MS = 200;
+
+/** 等待被中止时的错误（带稳定 code，调用方据此让中止正常生效）。 */
 function waitAbortedError(key, owner) {
   const error = new Error(`模型并发闸门：等待额度被中止（${owner} @ ${key}）`);
   error.code = WAIT_ABORTED;
@@ -47,7 +56,10 @@ export async function readModelLimit(provider, modelId, readConfig = loadConfig)
   }
 }
 
-/** 从 durable 的 AgentDoc 取会话当前目标模型（provider/modelId）；读不到 → null（按不限处理）。 */
+/**
+ * 从 durable 的 AgentDoc 取会话当前目标模型（provider/modelId）；读不到 → null（按不限处理）。
+ * `conversationId` 必须是 durable 的数值会话 id（documents 校验 scope 的 ID 类型：字符串会被拒）。
+ */
 async function modelRefOf(api, conversationId, context) {
   try {
     const agent = await api.snapshot(AgentDoc, conversationId, context);
@@ -72,71 +84,70 @@ function sleep(ms, signal) {
 }
 
 /**
- * 建闸门内核 + 它的 durable hook 扩展，以及给外部（runtime / routes / 测试）用的观测与控制口。
+ * 建闸门内核 + 它的 durable hook 扩展，以及给外部（runtime / 状态快照 / 测试）用的观测口。
  *
  * options（都可缺省，测试注入用）：
  * - now() → 时钟（默认 Date.now）
  * - leaseMs → 租约时长（默认 DEFAULT_LEASE_MS）
- * - pollMs → 排队等待的中止检查轮询间隔（默认 GATE_POLL_MS）
+ * - pollMs → 排队等待时中止检查的轮询间隔（默认 GATE_POLL_MS）
  * - readConfig → 读配置（默认 loadConfig）
  */
 export function createModelGateExtension(options = {}) {
-  const {
-    now = () => Date.now(),
-    leaseMs = DEFAULT_LEASE_MS,
-    pollMs = GATE_POLL_MS,
-    readConfig = loadConfig,
-  } = options;
+  const { now = () => Date.now(), leaseMs = DEFAULT_LEASE_MS, pollMs = GATE_POLL_MS, readConfig = loadConfig } = options;
   const gate = createModelGate({ now, leaseMs });
   const heartbeatMs = gateHeartbeatMs(leaseMs);
 
-  /** 会话当前持有的分组键（owner → key）：对账与租约心跳用。 */
-  const holdingKey = new Map();
-  /** 本进程里正在跑 hook（取额度 / 等额度）的会话（owner → { since }）：对账时「还活着」的判据。 */
-  const active = new Map();
-  /** 会话当前跑着的 hook 种数（压缩与 generation 可能同时在跑）。 */
-  const activeCount = new Map();
-
+  /** 持有登记：owner（会话 id 字符串） → 分组键。 */
+  const holding = new Map();
+  /** 需要读 durable 活跃运行的探针（由 attach 传入：daemon 用 harness.snapshot(LiveDoc)）。 */
+  let liveRunProbe = null;
   let heartbeat = null;
   let closed = false;
 
-  const enter = (owner) => {
-    activeCount.set(owner, (activeCount.get(owner) ?? 0) + 1);
-    if (!active.has(owner)) active.set(owner, { since: now() });
-  };
-  const leave = (owner) => {
-    const next = (activeCount.get(owner) ?? 1) - 1;
-    if (next <= 0) {
-      activeCount.delete(owner);
-      active.delete(owner);
-    } else {
-      activeCount.set(owner, next);
-    }
-  };
+  const ownerOf = (conversationId) => String(conversationId);
 
-  /** 归还某会话在该 key 上的额度（同时清掉持有标记）。幂等。 */
+  /** 归还某会话在该 key 上的额度（同时清掉持有登记）。幂等。 */
   function releaseOwnerKey(owner, key) {
-    if (holdingKey.get(owner) === key) holdingKey.delete(owner);
+    if (holding.get(owner) === key) holding.delete(owner);
     return gate.release(key, owner);
   }
 
+  /** 该会话的 durable 活跃 run 还在不在（读不到 → 视为已结束，归还额度）。 */
+  async function liveRunAlive(owner) {
+    if (!liveRunProbe) return null; // 没有探针：不下结论（只靠 afterRun / 租约过期）
+    try {
+      return Boolean(await liveRunProbe(owner));
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * 对账（AC-4 的失败 / 中止路径 + AC-5 的租约兜底）：
-   * - 本进程记着的持有者，若它对应的 hook 已经不在跑（会话结束、失败、中止、被回收）→ 立刻归还；
-   * - 推进时钟回收过期租约，并把空出的额度放行给队首。
-   * 每次 hook 运行前 + 心跳周期都会跑。
+   * 对账（AC-4 的失败 / 中止归还 + AC-5 的租约心跳）：
+   * - 持有者核对 durable 的 LiveDoc：run 还在 → 续租；run 没了 → 立刻归还（不等租约过期）；
+   * - 推进时钟回收过期租约并把空出的额度放行给队首。
+   * 返回回收份数。可重复调用（幂等）。
    */
-  function reconcile() {
-    // 1) 本进程里活着且在跑 hook 的持有者：续租（心跳）。
-    for (const [owner, key] of [...holdingKey]) {
-      if (!active.has(owner)) {
-        holdingKey.delete(owner);
-        gate.release(key, owner);
+  async function reconcile() {
+    for (const [owner, key] of [...holding]) {
+      const alive = await liveRunAlive(owner);
+      if (alive === null) {
+        // 没有探针：只续租，是否该归由 afterRun / 租约过期决定。
+        gate.renew(key, owner);
         continue;
       }
-      gate.renew(key, owner);
+      if (alive) {
+        gate.renew(key, owner);
+        continue;
+      }
+      holding.delete(owner);
+      gate.release(key, owner);
     }
-    // 2) 时间推进：回收失联持有者的过期租约，并把空出的额度给队首。
+    return gate.tick();
+  }
+
+  /** 同步对账（心跳里用）：只推进时钟（过期回收），不做异步 LiveDoc 读。 */
+  function reconcileSync() {
     return gate.tick();
   }
 
@@ -144,8 +155,8 @@ export function createModelGateExtension(options = {}) {
   function startHeartbeat() {
     if (heartbeat || closed) return;
     heartbeat = setInterval(() => {
-      try { reconcile(); } catch { /* 心跳不抛 */ }
-    }, heartbeatMs);
+      void reconcile().catch(() => {});
+    }, Math.min(heartbeatMs, GATE_RECONCILE_MS));
     if (typeof heartbeat.unref === "function") heartbeat.unref();
   }
 
@@ -155,32 +166,35 @@ export function createModelGateExtension(options = {}) {
     heartbeat = null;
   }
 
-  /** 关停：停掉心跳、清空账本（进程退出语义：额度全部释放）。 */
+  /** 关停：停心跳、清空账本（进程退出语义：额度全部释放）。 */
   function close() {
     closed = true;
     stopHeartbeat();
-    holdingKey.clear();
-    active.clear();
-    activeCount.clear();
+    holding.clear();
+  }
+
+  /** 由外部注入「读 durable 活跃运行」的探针（daemon 传 harness.snapshot(LiveDoc)；测试可传桩）。 */
+  function attachLiveRunProbe(probe) {
+    liveRunProbe = probe;
   }
 
   /**
    * 取额度（generation.beforeRequest 与 compaction.beforeCompact 共用的**同一个**函数，AC-7）。
    * - 不限并发 / 未满 / 幂等（已持有）：立刻返回；
-   * - 已满：FIFO 排队，等待期间不占额度；前面的额度释放后自动获得并返回（AC-3）；
+   * - 已满：FIFO 排队，等待期间不占额度；前面的额度释放后自动获得（AC-3）；
    * - 等待期被请求中止：取消排队并抛 WAIT_ABORTED（AC-6）。
    */
   async function gateAcquire({ conversationId, provider, modelId, signal, isAborted }) {
     const key = gateKey(provider, modelId);
-    const owner = String(conversationId);
+    const owner = ownerOf(conversationId);
     const limit = await readModelLimit(provider, modelId, readConfig);
     const release = () => releaseOwnerKey(owner, key);
 
-    // 不给上游配置留下竞态：先对账（本进程里已结束的持有者先把额度还回来）。
-    reconcile();
+    // 先对账：本进程里已经结束的持有者先把额度还回来（失败 / 中止那条归还路径）。
+    await reconcile();
     const first = gate.acquire(key, owner, limit);
     if (first.granted) {
-      holdingKey.set(owner, key);
+      holding.set(owner, key);
       return { key, limit, granted: true, queued: false, release };
     }
 
@@ -202,22 +216,22 @@ export function createModelGateExtension(options = {}) {
           granted = true;
           break;
         }
-        // 轮询点：推进时钟（回收过期租约）并核对是否被中止。
-        gate.tick();
+        // 轮询点：核对持有者的活跃情况 + 推进时钟。
+        await reconcile();
       }
     } catch (error) {
-      // 等待被中止 / 被取消：撤销排队（内核 cancelWait 幂等），把错误抛给调用方结束这次 hook。
+      // 等待被中止 / 被取消：撤销排队（cancelWait 幂等），把错误抛给调用方结束这次 hook。
       if (!granted) gate.cancelWait(key, owner);
       throw error;
     }
-    holdingKey.set(owner, key);
+    holding.set(owner, key);
     return { key, limit, granted: true, queued: true, release };
   }
 
   /** 归还（afterRun 用）：还本会话在该模型上的额度；幂等。 */
   function gateRelease(conversationId, provider, modelId) {
-    const owner = String(conversationId);
-    const key = provider && modelId ? gateKey(provider, modelId) : holdingKey.get(owner);
+    const owner = ownerOf(conversationId);
+    const key = provider && modelId ? gateKey(provider, modelId) : holding.get(owner);
     if (!key) return false;
     return releaseOwnerKey(owner, key);
   }
@@ -232,26 +246,16 @@ export function createModelGateExtension(options = {}) {
     }
   }
 
-  /** durable 的 LiveDoc 里该会话还有没有活跃 run（租约心跳时的失败 / 中止兜底判据）。 */
-  async function hasLiveRun(api, conversationId, context) {
-    try {
-      const live = await api.snapshot(LiveDoc, conversationId, context);
-      return Boolean(live?.run);
-    } catch {
-      return false;
-    }
-  }
-
   /**
    * 一次「取 / 等额度」的 hook 运行（beforeRequest 与 beforeCompact 共用）。
    * 期间挂租约心跳（每 heartbeatMs 续租一次）；等待被中止时抛 WAIT_ABORTED。
    */
   async function waitForQuota({ api, context, provider, modelId, signal }) {
-    const owner = String(api.conversationId);
-    enter(owner);
+    const owner = ownerOf(api.conversationId);
     const lease = setInterval(() => {
       try {
-        if (holdingKey.get(owner)) gate.renew(holdingKey.get(owner), owner);
+        const key = holding.get(owner);
+        if (key) gate.renew(key, owner);
       } catch { /* 心跳失败不算闸门故障 */ }
     }, heartbeatMs);
     if (typeof lease.unref === "function") lease.unref();
@@ -265,7 +269,6 @@ export function createModelGateExtension(options = {}) {
       });
     } finally {
       clearInterval(lease);
-      leave(owner);
     }
   }
 
@@ -273,8 +276,7 @@ export function createModelGateExtension(options = {}) {
    * 重启后按 durable 的活跃运行重建账本（AC-8）：
    * 恢复出来的未完成运行（LiveDoc.run 存在）计入占用；若已超出上限不强行中止，
    * 但新会话要排队到占用降下来为止（内核 holders.size >= limit 自然就会排队）。
-   * 在 `harness.resume()` 之后调用（daemon 的 bootRuntime / index）。
-   * 返回重建出来的持有者列表（观测 / 测试用）。
+   * 在 `harness.resume()` 之后调用（daemon 的 bootRuntime）。返回重建的持有者列表。
    */
   async function rebuildFromDurable(harness, context) {
     const scanned = await harness.commit(async (tx) => {
@@ -306,16 +308,16 @@ export function createModelGateExtension(options = {}) {
       if (limit === null) continue; // 不限并发的不进账本
       const key = gateKey(ref.provider, ref.modelId);
       forceHold(key, id, limit);
-      holdingKey.set(id, key);
+      holding.set(id, key);
       rebuilt.push({ conversationId: id, key, limit });
     }
     return rebuilt;
   }
 
   /**
-   * 强制记一个持有者（重启重建用）：不因为超出上限而拒绝 / 中止任何已恢复的运行。
-   * 内核只在 acquire 时按上限排队；重建时把上限临时放宽到能容纳全部已恢复运行，
-   * acquire 之后立刻改回配置上限 —— 已持有者不会被抢占，新来的按新上限排队。
+   * 强制记一个持有者（重启重建用）：不因超出上限而拒绝 / 中止任何已恢复的运行。
+   * 内核只在 acquire 时按上限排队 —— 重建时把上限临时放宽到能容纳全部已恢复运行，
+   * acquire 之后立刻改回配置上限：已持有者不会被抢占，新来的按配置上限排队。
    */
   function forceHold(key, owner, limit) {
     const snap = gate.snapshot(key);
@@ -335,7 +337,7 @@ export function createModelGateExtension(options = {}) {
          * 额度满 → FIFO 排队等；等到了自动继续（AC-3）。不改 messages：返回 undefined。
          */
         beforeRequest: async (_request, api, context) => {
-          const conversationId = String(api.conversationId);
+          const conversationId = api.conversationId;
           const ref = await modelRefOf(api, conversationId, context);
           if (!ref) return undefined;
           await waitForQuota({ api, context, provider: ref.provider, modelId: ref.modelId, signal: context.abortSignal });
@@ -343,13 +345,13 @@ export function createModelGateExtension(options = {}) {
         },
         /**
          * 正常回答结束：还额度（AC-2 / AC-4 的 afterRun 这一条）。
-         * 失败 / 中止 / 崩溃不走 afterRun → 由对账（reconcile）+ 租约过期兜底归还。
+         * 失败 / 中止 / 崩溃不走 afterRun → 由 reconcile 与租约过期兜底归还。
          */
         afterRun: async (_run, api, context) => {
-          const conversationId = String(api.conversationId);
+          const conversationId = api.conversationId;
           const ref = await modelRefOf(api, conversationId, context);
           if (ref) gateRelease(conversationId, ref.provider, ref.modelId);
-          else gate.releaseOwner(conversationId);
+          else gate.releaseOwner(ownerOf(conversationId));
           return undefined;
         },
       }),
@@ -358,12 +360,10 @@ export function createModelGateExtension(options = {}) {
          * 压缩同样受闸门约束（AC-7）：走同一个闸门函数（waitForQuota / gateAcquire）。
          * - 会话里已有运行持有额度 → 幂等 acquire（内核幂等），不额外占；
          * - 空闲会话上的压缩 → 单独占一份；
-         * 压缩结束时的归还：beforeCompact 之后 durable 先跑 select 再跑 summarize；
-         *   压缩任务自己的 hook 没有「后」钩子，所以压缩结束后由该会话的下一次对账 / 心跳归还
-         *   （空闲会话没有别的 hook 在跑，active 里没有它 → reconcile 立刻还）。
+         * 压缩结束时的归还：该会话的下一轮对账 / 心跳发现 durable 已经没有活跃 run 就归还。
          */
         beforeCompact: async (_compaction, api, context) => {
-          const conversationId = String(api.conversationId);
+          const conversationId = api.conversationId;
           const ref = await modelRefOf(api, conversationId, context);
           if (!ref) return undefined;
           await waitForQuota({ api, context, provider: ref.provider, modelId: ref.modelId, signal: context.abortSignal });
@@ -380,16 +380,16 @@ export function createModelGateExtension(options = {}) {
     gateRelease,
     waitForQuota,
     reconcile,
+    reconcileSync,
     rebuildFromDurable,
+    attachLiveRunProbe,
     startHeartbeat,
     stopHeartbeat,
     close,
     heartbeatMs,
-    holdingSnapshot: () => [...holdingKey.entries()].map(([owner, key]) => ({ owner, key })),
-    hasLiveRun,
-    isActive: (owner) => active.has(String(owner)),
-    /** 观测 / 状态快照用：某会话是否正在排队等额度（AC-10）。 */
-    isQueued: (conversationId) => gate.waitingKeyOf(String(conversationId)) !== null,
+    holdingSnapshot: () => [...holding.entries()].map(([owner, key]) => ({ owner, key })),
+    /** 状态快照用（AC-10）：某会话是否正在排队等额度。 */
+    isQueued: (conversationId) => gate.waitingKeyOf(ownerOf(conversationId)) !== null,
     queuedOwners: () => gate.queuedOwners(),
   };
 }
