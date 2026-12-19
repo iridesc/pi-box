@@ -162,6 +162,32 @@ function loadUnread() {
 }
 let unreadConversations = loadUnread();
 const previousConvStatus = new Map();
+
+/** 「面向人类」判定（票 #150 AC-4，纯函数）：会话来源属于项目主会话或手动新建，
+ *  或该会话被人类发过消息（humanIntervened，票 #149 的标记）。派生子会话与定时任务会话
+ *  即使跑完也不算面向人类——不产生待读、不弹通知、不加角标、左栏 ⚙ 不闪。 */
+function isHumanFacingConversation(conversation) {
+  if (!conversation) return false;
+  if (conversation.humanIntervened === true) return true;
+  return conversation.source === "main" || conversation.source === "manual";
+}
+
+/** 状态 → 会话行状态点形态映射（票 #150 AC-2/AC-3，纯函数）。
+ *  返回 { kind, label }：kind ∈ "running"（绿闪）/ "error"（红静）/ "unread"（蓝静）；
+ *  返回 null 表示不渲染状态点元素（空闲且无待读、未知状态、排队等额度）。 */
+function conversationStatusDotPresentation(conversation, { unread = false } = {}) {
+  const status = conversation?.status ?? "idle";
+  if (status === "running" || status === "waiting-tool" || status === "pending") {
+    return { kind: "running", label: "运行中" };
+  }
+  if (status === "error") {
+    return { kind: "error", label: "上次运行出错" };
+  }
+  if (unread && isHumanFacingConversation(conversation)) {
+    return { kind: "unread", label: "有新结果未查看，点开对应会话后消失" };
+  }
+  return null;
+}
 function saveUnread() {
   try {
     localStorage.setItem(UNREAD_STORAGE_KEY, JSON.stringify([...unreadConversations].slice(-500)));
@@ -185,9 +211,9 @@ function trackUnreadConversations(conversations) {
       // 只有「页面在前台且正看着这个会话」才算真的看过了；
       // 切到后台时即便它还选中着，也应该标未读并提醒。
       const viewing = pageVisible && selected?.type === "conversation" && String(selected.id) === id;
-      // 定时任务的独立会话跑完就完，结果不回给助理/用户，不该当成「待查看」。
-      const backgroundOnly = conv.source === "schedule";
-      if (!viewing && !backgroundOnly && !unreadConversations.has(id)) {
+      // 票 #150 AC-4/AC-5：待读只对「面向人类的会话」成立——派生子会话与定时任务会话
+      // 跑完不标未读（三者都不触发：桌面通知、标题角标、左栏 ⚙ 蓝闪都由这份未读集合驱动）。
+      if (!viewing && isHumanFacingConversation(conv) && !unreadConversations.has(id)) {
         unreadConversations.add(id);
         finished.push(conv);
         changed = true;
@@ -2634,11 +2660,12 @@ function bucketSessions(conversations, { now = Date.now(), isUnread } = {}) {
   };
 }
 
-/** 创建一个会话列表条目节点（结构固定，后续只 patch 文本与 class）。 */
+/** 创建一个会话列表条目节点（结构固定，后续只 patch 文本与 class）。
+ *  票 #150 AC-1：行首不再有独立圆点；状态点在标题行末尾的操作按钮位，
+ *  固定顺序 [状态点][重命名][删除]；无状态时不渲染状态点元素（懒创建）。 */
 function createSessionItemNode(conversation) {
   const item = el("div", "session-item");
   item.dataset.convId = String(conversation.id);
-  const dot = el("span", "session-dot");
   const titleDiv = el("div", "session-title");
   const titleText = el("span", "session-title-text");
   const renameBtn = el("button", "session-rename", "✎");
@@ -2650,11 +2677,10 @@ function createSessionItemNode(conversation) {
   titleDiv.appendChild(titleText);
   titleDiv.appendChild(renameBtn);
   titleDiv.appendChild(deleteBtn);
-  item.appendChild(dot);
   item.appendChild(titleDiv);
   const meta = el("div", "session-meta");
   item.appendChild(meta);
-  const entry = { node: item, dot, titleText, meta, conv: conversation, deleteBtn };
+  const entry = { node: item, dot: null, titleDiv, titleText, meta, conv: conversation, deleteBtn };
   renameBtn.onclick = (ev) => {
     ev.stopPropagation();
     renameConversation(entry.conv);
@@ -2672,14 +2698,32 @@ function createSessionItemNode(conversation) {
   return entry;
 }
 
-/** 只更新变化的字段：状态点 class/提示、标题、meta 文本、选中态。 */
+/** 只更新变化的字段：状态点形态、标题、meta 文本、选中态。
+ *  票 #150 AC-2/AC-3：状态点常驻可见（不受悬停态影响），按映射懒创建/移除：
+ *  无状态时不渲染元素；有色/悬停文字/无障碍标签（role="img" + aria-label）。 */
 function patchSessionItemNode(entry, conversation) {
   entry.conv = conversation;
-  const status = conversation.status ?? "idle";
-  const dotClass = `session-dot session-dot-${status}`;
-  if (entry.dot.className !== dotClass) {
-    entry.dot.className = dotClass;
-    entry.dot.title = agentStatusLabel(status);
+  const presentation = conversationStatusDotPresentation(conversation, {
+    unread: unreadConversations.has(String(conversation.id)),
+  });
+  if (!presentation) {
+    if (entry.dot) {
+      entry.dot.remove();
+      entry.dot = null;
+    }
+  } else {
+    if (!entry.dot) {
+      entry.dot = el("span", "session-status-dot");
+      entry.dot.setAttribute("role", "img");
+      // 顺序固定 [状态点][重命名][删除]：插在重命名按钮之前，不被悬停态挤走。
+      entry.titleDiv.insertBefore(entry.dot, entry.titleDiv.children[1]);
+    }
+    const dotClass = `session-status-dot session-status-dot-${presentation.kind}`;
+    if (entry.dot.className !== dotClass) entry.dot.className = dotClass;
+    if (entry.dot.title !== presentation.label) entry.dot.title = presentation.label;
+    if (entry.dot.getAttribute("aria-label") !== presentation.label) {
+      entry.dot.setAttribute("aria-label", presentation.label);
+    }
   }
   const title = conversationDisplayTitle(conversation);
   if (entry.titleText.textContent !== title) entry.titleText.textContent = title;
