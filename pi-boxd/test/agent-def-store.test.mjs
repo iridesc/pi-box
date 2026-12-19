@@ -239,6 +239,51 @@ test("AC-3 迁移：扫描旧文件导入数据库，全部导入成功后删除
   }
 });
 
+test("AC-3 迁移失败回滚：导入事务失败 → 抛出且旧文件一个都不删（原子语义）", async () => {
+  const legacy = join(root, "workspace", "atomic");
+  await mkdir(join(legacy, ".pi", "agents"), { recursive: true });
+  await writeFile(join(legacy, ".pi", "assistant.md"), LEGACY_ASSISTANT_MD);
+  await writeFile(join(legacy, ".pi", "agents", "worker.md"), LEGACY_NESTED_MD);
+
+  // 注入 commit 失败：导入事务抛错时，迁移必须整体失败且不删任何旧文件。
+  const failingHarness = new Proxy(harness, {
+    get(target, prop) {
+      if (prop === "commit") {
+        return async () => {
+          throw new Error("模拟存储层写入失败");
+        };
+      }
+      const value = target[prop];
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  initAgentDefStore({ harness: failingHarness, context });
+  try {
+    await assert.rejects(
+      () => migrateAgentDefinitionsFromFileLayer({ at: 9600 }),
+      /模拟存储层写入失败/,
+    );
+  } finally {
+    initAgentDefStore({ harness, context });
+  }
+
+  // 旧文件完好无损（「全部导入成功后才删除」）
+  for (const file of [
+    join(legacy, ".pi", "assistant.md"),
+    join(legacy, ".pi", "agents", "worker.md"),
+  ]) {
+    await stat(file);
+  }
+  // 数据库里没有任何本次迁移的写入
+  assert.equal(await getAgentDef("atomic", null), null);
+  assert.equal(await getAgentDef("atomic", "worker"), null);
+
+  // 恢复后重跑成功（失败不留半提交状态）
+  const result = await migrateAgentDefinitionsFromFileLayer({ at: 9700 });
+  assert.deepEqual(result.imported.sort(), ["atomic/@assistant", "atomic/worker"]);
+  assert.equal(result.deletedFiles, 2);
+});
+
 test("AC-4 迁移幂等：已存在的定义不重复导入、不覆盖；残留旧文件只清理", async () => {
   // 数据库里已有 legacy/research，且被人工编辑过
   await updateAgentDef("legacy", "research", { instructions: "数据库里的新版本" }, { at: 9500 });
