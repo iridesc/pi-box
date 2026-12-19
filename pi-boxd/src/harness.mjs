@@ -52,6 +52,9 @@ import { isDegraded, listDegraded, markDegraded, requestRecovery, repairGuidance
 const context = BACKGROUND_CONTEXT;
 export { context };
 
+/** harness → 它的闸门：状态快照要问「这个会话是不是在排队等额度」（AC-10，票 #209）。 */
+const modelGateByHarness = new WeakMap();
+
 /** 会话的自动压缩配置（票 #112）：按该会话当前目标模型的 contextWindow 换算 Agent 定义上的百分比配置；
  *  未启用 / 模型窗口未知 → null（configure 不传 compaction = 不改动会话既有配置）。 */
 function compactionFor(def, modelRef) {
@@ -183,9 +186,6 @@ export async function createHarness() {
 export function closeModelGate(runtime) {
   try { runtime?.modelGate?.close(); } catch { /* 关停不抛 */ }
 }
-
-/** harness → 它的闸门：状态快照要问「这个会话是不是在排队等额度」（AC-10）。 */
-const modelGateByHarness = new WeakMap();
 
 /** 取某个 harness 的闸门（没装 / 已关 → null）。 */
 export function modelGateOf(harness) {
