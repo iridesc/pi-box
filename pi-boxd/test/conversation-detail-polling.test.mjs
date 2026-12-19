@@ -253,6 +253,8 @@ const SLICED_FUNCTIONS = [
   "prepareConversationBody",
   "startConversationBody",
   "insertPendingTurn",
+  "installBackfillYieldMonitor",
+  "resumeHaltedBackfill",
   "scheduleConversationBackfill",
   "renderConversationBody",
   "pruneConversationRenderCache",
@@ -275,6 +277,9 @@ const SLICED_CONSTS = [
   "CONVERSATION_OLDER_COOLDOWN_MS",
   "BACKFILL_SLICE_BUDGET_MS",
   "BACKFILL_IDLE_TIMEOUT_MS",
+  "BACKFILL_YIELD_QUIET_MS",
+  "BACKFILL_ONDEMAND_MIN_TURNS",
+  "BACKFILL_INTERACTION",
 ];
 
 function makeRuntime({ server }) {
