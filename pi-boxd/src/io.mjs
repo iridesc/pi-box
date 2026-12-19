@@ -38,7 +38,12 @@ const prefsPath = join(DATA_DIR, "prefs.json");
 //   R4 能力（reasoning / input / contextWindow / maxTokens）是模型级，不是来源级。
 //   R5 defaultModel 全局唯一，取代旧的 activeProvider。
 //   R6 未识别的字段原样保留（透传），避免 UI 保存时抹掉用户手写的高级配置。
-const DEFAULT_CONFIG = { version: 4, defaultModel: null, providers: {} };
+//
+// 顶层 modelLimits（票 #209 / ADR 0015）按模型配全局并发上限：
+//   "modelLimits": { "local-qwen/qwen3-35b-a3b": { "maxConcurrency": 2 } }
+// 键是 provider/modelId；未配置 = 不限并发；非法值（0 / 负数 / 非数字）按不限处理而不是报错。
+// 归一化必须显式保留这个字段：v4 归一化只挑已知顶层字段，漏掉它会在下一次保存时被抹掉。
+const DEFAULT_CONFIG = { version: 4, defaultModel: null, providers: {}, modelLimits: {} };
 
 /** 自定义端点支持的协议（与 pi-ai 的 createProvider API 实现一一对应）。 */
 export const CUSTOM_APIS = ["openai-completions", "anthropic-messages"];
@@ -47,6 +52,23 @@ export const CUSTOM_APIS = ["openai-completions", "anthropic-messages"];
 function positiveInt(value, def) {
   const n = Math.round(Number(value));
   return Number.isFinite(n) && n > 0 ? n : def;
+}
+
+/**
+ * modelLimits 归一化（票 #209 AC-1）：键 provider/modelId → `{ maxConcurrency: 正整数 }`。
+ * 非法值（0 / 负数 / 非数字 / 缺字段）一律丢弃（= 按不限处理），不报错。
+ */
+function normalizeModelLimits(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [rawKey, entry] of Object.entries(raw)) {
+    const key = String(rawKey ?? "").trim();
+    if (!key || !entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const value = Number(entry.maxConcurrency);
+    if (!Number.isInteger(value) || value <= 0) continue;
+    out[key] = { maxConcurrency: value };
+  }
+  return out;
 }
 
 /**
@@ -171,13 +193,23 @@ function normalizeConfig(raw) {
       providers: Object.fromEntries(
         Object.entries(raw.providers).map(([id, entry]) => [id, normalizeSourceEntry(entry)]).filter(([, e]) => e),
       ),
+      // 模型并发上限（票 #209 AC-1）：显式保留，非法值按不限（丢弃）。
+      modelLimits: normalizeModelLimits(raw.modelLimits),
     };
   }
   // version 3 / 2 / 1：一律按 v3 结构解释后迁移。
   if (raw && typeof raw === "object" && (raw.providers || raw.provider || raw.custom)) {
-    return migrateV3(raw);
+    return { ...migrateV3(raw), modelLimits: normalizeModelLimits(raw.modelLimits) };
   }
   return structuredClone(DEFAULT_CONFIG);
+}
+
+/** 取某模型的并发上限（provider/modelId）：未配置 / 非法值 → null（不限）。 */
+export function modelLimitOf(cfg, provider, modelId) {
+  const limits = cfg?.modelLimits;
+  const entry = limits && typeof limits === "object" ? limits[`${provider ?? ""}/${modelId ?? ""}`] : undefined;
+  const value = Number(entry?.maxConcurrency);
+  return Number.isInteger(value) && value > 0 ? value : null;
 }
 
 export async function loadConfig() {

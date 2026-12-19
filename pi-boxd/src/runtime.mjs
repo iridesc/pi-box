@@ -9,7 +9,7 @@
 import { cleanDatabase, dueForAutoClean, loadCleanupConfig, pruneAllLogs } from "./cleanup.mjs";
 import { backupDatabase, dueForAutoBackup, loadBackupConfig } from "./backup.mjs";
 import { cleanDestroyedProjects, cleanOrphanConversations, loadPendingDestroy } from "./project-destroy.mjs";
-import { boxSnapshot, boxSnapshotParts, ensureProjectConversations, createHarness, syncAllConfig } from "./harness.mjs";
+import { boxSnapshot, boxSnapshotParts, ensureProjectConversations, createHarness, syncAllConfig, closeModelGate } from "./harness.mjs";
 import { listProjects } from "./agents.mjs";
 import { startProjectScheduler } from "./schedules.mjs";
 import { listDegraded, repairGuidance, setRecoveryTrigger } from "./resilience.mjs";
@@ -87,10 +87,15 @@ async function boot() {
     try {
       await ensureProjectConversations(rt.harness);
       rt.harness.resume();
+      // 票 #209 AC-8：重启后闸门账本清空，按 durable 的活跃运行重建（恢复出来的未完成运行计入占用）。
+      await rt.modelGate?.rebuildFromDurable?.(rt.harness, rt.context).catch((error) => {
+        console.error("[model-gate] 重建账本失败:", error?.message ?? error);
+      });
       scheduler = startProjectScheduler({ harness: rt.harness, context: rt.context, listProjects });
       current = rt;
       return rt;
     } catch (error) {
+      closeModelGate(rt);
       await rt.harness.close(rt.context).catch(() => {});
       await rt.mcpBridge.close?.().catch?.(() => {});
       if (error?.code !== "CONVERSATION_DEGRADED" || attempt >= 2) throw error;
@@ -148,6 +153,8 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
     // 2) 关闭 Harness（含 Storage；WAL 在此 TRUNCATE，之后才轮到 VACUUM 独占）
     step("closing-harness");
     if (previous) {
+      // 票 #209：闸门账本随运行时关闭而清空（内存账本），重建后的运行时按活跃运行重建。
+      closeModelGate(previous);
       const closed = await Promise.race([
         previous.harness.close(previous.context).then(() => true),
         sleep(15000).then(() => false),
@@ -477,6 +484,8 @@ export function startBackupScheduler({ intervalMs = 60_000 } = {}) {
 export function closeScheduler() {
   scheduler?.close();
   scheduler = null;
+  // 票 #209：闸门账本只在内存 —— 进程退出即全部释放（这里一并停掉心跳）。
+  closeModelGate(current);
 }
 
 export function clearRuntime() {

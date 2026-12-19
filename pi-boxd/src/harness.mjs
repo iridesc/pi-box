@@ -43,6 +43,7 @@ import { createImageSliceExtension } from "./image-slices.mjs";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { SkillsExtension } from "./skills-extension.mjs";
 import { ToolGuardExtension } from "./tool-guard-extension.mjs";
+import { createModelGateExtension } from "./model-gate-hook.mjs";
 import { PathGuardExtension } from "./path-guard-extension.mjs";
 import { getStaticBlocks, invalidateStaticCache } from "./snapshot-cache.mjs";
 import { ensureSandbox, conversationSandboxScope, sandboxDirFor, sandboxEnv } from "./runtime-guard.mjs";
@@ -50,6 +51,15 @@ import { isDegraded, listDegraded, markDegraded, requestRecovery, repairGuidance
 
 const context = BACKGROUND_CONTEXT;
 export { context };
+
+/**
+ * 挂在 harness 对象上的闸门（非枚举 symbol 属性，AC-10 / 票 #209）。
+ * 生产路径（index.mjs → routes / boxSnapshot）拿到的是 runtime.mjs 的 forwardProxy
+ * 转发代理：代理的 get trap 把属性读取（含 symbol）转发给裸 harness，所以闸门
+ * 必须挂在 harness 本身上；旧实现用 WeakMap（以裸 harness 为键），代理键永远
+ * 查不到 → 排队状态在生产 /api/state 路径恒为 running（tester 定位的缺陷）。
+ */
+const MODEL_GATE = Symbol("pi-box-model-gate");
 
 /** 会话的自动压缩配置（票 #112）：按该会话当前目标模型的 contextWindow 换算 Agent 定义上的百分比配置；
  *  未启用 / 模型窗口未知 → null（configure 不传 compaction = 不改动会话既有配置）。 */
@@ -118,6 +128,11 @@ export async function createHarness() {
   registry.install(ToolGuardExtension);
   // 工具级路径守卫（票 #74）：按会话项目归属判定受保护面的读/写访问，同样独立于 pi-box 主扩展。
   registry.install(PathGuardExtension);
+  // 模型并发闸门（票 #209 / ADR 0015）：generation.beforeRequest 取额度、afterRun 还额度、
+  // compaction.beforeCompact 走同一个闸门函数。同样独立于 pi-box 主扩展：Agent 会话
+  // （会 remove pi-box 主扩展）也要受同一闸门约束。账本只在内存，随 harness 生命周期。
+  const modelGate = createModelGateExtension();
+  registry.install(modelGate.extension);
 
   // MCP 工具先注册为独立 extension（每个 server 自己声明 codemode namespace，连不上的由
   // bridge 以 pending namespace 声明）；codemode/tool_search 使用 Durable 的嵌套工具机制调用它们。
@@ -160,7 +175,33 @@ export async function createHarness() {
     context,
   );
 
-  return { harness, context, PiBoxExtension: piBoxExt, SubagentExtension, mcpBridge };
+  // 闸门挂在 harness 本身上（非枚举 symbol）：转发代理也能读到（AC-10，见 MODEL_GATE 注释）。
+  Object.defineProperty(harness, MODEL_GATE, { value: modelGate });
+  // 闸门对账探针：读某会话的 durable 活跃情况 —— generation 运行（LiveDoc.run）或
+  // 压缩任务（LiveDoc.compactions，压缩从不写 run，评审 finding F-1）任一活跃就续租，
+  // 都没了就归还额度（AC-4 的失败 / 中止归还路径 + AC-5 的租约心跳）。
+  modelGate.attachLiveRunProbe(async (conversationId) => {
+    const live = await harness.snapshot(LiveDoc, Number(conversationId), context);
+    return { run: Boolean(live?.run), compaction: (live?.compactions?.length ?? 0) > 0 };
+  });
+  // 闸门心跳：对账 + 租约过期回收（AC-4 / AC-5）。harness 关闭时由 closeModelGate 停掉。
+  modelGate.startHeartbeat();
+
+  return { harness, context, PiBoxExtension: piBoxExt, SubagentExtension, mcpBridge, modelGate };
+}
+
+/** 停掉某个运行时里闸门的心跳（harness 关闭 / 运行时重建时调用；幂等）。 */
+export function closeModelGate(runtime) {
+  try { runtime?.modelGate?.close(); } catch { /* 关停不抛 */ }
+}
+
+/** 取某个 harness 的闸门（没装 / 已关 → null；转发代理穿透到裸 harness）。 */
+export function modelGateOf(harness) {
+  try {
+    return harness?.[MODEL_GATE] ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** 给定 harness，为项目目录里的每个项目确保有一个主会话（项目助理）。
@@ -631,8 +672,15 @@ export async function syncAllConfig(harness) {
   invalidateStaticCache();
 }
 
-/** 把 LiveState 折叠成前端可消费的 agent 状态字符串。 */
-function deriveAgentStatus(live) {
+/**
+ * 把 LiveState 折叠成前端可消费的 agent 状态字符串。
+ *
+ * 排队等额度（AC-10 / ADR 0015「排队中」一档）排在 running 之前：会话有活跃运行（`live.run`）
+ * 但还没拿到模型并发额度 —— 它既不是运行中（尚未持有额度、还没真正开始），也不是
+ * waiting-tool（还没跑到工具），也不是 idle。`queued` 这个值就是「排队中」的独立状态。
+ */
+export function deriveAgentStatus(live, { queued = false } = {}) {
+  if (queued) return "queued";
   if (!live?.run) return "idle";
   const tools = live.tools ?? [];
   // 有工具正在跑（产生输出 / 等待 IO）→ running；其它工具都已结束但至少存在 → waiting-tool。
@@ -641,8 +689,8 @@ function deriveAgentStatus(live) {
   return "running";
 }
 
-/** 状态活跃度排序：取「最活跃的那个会话」代表一个 Agent / 助理。 */
-const ACTOR_STATUS_RANK = { running: 4, "waiting-tool": 3, pending: 2, idle: 1 };
+/** 状态活跃度排序：取「最活跃的那个会话」代表一个 Agent / 助理（排队中高于 running）。 */
+const ACTOR_STATUS_RANK = { queued: 5, running: 4, "waiting-tool": 3, pending: 2, idle: 1 };
 
 /**
  * 把某个项目的会话聚合成左栏要的两份状态：
@@ -838,6 +886,8 @@ function metaProjectOf(meta) {
  * 会话扫描走 #57 的分页取全（scanAllConversations），不受容错影响。
  */
 async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
+  // AC-10：排队等额度的会话要有可判定的独立状态值（queued）。
+  const gate = modelGateOf(harness);
   const scanned = await scanAllConversations(harness);
 
   // 1.5.0 移除了 harness.taskGraph()：改成取一次 watch 的当前值就停掉（旧代码从不 stop，本身就是泄漏）。
@@ -863,7 +913,8 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
         cwd: agent.cwd,
         instructions: agent.instructions,
         meta,
-        status: deriveAgentStatus(live),
+        // AC-10：排队等额度的会话是独立一档状态（queued），与 running / waiting-tool / idle 区分开。
+        status: deriveAgentStatus(live, { queued: gate?.isQueued(id) === true }),
       });
     } catch (error) {
       // 这个会话的文档损坏 / 物化失败：标成降级（从正常列表隔离），并停下等运行时恢复。
