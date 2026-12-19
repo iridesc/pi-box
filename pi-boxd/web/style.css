@@ -107,6 +107,8 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .session-dot { grid-row: 1 / span 2; align-self: center; width: 8px; height: 8px; border-radius: 50%; background: #58a6ff; }
 .session-dot-running { background: #3fb950; animation: agent-pulse 1s ease-in-out infinite; }
 .session-dot-waiting-tool { background: var(--warn-fg); animation: agent-pulse 1.3s ease-in-out infinite; }
+/* 票 #211 AC-5：排队中等额度是独立一档徽标（黄色慢闪，区别于 running / waiting-tool）。 */
+.session-dot-queued { background: #d29922; animation: agent-pulse 1.8s ease-in-out infinite; }
 .session-dot-error { background: #f85149; }
 .session-title { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; color: #c9d1d9; font-weight: 600; }
 .session-title-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
@@ -1486,6 +1488,46 @@ body.mode-reports #file-upload-btn { display: none; }
 .active-session-row:hover { background: #1f2937; }
 .active-session-row-id { color: #8b949e; flex: 0 0 auto; }
 .active-session-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── 模型运行弹窗（票 #211）── */
+.model-run-group { margin-top: 10px; }
+.model-run-group:first-child { margin-top: 0; }
+.model-run-group-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 2px; border-bottom: 1px solid #21262d;
+  font-size: 13px; font-weight: 600; color: #c9d1d9;
+}
+.model-run-model { font-family: ui-monospace, monospace; }
+.model-run-limit { margin-left: auto; font-size: 11px; font-weight: 400; color: #8b949e; white-space: nowrap; }
+.model-run-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 3px 4px; font-size: 12px; min-width: 0;
+}
+.model-run-row-jump { cursor: pointer; border-radius: 4px; }
+.model-run-row-jump:hover { background: #1f2937; }
+.model-run-tag {
+  flex: 0 0 auto; padding: 1px 6px; border-radius: 8px;
+  font-size: 10px; white-space: nowrap;
+  background: #21304a; color: #79c0ff;
+}
+.model-run-type-compaction .model-run-tag { background: #3a2d1a; color: #d29922; }
+.model-run-type-schedule-llm .model-run-tag { background: #1e3327; color: #56d364; }
+.model-run-type-queued .model-run-tag { background: #3d2330; color: #ff7b9c; }
+.model-run-where {
+  min-width: 0; color: #c9d1d9;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.model-run-group-head .model-run-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-run-row > .model-run-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-run-status { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: var(--warn-fg); white-space: nowrap; }
+.model-run-status.status-running { color: #3fb950; }
+.model-run-status.status-queued { color: #d29922; }
+.model-run-queued-head {
+  padding: 5px 4px 2px; font-size: 11px; font-weight: 600; color: #d29922;
+  border-top: 1px dashed #21262d; margin-top: 3px;
+}
+.model-run-position { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: #8b949e; white-space: nowrap; }
+.model-run-waited { flex: 0 0 auto; font-size: 11px; color: #d29922; white-space: nowrap; }
 
 /* 移动端 760px 断点：头像条同样横向滚动，配合 JS 的「＋N」折叠（AC-6）。 */
 @media (max-width: 760px) {

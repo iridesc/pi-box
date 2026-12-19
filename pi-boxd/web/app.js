@@ -206,9 +206,9 @@ async function savePrefsPatch(patch) {
   return r.json();
 }
 
-/** 会话是否正在处理中（有正在运行或等待工具的任务）。 */
+/** 会话是否正在处理中（有正在运行、等待工具或排队中等额度的任务）。 */
 function conversationBusy(conversation) {
-  return ["running", "waiting-tool", "pending"].includes(conversation?.status);
+  return ["running", "waiting-tool", "pending", "queued"].includes(conversation?.status);
 }
 
 /** 会话显示名（重命名前的默认值）。 */
@@ -296,6 +296,8 @@ function agentStatusLabel(status) {
     idle: "空闲",
     running: "运行中",
     "waiting-tool": "等待工具结果",
+    // 票 #211 AC-5：排队中等额度是独立一档，与 running / waiting-tool / idle 区分开。
+    queued: "排队中等额度",
     pending: "待启动",
     error: "上次运行出错",
     unknown: "未启动",
@@ -366,6 +368,7 @@ function render() {
   renderStatus();
   renderActiveAgentStrip();
   renderActiveSessionsModal(); // 票 #96：弹窗开着时随全量重绘同步更新
+  renderModelRunsModal(); // 票 #211：弹窗开着时随全量重绘同步更新
   renderTree();
   if (filesMode) {
     // 文件模式：第二/第四栏由 renderFilePanels 接管，SSE 周期刷新不重绘，避免丢滚动位置和图片重载。
@@ -452,9 +455,9 @@ function diffSnapshot(prev, next) {
   return diff;
 }
 
-/** 会话是否处于「正在干活」状态（这类会话的内容会持续变化）。 */
+/** 会话是否处于「正在干活」状态（这类会话的内容会持续变化；排队中等额度也算）。 */
 function isActiveConversationStatus(status) {
-  return status === "running" || status === "waiting-tool" || status === "pending";
+  return status === "running" || status === "waiting-tool" || status === "pending" || status === "queued";
 }
 
 // ─── 顶栏：活跃 Agent 条（票 #95） ─────────────────────────────────────────────
@@ -2450,7 +2453,7 @@ async function loadOlderConversationDetail(id) {
 }
 
 function conversationAgeBucket(conversation) {
-  if (["running", "waiting-tool", "pending"].includes(conversation.status)) return "recent";
+  if (["running", "waiting-tool", "pending", "queued"].includes(conversation.status)) return "recent";
   const createdAt = new Date(conversation.createdAt ?? 0).getTime();
   if (!createdAt) return "older";
   const age = Date.now() - createdAt;
@@ -2579,7 +2582,7 @@ function renderSessions() {
     .filter((item) => item.project === actor.project && item.actorType === actor.actorType
       && (actor.actorType !== "agent" || (item.agentPath ?? item.actorName) === actorIdentity))
     .sort((a, b) => {
-      const active = (value) => value.status === "running" || value.status === "waiting-tool" ? 1 : 0;
+      const active = (value) => value.status === "running" || value.status === "waiting-tool" || value.status === "queued" ? 1 : 0;
       return active(b) - active(a) || String(b.createdAt ?? b.id).localeCompare(String(a.createdAt ?? b.id));
     });
   if (conversations.length === 0) {
@@ -5496,6 +5499,167 @@ if (typeof window !== "undefined") {
   window.addEventListener("resize", () => renderActiveAgentStrip());
 }
 
+// ─── 模型运行弹窗（票 #211）：按模型分组列出正在吃模型的运行 + 排队等待 ────────
+
+/** 运行类型 → 中文标签（与后端 model-runs.mjs 的 MODEL_RUN_TYPES 同一组值）。 */
+const MODEL_RUN_TYPE_LABEL = {
+  session: "会话运行",
+  compaction: "压缩",
+  "schedule-llm": "定时任务 LLM 段",
+  queued: "排队等待",
+};
+
+/** 排队已等待时长的紧凑格式（秒 → 「37s」/「4m 05s」/「1h 02m」）。 */
+function formatWaitedMs(ms) {
+  const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes}m ${String(total % 60).padStart(2, "0")}s`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/** 纯函数（AC-1/AC-3）：快照 modelRuns → 弹窗结构（标签 + 排队已等待时长现算）。
+ *  已等待时长在前端算（服务端只给 enqueuedAt），配合 1s 定时器让等待时长跳动，
+ *  不依赖 SSE 每秒推一次。输入形状见 src/model-runs.mjs。 */
+function deriveModelRuns(snapshot, now = Date.now()) {
+  const modelRuns = snapshot?.modelRuns;
+  const groups = Array.isArray(modelRuns?.groups) ? modelRuns.groups : [];
+  return groups.map((group) => ({
+    key: group.key,
+    limit: Number.isInteger(group.limit) && group.limit > 0 ? group.limit : null,
+    runs: (group.runs ?? []).map((run) => ({
+      type: run.type,
+      typeLabel: MODEL_RUN_TYPE_LABEL[run.type] ?? run.type,
+      status: run.status,
+      statusLabel: agentStatusLabel(run.status),
+      conversationId: run.conversationId ?? null,
+      project: run.project ?? null,
+      title: run.title ?? null,
+      scheduleName: run.scheduleName ?? null,
+      trigger: run.trigger ?? null,
+      blocking: run.blocking === true,
+    })),
+    queued: (group.queued ?? []).map((item) => ({
+      conversationId: item.conversationId ?? null,
+      project: item.project ?? null,
+      title: item.title ?? null,
+      position: item.position ?? null,
+      waitedLabel: item.enqueuedAt != null ? formatWaitedMs(now - item.enqueuedAt) : "—",
+    })),
+  }));
+}
+
+function openModelRunsModal() {
+  const modal = document.getElementById("model-runs-modal");
+  if (!modal) return;
+  const body = document.getElementById("model-runs-body");
+  if (body) body.dataset.signature = ""; // 打开时强制重建
+  modal.classList.remove("hidden");
+  startModelRunsTicker();
+  renderModelRunsModal();
+}
+
+function closeModelRunsModal() {
+  document.getElementById("model-runs-modal")?.classList.add("hidden");
+  stopModelRunsTicker();
+}
+
+// 弹窗开着时每 1s 重算一次排队等待时长（不依赖 SSE 推送节奏）；
+// 内容签名没变时 renderModelRunsModal 不动 DOM。
+let modelRunsTicker = null;
+function startModelRunsTicker() {
+  if (modelRunsTicker) return;
+  modelRunsTicker = setInterval(() => renderModelRunsModal(), 1000);
+}
+function stopModelRunsTicker() {
+  if (!modelRunsTicker) return;
+  clearInterval(modelRunsTicker);
+  modelRunsTicker = null;
+}
+
+/** 弹窗开着时随 SSE 快照 / 定时器实时刷新（AC-4）：内容签名没变不动 DOM。 */
+function renderModelRunsModal() {
+  const modal = document.getElementById("model-runs-modal");
+  if (!modal || modal.classList.contains("hidden")) return;
+  const body = document.getElementById("model-runs-body");
+  if (!body) return;
+  const sections = deriveModelRuns(state);
+  const signature = JSON.stringify(sections);
+  if (body.dataset.signature === signature) return;
+  body.dataset.signature = signature;
+  const scroll = body.parentElement; // .modal-body 是滚动容器
+  const prevScroll = scroll ? scroll.scrollTop : 0;
+  while (body.firstChild) body.removeChild(body.firstChild);
+  if (sections.length === 0) {
+    body.className = "active-sessions-placeholder";
+    body.textContent = "当前没有任何正在吃模型的运行";
+    if (scroll) scroll.scrollTop = 0;
+    return;
+  }
+  body.className = "";
+  for (const section of sections) {
+    const groupEl = el("div", "model-run-group");
+    const head = el("div", "model-run-group-head");
+    head.appendChild(el("span", "model-run-model", section.key));
+    head.appendChild(el("span", "model-run-limit",
+      section.limit === null ? "不限并发" : `上限 ${section.limit} 并发`));
+    groupEl.appendChild(head);
+    for (const run of section.runs) {
+      const row = el("div", `model-run-row model-run-type-${run.type}`);
+      row.appendChild(el("span", "model-run-tag", run.typeLabel));
+      const where = el("span", "model-run-where",
+        `${run.project ?? "—"} · ${run.title ?? (run.conversationId != null ? `会话 #${run.conversationId}` : "—")}`);
+      if (run.scheduleName) where.title = `定时任务：${run.scheduleName}`;
+      row.appendChild(where);
+      row.appendChild(el("span", "model-run-model muted", section.key));
+      row.appendChild(el("span", `model-run-status status-${run.status}`, run.statusLabel));
+      if (run.conversationId != null) {
+        row.classList.add("model-run-row-jump");
+        row.title = `跳转到会话 #${run.conversationId}`;
+        row.onclick = () => jumpToModelRunConversation(run.conversationId, run.project);
+      }
+      groupEl.appendChild(row);
+    }
+    if (section.queued.length > 0) {
+      groupEl.appendChild(el("div", "model-run-queued-head", `排队等待（${section.queued.length}）`));
+      for (const item of section.queued) {
+        const row = el("div", "model-run-row model-run-type-queued");
+        row.appendChild(el("span", "model-run-tag", "排队等待"));
+        row.appendChild(el("span", "model-run-where",
+          `${item.project ?? "—"} · ${item.title ?? (item.conversationId != null ? `会话 #${item.conversationId}` : "—")}`));
+        row.appendChild(el("span", "model-run-position",
+          item.position != null ? `位置 ${item.position}` : "位置 —"));
+        row.appendChild(el("span", "model-run-waited", `已等待 ${item.waitedLabel}`));
+        if (item.conversationId != null) {
+          row.classList.add("model-run-row-jump");
+          row.title = `跳转到会话 #${item.conversationId}`;
+          row.onclick = () => jumpToModelRunConversation(item.conversationId, item.project);
+        }
+        groupEl.appendChild(row);
+      }
+    }
+    body.appendChild(groupEl);
+  }
+  if (scroll) scroll.scrollTop = prevScroll;
+}
+
+/** 模型运行行 → 跳转到对应会话（同活跃会话弹窗的跳转路径）。 */
+function jumpToModelRunConversation(conversationId, project) {
+  const conv = (state?.conversations ?? []).find((c) => String(c.id) === String(conversationId));
+  if (!conv) return;
+  expandedProjects.add(conv.project ?? project);
+  selected = { type: "conversation", project: conv.project ?? project, id: String(conversationId) };
+  setMobilePanel("view");
+  closeModelRunsModal();
+  render();
+}
+
+document.getElementById("open-model-runs").onclick = openModelRunsModal;
+document.getElementById("close-model-runs").onclick = closeModelRunsModal;
+document.getElementById("model-runs-modal").onclick = (ev) => {
+  if (ev.target.id === "model-runs-modal") closeModelRunsModal();
+};
+
 // ─── 系统设置弹窗（两栏：左侧导航 + 右侧内容） ────────────────────────────────────────
 let settingsLoadedTabs = new Set();
 
@@ -5508,6 +5672,7 @@ async function openSettingsModal(tab) {
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && !document.getElementById("settings-modal").classList.contains("hidden")) closeSettings();
   if (ev.key === "Escape") closeActiveSessionsModal();
+  if (ev.key === "Escape") closeModelRunsModal();
 });
 
 async function switchSettingsTab(tab) {
@@ -7943,6 +8108,7 @@ function applySnapshotDiff(prev, diff) {
     if (diff.projects || diff.agents) renderTree();
     if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
     renderActiveSessionsModal(); // 票 #96：SSE 驱动弹窗实时更新（AC-5）
+    renderModelRunsModal(); // 票 #211：SSE 驱动模型运行弹窗实时更新（AC-4）
     if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
     if (selected.type === "files") {
       ensureFileBrowser(selected.project);
@@ -7956,6 +8122,7 @@ function applySnapshotDiff(prev, diff) {
   if (diff.projects || diff.agents) renderTree();
   if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
   renderActiveSessionsModal(); // 票 #96：SSE 驱动弹窗实时更新（AC-5）
+  renderModelRunsModal(); // 票 #211：SSE 驱动模型运行弹窗实时更新（AC-4）
   // 报告数据不在快照里，靠 TTL 自己刷新（agent 刚发完报告能很快看到）。
   if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
   if (diff.conversations.size > 0 || diff.conversationList) renderSessions();

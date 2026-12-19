@@ -13,6 +13,7 @@
   <header>
     <h1>pi-box</h1>
     <div id="status-bar" class="status"></div>
+    <button id="open-model-runs" title="模型运行：按模型分组查看正在吃模型的运行与排队等待">⚡ 模型运行</button>
     <span id="sse-indicator" class="sse-indicator sse-ok" title="SSE 已连接">🟢</span>
     <div id="active-agent-strip" class="active-agent-strip hidden" role="group" aria-label="活跃 Agent" title="活跃 Agent"></div>
     <button id="open-settings" title="系统设置（模型 / Skills / MCP / 系统）">⚙ 设置</button>
@@ -33,6 +34,18 @@
       </div>
       <div class="modal-body active-sessions-scroll">
         <div id="active-sessions-body" class="active-sessions-placeholder">当前没有正在运行的会话</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="model-runs-modal" class="modal hidden" aria-label="模型运行">
+    <div class="modal-content modal-sessions">
+      <div class="modal-head">
+        <h2>模型运行</h2>
+        <button id="close-model-runs" class="close-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body active-sessions-scroll">
+        <div id="model-runs-body" class="active-sessions-placeholder">当前没有任何正在吃模型的运行</div>
       </div>
     </div>
   </div>

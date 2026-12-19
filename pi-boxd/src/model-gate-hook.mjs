@@ -401,6 +401,8 @@ export function createModelGateExtension(options = {}) {
     /** 状态快照用（AC-10）：某会话是否正在排队等额度。 */
     isQueued: (conversationId) => gate.waitingKeyOf(ownerOf(conversationId)) !== null,
     queuedOwners: () => gate.queuedOwners(),
+    /** 全部排队等待者的拍平快照（票 #211「模型运行」视图：位置 + 入队时刻 + 上限）。 */
+    queuedSnapshot: () => gate.queuedSnapshot(),
   };
 }
 
