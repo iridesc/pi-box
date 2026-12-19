@@ -11,7 +11,7 @@ pi-box 是一个多项目 Agent 管理台：把持久化会话能力包装成项
 _Avoid_: 根 agent、元 agent
 
 **Agent 定义（Definition）**:
-一个 Agent 的静态配置：提示词、模型、工具集、以及它在项目内的位置。
+一个 Agent 的静态配置：提示词、模型、工具集、以及它在层级中的位置。统一定义存放在 pi-durable 数据库文档族中（session scope、可回溯 rewindable），以 key 路径标识（`<项目>/<agentPath>`，元项目为 `meta/<agentPath>`，助理为保留 key `@assistant`）；每次编辑保留 revision 历史，可回读与回滚。决策过程见 `docs/adr/0014-agent-definitions-in-durable-database.md`。
 _Avoid_: 角色、配置文件
 
 **Agent 会话（Session）**:
@@ -52,17 +52,9 @@ _Avoid_: 继承提示词、父级提示词、上级提示词、系统提示词�
 属于某个项目、随该项目生效的 Agent。
 _Avoid_: 私有 agent、局部 agent
 
-**全局 Agent**:
-存放在全局库、可被任意项目复用的 Agent 本体。它本质仍是 Agent；被某个助理显式启用后，即成为该助理的直属 Agent。
-_Avoid_: 全局模板、共享模板
-
 **元项目（Meta Project）**:
-以平台管理员视角组织的管理项目，不属于任何业务项目，其助理不可被程序改写。
+以平台管理员视角组织的管理项目，不属于任何业务项目；其助理与 Agent 定义与其他项目一视同仁，统一通过 Web UI / API 管理。
 _Avoid_: 超级项目、平台项目
-
-**启用（Enable）**:
-助理显式把全局 Agent 纳入本项目可派发范围。启用是单向的授权动作，不建立父子关系。
-_Avoid_: 挂载、引用、继承
 
 **锁定（Locked）**:
 Agent 定义被标记为受保护，不可被删除或改写。锁定的后代会阻止其上级被删除。
@@ -137,7 +129,7 @@ _Avoid_: 任务栏、托盘、头像栏
 _Avoid_: 任务面板、会话总览
 
 **Agent 树** (见上文「同级内唯一标识」的 **Agent 路径**):
-项目内由磁盘目录层级决定的 Agent 父子关系：项目助理为根，其**直属 Agent** 为第一层，更深层级依此类推。
+项目内由数据库 key 路径层级决定的 Agent 父子关系：项目助理为根，其**直属 Agent** 为第一层，更深层级依此类推。
 _Avoid_: 组织树、调用树
 
 ### 上下文与压缩

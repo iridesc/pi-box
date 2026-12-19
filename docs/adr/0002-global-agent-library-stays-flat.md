@@ -1,5 +1,7 @@
 # 全局 Agent 库保持扁平并与项目树隔离
 
+> **已被取代（Superseded）**：本 ADR 已被 [ADR 0014（Agent 定义统一存入 pi-durable 数据库，废除全局 Agent 库）](0014-agent-definitions-in-durable-database.md) 取代——全局 Agent 库概念已废除，所有 Agent 定义统一入库。以下内容仅作历史记录保留。
+
 全局 Agent 库仍是平铺的一层，不参与项目内的目录嵌套；被助理启用后，它作为该助理的直属 Agent 出现，但自身没有下级。
 
 ## 决策
