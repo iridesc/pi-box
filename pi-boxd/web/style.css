@@ -59,6 +59,27 @@ main {
 #panel-tasks { display: none; }
 section { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid #21262d; }
 section:last-child { border-right: none; }
+
+/* ── #145：项目/会话栏拖宽把手 ─────────────────────────────────────────
+   把手绝对定位在各自栏内（栏为定位基准）；拖动结果由 JS 写入 main 的内联
+   变量（--col-tree / --col-sessions），内联变量优先于各模式块（mode-files /
+   mode-reports）与断点（≤1180px）里的栏宽，因此拖出的宽度在默认/文件/报告
+   三套模式下均生效（AC-4）。≤760px 移动端不渲染把手、也不应用记忆宽度（AC-5，
+   见移动端媒体查询里的 display:none 与 JS 的清场逻辑）。 */
+#panel-tree, #panel-sessions { position: relative; }
+.col-resizer {
+  position: absolute; top: 0; bottom: 0; right: -3px; width: 6px;
+  z-index: 30; cursor: col-resize; touch-action: none;
+}
+.col-resizer::after {
+  content: ""; position: absolute; top: 0; bottom: 0; right: 2px; width: 2px;
+  background: transparent;
+}
+.col-resizer:hover::after, .col-resizer.dragging::after { background: #58a6ff; }
+/* 拖动过程：禁选中、禁一切宽度动画（AC-2）；仅松手按边界归位时由 JS 短暂
+   挂 col-settle 类补一次 transition，动画结束即移除。 */
+body.col-dragging { user-select: none; cursor: col-resize; }
+main.col-settle { transition: grid-template-columns 150ms ease; }
 /* 正常态/报告态对话区是最右可见栏，去掉右边框，避免屏幕边缘多出一条线。 */
 body:not(.mode-files) #panel-view { border-right: none; }
 
@@ -587,6 +608,9 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
   .form-row { align-items: stretch; flex-direction: column; gap: 4px; }
   .form-row label { width: auto; }
   .form-actions { flex-wrap: wrap; }
+
+  /* #145 AC-5：移动端不渲染拖动手把（单栏 tab 行为不变）。 */
+  .col-resizer { display: none; }
 
   .modal { align-items: stretch; }
   .modal-content, .modal-settings {
