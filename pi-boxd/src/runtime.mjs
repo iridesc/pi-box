@@ -14,6 +14,7 @@ import { listProjects } from "./agents.mjs";
 import { startProjectScheduler } from "./schedules.mjs";
 import { listDegraded, repairGuidance, setRecoveryTrigger } from "./resilience.mjs";
 import { versionOf } from "./snapshot-cache.mjs";
+import { emptyModelRuns } from "./model-runs.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -289,6 +290,8 @@ export function maintenanceSnapshot() {
       metaDir: null,
       agentsStatus: {},
       assistantStatus: {},
+      // 票 #211：维护态下没有运行可列，给空形状保持字段一致。
+      modelRuns: emptyModelRuns(),
       degradedConversations: listDegraded(),
       repair: repairGuidance(),
       maintenance: maintenance ? { ...maintenance, recovering: isRecovering() } : null,

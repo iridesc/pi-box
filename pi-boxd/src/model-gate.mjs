@@ -155,7 +155,9 @@ export function createModelGate({ now = () => Date.now(), leaseMs = DEFAULT_LEAS
     }
     let resolve;
     const promise = new Promise((r) => { resolve = r; });
-    group.queue.push({ owner, resolve, promise });
+    // enqueuedAt：入队时刻（票 #211）。「模型运行」视图要显示排队位置与已等待时长，
+    // 已等待时长 = 快照时刻 − enqueuedAt；只是数据字段，不影响排队语义。
+    group.queue.push({ owner, resolve, promise, enqueuedAt: current() });
     waiting.set(owner, { key });
     return { granted: false, wait: promise, position: group.queue.length };
   }
@@ -253,8 +255,23 @@ export function createModelGate({ now = () => Date.now(), leaseMs = DEFAULT_LEAS
         startedAt: lease.startedAt,
         renewedAt: lease.renewedAt,
       })),
-      queued: group.queue.map((item, index) => ({ owner: item.owner, position: index + 1 })),
+      queued: group.queue.map((item, index) => ({ owner: item.owner, position: index + 1, enqueuedAt: item.enqueuedAt })),
     };
+  }
+
+  /**
+   * 全部 key 的排队账本快照（票 #211「模型运行」视图用）：拍平的等待者列表，
+   * 每条 { key, limit, owner, position, enqueuedAt }。按 key（插入序）+ 位置排列。
+   * 纯读取，不改账本；没有排队时返回 []。
+   */
+  function queuedSnapshot() {
+    const out = [];
+    for (const [key, group] of groups) {
+      for (const [index, item] of group.queue.entries()) {
+        out.push({ key, limit: group.limit, owner: item.owner, position: index + 1, enqueuedAt: item.enqueuedAt });
+      }
+    }
+    return out;
   }
 
   return {
@@ -269,6 +286,7 @@ export function createModelGate({ now = () => Date.now(), leaseMs = DEFAULT_LEAS
     waitingKeyOf,
     queuedOwners,
     snapshot,
+    queuedSnapshot,
     get leaseMs() { return leaseMs; },
   };
 }

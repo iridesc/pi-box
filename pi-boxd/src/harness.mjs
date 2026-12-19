@@ -44,6 +44,7 @@ import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/p
 import { SkillsExtension } from "./skills-extension.mjs";
 import { ToolGuardExtension } from "./tool-guard-extension.mjs";
 import { createModelGateExtension } from "./model-gate-hook.mjs";
+import { buildModelRuns } from "./model-runs.mjs";
 import { PathGuardExtension } from "./path-guard-extension.mjs";
 import { getStaticBlocks, invalidateStaticCache } from "./snapshot-cache.mjs";
 import { ensureSandbox, conversationSandboxScope, sandboxDirFor, sandboxEnv } from "./runtime-guard.mjs";
@@ -915,6 +916,18 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
         meta,
         // AC-10：排队等额度的会话是独立一档状态（queued），与 running / waiting-tool / idle 区分开。
         status: deriveAgentStatus(live, { queued: gate?.isQueued(id) === true }),
+        // 票 #211「模型运行」视图需要的字段：目标模型 / 活跃运行 / 活跃压缩 /
+        // 运行记录关联键。都放在内部 info 里，不进会话摘要（快照瘦身守卫）。
+        model: agent?.model?.provider && agent?.model?.modelId
+          ? `${agent.model.provider}/${agent.model.modelId}` : null,
+        hasRun: Boolean(live?.run),
+        scheduleRunId: meta?.scheduleRunId ?? null,
+        compactions: (Array.isArray(live?.compactions) ? live.compactions : []).map((entry) => ({
+          taskId: entry?.taskId ?? null,
+          trigger: entry?.trigger ?? null,
+          blocking: entry?.blocking === true,
+          attempt: Number.isInteger(entry?.attempt) ? entry.attempt : null,
+        })),
       });
     } catch (error) {
       // 这个会话的文档损坏 / 物化失败：标成降级（从正常列表隔离），并停下等运行时恢复。
@@ -1002,6 +1015,32 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
     agentsStatus[p] = aggregated.agents;
     assistantStatus[p] = aggregated.assistant;
   }
+  // 票 #211「模型运行」视图：按模型分组列出正在吃模型的运行 + 排队等待。
+  // 排队数据来自闸门账本（#209 的 queuedSnapshot）；定时任务运行记录来自静态块
+  // （runsByProject，TTL 缓存 2s）；服务端不算已等待时长（前端用 enqueuedAt 现算，
+  // 避免每秒快照都变化把「只推变化」的 SSE 打满）。
+  const modelRuns = buildModelRuns(
+    activeConversations.map((c) => {
+      const info = infoById.get(c.id) ?? {};
+      return {
+        id: c.id,
+        project: c.project ?? null,
+        title: c.title ?? null,
+        status: c.status ?? "idle",
+        source: c.source ?? null,
+        scheduleId: c.scheduleId ?? null,
+        // 运行记录关联键（occurrenceId）在内部 info 里：会话摘要不下发该字段（快照瘦身守卫）。
+        scheduleRunId: c.scheduleRunId ?? info.scheduleRunId ?? null,
+        model: info.model ?? null,
+        hasRun: info.hasRun === true,
+        compactions: info.compactions ?? [],
+      };
+    }),
+    {
+      queued: gate?.queuedSnapshot?.() ?? [],
+      scheduleRuns: Object.values(staticParts.runsByProject ?? {}).flat(),
+    },
+  );
   const dynamic = {
     conversations: activeConversations,
     // 交给 boxSnapshotParts：这次快照撞上了会话级故障（durable 会话已 failed），需要重建运行时后再快照。
@@ -1014,6 +1053,7 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
     metaDir: META_DIR,
     agentsStatus,
     assistantStatus,
+    modelRuns,
   };
   return { dynamic, static: { blocks: staticParts.blocks, versions: staticParts.versions } };
 }

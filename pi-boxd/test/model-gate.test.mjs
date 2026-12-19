@@ -293,3 +293,39 @@ test("F-2：排队中新的 acquire 带 limit=null（条目被删/改坏）→ �
   assert.equal(gate.waitingKeyOf("c2"), null);
   assert.equal(gate.waitingKeyOf("c3"), null);
 });
+
+test("票 #211：排队条目记录入队时刻，queuedSnapshot 拍平全部等待者（位置 + enqueuedAt + limit）", () => {
+  const clock = fakeClock(10_000);
+  const gate = createModelGate({ now: clock.now });
+  const other = gateKey("deepseek", "deepseek-chat");
+  assert.equal(gate.acquire(KEY, "c1", 2).granted, true);
+  assert.equal(gate.acquire(other, "d1", 1).granted, true);
+  clock.advance(3_000);
+  assert.equal(gate.acquire(KEY, "c2", 2).granted, true, "还没满");
+  clock.advance(4_000);
+  const w3 = gate.acquire(KEY, "c3", 2);
+  assert.equal(w3.granted, false, "满了，c3 排队");
+  const w4 = gate.acquire(other, "d2", 1);
+  assert.equal(w4.granted, false, "另一组也排队");
+  clock.advance(1_500);
+
+  const snap = gate.snapshot(KEY);
+  assert.equal(snap.queued[0].owner, "c3");
+  assert.equal(snap.queued[0].enqueuedAt, 17_000, "入队时刻 = 入队当时的时钟");
+
+  const flat = gate.queuedSnapshot();
+  assert.equal(flat.length, 2, "两个 key 上的等待者都拍平");
+  const keyEntry = flat.find((item) => item.key === KEY);
+  const otherEntry = flat.find((item) => item.key === other);
+  assert.equal(keyEntry.owner, "c3");
+  assert.equal(keyEntry.position, 1);
+  assert.equal(keyEntry.enqueuedAt, 17_000);
+  assert.equal(keyEntry.limit, 2, "带上限（前端显示「上限 N 并发」）");
+  assert.equal(otherEntry.owner, "d2");
+  assert.equal(otherEntry.position, 1);
+
+  // 放行后从快照消失。
+  gate.release(KEY, "c1");
+  assert.equal(gate.queuedSnapshot().some((item) => item.owner === "c3"), false, "c3 已被放行");
+  assert.deepEqual(gate.queuedSnapshot().filter((item) => item.key === KEY), [], "该组队列空了");
+});
