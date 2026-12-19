@@ -19,7 +19,11 @@ const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 const { backfillLegacySpawnedSessions, renameAgentReferences, syncSubagentInstances } = await import("../src/harness.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");
 
-test.after(async () => { await rm(root, { recursive: true, force: true }); });
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true });
+});
 
 /** 假 api：每个子会话分配新的 id，注册表 state 走与生产一致的 tx.doc(Subagents) 读写。 */
 function fakeApi({ cwd, meta = {}, state = { agents: {}, reporters: {} }, firstChildId = 100 }) {
@@ -61,6 +65,12 @@ function fakeApi({ cwd, meta = {}, state = { agents: {}, reporters: {} }, firstC
 const project = "session-tree";
 const cwd = join(process.env.PI_BOX_WORKSPACE, project);
 await mkdir(cwd, { recursive: true });
+// 票 #156：定义存储在数据库；种子写入之前先绑定存储层。
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
 await saveAgentFile(project, "lead", "project", { tools: ["read"], instructions: "第一层" });
 await saveAgentFile(project, "web", "project", { tools: ["read"], instructions: "第二层" }, "lead/web");
 
