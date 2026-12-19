@@ -11,8 +11,16 @@ process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 await mkdir(join(root, "workspace"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
+
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
 
 const { normalizeAgentPath, canonicalAgentPath, assertDirectChild, AgentPathError } =
   await import("../src/agent-paths.mjs");
@@ -20,6 +28,8 @@ const { agentFilePath, agentRootDir, saveAgentFile, loadAgentDef, listAgentTree 
   await import("../src/agents.mjs");
 
 test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
   await rm(root, { recursive: true, force: true });
 });
 
@@ -98,8 +108,9 @@ test("读 / 写 / 派发查找用同一个解析器：非法路径三处都报�
 test("合法路径在读 / 写 / 派发查找上一致", async () => {
   const project = "same-rule-ok";
   await mkdir(join(root, "workspace", project), { recursive: true });
+  // 票 #156：数据库形态下保存返回定义的规范路径（文件时代返回落盘路径）。
   const file = await saveAgentFile(project, "web", "project", { tools: ["read"], instructions: "抓取" }, "research/web");
-  assert.equal(file, join(agentRootDir(project, "project"), "research", "web.md"));
+  assert.equal(file, "research/web");
   const def = await loadAgentDef(project, "research/web");
   assert.equal(def.path, "research/web");
   assert.equal(def.name, "web");
@@ -110,32 +121,5 @@ test("合法路径在读 / 写 / 派发查找上一致", async () => {
   assert.ok(tree.find((node) => node.path === "research/web"));
 });
 
-test("符号链接指向 agent 根目录之外时，写入被拒绝", async () => {
-  const project = "symlink-project";
-  const agentsDir = join(root, "workspace", project, ".pi", "agents");
-  const outside = join(root, "outside");
-  await mkdir(agentsDir, { recursive: true });
-  await mkdir(outside, { recursive: true });
-  // agents/escape → 根目录之外
-  await symlink(outside, join(agentsDir, "escape"));
-  await assert.rejects(
-    () => saveAgentFile(project, "x", "project", { tools: ["read"], instructions: "x" }, "escape/x"),
-    (error) => {
-      assert.match(error.message, /越出了 Agent 根目录/);
-      return true;
-    },
-  );
-});
-
-test("符号链接指向根目录之外时，读取不会把外部文件当成 Agent 定义", async () => {
-  const project = "symlink-read";
-  const agentsDir = join(root, "workspace", project, ".pi", "agents");
-  const outside = join(root, "outside2");
-  await mkdir(agentsDir, { recursive: true });
-  await mkdir(outside, { recursive: true });
-  await writeFile(join(outside, "secret.md"), "---\ntools: [read]\n---\n\n外部秘密\n", "utf-8");
-  await symlink(outside, join(agentsDir, "leak"));
-  const tree = await listAgentTree(project);
-  // 目录扫描只认真实目录，符号链接目录不被跟进 → 外部定义不进入树。
-  assert.equal(tree.find((node) => node.path === "leak/secret"), undefined);
-});
+// 符号链接逃逸防护是文件层语义（assertWithinAgentRoot）；票 #156 起定义在
+// 数据库里，不再有目录扫描/符号链接面。文件层代码删除时（#157）连同用例移除。
