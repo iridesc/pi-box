@@ -127,6 +127,9 @@ const conversationRenderCache = new Map();
 const sessionItemNodes = new Map();
 // 会话分组节点缓存：分组 key -> details 节点（折叠分组复用）。
 const sessionBucketNodes = new Map();
+// 抽屉展开/折叠的用户手动选择：分组 key -> 是否展开（票 #160）。
+// 列表重渲染时优先沿用这里的用户选择，不再每次强制重置；仅内存态，不跨页面刷新记忆。
+const sessionBucketOpen = new Map();
 // Markdown 渲染缓存：原始文本 -> DOM 模板（用 cloneNode 复用，避免重复解析）。
 const markdownCache = new Map();
 // 会话详情拉取节流状态：conversation id -> { lastFetch, status }
@@ -2452,15 +2455,58 @@ async function loadOlderConversationDetail(id) {
   return request;
 }
 
-function conversationAgeBucket(conversation) {
-  if (["running", "waiting-tool", "pending", "queued"].includes(conversation.status)) return "recent";
-  const createdAt = new Date(conversation.createdAt ?? 0).getTime();
-  if (!createdAt) return "older";
-  const age = Date.now() - createdAt;
-  if (age < 3 * 86400000) return "recent";
-  if (age < 7 * 86400000) return "threeDays";
-  if (age < 30 * 86400000) return "sevenDays";
-  return "older";
+// ─── 会话列表按时间分桶（票 #160 / 父 spec #159） ───
+// 阈值为写死常量（spec 决策，本期不提供配置）：
+// 默认区 = 待读 ∪ 活跃 ∪ 3 小时内创建的普通会话；
+// 抽屉 = 一天以内（3 小时～1 天）、一周以内（1 天～7 天）、更早（> 7 天或无合法创建时间）。
+const SESSION_BUCKET_FRESH_MS = 3 * 3600 * 1000;
+const SESSION_BUCKET_DAY_MS = 86400000;
+const SESSION_BUCKET_WEEK_MS = 7 * 86400000;
+// 抽屉自上而下顺序：一天以内 → 一周以内 → 更早。
+const SESSION_DRAWER_DEFS = [
+  ["withinDay", "一天以内"],
+  ["withinWeek", "一周以内"],
+  ["older", "更早"],
+];
+
+/** 会话创建时间的毫秒时间戳；无合法创建时间返回 null（分组口径见 spec #159）。 */
+function conversationCreatedAtMs(conversation) {
+  const time = new Date(conversation.createdAt ?? 0).getTime();
+  return Number.isFinite(time) && time > 0 ? time : null;
+}
+
+/**
+ * 把一组会话划分进「默认区 + 三个时间抽屉」（纯函数，当前时间可注入，测试不依赖墙钟）。
+ * - 默认区顺序：待读 → 活跃 → 普通（3 小时内）；待读与活跃无论创建时间都常驻默认区，
+ *   同时满足待读与活跃的按待读处理；
+ * - 抽屉按创建时间落入且仅落入一个：一天以内（3 小时～1 天）、一周以内（1 天～7 天）、
+ *   更早（> 7 天）；无合法创建时间的普通会话归入「更早」；
+ * - 各块内按创建时间倒序（创建时间相同的按 id 倒序，保证稳定）。
+ */
+function bucketSessions(conversations, { now = Date.now(), isUnread } = {}) {
+  const unreadOf = isUnread ?? (() => false);
+  const groups = { unread: [], active: [], fresh: [], withinDay: [], withinWeek: [], older: [] };
+  for (const conversation of conversations ?? []) {
+    if (unreadOf(conversation)) { groups.unread.push(conversation); continue; }
+    if (isActiveConversationStatus(conversation.status)) { groups.active.push(conversation); continue; }
+    const createdAtMs = conversationCreatedAtMs(conversation);
+    if (createdAtMs === null) { groups.older.push(conversation); continue; }
+    const age = now - createdAtMs;
+    if (age > SESSION_BUCKET_WEEK_MS) groups.older.push(conversation);
+    else if (age >= SESSION_BUCKET_DAY_MS) groups.withinWeek.push(conversation);
+    else if (age >= SESSION_BUCKET_FRESH_MS) groups.withinDay.push(conversation);
+    else groups.fresh.push(conversation);
+  }
+  const byCreatedDesc = (a, b) => {
+    const ta = conversationCreatedAtMs(a) ?? 0;
+    const tb = conversationCreatedAtMs(b) ?? 0;
+    if (tb !== ta) return tb - ta;
+    return String(b.id ?? "").localeCompare(String(a.id ?? ""));
+  };
+  return {
+    default: [...groups.unread.sort(byCreatedDesc), ...groups.active.sort(byCreatedDesc), ...groups.fresh.sort(byCreatedDesc)],
+    drawers: SESSION_DRAWER_DEFS.map(([key, label]) => ({ key, label, items: groups[key].sort(byCreatedDesc) })),
+  };
 }
 
 /** 创建一个会话列表条目节点（结构固定，后续只 patch 文本与 class）。 */
@@ -2580,40 +2626,49 @@ function renderSessions() {
   const actorIdentity = actor.agentPath ?? actor.actorName;
   const conversations = (state?.conversations ?? [])
     .filter((item) => item.project === actor.project && item.actorType === actor.actorType
-      && (actor.actorType !== "agent" || (item.agentPath ?? item.actorName) === actorIdentity))
-    .sort((a, b) => {
-      const active = (value) => value.status === "running" || value.status === "waiting-tool" || value.status === "queued" ? 1 : 0;
-      return active(b) - active(a) || String(b.createdAt ?? b.id).localeCompare(String(a.createdAt ?? b.id));
-    });
+      && (actor.actorType !== "agent" || (item.agentPath ?? item.actorName) === actorIdentity));
   if (conversations.length === 0) {
     body.appendChild(el("div", "session-empty", actor.actorType === "agent" ? "这个 Agent 还没有会话；助理首次派发任务后会自动创建。" : "暂无会话。"));
     sessionItemNodes.clear();
     sessionBucketNodes.clear();
     return;
   }
-  const buckets = { recent: [], threeDays: [], sevenDays: [], older: [] };
-  for (const conversation of conversations) buckets[conversationAgeBucket(conversation)].push(conversation);
-  renderSessionItemsInto(body, buckets.recent);
-  for (const [key, label] of [["threeDays", "3 天以前"], ["sevenDays", "7 天以前"], ["older", "一个月以前"]]) {
-    const items = buckets[key];
-    if (items.length === 0) continue;
-    let folded = sessionBucketNodes.get(key);
+  // 按创建时间分桶：默认区（待读 → 活跃 → 3 小时内普通）+ 三个时间抽屉（票 #160）。
+  const grouped = bucketSessions(conversations, { isUnread: (conversation) => unreadConversations.has(String(conversation.id)) });
+  renderSessionItemsInto(body, grouped.default);
+  for (const drawer of grouped.drawers) {
+    const items = drawer.items;
+    if (items.length === 0) continue; // 会话数为 0 的抽屉不渲染（AC-4）。
+    let folded = sessionBucketNodes.get(drawer.key);
     if (!folded) {
       folded = el("details", "session-history-group");
       folded.appendChild(el("summary", "session-history-summary", ""));
       folded.appendChild(el("div", "session-history-list"));
-      sessionBucketNodes.set(key, folded);
+      // 用户手动展开/折叠时记录选择（AC-6）；程序化设置的开合（open 与 __expectedOpen 一致）不算用户选择。
+      folded.addEventListener("toggle", () => {
+        if (folded.open === folded.__expectedOpen) return;
+        sessionBucketOpen.set(drawer.key, folded.open);
+        // 抽屉收起时不渲染组内会话行、展开时补渲染（AC-8）。
+        renderSessionItemsInto(folded.querySelector(".session-history-list"), folded.open ? (folded.__items ?? []) : []);
+      });
+      sessionBucketNodes.set(drawer.key, folded);
     }
     const summary = folded.querySelector(".session-history-summary");
-    const summaryText = `${label} · ${items.length} 个会话`;
+    const summaryText = `${drawer.label} · ${items.length} 个会话`;
     if (summary.textContent !== summaryText) summary.textContent = summaryText;
-    folded.open = items.some((conversation) => selected?.type === "conversation" && selected.id === conversation.id);
-    renderSessionItemsInto(folded.querySelector(".session-history-list"), items);
+    folded.__items = items;
+    const selectedIn = items.some((conversation) => selected?.type === "conversation" && String(selected.id) === String(conversation.id));
+    // 展开状态：用户手动选择优先；用户没动过的抽屉，仅当选中会话落在其中时自动展开（AC-6）。
+    const open = sessionBucketOpen.has(drawer.key) ? sessionBucketOpen.get(drawer.key) : selectedIn;
+    folded.__expectedOpen = open;
+    if (folded.open !== open) folded.open = open;
+    const list = folded.querySelector(".session-history-list");
+    renderSessionItemsInto(list, open ? items : []);
     // 分组节点位置可能变化（新建分组时需要挂到列表末尾）。
     if (folded.parentElement !== body) body.appendChild(folded);
   }
   // 清掉本次不再出现的折叠分组。
-  const liveGroups = new Set(["threeDays", "sevenDays", "older"].filter((key) => buckets[key].length > 0));
+  const liveGroups = new Set(grouped.drawers.filter((drawer) => drawer.items.length > 0).map((drawer) => drawer.key));
   for (const [key, node] of [...sessionBucketNodes]) {
     if (liveGroups.has(key)) continue;
     node.remove();
