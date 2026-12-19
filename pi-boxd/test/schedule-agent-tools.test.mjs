@@ -18,7 +18,17 @@ const { resolveScheduleRole } = await import("../src/extension.mjs");
 
 setToolCatalog([{ extension: { name: "pi-box-subagent" }, tool: { name: "subagent", parameters: {}, execute: async () => ({}) } }]);
 
-test.after(async () => { await rm(root, { recursive: true, force: true }); });
+// 票 #156：定义存储在数据库；绑定真实 harness（临时 DATA_DIR）。
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true });
+});
 
 test("定时任务指定有直属 Agent 的 Agent 时，不装配 subagent 工具且记录正确层级", async () => {
   const project = "sched-role";
