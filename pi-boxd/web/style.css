@@ -1567,3 +1567,43 @@ body.mode-reports #file-upload-btn { display: none; }
 @media (max-width: 760px) {
   .active-agent-strip { gap: 4px; }
 }
+/* ═══ 项目/会话栏收起为竖窄条（#144 / spec #142） ═══════════════════════════
+   收起宽度仍走四槽变量收口（#143）：只覆盖第 1/2 槽（--col-tree/--col-sessions），
+   省下的宽度自动被第 3 槽（--col-view，对话栏，1fr）吃掉（AC-3）；
+   第 4 槽（--col-tasks）不受影响。规则位于文件末尾：与 body.mode-files /
+   body.mode-reports 的 main 块同优先级，靠源序取胜，三套模式下收起均生效（AC-4）。
+   折叠按钮与竖窄条由 app.js 按视口动态渲染：移动端（≤760px）不渲染（AC-6）。 */
+:root { --col-collapse-width: 44px; }
+body.tree-collapsed main { --col-tree: var(--col-collapse-width); }
+body.sessions-collapsed main { --col-sessions: var(--col-collapse-width); }
+
+.panel-collapse-btn { flex: 0 0 auto; }
+
+.panel-collapse-strip {
+  display: none;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  border: 0;
+  background: transparent;
+  color: #8b949e;
+  font: inherit;
+  cursor: pointer;
+}
+.panel-collapse-strip:hover { background: #161b22; color: #c9d1d9; }
+.panel-collapse-strip-label {
+  writing-mode: vertical-rl;
+  letter-spacing: 3px;
+  font-size: 12px;
+  user-select: none;
+}
+.panel-collapse-strip-arrow { font-size: 12px; color: #58a6ff; }
+
+body.tree-collapsed #panel-tree .panel-head,
+body.tree-collapsed #panel-tree .scroll { display: none; }
+body.tree-collapsed #panel-tree .panel-collapse-strip { display: flex; }
+body.sessions-collapsed #panel-sessions .panel-head,
+body.sessions-collapsed #panel-sessions .scroll { display: none; }
+body.sessions-collapsed #panel-sessions .panel-collapse-strip { display: flex; }
