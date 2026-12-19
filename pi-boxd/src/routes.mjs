@@ -7,13 +7,13 @@ import { AgentDoc, configure } from "@earendil-works/pi-durable";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, loadMcpConfigCached, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME, mergeSourceModelLimits, dropSourceModelLimits } from "./io.mjs";
 import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, resolveSkills, projectSkillsDir, USER_SKILLS_DIR, BUILTIN_SKILLS_DIR } from "./skills.mjs";
-import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR, projectCwd } from "./paths.mjs";
+import { PROJECTS_DIR, DATA_DIR, META_PROJECT, WEB_DIR, projectCwd } from "./paths.mjs";
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
 // 票 #205：/api/settings 的 retry 读写校验复用票 #203 的单一事实源。
 import { parseMaxRetries, maxRetriesFromConfig } from "./retry-backoff.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig, modelGateOf } from "./harness.mjs";
 import { ConversationMeta, setConversationMeta } from "./extension.mjs";
 import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
@@ -1335,24 +1335,16 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           res.end(JSON.stringify({ error: "项目级 agent 需要 project 参数" }));
           return;
         }
-        if (scope === "meta") {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "元项目 Agent 不可通过 API 创建/修改。请在宿主机直接编辑 /home/agent/.pi/agent/meta/agents/ 下的 .md 文件。" }));
-        }
-        // 上级必须真实存在：落点目录是层级的唯一事实来源，写进一个不存在的上级
+        // 上级必须真实存在：定义 key 的路径是层级的唯一事实来源，写进一个不存在的上级
         // 只会造出孤儿定义（树会标 parentMissing）。新建嵌套 Agent 时当场拒绝。
-        if (scope === "project" && agentPath?.includes("/")) {
+        // 票 #156：元项目与业务项目同一规则（不再有 scope=meta 禁写特例）。
+        if (scope !== "global" && agentPath?.includes("/")) {
           const parentPath = agentPath.slice(0, agentPath.lastIndexOf("/"));
           const tree = await listAgentTree(project);
           const parent = tree.find((node) => node.path === parentPath);
           if (!parent || parent.parentMissing) {
             res.writeHead(400, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ error: `上级 Agent “${parentPath}”不存在；请先创建它，或选择其它上级` }));
-            return;
-          }
-          if (parent.scope === "global") {
-            res.writeHead(400, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ error: `上级 Agent “${parentPath}”是全局 Agent，全局 Agent 不参与嵌套` }));
             return;
           }
         }
@@ -1449,15 +1441,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         }
       },
     },
-    // 全局 Agent 独立目录（系统设置中的管理页使用）。
-    "/api/global-agents": {
-      method: "GET",
-      async handler(req, res) {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ agents: await listGlobalAgents() }));
-      },
-    },
-    // 项目 Agent 与全局候选分层返回，供助理授权页使用。
+    // 助理授权页目录（全局 Agent 库已废除，票 #156：global 恒为空数组）。
     "/api/agents/catalog": {
       method: "GET",
       async handler(req, res) {
@@ -1523,25 +1507,9 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
             return;
           }
         }
-        if (scope === "meta") {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "元项目 Agent 不可通过 API 删除。请在宿主机直接编辑 /home/agent/.pi/agent/meta/agents/ 下的 .md 文件。" }));
-        }
         try {
-          // 先实际查文件在哪里：拒绝刪除不在请求指定 scope 目录下的 Agent
-          const { stat, realpath } = await import("node:fs/promises");
-          const targetPath = agentFilePath(project, agentPath ?? name, scope);
-          let realTarget;
-          try {
-            realTarget = await realpath(targetPath);
-          } catch {
-            res.writeHead(404, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ error: `Agent "${name}" 不在 ${scope} 范围内` }));
-          }
-          if (realTarget.startsWith(META_DIR + "/")) {
-            res.writeHead(400, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ error: "该 Agent 位于元项目目录，不能通过 API 删除。" }));
-          }
+          // 票 #156：定义都在数据库里，元项目与业务项目一视同仁；
+          // 影响面按定义 key 的子树计算（不存在的影响面为空 → 删除视为成功）。
           // 删除前先算影响面（只读）：带后代的 Agent 必须显式确认才递归删除；子子树里有 locked 后代则整次拒绝。
           const plan = await planAgentDeletion(project, agentPath ?? name, scope);
           if (plan.locked.length > 0) {
@@ -1602,12 +1570,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           res.end(JSON.stringify({ error: "缺少 project" }));
           return;
         }
-        if (project === META_PROJECT) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: `元项目助理文件受保护，不能通过 API 改写。请在宿主机直接编辑 ${META_DIR}/assistant.md。` }));
-        }
-        const globalNames = new Set((await listGlobalAgents()).map((agent) => agent.name));
-        const selectedGlobals = Array.isArray(agents) ? agents.filter((name) => globalNames.has(name)) : [];
+        // 票 #156：元项目「API 禁写」特例已废除；agents 引用不再有全局名过滤。
         try {
           validateModelRef(m);
           // 同时完成内置工具名与 MCP 可用性的校验；subagent 由后端强制附加，不落入用户配置。
@@ -1642,7 +1605,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
             mcps: Array.isArray(mcps) ? mcps : [],
             mcpTools: Array.isArray(mcpTools) && mcpTools.length > 0 ? mcpTools : null,
             skills: Array.isArray(skills) ? skills : null,
-            agents: selectedGlobals,
+            agents: Array.isArray(agents) ? agents : [],
             reports: resolvedReports,
             icon: icon === undefined ? undefined : normalizeIcon(icon),
             spawnSession: normalizeSpawnSession(rawSpawnSession),
