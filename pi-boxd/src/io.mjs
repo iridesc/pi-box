@@ -4,6 +4,7 @@ import { DATA_DIR } from "./paths.mjs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { isBuiltinProvider } from "./provider-catalog.mjs";
+import { parseMaxRetries } from "./retry-backoff.mjs";
 import { getMcpConfigCached, invalidateMcpConfigCache, mcpConfigCacheStats } from "./mcp-config-cache.mjs";
 
 const configPath = join(DATA_DIR, "config.json");
@@ -98,11 +99,17 @@ function normalizeModelDef(raw) {
 /**
  * 来源条目归一化。内置来源与自建来源用同一结构，靠 id 区分语义：
  * 内置来源的 models 一般留空（目录来自 SDK），只填 enabledModels 白名单。
+ *
+ * retry 字段（票 #203）：`retry = { maxRetries }` 是唯一开放配置项，
+ * 写进 config.json 后读回等价；非法 maxRetries（负数/小数/非数字/NaN/>100）
+ * 整体丢弃（等价于未配置，读取端回落默认 8）——严格抛错路径由
+ * parseMaxRetries 提供给未来的 /api/settings 写入校验（错误消息带完整路径）。
+ * providerId 仅用于报错/丢弃时的路径说明。
  */
-function normalizeSourceEntry(raw) {
+function normalizeSourceEntry(raw, providerId = "<id>") {
   if (!raw || typeof raw !== "object") return null;
-  // id 就是 map 的键，不在条目里重复存（透传时也剔掉）。
-  const { id: _ignoredId, ...rest } = raw;
+  // id 就是 map 的键，不在条目里重复存（透传时也剔掉）；retry 单独归一化（见下）。
+  const { id: _ignoredId, retry: _rawRetry, ...rest } = raw;
   const entry = { ...rest }; // 透传未知字段
   entry.name = typeof raw.name === "string" ? raw.name.trim() : "";
   entry.baseUrl = typeof raw.baseUrl === "string" ? raw.baseUrl.trim() : "";
@@ -114,6 +121,18 @@ function normalizeSourceEntry(raw) {
   entry.enabledModels = Array.isArray(raw.enabledModels)
     ? [...new Set(raw.enabledModels.map((m) => String(m).trim()).filter(Boolean))]
     : [];
+  // retry（票 #203）：合法则归一化保留（内部未知字段照旧透传），非法则整体丢弃。
+  if (_rawRetry && typeof _rawRetry === "object" && !Array.isArray(_rawRetry)) {
+    const retry = { ..._rawRetry };
+    if (retry.maxRetries !== undefined) {
+      try {
+        retry.maxRetries = parseMaxRetries(retry.maxRetries, providerId);
+      } catch {
+        delete retry.maxRetries; // 非法值不入库：读取端按缺省 8 处理（AC-3 口径）
+      }
+    }
+    if (Object.keys(retry).length > 0) entry.retry = retry;
+  }
   return entry;
 }
 
@@ -178,7 +197,7 @@ function migrateV3(raw) {
     version: 4,
     defaultModel: migrated.defaultModel,
     providers: Object.fromEntries(
-      Object.entries(migrated.providers).map(([id, e]) => [id, normalizeSourceEntry(e)]),
+      Object.entries(migrated.providers).map(([id, e]) => [id, normalizeSourceEntry(e, id)]),
     ),
   };
 }
@@ -191,7 +210,7 @@ function normalizeConfig(raw) {
         ? { provider: String(raw.defaultModel.provider ?? ""), modelId: String(raw.defaultModel.modelId ?? "") }
         : null,
       providers: Object.fromEntries(
-        Object.entries(raw.providers).map(([id, entry]) => [id, normalizeSourceEntry(entry)]).filter(([, e]) => e),
+        Object.entries(raw.providers).map(([id, entry]) => [id, normalizeSourceEntry(entry, id)]).filter(([, e]) => e),
       ),
       // 模型并发上限（票 #209 AC-1）：显式保留，非法值按不限（丢弃）。
       modelLimits: normalizeModelLimits(raw.modelLimits),

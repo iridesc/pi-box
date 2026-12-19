@@ -14,30 +14,17 @@ import { loadConfig } from "./io.mjs";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 
-/** 未配置 retry 的 provider 默认额外重试次数（#203 AC-2）。 */
-export const DEFAULT_MAX_RETRIES = 8;
-/** 退避基数：第 n 次重试的基础延迟 = BACKOFF_BASE_MS × 2^(n-1)。 */
-export const BACKOFF_BASE_MS = 1000;
-/** 单次重试延迟上限（抖动后仍不超过 BACKOFF_MAX_MS × 1.3，见 #203 AC-6 的断言口径）。 */
-export const BACKOFF_MAX_MS = 60000;
+// 退避参数与配置的单一事实源在 retry-backoff.mjs（票 #203）；
+// 本模块只消费它，并为既有调用方/测试保留同名导出。
+import {
+  DEFAULT_MAX_RETRIES,
+  RETRY_BACKOFF_BASE_MS as BACKOFF_BASE_MS,
+  RETRY_BACKOFF_CAP_MS as BACKOFF_MAX_MS,
+  retryDelayMs,
+  maxRetriesFromConfig,
+} from "./retry-backoff.mjs";
 
-/**
- * 第 attempt 次重试（1-based）的退避延迟：min(1000×2^(n-1), 60000) 再乘 [0.7, 1.3) 的抖动。
- * 纯函数：随机源可注入（测试传确定性 random 断言区间）。
- */
-export function retryDelayMs(attempt, random = Math.random) {
-  const base = Math.min(BACKOFF_BASE_MS * 2 ** (Math.max(1, Math.floor(attempt)) - 1), BACKOFF_MAX_MS);
-  return Math.round(base * (0.7 + random() * 0.6));
-}
-
-/**
- * 从 config.json 的内容里取某 provider 的额外重试次数：
- * providers.<id>.retry.maxRetries 为非负整数时按配置，否则默认 DEFAULT_MAX_RETRIES。
- */
-export function maxRetriesFromConfig(cfg, providerId) {
-  const value = Number(cfg?.providers?.[providerId]?.retry?.maxRetries);
-  return Number.isInteger(value) && value >= 0 ? value : DEFAULT_MAX_RETRIES;
-}
+export { DEFAULT_MAX_RETRIES, BACKOFF_BASE_MS, BACKOFF_MAX_MS, retryDelayMs, maxRetriesFromConfig };
 
 /** 默认配置读取：每次请求前重新 loadConfig()（保存即生效）。 */
 export async function readMaxRetriesFromDisk(providerId) {
