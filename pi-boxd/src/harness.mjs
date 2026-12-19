@@ -15,6 +15,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { DATA_DIR, GLOBAL_AGENTS_DIR, META_PROJECT, META_DIR, projectCwd, projectFromCwd } from "./paths.mjs";
 import { acquireDataDirLock } from "./data-dir-lock.mjs";
 import { models, currentModel, getHasKey } from "./model.mjs";
+import { withProviderRetry } from "./model-retry.mjs";
 import {
   listProjects,
   listAgents,
@@ -60,6 +61,22 @@ function compactionFor(def, modelRef) {
 function envTokens(name, fallback) {
   const value = Number(process.env[name] ?? "");
   return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+/**
+ * 传给 Harness.open 的 settings（票 #204）：
+ * - retry: { maxRetries: 0 } 显式关掉 durable 的全局重试（durable 默认 3 次），
+ *   重试改由 withProviderRetry 包装按 provider 配置执行；
+ * - 关掉自动压缩：durable 的阈值压缩与溢出恢复压缩都受这个开关控制，pi-box 只用
+ *   「会话顶部手动压缩」这一条路。上下文超限时宁可让请求直接报错，也不悄悄改历史。
+ *   keepRecentTokens 决定手动压缩保留多少最近上下文（默认 8k，durable 默认是 20k）：
+ *   用户主动点压缩多半是为了让请求体真的小下来，留 20k 等于白点。
+ */
+export function harnessSettings() {
+  return {
+    retry: { maxRetries: 0 },
+    compaction: { enabled: false, keepRecentTokens: envTokens("PI_BOX_COMPACT_KEEP_TOKENS", 8000) },
+  };
 }
 
 /** 装好 pi-box 扩展的 Harness + 全局对象。返回时 PiBoxExtension 已注册。 */
@@ -118,7 +135,9 @@ export async function createHarness() {
   const harness = await Harness.open(
     storage,
     {
-      models,
+      // 票 #204：按 provider 配置的重试包装（每次请求前读 config.json，
+      // 只对可重试错误重发；durable 自身重试已由 harnessSettings 关掉）。
+      models: withProviderRetry(models),
       registry,
       // agent 的 shell 子进程环境：走 runtime-guard 的沙箱隔离（票 #72）。
       // 平台数据目录相关变量指向该会话的一次性沙箱，平台内部令牌被摘掉；
@@ -135,11 +154,8 @@ export async function createHarness() {
         console.error(`[harness report] ${report?.kind ?? "unknown"}`,
           error instanceof Error ? (error.stack ?? error.message) : (error ?? ""));
       },
-      // 关掉自动压缩：durable 的阈值压缩与溢出恢复压缩都受这个开关控制，pi-box 只用
-      // 「会话顶部手动压缩」这一条路。上下文超限时宁可让请求直接报错，也不悄悄改历史。
-      // keepRecentTokens 决定手动压缩保留多少最近上下文（默认 8k，durable 默认是 20k）：
-      // 用户主动点压缩多半是为了让请求体真的小下来，留 20k 等于白点。
-      settings: { compaction: { enabled: false, keepRecentTokens: envTokens("PI_BOX_COMPACT_KEEP_TOKENS", 8000) } },
+      // 完整 settings（关掉 durable 全局重试 + 关掉自动压缩，见 harnessSettings 注释，票 #204）。
+      settings: harnessSettings(),
     },
     context,
   );
