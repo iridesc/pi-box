@@ -339,7 +339,7 @@ export async function renameAgentSubtree(projectName, oldPath, newPath, { migrat
     for (const member of members) {
       const newKey = member.key === selfKey
         ? targetKey
-        : targetKey + member.key.slice(fromPrefix.length);
+        : `${targetKey}/${member.key.slice(fromPrefix.length)}`;
       await tx.retireDoc(AgentDefs, member.key);
       await tx.doc(AgentDefs, newKey, { revisions: member.record.revisions });
     }
