@@ -166,6 +166,7 @@ export async function createHarness() {
     context,
   );
 
+  modelGateByHarness.set(harness, modelGate);
   // 闸门对账探针：读某会话的 durable 活跃运行（LiveDoc.run）—— 有 run 就续租，没了就归还
   // 额度（AC-4 的失败 / 中止归还路径 + AC-5 的租约心跳）。liveRunProbe 读的是本 harness 的会话。
   modelGate.attachLiveRunProbe(async (conversationId) => {
@@ -181,6 +182,14 @@ export async function createHarness() {
 /** 停掉某个运行时里闸门的心跳（harness 关闭 / 运行时重建时调用；幂等）。 */
 export function closeModelGate(runtime) {
   try { runtime?.modelGate?.close(); } catch { /* 关停不抛 */ }
+}
+
+/** harness → 它的闸门：状态快照要问「这个会话是不是在排队等额度」（AC-10）。 */
+const modelGateByHarness = new WeakMap();
+
+/** 取某个 harness 的闸门（没装 / 已关 → null）。 */
+export function modelGateOf(harness) {
+  return modelGateByHarness.get(harness) ?? null;
 }
 
 /** 给定 harness，为项目目录里的每个项目确保有一个主会话（项目助理）。
@@ -651,8 +660,15 @@ export async function syncAllConfig(harness) {
   invalidateStaticCache();
 }
 
-/** 把 LiveState 折叠成前端可消费的 agent 状态字符串。 */
-function deriveAgentStatus(live) {
+/**
+ * 把 LiveState 折叠成前端可消费的 agent 状态字符串。
+ *
+ * 排队等额度（AC-10 / ADR 0015「排队中」一档）排在 running 之前：会话有活跃运行（`live.run`）
+ * 但还没拿到模型并发额度 —— 它既不是运行中（尚未持有额度、还没真正开始），也不是
+ * waiting-tool（还没跑到工具），也不是 idle。`queued` 这个值就是「排队中」的独立状态。
+ */
+export function deriveAgentStatus(live, { queued = false } = {}) {
+  if (queued) return "queued";
   if (!live?.run) return "idle";
   const tools = live.tools ?? [];
   // 有工具正在跑（产生输出 / 等待 IO）→ running；其它工具都已结束但至少存在 → waiting-tool。
@@ -661,8 +677,8 @@ function deriveAgentStatus(live) {
   return "running";
 }
 
-/** 状态活跃度排序：取「最活跃的那个会话」代表一个 Agent / 助理。 */
-const ACTOR_STATUS_RANK = { running: 4, "waiting-tool": 3, pending: 2, idle: 1 };
+/** 状态活跃度排序：取「最活跃的那个会话」代表一个 Agent / 助理（排队中高于 running）。 */
+const ACTOR_STATUS_RANK = { queued: 5, running: 4, "waiting-tool": 3, pending: 2, idle: 1 };
 
 /**
  * 把某个项目的会话聚合成左栏要的两份状态：
@@ -858,6 +874,8 @@ function metaProjectOf(meta) {
  * 会话扫描走 #57 的分页取全（scanAllConversations），不受容错影响。
  */
 async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
+  // AC-10：排队等额度的会话要有可判定的独立状态值（queued）。
+  const gate = modelGateOf(harness);
   const scanned = await scanAllConversations(harness);
 
   // 1.5.0 移除了 harness.taskGraph()：改成取一次 watch 的当前值就停掉（旧代码从不 stop，本身就是泄漏）。
@@ -883,7 +901,8 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
         cwd: agent.cwd,
         instructions: agent.instructions,
         meta,
-        status: deriveAgentStatus(live),
+        // AC-10：排队等额度的会话是独立一档状态（queued），与 running / waiting-tool / idle 区分开。
+        status: deriveAgentStatus(live, { queued: gate?.isQueued(id) === true }),
       });
     } catch (error) {
       // 这个会话的文档损坏 / 物化失败：标成降级（从正常列表隔离），并停下等运行时恢复。

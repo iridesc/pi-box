@@ -195,7 +195,9 @@ test("AC-4：中止结束 → 额度立刻可被下一个等待者使用（不�
   await setLimits({ "faux/faux-1": { maxConcurrency: 1 } });
   const conv1 = await newConversation();
   const conv2 = await newConversation();
-  const hold = holdNext();
+  // 两个会话的模型请求都挂住：conv1 的挂住是「占用」，conv2 的挂住让「拿到额度」可观察。
+  const hold1 = holdNext();
+  const hold2 = holdNext();
   faux.setResponses([fauxAssistantMessage("c1 完"), fauxAssistantMessage("c2 跑完了")]);
 
   const sub1 = await startRun(conv1);
@@ -208,8 +210,10 @@ test("AC-4：中止结束 → 额度立刻可被下一个等待者使用（不�
   await harness.abortTask(live.run.taskId, context);
   // 中止后立刻（不需要等 30s 租约过期）额度给到 conv2。
   await waitFor(() => modelGate.gate.isHolder("faux/faux-1", conv2), "中止后 conv2 立刻拿到额度");
+  hold2.release();
   const settled2 = await sub2.wait(context);
   assert.equal(settled2.status, "done");
+  hold1.release();
   await sub1.wait(context).catch(() => {});
 });
 
@@ -286,4 +290,51 @@ test("AC-7：压缩走同一闸门函数（beforeCompact 接在同一个 waitFor
   const source = await readFile(new URL("../src/model-gate-hook.mjs", import.meta.url), "utf-8");
   assert.match(source, /hook\(CompactionTask, \{[\s\S]*?beforeCompact/);
   assert.match(source, /beforeCompact[\s\S]*?await waitForQuota\(/);
+});
+
+test("AC-10：状态快照能区分排队等额度的会话（queued）与 running / waiting-tool / idle", async () => {
+  // 纯函数口径：queued 是独立的一档状态，优先级高于 running（它抢了「最活跃」的代表权）。
+  const { deriveAgentStatus, aggregateActorStatus } = await import("../src/harness.mjs");
+  assert.equal(deriveAgentStatus(undefined), "idle");
+  assert.equal(deriveAgentStatus({ run: {} }), "running");
+  assert.equal(deriveAgentStatus({ run: {}, tools: [{ status: "done" }] }), "waiting-tool");
+  assert.equal(deriveAgentStatus({ run: {}, tools: [{ status: "running" }] }), "running");
+  assert.equal(deriveAgentStatus({ run: {} }, { queued: true }), "queued", "排队中的会话有独立状态值 queued");
+  assert.equal(deriveAgentStatus({ run: {}, tools: [{ status: "running" }] }, { queued: true }), "queued", "排队优先于 running");
+
+  // 聚合：排队中的会话在左栏仍是「最活跃」的代表。
+  const { assistant } = aggregateActorStatus([
+    { id: "1", actorType: "assistant", actorName: "助理", status: "running" },
+    { id: "2", actorType: "assistant", actorName: "助理", status: "queued" },
+    { id: "3", actorType: "assistant", actorName: "助理", status: "idle" },
+  ]);
+  assert.equal(assistant.status, "queued");
+
+  // 端到端：真实快照里，排队等额度的会话 status === "queued"；拿到额度后回落 runnning→idle。
+  await setLimits({ "faux/faux-1": { maxConcurrency: 1 } });
+  const { boxSnapshot } = await import("../src/harness.mjs");
+  const holderConv = await newConversation();
+  const waiterConv = await newConversation();
+  const hold = holdNext();
+  faux.setResponses([fauxAssistantMessage("holder 完"), fauxAssistantMessage("waiter 完")]);
+  const holderSub = await startRun(holderConv);
+  await waitFor(() => modelGate.gate.isHolder("faux/faux-1", holderConv), "holder 持有额度");
+  const waiterSub = await startRun(waiterConv);
+  await waitFor(() => modelGate.isQueued(waiterConv), "waiter 排队");
+
+  const snap = await boxSnapshot(harness);
+  const waiterEntry = snap.conversations.find((c) => c.id === waiterConv);
+  const holderEntry = snap.conversations.find((c) => c.id === holderConv);
+  assert.equal(waiterEntry?.status, "queued", "排队中的会话在快照里是 queued");
+  assert.equal(holderEntry?.status, "running", "持有额度的会话是 running");
+  assert.notEqual(waiterEntry.status, "running");
+  assert.notEqual(waiterEntry.status, "idle");
+
+  hold.release();
+  await holderSub.wait(context);
+  await waiterSub.wait(context);
+  await waitFor(async () => {
+    const after = await boxSnapshot(harness);
+    return after.conversations.find((c) => c.id === waiterConv)?.status === "idle";
+  }, "完成后回落 idle");
 });
