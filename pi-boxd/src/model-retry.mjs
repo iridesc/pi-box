@@ -96,7 +96,10 @@ export function withProviderRetry(models, options = {}) {
               continue;
             }
             outer.push(event);
-            if ((event.partial?.content?.length ?? 0) > 0) visible = true;
+            // 「已产生可见输出」以真实增量文本为准：空文本块/空 delta 不算吐字
+            // （faux 的错误消息会带一个空文本块，不能误判成已出字）。
+            if ((event.type === "text_delta" || event.type === "thinking_delta")
+                && (event.delta?.length ?? 0) > 0) visible = true;
           }
           if (terminalEvent) {
             finalMessage = terminalEvent.type === "done" ? terminalEvent.message : terminalEvent.error;

@@ -59,8 +59,8 @@ function textMessage(text) {
   return { role: "assistant", content: [{ type: "text", text }], stopReason: "stop", timestamp: Date.now() };
 }
 
-function partialEvent(partial) {
-  return { type: "text_delta", contentIndex: 0, delta: "", partial };
+function partialEvent(text) {
+  return { type: "text_delta", contentIndex: 0, delta: text, partial: textMessage(text) };
 }
 
 /**
@@ -168,13 +168,27 @@ test("AC-4：不可重试错误（鉴权/配额）立刻失败，只试 1 次", 
 
 test("AC-5：流已吐字后再出可重试错误 → 不重发，只试 1 次", async () => {
   const { models, fake, sleeps } = harness(
-    [{ emit: [partialEvent(textMessage("已经开始吐字"))], fail: errorMessage(RETRYABLE) }],
+    [{ emit: [partialEvent("已经开始吐字")], fail: errorMessage(RETRYABLE) }],
     { maxRetries: 3 },
   );
   const { message } = await runOnce(models);
   assert.equal(fake.state.calls, 1, "已产生可见输出后不再重试");
   assert.equal(message.stopReason, "error");
   assert.equal(sleeps.length, 0);
+});
+
+test("AC-5：只有空文本块/空 delta 不算已出字，仍可重试", async () => {
+  const { models, fake } = harness(
+    [
+      { emit: [{ type: "start", partial: textMessage("") }], fail: errorMessage(RETRYABLE) },
+      { emit: [partialEvent("")], fail: errorMessage(RETRYABLE) },
+      { emit: [{ type: "start", partial: textMessage("") }] },
+    ],
+    { maxRetries: 2 },
+  );
+  const { message } = await runOnce(models);
+  assert.equal(fake.state.calls, 3, "空 delta 不算吐字，应继续重发");
+  assert.equal(message.stopReason, "stop");
 });
 
 // ── AC-6：退避区间 ─────────────────────────────────────────────────────────
