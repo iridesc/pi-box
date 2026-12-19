@@ -26,6 +26,8 @@ process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
 process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
 process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 process.env.PI_BOX_FAUX_TOKENS_PER_SEC = "1000000";
+// 手动压缩的可压缩阈值调小（默认 8000 tokens）：e2e 用短对话就能触发压缩。
+process.env.PI_BOX_COMPACT_KEEP_TOKENS = "200";
 await mkdir(process.env.PI_BOX_WORKSPACE, { recursive: true });
 await mkdir(process.env.PI_BOX_META_DIR, { recursive: true });
 await writeFile(process.env.PI_BOX_MCP_CONFIG, JSON.stringify({ mcpServers: {} }));
@@ -337,4 +339,87 @@ test("AC-10：状态快照能区分排队等额度的会话（queued）与 runni
     const after = await boxSnapshot(harness);
     return after.conversations.find((c) => c.id === waiterConv)?.status === "idle";
   }, "完成后回落 idle");
+});
+
+// —— 评审 finding F-1 回归（端到端）：空闲会话压缩期间额度不释放 ——
+//
+// 背景：pi-durable 的 LiveDoc.run 只被 pi.generation 持有，压缩从不写 live.run；
+// 修复前 reconcile 只看 live.run，会把空闲压缩的额度在 ≤200ms 内误归还。
+// 这里真实驱动一次手动压缩（conversation.compact）并挂住它的模型调用，
+// 断言压缩期间额度一直被占（对账不误还、新会话排队），压缩结束后归还。
+test("F-1（e2e）：空闲会话压缩期间额度不释放，压缩结束后归还", async () => {
+  await setLimits({ "faux/faux-1": { maxConcurrency: 2 } });
+
+  // 1) 先给「压缩会话」造出可压缩的上下文（两轮短对话），然后闲置。
+  const contentConv = await newConversation();
+  faux.setResponses([
+    fauxAssistantMessage("你好"),
+    fauxAssistantMessage("收到"),
+    fauxAssistantMessage("明白"),
+  ]);
+  await (await startRun(contentConv, "你好")).wait(context);
+  await (await startRun(contentConv, "大段内容 " + "压缩测试内容 ".repeat(300))).wait(context);
+  await waitFor(async () => {
+    const live = await harness.snapshot(LiveDoc, Number(contentConv), context);
+    return !live?.run;
+  }, "压缩会话闲置");
+
+  // 2) holder 会话持住 1/2 额度（generation 模型调用挂住）。
+  const holderConv = await newConversation();
+  const hold = holdNext();
+  faux.setResponses([
+    fauxAssistantMessage("holder 的摘要"), // 压缩摘要（先被消费，见下）
+    fauxAssistantMessage("holder 完"),
+    fauxAssistantMessage("waiter 完"),
+  ]);
+  const holderSub = await startRun(holderConv, "占住额度");
+  await waitFor(() => modelGate.gate.isHolder("faux/faux-1", holderConv), "holder 持有额度");
+
+  // 3) 挂住压缩的模型调用（completeSimple 是压缩 summarize 用的入口）。
+  const originalCompleteSimple = models.completeSimple.bind(models);
+  let releaseCompaction;
+  const compactionGate = new Promise((resolve) => { releaseCompaction = resolve; });
+  let compactionCalled = false;
+  models.completeSimple = async (model, context, options) => {
+    compactionCalled = true;
+    await compactionGate;
+    // 挂起期间不让内部 streamSimple 误消费 generation 的挂住闸门。
+    const saved = models.streamSimple;
+    models.streamSimple = originalStreamSimple;
+    try { return await originalCompleteSimple(model, context, options); }
+    finally { models.streamSimple = saved; }
+  };
+
+  // 4) 空闲会话上触发手动压缩 → beforeCompact 取到第二份额度 → 摘要调用挂住。
+  const contentHandle = await harness.conversation(Number(contentConv), context);
+  await contentHandle.compact("请压缩", context);
+  await waitFor(() => compactionCalled, "压缩的模型调用发生");
+  await waitFor(() => modelGate.gate.isHolder("faux/faux-1", contentConv), "压缩持有额度");
+
+  // 5) 核心断言（F-1）：该会话没有 live.run（压缩不写 run），但额度必须一直被占。
+  const liveMid = await harness.snapshot(LiveDoc, Number(contentConv), context);
+  assert.equal(Boolean(liveMid?.run), false, "压缩会话没有 generation 运行（压缩不写 live.run）");
+  assert.ok((liveMid?.compactions?.length ?? 0) > 0, "durable 里压缩任务活跃（compactions 有记录）");
+  for (let i = 0; i < 5; i++) {
+    await modelGate.reconcile(); // 修复前：run=false → 误归还
+    assert.equal(modelGate.gate.isHolder("faux/faux-1", contentConv), true, `第 ${i + 1} 次对账后压缩额度仍被占用`);
+  }
+
+  // 6) 额度确实被占满：第三个会话的运行要排队。
+  const waiterConv = await newConversation();
+  const waiterSub = await startRun(waiterConv, "排队");
+  await waitFor(() => modelGate.isQueued(waiterConv), "压缩占着额度 → 新会话排队");
+
+  // 7) 压缩结束 → 额度归还 → 排队者自动开跑；holder 放行 → 全部正常完成。
+  releaseCompaction();
+  await waitFor(() => !modelGate.gate.isHolder("faux/faux-1", contentConv), "压缩结束后额度归还");
+  // waiter 离开队列即证明额度自动放行到它（faux 极快，isHolder 窗口可能小于轮询间隔，
+  // 所以判「离队」而不是判「持有」；真正的完成由 sub.wait 判定）。
+  await waitFor(() => !modelGate.isQueued(waiterConv), "归还后 waiter 离队自动开跑");
+  hold.release();
+  const settledWaiter = await waiterSub.wait(context);
+  assert.equal(settledWaiter.status, "done", "waiter 拿到额度后自动完成");
+  const settledHolder = await holderSub.wait(context);
+  assert.equal(settledHolder.status, "done");
+  models.completeSimple = originalCompleteSimple;
 });
