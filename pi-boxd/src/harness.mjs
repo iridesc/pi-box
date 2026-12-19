@@ -916,10 +916,12 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
         meta,
         // AC-10：排队等额度的会话是独立一档状态（queued），与 running / waiting-tool / idle 区分开。
         status: deriveAgentStatus(live, { queued: gate?.isQueued(id) === true }),
-        // 票 #211「模型运行」视图需要的三个字段：目标模型 / 活跃运行 / 活跃压缩。
+        // 票 #211「模型运行」视图需要的字段：目标模型 / 活跃运行 / 活跃压缩 /
+        // 运行记录关联键。都放在内部 info 里，不进会话摘要（快照瘦身守卫）。
         model: agent?.model?.provider && agent?.model?.modelId
           ? `${agent.model.provider}/${agent.model.modelId}` : null,
         hasRun: Boolean(live?.run),
+        scheduleRunId: meta?.scheduleRunId ?? null,
         compactions: (Array.isArray(live?.compactions) ? live.compactions : []).map((entry) => ({
           taskId: entry?.taskId ?? null,
           trigger: entry?.trigger ?? null,
@@ -962,7 +964,6 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
       parentConversationId: meta.parentConversationId ?? null,
       parentAgentPath: directParentAgentPath(meta),
       scheduleId: meta.scheduleId ?? null,
-      scheduleRunId: meta.scheduleRunId ?? null,
       createdAt: meta.createdAt ?? null,
       status: info.status ?? "idle",
     };
@@ -1028,7 +1029,8 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
         status: c.status ?? "idle",
         source: c.source ?? null,
         scheduleId: c.scheduleId ?? null,
-        scheduleRunId: c.scheduleRunId ?? null,
+        // 运行记录关联键（occurrenceId）在内部 info 里：会话摘要不下发该字段（快照瘦身守卫）。
+        scheduleRunId: c.scheduleRunId ?? info.scheduleRunId ?? null,
         model: info.model ?? null,
         hasRun: info.hasRun === true,
         compactions: info.compactions ?? [],

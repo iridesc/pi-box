@@ -101,7 +101,11 @@ export function buildModelRuns(conversations, { queued = [], scheduleRuns = [] }
   for (const conv of conversations ?? []) {
     if (!conv || conv.id == null) continue;
     const model = typeof conv.model === "string" && conv.model ? conv.model : "unknown";
-    if (conv.hasRun === true) {
+    // AC-3：排队中的会话单列一类（排队条目），不再重复出现在「会话运行」里；
+    // 排队中的会话仍有活跃 generation 运行（在 beforeRequest 里等额度），
+    // 但它的可见身份就是排队等待者。
+    const isQueuedConv = conv.status === "queued";
+    if (conv.hasRun === true && !isQueuedConv) {
       const isSchedule = conv.source === "schedule";
       const run = {
         type: isSchedule ? MODEL_RUN_TYPES.SCHEDULE_LLM : MODEL_RUN_TYPES.SESSION,

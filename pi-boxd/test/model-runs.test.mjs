@@ -151,3 +151,18 @@ test("空形状与容错：无输入 → 空 groups；脏输入不炸", () => {
   assert.deepEqual(out.groups, []);
   assert.equal(out.totals.runs, 0);
 });
+
+test("AC-3：排队中的会话不再重复出现在「会话运行」里（单列一类）", () => {
+  const out = buildModelRuns([
+    conv({ id: "1", status: "running", model: "a/b" }),
+    conv({ id: "2", status: "queued", model: "a/b" }), // 排队中：只进 queued，不进 runs
+  ], {
+    queued: [{ key: "a/b", limit: 1, owner: "2", position: 1, enqueuedAt: 100 }],
+  });
+  const group = out.groups[0];
+  assert.equal(group.runs.length, 1, "只有会话 1 算运行");
+  assert.equal(group.runs[0].conversationId, "1");
+  assert.equal(group.queued.length, 1);
+  assert.equal(out.totals.runs, 1);
+  assert.equal(out.totals.queued, 1);
+});
