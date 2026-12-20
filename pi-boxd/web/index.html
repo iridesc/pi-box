@@ -69,12 +69,12 @@
           <button class="drawer-nav-item" data-tab="system" type="button">⚙ 系统</button>
         </nav>
         <section id="drawer-content" class="drawer-content">
-          <!-- 模型 Tab：左侧来源树（来源 → 模型）+ 右侧详情 -->
+          <!-- 模型 Tab：左侧提供商树（提供商 → 模型）+ 右侧详情 -->
           <div id="tab-models" class="drawer-tab">
             <div class="provider-layout">
               <nav class="provider-nav">
                 <div class="provider-nav-head">
-                  <span class="provider-nav-title">来源</span>
+                  <span class="provider-nav-title">提供商</span>
                   <button id="add-source" class="provider-add" type="button">＋ 添加</button>
                 </div>
                 <div id="provider-tabs" class="provider-tabs"></div>
@@ -88,10 +88,10 @@
                 </div>
                 <div id="source-form" class="provider-form hidden">
                   <div class="provider-form-head">
-                    <h3 id="source-form-title">来源</h3>
+                    <h3 id="source-form-title">提供商</h3>
                     <span id="source-form-kind" class="muted"></span>
                   </div>
-                  <div class="form-row"><label for="source-id">来源 ID</label><input id="source-id" type="text" placeholder="小写字母开头，如 local-qwen；agent 里以 model: local-qwen/模型ID 引用" readonly></div>
+                  <div class="form-row"><label for="source-id">提供商 ID</label><input id="source-id" type="text" placeholder="小写字母开头，如 local-qwen；agent 里以 model: local-qwen/模型ID 引用" readonly></div>
                   <div class="form-row"><label for="source-name">显示名称</label><input id="source-name" type="text" placeholder="可选，如 本地 Qwen3 35B"></div>
                   <div class="form-row"><label for="source-baseurl">Base URL</label><input id="source-baseurl" type="text" placeholder="端点地址，如 http://192.168.1.10:8000/v1"></div>
                   <div class="form-row" id="source-api-row">
@@ -130,12 +130,12 @@
                   <div id="source-status" class="form-status"></div>
                   <div class="form-actions">
                     <span class="modal-hint">ID 一旦创建不可修改：它被会话与 Agent 按 provider/模型ID 引用</span>
-                    <button id="source-delete" class="btn-secondary" type="button">删除此来源</button>
+                    <button id="source-delete" class="btn-secondary" type="button">删除此提供商</button>
                     <button id="source-test" class="btn-secondary" type="button">测试连接</button>
                     <button id="source-save" type="button">保存</button>
                   </div>
                 </div>
-                <div id="provider-empty" class="provider-empty muted">← 从左侧选择来源，或点「＋ 添加」新建</div>
+                <div id="provider-empty" class="provider-empty muted">← 从左侧选择提供商，或点「＋ 添加」新建</div>
               </div>
             </div>
           </div>
