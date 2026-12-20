@@ -6,6 +6,7 @@ import { AgentDoc, configure } from "@earendil-works/pi-durable";
 // 票 #176：提示词只读接口用平台自己的回放口径（pi-ai transcript replay），不另造拼接规则。
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, loadMcpConfigCached, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME, mergeSourceModelLimits, dropSourceModelLimits } from "./io.mjs";
+import { limitGainedKeys } from "./model-gate.mjs";
 import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, resolveSkills, projectSkillsDir, USER_SKILLS_DIR, BUILTIN_SKILLS_DIR } from "./skills.mjs";
 import { PROJECTS_DIR, DATA_DIR, META_PROJECT, WEB_DIR, projectCwd } from "./paths.mjs";
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
@@ -1250,6 +1251,18 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           if (modelId) next.defaultModel = { provider: id, modelId };
         }
         await saveConfig(next);
+        // 票 #218：运行期把并发上限从「未配置」新增为 N 时，已开跑的会话在旧口径下
+        // acquire(limit=null) 没有建组记账（AC-9）—— 不补记的话 gateStats 占用不含它们，
+        // 新会话会被放行到超过新上限。这里把它们的活跃运行补记入账本（不抢占，只记账）。
+        const gained = limitGainedKeys(old.modelLimits, next.modelLimits);
+        if (gained.length > 0) {
+          const gate = modelGateOf(harness);
+          try {
+            await gate?.adoptActiveRuns?.(harness, context, gained);
+          } catch (error) {
+            console.error("[model-gate] 活跃运行补记入账本失败:", error?.message ?? error);
+          }
+        }
         const newHasKey = await refreshProvider();
         // 按各项目/agent 定义重新解析，而不是把所有会话粗暴覆盖成全局模型。
         await syncAllConfig(harness);

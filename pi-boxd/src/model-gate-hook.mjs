@@ -282,12 +282,10 @@ export function createModelGateExtension(options = {}) {
   }
 
   /**
-   * 重启后按 durable 的活跃运行重建账本（AC-8）：
-   * 恢复出来的未完成运行（LiveDoc.run 存在）计入占用；若已超出上限不强行中止，
-   * 但新会话要排队到占用降下来为止（内核 holders.size >= limit 自然就会排队）。
-   * 在 `harness.resume()` 之后调用（daemon 的 bootRuntime）。返回重建的持有者列表。
+   * 扫描 durable 里所有「有活跃运行且能解析出模型引用」的会话（rebuildFromDurable / adoptActiveRuns 共用）。
+   * 返回 [{ id, provider, modelId }]（id 为会话 id 字符串）。
    */
-  async function rebuildFromDurable(harness, context) {
+  async function scanActiveRunRefs(harness, context) {
     const scanned = await harness.commit(async (tx) => {
       const records = [];
       let cursor;
@@ -299,9 +297,8 @@ export function createModelGateExtension(options = {}) {
       }
       return records;
     }, context);
-    const rebuilt = [];
+    const refs = [];
     for (const rec of scanned) {
-      const id = String(rec.id);
       let live;
       let agent;
       try {
@@ -313,14 +310,57 @@ export function createModelGateExtension(options = {}) {
       }
       const ref = agent?.model;
       if (!ref?.provider || !ref?.modelId) continue;
-      const limit = await readModelLimit(ref.provider, ref.modelId, readConfig);
+      refs.push({ id: String(rec.id), provider: String(ref.provider), modelId: String(ref.modelId) });
+    }
+    return refs;
+  }
+
+  /**
+   * 重启后按 durable 的活跃运行重建账本（AC-8）：
+   * 恢复出来的未完成运行（LiveDoc.run 存在）计入占用；若已超出上限不强行中止，
+   * 但新会话要排队到占用降下来为止（内核 holders.size >= limit 自然就会排队）。
+   * 在 `harness.resume()` 之后调用（daemon 的 bootRuntime）。返回重建的持有者列表。
+   */
+  async function rebuildFromDurable(harness, context) {
+    const refs = await scanActiveRunRefs(harness, context);
+    const rebuilt = [];
+    for (const { id, provider, modelId } of refs) {
+      const limit = await readModelLimit(provider, modelId, readConfig);
       if (limit === null) continue; // 不限并发的不进账本
-      const key = gateKey(ref.provider, ref.modelId);
+      const key = gateKey(provider, modelId);
       forceHold(key, id, limit);
       holding.set(id, key);
       rebuilt.push({ conversationId: id, key, limit });
     }
     return rebuilt;
+  }
+
+  /**
+   * 运行期新增并发上限时把已开跑的活跃运行补记入账本（票 #218）：
+   * 上限从「未配置」变为 N 并保存后（不重启），此前已开跑的会话 acquire 时 limit=null
+   * —— 不限并发不建组不记账（AC-9），账本里没有它们的痕迹：gateStats 占用不含它们，
+   * 新会话会被放行到超过新上限。这里用 rebuildFromDurable 同款 forceHold 思路把
+   * `keys` 里的活跃运行补记进去：不抢占（已开跑的继续跑，租约/对账照常维护），只记账。
+   * 幂等：已是持有者 / 已在排队的会话不重复记。返回补记的持有者列表。
+   */
+  async function adoptActiveRuns(harness, context, keys) {
+    const wanted = keys instanceof Set ? keys : new Set(keys ?? []);
+    if (wanted.size === 0) return [];
+    const refs = await scanActiveRunRefs(harness, context);
+    const adopted = [];
+    for (const { id, provider, modelId } of refs) {
+      const key = gateKey(provider, modelId);
+      if (!wanted.has(key)) continue;
+      const limit = await readModelLimit(provider, modelId, readConfig);
+      if (limit === null) continue;
+      const snap = gate.snapshot(key);
+      if (snap.holders.some((holder) => holder.owner === id)) continue; // 已记账
+      if (snap.queued.some((item) => item.owner === id)) continue; // 已在排队，交给 FIFO
+      forceHold(key, id, limit);
+      holding.set(id, key);
+      adopted.push({ conversationId: id, key, limit });
+    }
+    return adopted;
   }
 
   /**
@@ -392,6 +432,7 @@ export function createModelGateExtension(options = {}) {
     waitForQuota,
     reconcile,
     rebuildFromDurable,
+    adoptActiveRuns,
     attachLiveRunProbe,
     startHeartbeat,
     stopHeartbeat,

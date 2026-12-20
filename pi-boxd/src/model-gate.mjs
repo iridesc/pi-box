@@ -36,6 +36,22 @@ export function maxConcurrencyOf(limits, key) {
   return Number.isInteger(value) && value > 0 ? value : null;
 }
 
+/**
+ * 新旧 modelLimits 之间「从不限变为有上限」的 key 列表（票 #218）。
+ * 判定口径与 maxConcurrencyOf 一致：之前未配置 / 非法值（= 不限）且现在有正整数上限。
+ * 只有这些 key 需要把已开跑的活跃运行补记入账本 —— 它们在旧口径下 acquire(limit=null)
+ * 没有建组记账（AC-9），账本里没有它们的任何痕迹。
+ */
+export function limitGainedKeys(oldLimits, newLimits) {
+  const asObject = (raw) => (raw && typeof raw === "object" && !Array.isArray(raw)) ? raw : {};
+  const keys = new Set([...Object.keys(asObject(oldLimits)), ...Object.keys(asObject(newLimits))]);
+  const out = [];
+  for (const key of keys) {
+    if (maxConcurrencyOf(oldLimits, key) === null && maxConcurrencyOf(newLimits, key) !== null) out.push(key);
+  }
+  return out;
+}
+
 /** 归一化后的 modelLimits：只留合法项（正整数上限），非法值丢弃（= 不限）。 */
 export function normalizeModelLimits(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};

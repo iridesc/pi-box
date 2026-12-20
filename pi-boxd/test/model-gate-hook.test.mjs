@@ -229,3 +229,57 @@ test("F-1：无压缩时 afterRun 仍立即归还（正常路径不劣化）", a
   assert.equal(gate.gate.isHolder(KEY, "42"), false, "无压缩时 afterRun 立即归还");
   gate.close();
 });
+
+// ── 票 #218：运行期新增并发上限时，已开跑的活跃运行补记入账本 ──────────
+
+/** 桩 harness：scanConversations + snapshot(LiveDoc/AgentDoc)，供 adoptActiveRuns / rebuildFromDurable 用。 */
+async function stubHarness(convs) {
+  const { LiveDoc } = await import("@earendil-works/pi-durable");
+  return {
+    async commit(fn) {
+      return fn({ scanConversations: async () => ({ items: convs.map((c) => ({ id: c.id })) }) });
+    },
+    async snapshot(token, id) {
+      const conv = convs.find((c) => String(c.id) === String(id));
+      if (!conv) return null;
+      if (token === LiveDoc) return { run: conv.run ? { taskId: 1 } : undefined };
+      return { model: conv.model };
+    },
+  };
+}
+
+test("#218：adoptActiveRuns 把新上限 key 的活跃运行补记入账本（不抢占、幂等）", async () => {
+  const gate = createModelGateExtension({ readConfig: async () => ({ modelLimits: { "faux/faux-1": { maxConcurrency: 1 } } }) });
+  const harness = await stubHarness([
+    { id: 11, run: true, model: { provider: "faux", modelId: "faux-1" } },  // 活跃 → 补记
+    { id: 12, run: false, model: { provider: "faux", modelId: "faux-1" } }, // 不活跃 → 不记
+    { id: 13, run: true, model: { provider: "faux", modelId: "faux-2" } },  // 别的 key → 不记
+  ]);
+
+  const adopted = await gate.adoptActiveRuns(harness, {}, ["faux/faux-1"]);
+  assert.deepEqual(adopted.map((a) => a.conversationId), ["11"], "只补记目标 key 的活跃运行");
+  assert.equal(gate.gate.isHolder("faux/faux-1", "11"), true, "补记后计入占用");
+  assert.equal(gate.gate.snapshot("faux/faux-1").limit, 1, "补记后上限落回配置值");
+  assert.equal(gate.gate.isHolder("faux/faux-2", "13"), false, "非目标 key 不进账本");
+
+  // 幂等：重复调用不重复记账。
+  const again = await gate.adoptActiveRuns(harness, {}, ["faux/faux-1"]);
+  assert.deepEqual(again, [], "已记账的会话不重复补记");
+  assert.equal(gate.gate.snapshot("faux/faux-1").holders.length, 1);
+  gate.close();
+});
+
+test("#218：补记不抢占——已持有者 + 补记者都保留，超出上限只让新会话排队", async () => {
+  const gate = createModelGateExtension({ readConfig: async () => ({ modelLimits: { "faux/faux-1": { maxConcurrency: 1 } } }) });
+  const harness = await stubHarness([
+    { id: 21, run: true, model: { provider: "faux", modelId: "faux-1" } },
+    { id: 22, run: true, model: { provider: "faux", modelId: "faux-1" } },
+  ]);
+  const adopted = await gate.adoptActiveRuns(harness, {}, ["faux/faux-1"]);
+  assert.equal(adopted.length, 2, "两个活跃运行都补记（不抢占）");
+  assert.equal(gate.gate.snapshot("faux/faux-1").limit, 1, "上限仍是配置值");
+  // 新会话来取额度：占用 2 >= 上限 1 → 排队（issue 复现里第 3 个会话不再被放行）。
+  const result = gate.gate.acquire("faux/faux-1", "newcomer", 1);
+  assert.equal(result.granted, false, "占用已达上限 → 新会话排队");
+  gate.close();
+});
