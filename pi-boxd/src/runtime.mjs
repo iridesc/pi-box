@@ -166,7 +166,9 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
     current = null;
 
     // 3) 清理 + 压缩（skipClean：会话级故障恢复只重建运行时不清理 —— 不删/不改会话数据，保留现场）
-    if (!skipClean) {
+    //    票 #186 AC-5：待销毁窗口（reason "project-destroy"）不额外触发全局保留期
+    //    清理与 VACUUM（那是每日清理的职责）；单次销毁只做账本内的删除。
+    if (!skipClean && reason !== "project-destroy") {
       step("cleaning-database");
       cleaned = await cleanDatabase({ retentionDays, vacuum });
 

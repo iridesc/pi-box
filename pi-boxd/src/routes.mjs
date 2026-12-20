@@ -2233,6 +2233,19 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           if (unknown.length > 0) {
             return sendJson(res, 400, { error: `以下会话不是孤儿会话，拒绝清理：${unknown.join(", ")}` });
           }
+          // 票 #186 AC-4：清理类动作不再连带中止——平台有未结束任务时不执行清理
+          //（旧路径 restartRuntime 会 abort 所有运行中任务），改为拒绝并提示空闲后重试。
+          const inspection = await harness.inspect(context);
+          const liveTasks = inspection?.tasks ?? [];
+          const busySubmissions = (inspection?.submissions ?? []).filter(
+            (item) => item.status === "queued" || item.status === "placed",
+          );
+          if (liveTasks.length > 0 || busySubmissions.length > 0) {
+            return sendJson(res, 409, {
+              error: "平台仍有未结束的任务，孤儿清理不执行；请等空闲后稍后再试",
+              rejected: ids.map((conversationId) => ({ conversationId, reason: "平台有任务正在运行，等空闲后重试" })),
+            });
+          }
           const busy = await findBusyConversationIds(harness, context, ids);
           const deletable = ids.filter((id) => !busy.includes(id));
           const rejected = busy.map((conversationId) => ({ conversationId, reason: "仍有未结束的任务" }));
