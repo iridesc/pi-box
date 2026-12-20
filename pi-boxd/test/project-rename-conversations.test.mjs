@@ -27,7 +27,9 @@ await mkdir(join(root, "meta"), { recursive: true });
 await writeFile(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
 
 const { initProvider } = await import("../src/model.mjs");
-const { createHarness, ensureProjectConversations, boxSnapshot } = await import("../src/harness.mjs");
+const { createHarness, boxSnapshot } = await import("../src/harness.mjs");
+const { createProjectConversation, ensureProjectConversation } = await import("../src/project-conversation.mjs");
+
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
@@ -69,7 +71,7 @@ test.after(async () => {
 
 test("AC-1/AC-4：项目改名后既有会话继续出现在快照里，主会话可查，cwd/meta 跟随改名", async () => {
   // 1) 建项目 demo 的主会话 + 一个派生会话（走真实 role-conversations 路由）。
-  await ensureProjectConversations(harness);
+  await createProjectConversation(harness, "demo", context);
   const derived = await post("/api/role-conversations", { project: "demo", actorType: "assistant" });
   assert.equal(derived.status, 200, `派生会话应成功: ${JSON.stringify(derived.data)}`);
 

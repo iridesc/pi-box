@@ -8,7 +8,7 @@
 // - AC-3：停用后的任务 nextScheduleRun() 为 null（调度器按 enabled 过滤，不再触发）。
 // - AC-4：停用写入失败时删除仍然成功（记账已落），失败项如实回传。
 // - AC-5：被停用任务可在设置界面重新启用（upsert enabled=true）；重新启用后
-//         会话已不存在 → 按既有失败语义：triggerSchedule 抛「找不到助理会话」并落 failed 运行记录。
+//         主会话已不存在 → 按需新建一个同 cwd 的主会话，triggerSchedule 正常提交。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -50,13 +50,18 @@ const PROJECT_B = "sched-del-b";
 const PROJECT_C = "sched-del-c"; // AC-4：停用写入失败的场景
 for (const project of [PROJECT_A, PROJECT_B, PROJECT_C]) {
   await mkdir(join(WORKSPACE, project), { recursive: true });
-  await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
 }
 await initProvider();
 
+// 票 #156：定义存储在数据库 —— 先起 runtime（绑定存储层），再写助理种子。
 const rt = await bootRuntime();
 let harness = rt.harness;
 let context = rt.context;
+const { createProjectConversation } = await import("../src/project-conversation.mjs");
+for (const project of [PROJECT_A, PROJECT_B, PROJECT_C]) {
+  await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
+  await createProjectConversation(harness, project, context);
+}
 harness.resume();
 
 let routes = buildExtraRoutes(harness, context, null);
@@ -224,7 +229,7 @@ test("AC-4 单元：disableSchedules 只动名单内任务、空名单零动作"
   assert.equal(byId.get(ids.b1).enabled, true);
 });
 
-test("AC-5：重新启用后按既有失败语义处理（找不到助理会话 → failed 运行记录）", async () => {
+test("AC-5：重新启用后主会话已删 → 按需新建主会话并正常提交（不再落 failed）", async () => {
   // 重新启用 A-LLM（设置界面的启用路径 = upsert enabled:true）
   const re = await call("/api/schedules", {
     method: "POST",
@@ -233,11 +238,15 @@ test("AC-5：重新启用后按既有失败语义处理（找不到助理会话 
   assert.equal(re.status, 200, re.body);
   assert.equal(JSON.parse(re.body).schedule.enabled, true);
 
-  // 会话已不存在 → triggerSchedule 抛错并落 failed 运行记录（既有失败语义，界面据此提示）
+  // 主会话已随删除销毁 → triggerSchedule 按需新建一个同 cwd 的主会话，任务照常提交
   const schedule = (await listSchedules(PROJECT_A)).schedules.find((s) => s.id === ids.a1);
-  await assert.rejects(() => triggerSchedule(harness, context, PROJECT_A, schedule), /找不到项目/);
+  const run = await triggerSchedule(harness, context, PROJECT_A, schedule);
+  assert.equal(run.status, "submitted");
+  const snap = await boxSnapshot(harness);
+  const newMain = snap.conversations.filter((c) => c.project === PROJECT_A).find((c) => !c.owner);
+  assert.ok(newMain, "缺主会话时触发定时任务应按需新建一个项目主会话");
+  assert.notEqual(Number(newMain.id), ids[PROJECT_A], "新主会话是新 id，不是已删的旧主会话");
   const { runs } = await listSchedules(PROJECT_A);
-  const run = runs.find((item) => item.scheduleId === ids.a1);
-  assert.equal(run.status, "failed");
-  assert.ok(run.error, "失败运行记录应带错误信息（界面「最近运行」据此提示）");
+  const recorded = runs.find((item) => item.scheduleId === ids.a1);
+  assert.equal(recorded.status, "submitted", "运行记录正常落盘（不再落 failed）");
 });

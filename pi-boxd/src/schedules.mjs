@@ -3,13 +3,12 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Cron } from "croner";
 
-import { listProjects, loadEnabledAgentDef } from "./agents.mjs";
+import { loadEnabledAgentDef } from "./agents.mjs";
 import { loadCleanupConfig } from "./cleanup.mjs";
 import { ScheduleCommandTask } from "./extension.mjs";
 import { ConversationMeta } from "./conversation-meta.mjs";
-import { exclusionReason, pendingDestroyState } from "./project-destroy.mjs";
+import { findProjectConversation, ensureProjectConversation } from "./project-conversation.mjs";
 import { projectCwd, projectFromCwd } from "./paths.mjs";
-import { isDegraded } from "./resilience.mjs";
 
 const DEFAULT_MAX_RUNS = 300;
 const DEFAULT_TIMEZONE = process.env.TZ || "Asia/Shanghai";
@@ -383,8 +382,8 @@ export async function findSchedulesPointingToConversation(harness, context, conv
   }
   if (!project) return [];
   // 注意：必须在记账（markConversationDestroyed）之前调用——记账后
-  // projectConversation 会把待销毁会话排除，找不到归属项目。
-  const main = await projectConversation(harness, project, context);
+  // findProjectConversation 会把待销毁会话排除，找不到归属项目。
+  const main = await findProjectConversation(harness, project, context);
   if (!main || Number(main.id) !== id) return [];
   const { schedules } = await listSchedules(project);
   return schedules
@@ -444,23 +443,6 @@ async function applyRunScheduleUpdate(project, run, update) {
   });
 }
 
-async function projectConversation(harness, project, context) {
-  const cwd = projectCwd(project);
-  const { AgentDoc } = await import("@earendil-works/pi-durable");
-  // 归属判定收口（AC-10）：排除已标记待销毁与孤儿会话，不只依赖工作目录路径。
-  const existing = new Set(await listProjects());
-  const state = await pendingDestroyState();
-  const { items } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
-  for (const record of items) {
-    if (record.owner != null) continue;
-    if (isDegraded(record.id)) continue; // 降级会话不读它的文档（会把 durable 会话再打 failed）
-    const meta = await harness.snapshot(ConversationMeta, record.id, context);
-    if (exclusionReason(record.id, meta, existing, state)) continue;
-    const agent = await harness.snapshot(AgentDoc, record.id, context);
-    if (agent?.cwd === cwd) return harness.conversation(record.id, context);
-  }
-  return undefined;
-}
 
 export async function triggerSchedule(harness, context, project, schedule, options = {}) {
   const scheduledAt = options.scheduledAt ?? new Date().toISOString();
@@ -476,8 +458,8 @@ export async function triggerSchedule(harness, context, project, schedule, optio
   };
   let recorded = false;
   try {
-    const main = await projectConversation(harness, project, context);
-    if (!main) throw new Error(`找不到项目“${project}”的助理会话`);
+    // 主会话被人工删掉时不再报错：按需新建一个同 cwd 的项目主会话（空上下文，旧历史已随删除销毁）。
+    const main = await ensureProjectConversation(harness, project, context);
     // 票 #46：先把 run 记录落盘（submitted），再创建 durable task。
     // 原顺序下任务可能在 appendRun 落盘前就到达早期终态出口（skipped-running /
     // 命令快速失败），finalizeRun 找不到记录静默返回，状态永远停在 submitted。

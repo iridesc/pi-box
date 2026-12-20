@@ -251,9 +251,13 @@ test("saving a subagent can reset active context without deleting its persistent
   let snapshotCount = 0;
   const resets = [];
   const harness = {
-    commit: async () => {
+    commit: async (operation) => {
       commitCount += 1;
-      return commitCount === 1 ? { items: [{ id: 44, owner: null }] } : undefined;
+      // 第一次 commit 是扫描候选会话（scanAllConversations 会把回调跑满一页）；
+      // 第二次是 configure 写入，这张测试不验它。
+      return commitCount === 1
+        ? operation({ scanConversations: async () => ({ items: [{ id: 44, owner: null }] }) })
+        : undefined;
     },
     snapshot: async () => {
       snapshotCount += 1;

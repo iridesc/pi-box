@@ -47,7 +47,6 @@ const {
 const {
   createHarness,
   createRoleConversation,
-  ensureProjectConversations,
   syncAfterConfigChange,
   syncSubagentInstances,
 } = await import("../src/harness.mjs");
@@ -65,6 +64,8 @@ const faux = getFaux();
 faux.setResponses(Array(200).fill(fauxAssistantMessage("ok")));
 
 const { harness, context, mcpBridge } = await createHarness();
+const { createProjectConversation, ensureProjectConversation } = await import("../src/project-conversation.mjs");
+
 
 test.after(async () => {
   try { await harness.close(context); } catch { /* 已关闭 */ }
@@ -108,14 +109,14 @@ const C_90_80_30 = { enabled: true, threshold: 90, backgroundStart: 80, keepRati
 const W_90_80_30_128K = { enabled: true, reserveTokens: 12800, keepRecentTokens: 38400, backgroundTokens: 12800 };
 
 // ── AC-1 / AC-4：项目助理会话同步（启动对账）按模型窗口换算 ─────────────────────────────
-test("AC-1/AC-4：项目助理定义启用压缩 → ensureProjectConversations 按当前模型窗口换算写入 compaction", async () => {
+test("AC-1/AC-4：项目助理定义启用压缩 → 项目主会话按当前模型窗口换算写入 compaction", async () => {
   await saveAssistantFile(PROJECT, {
     model: "faux/faux-1",
     tools: ["read"], mcps: [], agents: [],
     compaction: { enabled: true, threshold: 80, backgroundStart: 60, keepRatio: 25 },
     instructions: "助理PROMPT",
   });
-  await ensureProjectConversations(harness);
+  await createProjectConversation(harness, PROJECT, context);
 
   const [mainId] = await conversationsOf((meta) => meta.project === PROJECT && meta.actorType === "assistant" && meta.source === "main");
   assert.ok(mainId, "应有项目主会话");
@@ -377,7 +378,7 @@ test("AC-1：定时任务 ephemeral 会话通过真实 triggerSchedule 创建时
     model: "faux/faux-1", tools: ["read"], mcps: [], agents: ["worker", "spawned", "plain", "window"],
     compaction: C_90_80_30, instructions: "助理PROMPT",
   });
-  await ensureProjectConversations(harness);
+  await createProjectConversation(harness, PROJECT, context);
   harness.resume();
   faux.setResponses(Array(50).fill(fauxAssistantMessage("ok")));
   const schedule = await upsertSchedule(PROJECT, {

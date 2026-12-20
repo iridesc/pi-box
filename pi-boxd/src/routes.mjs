@@ -27,6 +27,7 @@ import { clearDegraded, getDegraded, isDegraded, listDegraded, markDegraded, rep
 import { backupDatabase, listBackups, loadBackupConfig, normalizeBackupConfig, openBackup, saveBackupConfig } from "./backup.mjs";
 import { cleanupStatus, pruneAllLogs, saveCleanupConfig } from "./cleanup.mjs";
 import { collectOrphanConversations, collectProjectConversationIds, dirFootprintBytes, findBusyConversationIds, isConversationPendingDestroy, markConversationDestroyed, markProjectDestroyed, statOrphanConversations } from "./project-destroy.mjs";
+import { scanAllConversations } from "./conversation-scan.mjs";
 import { createProjectDir, deleteProjectPath, listDirectory, readFilePreview, renameProjectPath, resolveProjectPath, sendProjectFile, uploadProjectFile } from "./files.mjs";
 import { buildAttachmentContent, deleteAttachment, readAttachment, saveAttachment } from "./attachments.mjs";
 import { DEFAULT_IMAGE_LIMITS, detectImageMime, prepareImageBlocks } from "./image-slices.mjs";
@@ -901,7 +902,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         const newCwd = join(PROJECTS_DIR, newName);
         await rename(oldCwd, newCwd);
         try {
-          const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+          const records = await scanAllConversations(harness, context);
           const affected = [];
           for (const record of records) {
             if (isDegraded(record.id)) continue; // 降级会话不读它的文档（会把 durable 会话再打 failed）

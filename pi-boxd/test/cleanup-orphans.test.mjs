@@ -29,7 +29,9 @@ await mkdir(join(WORKSPACE, PROJECT), { recursive: true });
 
 const { initProvider, getFaux } = await import("../src/model.mjs");
 const { saveAssistantFile } = await import("../src/agents.mjs");
-const { boxSnapshot, createRoleConversation, ensureProjectConversations } = await import("../src/harness.mjs");
+const { boxSnapshot, createRoleConversation, reconcileOnBoot } = await import("../src/harness.mjs");
+const { createProjectConversation, ensureProjectConversation } = await import("../src/project-conversation.mjs");
+
 const { bootRuntime, getRuntime } = await import("../src/runtime.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { defineTask } = await import("@earendil-works/pi-durable");
@@ -45,6 +47,7 @@ let context = rt.context;
 harness.resume();
 
 await saveAssistantFile(PROJECT, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
+await createProjectConversation(harness, PROJECT, context);
 
 let routes = buildExtraRoutes(harness, context, null);
 
@@ -126,8 +129,8 @@ test("AC-5/AC-1 项目目录缺失时不自动删库；孤儿列表按项目分�
   // 模拟工作区挂载未就绪/项目目录被外部移走：目录消失，会话数据仍在库里。
   await rm(join(WORKSPACE, PROJECT), { recursive: true, force: true });
 
-  // 再次确保主会话（启动/维护都会走这里）：不得自动删除孤儿会话。
-  await ensureProjectConversations(harness);
+  // 再走一遍启动对账：主会话缺失也不补建、更不得自动删除孤儿会话。
+  await reconcileOnBoot(harness);
   assert.equal(countRows([mainId, roleId], "conversations"), 2, "目录缺失不应触发自动删除");
 
   const res = await call("/api/cleanup/orphans");

@@ -9,7 +9,7 @@
 import { cleanDatabase, dueForAutoClean, loadCleanupConfig, pruneAllLogs } from "./cleanup.mjs";
 import { backupDatabase, dueForAutoBackup, loadBackupConfig } from "./backup.mjs";
 import { cleanDestroyedProjects, cleanOrphanConversations, loadPendingDestroy } from "./project-destroy.mjs";
-import { boxSnapshot, boxSnapshotParts, ensureProjectConversations, createHarness, syncAllConfig, closeModelGate } from "./harness.mjs";
+import { boxSnapshot, boxSnapshotParts, reconcileOnBoot, createHarness, syncAllConfig, closeModelGate } from "./harness.mjs";
 import { listProjects } from "./agents.mjs";
 import { startProjectScheduler } from "./schedules.mjs";
 import { listDegraded, repairGuidance, setRecoveryTrigger } from "./resilience.mjs";
@@ -87,7 +87,7 @@ async function boot() {
   for (let attempt = 0; ; attempt += 1) {
     const rt = await createHarness();
     try {
-      await ensureProjectConversations(rt.harness);
+      await reconcileOnBoot(rt.harness);
       rt.harness.resume();
       // 票 #209 AC-8：重启后闸门账本清空，按 durable 的活跃运行重建（恢复出来的未完成运行计入占用）。
       await rt.modelGate?.rebuildFromDurable?.(rt.harness, rt.context).catch((error) => {

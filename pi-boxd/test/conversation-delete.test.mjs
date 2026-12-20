@@ -54,6 +54,9 @@ let harness = rt.harness;
 let context = rt.context;
 
 await saveAssistantFile(PROJECT, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
+// 启动对账不再补建缺失的主会话（删了就是没有）：种子阶段显式建一个。
+const { createProjectConversation } = await import("../src/project-conversation.mjs");
+await createProjectConversation(harness, PROJECT, context);
 harness.resume();
 
 let routes = buildExtraRoutes(harness, context, null);

@@ -27,7 +27,7 @@ const LEDGER_PATH = join(DATA_DIR, "pending-destroy.json");
 
 const { initProvider } = await import("../src/model.mjs");
 const { saveAssistantFile } = await import("../src/agents.mjs");
-const { boxSnapshot, createHarness, createRoleConversation, ensureProjectConversations, syncAfterConfigChange } =
+const { boxSnapshot, createHarness, createRoleConversation, syncAfterConfigChange } =
   await import("../src/harness.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { triggerSchedule, upsertSchedule } = await import("../src/schedules.mjs");
@@ -47,12 +47,14 @@ for (const project of [PROJECT, FAIL_PROJECT, BUSY_PROJECT]) {
 await initProvider();
 // 票 #156：createHarness 内部绑定定义存储层；先建 harness 再写种子。
 const { harness, context, mcpBridge } = await createHarness();
+const { createProjectConversation, ensureProjectConversation } = await import("../src/project-conversation.mjs");
+
 for (const project of [PROJECT, FAIL_PROJECT, BUSY_PROJECT]) {
   await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: `助理PROMPT-${project}` });
   // 票 #156：助理定义在数据库里，项目目录里放一个真实文件供影响面统计（dirBytes > 0）。
   await writeFile(join(WORKSPACE, project, "data.txt"), "x".repeat(64), "utf-8");
 }
-await ensureProjectConversations(harness);
+for (const project of [PROJECT, FAIL_PROJECT, BUSY_PROJECT]) await createProjectConversation(harness, project, context);
 harness.resume();
 const routes = buildExtraRoutes(harness, context, null);
 
@@ -224,7 +226,7 @@ test("AC-5 存在不响应中止的未结束任务时删除被拒（409），目
 test("AC-7 同名重建后项目下只有一个有效主会话，旧会话不被归属判定命中", async () => {
   await mkdir(join(WORKSPACE, PROJECT), { recursive: true });
   await saveAssistantFile(PROJECT, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT-重建后" });
-  await ensureProjectConversations(harness);
+  await createProjectConversation(harness, PROJECT, context);
 
   const snap = await boxSnapshot(harness);
   const convs = await projectConversationsOf(snap, PROJECT);

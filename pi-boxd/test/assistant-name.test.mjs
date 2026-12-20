@@ -43,12 +43,15 @@ const {
   saveAgentFile,
   assistantInstructions,
 } = agents;
-const { createRoleConversation, ensureProjectConversations } = await import("../src/harness.mjs");
+const { createRoleConversation } = await import("../src/harness.mjs");
+const { createProjectConversation } = await import("../src/project-conversation.mjs");
 
 await initProvider();
 const { harness, context, mcpBridge } = await createHarness();
-// 为临时工作区里的项目建主会话（生产里由 runtime 启动时调用）。
-await ensureProjectConversations(harness);
+// 为临时工作区里的项目建主会话（启动对账不再补建；生产里按需新建 / 新建项目时创建）。
+for (const project of ["name-proj", "actor-proj", "meta"]) {
+  await createProjectConversation(harness, project, context);
+}
 
 test.after(async () => {
   await harness.close(context).catch(() => {});
