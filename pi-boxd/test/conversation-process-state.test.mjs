@@ -74,6 +74,19 @@ function createFakeDom() {
       this.clientHeight = 100;
       this.scrollHeight = 0;
       this.hidden = false;
+      this._open = false;
+    }
+    /**
+     * 浏览器语义（评审 finding F-1/F-2）：对 details.open 的脚本赋值会
+     * 把 toggle 事件排进异步任务队列（即使元素尚未挂进 DOM），
+     * 由 flushToggles() 模拟任务派发；同值赋值不触发。
+     */
+    get open() { return this._open; }
+    set open(value) {
+      const next = Boolean(value);
+      if (this._open === next) return;
+      this._open = next;
+      document._toggleQueue.push(this);
     }
     get parentElement() { return this.parentNode && this.parentNode.kind === "element" ? this.parentNode : null; }
     get firstChild() { return this.childNodes[0] ?? null; }
@@ -171,6 +184,7 @@ function createFakeDom() {
   }
 
   const document = {
+    _toggleQueue: [],
     createElement(tag) {
       const node = new FakeNode("element");
       node.tagName = String(tag).toUpperCase();
@@ -185,7 +199,17 @@ function createFakeDom() {
     getElementById(id) { return byId.get(id) ?? null; },
     registerId(id, node) { byId.set(id, node); node.id = id; return node; },
   };
-  return { document, FakeNode };
+
+  /** 排空排队的 toggle 任务（模拟浏览器异步派发；处理器内再入队也会一并执行）。 */
+  function flushToggles() {
+    let guard = 0;
+    while (document._toggleQueue.length > 0) {
+      if (++guard > 1000) throw new Error("toggle 任务队列没有收敛");
+      document._toggleQueue.shift().dispatch("toggle");
+    }
+  }
+
+  return { document, FakeNode, flushToggles };
 }
 
 // ── 用真实渲染函数搭最小运行时 ──────────────────────────────────────
@@ -215,6 +239,9 @@ const SLICED_FUNCTIONS = [
   "processFrameKey",
   "processStepKey",
   "rememberProcessOpen",
+  "readProcessOpen",
+  "markRestoringToggle",
+  "consumeRestoringToggle",
   "syncProcessFollowButton",
   "renderConversationTurn",
   "conversationTurns",
@@ -238,7 +265,7 @@ const SLICED_FUNCTIONS = [
  * （entries / hasOlder），不经过 fetch——本票只关心渲染层的状态记忆。
  */
 function makeRuntime() {
-  const { document } = createFakeDom();
+  const { document, flushToggles } = createFakeDom();
   const view = document.createElement("div");
   document.registerId("view", view);
   const runtime = new Function(
@@ -248,10 +275,10 @@ function makeRuntime() {
     const markdownCache = new Map();
     ${SLICED_CONSTS.map(sliceConst).join("\n")}
     ${SLICED_FUNCTIONS.map(sliceFunction).join("\n")}
-    return { renderConversationBody, conversationRenderCache, processOpenMemory, stickProcessList };
+    return { renderConversationBody, conversationRenderCache, processOpenMemory, stickProcessList, readProcessOpen, rememberProcessOpen };
     `,
   )(document);
-  return { ...runtime, document, view };
+  return { ...runtime, document, view, flushToggles };
 }
 
 // ── 数据构造 ────────────────────────────────────────────────────────
@@ -279,6 +306,9 @@ function renderRunning(rt, { stepCount = 3, convKey = "7" } = {}) {
   const detail = detailOf(entries);
   const { body } = rt.renderConversationBody(convKey, detail);
   rt.view.appendChild(body);
+  // 浏览器语义：渲染期的 open 脚本赋值已把 toggle 排进任务队列，
+  // 这里 flush 模拟它们的异步触发（restoring 标记由此被真实处理器消费）。
+  rt.flushToggles();
   const process = body.querySelectorAll(".agent-process")[0];
   const list = body.querySelectorAll(".agent-process-list")[0];
   const steps = body.querySelectorAll(".agent-step");
@@ -293,6 +323,22 @@ function layoutList(list, { scrollTop = 0 } = {}) {
   list.clientHeight = 300;
   list.scrollHeight = 1200;
   list.scrollTop = scrollTop;
+}
+
+/**
+ * 给列表与步骤最小几何模型，让 revealStepInList 的滚动算术可测（F-2 回归）：
+ * 步骤按顺序从上到下排列、等高；rect 随 list.scrollTop 动态折算。
+ */
+function layoutRevealGeometry(list, steps, { viewport = 300, contentHeight = 1200, stepHeight = 400 } = {}) {
+  list.clientHeight = viewport;
+  list.scrollHeight = contentHeight;
+  list.getBoundingClientRect = () => ({ top: 0, bottom: viewport, left: 0, right: viewport });
+  steps.forEach((step, i) => {
+    const top = i * stepHeight;
+    step.getBoundingClientRect = () => ({
+      top: top - list.scrollTop, bottom: top + stepHeight - list.scrollTop, left: 0, right: viewport,
+    });
+  });
 }
 
 /** 模拟一次轮询：同一轮追加一条工具调用 entry，触发最后 turn 节点重建。 */
@@ -311,10 +357,8 @@ test("AC-1：用户合上过程框、点开某个步骤后，轮询重建 turn �
 
   // 用户手动合上过程框，再点开第 2 步（步骤 toggle 在框合着时也可发生）。
   process.open = false;
-  process.dispatch("toggle");
-  const step = steps[1];
-  step.open = true;
-  step.dispatch("toggle");
+  steps[1].open = true;
+  rt.flushToggles(); // open 赋值排入 toggle 任务，flush 模拟浏览器异步派发。
 
   // 轮询：同一轮追加一条工具调用 → 最后 turn 的节点被整段替换。
   const poll = pollAppend(rt, body, detail, 99, "tool-late");
@@ -332,7 +376,7 @@ test("AC-2：切走到别的会话再切回，该会话的展开状态仍保留�
   const rt = makeRuntime();
   const { detail, body, steps } = renderRunning(rt, { convKey: "7" });
   steps[0].open = true;
-  steps[0].dispatch("toggle");
+  rt.flushToggles();
 
   // 切到会话 8：先把会话 7 的正文从视图摘走，再渲染会话 8。
   body.remove();
@@ -482,4 +526,78 @@ test("AC-6 不回退：运行中列表默认贴底跟随；手动上翻后不再
   assert.equal(list.dataset.stick, "0", "手动上翻关掉跟随");
   rt.stickProcessList(list);
   assert.equal(list.scrollTop, 50, "跟随关闭后不再被拽回底部");
+});
+// ── 评审返工（round 2）：浏览器「脚本赋值 open 触发 toggle」语义回归 ─────────
+
+test("F-1 回归：脚本赋值 open 异步触发 toggle——默认展开的框不被误记为用户意图（轮次结束后仍折叠）", () => {
+  const rt = makeRuntime();
+  const { detail, body, process } = renderRunning(rt, { stepCount: 2 });
+  // renderRunning 已 flush 排队的 toggle：默认展开赋值触发过 toggle，
+  // 但 restoring 标记使处理器跳过这一次，不得写入记忆。
+  assert.equal(rt.processOpenMemory.size, 0, "程序性赋值触发的 toggle 不应进入记忆");
+
+  // 用户全程没碰过框 → 轮询带来最终回复：该轮结束后框仍按原行为折叠。
+  const next = detailOf([...detail.entries, finalEntry(50, "做完了")]);
+  rt.renderConversationBody("7", next);
+  rt.flushToggles();
+  const newProcess = body.querySelectorAll(".agent-process")[0];
+  assert.notEqual(newProcess, process, "框节点确实被重建");
+  assert.equal(newProcess.open, false, "AC-6：用户没点过的框在该轮结束后仍折叠（F-1）");
+});
+
+test("F-1 回归：用户真实合上/展开的 toggle 仍被记录（restoring 只跳过程序恢复那一次）", () => {
+  const rt = makeRuntime();
+  const { detail, body, process } = renderRunning(rt, { stepCount: 2 });
+  process.open = false; // 用户合上 → 排队 toggle
+  rt.flushToggles();
+  assert.ok([...rt.processOpenMemory.values()].includes(false), "用户合上的动作被记进记忆");
+
+  const next = detailOf([...detail.entries, toolEntry(66, "tool-late")]);
+  const poll = rt.renderConversationBody("7", next);
+  assert.equal(poll.rebuilt, false);
+  const newProcess = body.querySelectorAll(".agent-process")[0];
+  assert.equal(newProcess.open, false, "用户合上的框重建后仍合着（AC-1 不回退）");
+});
+
+test("F-2 回归：被记忆步骤的程序性恢复 open 不触发滚定位（自动跟随不被拽回旧步骤）", () => {
+  const rt = makeRuntime();
+  const { detail, body, list, steps } = renderRunning(rt, { stepCount: 3 });
+  layoutRevealGeometry(list, [...steps]);
+  // 用户点开步骤 0（进记忆），随后列表保持在底部跟随最新。
+  steps[0].open = true;
+  rt.flushToggles();
+  list.scrollTop = 900;
+
+  // 轮询重建：步骤 0 以 open=true 恢复 → 浏览器会异步触发 toggle。
+  const next = detailOf([...detail.entries, toolEntry(88, "tool-late")]);
+  const poll = rt.renderConversationBody("7", next);
+  assert.equal(poll.rebuilt, false);
+  const newList = body.querySelectorAll(".agent-process-list")[0];
+  const newSteps = body.querySelectorAll(".agent-step");
+  assert.notEqual(newList, list, "列表节点确实被重建");
+  assert.equal(newSteps[0].open, true, "被记忆的步骤重建后仍展开（AC-2 不回退）");
+  layoutRevealGeometry(newList, [...newSteps]);
+  // 真实轮询路径下一帧会程序贴底（rAF → stickProcessList）。
+  rt.stickProcessList(newList);
+  assert.equal(newList.scrollTop, 1200, "跟随模式下新列表贴底");
+
+  // flush 模拟浏览器异步派发恢复触发的 toggle。
+  rt.flushToggles();
+  assert.equal(newList.scrollTop, 1200, "F-2：程序性恢复步骤不得把列表滚定位回旧步骤");
+  assert.equal(newList.dataset.stickScroll, undefined, "程序性恢复不产生程序滚动标记");
+});
+
+test("F-3 回归：记忆淘汰为 LRU——最近读/写过的键不被先淘汰", () => {
+  const rt = makeRuntime();
+  const mem = rt.processOpenMemory;
+  // 填满到上限（PROCESS_OPEN_MEMORY_MAX = 400），按 e0..e399 插入。
+  for (let i = 0; i < 400; i += 1) mem.set(`frame|7|e${i}`, true);
+  // 渲染恢复读取最旧的 e0 + 用户再写一次 e0 → 两者都应把它挪到最近使用位。
+  rt.readProcessOpen("frame|7|e0");
+  rt.rememberProcessOpen("frame|7|e0", false);
+  rt.rememberProcessOpen("frame|7|new", true); // 第 401 条触发淘汰
+  assert.equal(mem.size, 400, "封顶仍生效");
+  assert.ok(mem.has("frame|7|e0"), "F-3：最近读/写过的键不被先淘汰");
+  assert.ok(!mem.has("frame|7|e1"), "最旧插入的键被淘汰");
+  assert.ok(mem.has("frame|7|new"), "新键保留");
 });

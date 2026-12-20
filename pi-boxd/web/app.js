@@ -4289,13 +4289,43 @@ const PROCESS_OPEN_MEMORY_MAX = 400;
 const processOpenMemory = new Map();
 
 function rememberProcessOpen(key, open) {
+  // LRU：先删再设，把键挪到插入序末尾——否则反复命中的键会停留在
+  // 首次插入的位置，封顶淘汰时反而最先被挤掉（评审 finding F-3）。
+  processOpenMemory.delete(key);
   processOpenMemory.set(key, Boolean(open));
-  // 简单封顶防无限增长：Map 按插入序淘汰最旧的键。
+  // 简单封顶防无限增长：淘汰插入序最前（最近最少使用）的键。
   while (processOpenMemory.size > PROCESS_OPEN_MEMORY_MAX) {
     const oldest = processOpenMemory.keys().next().value;
     if (oldest === undefined) break;
     processOpenMemory.delete(oldest);
   }
+}
+
+/** 读展开记忆（渲染恢复用）；命中的键同样做 LRU 刷新，避免常被用的键被先淘汰。 */
+function readProcessOpen(key) {
+  const value = processOpenMemory.get(key);
+  if (value !== undefined) {
+    processOpenMemory.delete(key);
+    processOpenMemory.set(key, value);
+  }
+  return value;
+}
+
+/**
+ * 浏览器里对 details.open 的脚本赋值会派发 toggle 事件（异步任务排队，
+ * 事件触发时节点上的监听已挂好）。渲染期程序恢复出的 open 先打
+ * `restoring` 标记，由 toggle 处理器消费一次并跳过——否则程序恢复会被
+ * 误记为用户意图（默认展开的框在轮次结束后不再折叠，finding F-1），
+ * 步骤还会被程序性滚定位从底部拽回旧步骤（finding F-2）。
+ */
+function markRestoringToggle(node, open) {
+  if (open) node.dataset.restoring = "1";
+}
+
+/** 消费 restoring 标记：本次 toggle 是程序恢复触发的（跳过记忆与滚动处理）。 */
+function consumeRestoringToggle(node) {
+  if (node.dataset.restoring === "1") { delete node.dataset.restoring; return true; }
+  return false;
 }
 
 function processFrameKey(convKey, turn) {
@@ -4350,8 +4380,10 @@ function renderConversationTurn(turn, convKey = "") {
     // 展开状态记忆（#272）：用户手动开合过的框在节点重建后保持；
     // 未记录过（默认展开）时仍按「运行中展开、结束后折叠」的原行为。
     const frameKey = processFrameKey(convKey, turn);
-    const rememberedFrame = processOpenMemory.get(frameKey);
+    const rememberedFrame = readProcessOpen(frameKey);
     process.open = rememberedFrame === undefined ? finalIndex < 0 : rememberedFrame;
+    // 脚本赋值 open 会异步触发 toggle：打 restoring 标记，处理器跳过这一次（F-1）。
+    markRestoringToggle(process, process.open);
     const summary = el("summary", "agent-process-summary", `处理过程 · ${processItems.length} 个步骤`);
     process.appendChild(summary);
     const list = el("div", "agent-process-list");
@@ -4367,7 +4399,9 @@ function renderConversationTurn(turn, convKey = "") {
       const step = el("details", `agent-step agent-step-${msg.role}`);
       // 步骤展开状态记忆（#272）：重建后用户点开过的步骤不再自己合上。
       const stepKey = processStepKey(convKey, turn, entry, index);
-      step.open = processOpenMemory.get(stepKey) === true;
+      step.open = readProcessOpen(stepKey) === true;
+      // 脚本赋值 open 会异步触发 toggle：打 restoring 标记，处理器跳过这一次（F-2）。
+      markRestoringToggle(step, step.open);
       step.appendChild(el("summary", "agent-step-summary", messageRoleLabel(msg, entry)));
       const content = el("div", "agent-step-content");
       content.appendChild(markdownBlock(messageText(msg)));
@@ -4375,6 +4409,7 @@ function renderConversationTurn(turn, convKey = "") {
       // 展开时把该步骤滚进列表可视区；只滚列表自身，不带动外层页面（#171）。
       // 同时把开合状态记进稳定键（#272），供重建后的节点恢复。
       step.addEventListener("toggle", () => {
+        if (consumeRestoringToggle(step)) return; // 程序恢复：不记忆、不滚定位（F-2）。
         rememberProcessOpen(stepKey, step.open);
         if (step.open) revealStepInList(list, step);
       });
@@ -4394,6 +4429,7 @@ function renderConversationTurn(turn, convKey = "") {
     process.appendChild(follow);
     // 折叠着的时候量不到高度；展开时补一次贴底；开合状态记进稳定键（#272）。
     process.addEventListener("toggle", () => {
+      if (consumeRestoringToggle(process)) return; // 程序恢复：不记为用户意图（F-1）。
       rememberProcessOpen(frameKey, process.open);
       if (process.open) stickProcessList(list);
     });
