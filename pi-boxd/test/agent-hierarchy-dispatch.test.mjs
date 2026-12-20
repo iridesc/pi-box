@@ -89,7 +89,7 @@ test("第一层 Agent 派发给自己的直属 Agent：子会话落 agentPath/ag
   const meta = { project, actorType: "agent", actorName: "research", agentPath: "research", agentDepth: 1 };
   const { api, captured } = fakeApi({ cwd, meta, state });
   const tool = makeSubagentTool(() => ({ name: "pi-box" }));
-  const result = await tool.execute({ action: "spawn", name: "web", message: "抓取网页" }, api, {});
+  const result = await tool.execute({ action: "spawn", name: "web", message: "抓取网页", session: "new" }, api, {});
   assert.equal(result.output[0].text, "已启动 web（新会话 #77）");
   assert.equal(state.agents.web.path, "research/web");
   // 子会话的层级身份
@@ -114,7 +114,7 @@ test("第二层 Agent 的会话也拿到 subagent 工具（当它有直属 Agent
   const meta = { project, actorType: "agent", actorName: "research", agentPath: "research", agentDepth: 1 };
   const { api, captured } = fakeApi({ cwd, meta });
   const tool = makeSubagentTool(() => ({ name: "pi-box" }));
-  const result = await tool.execute({ action: "spawn", name: "web", message: "抓取网页" }, api, {});
+  const result = await tool.execute({ action: "spawn", name: "web", message: "抓取网页", session: "new" }, api, {});
   assert.equal(result.output[0].text, "已启动 web（新会话 #77）");
   // web 有直属 seo → 工具装配里有 subagent（否则第二层无法再派发）
   assert.deepEqual(captured.childAgent.tools, ["read", "subagent"]);
@@ -123,7 +123,7 @@ test("第二层 Agent 的会话也拿到 subagent 工具（当它有直属 Agent
   const state2 = { agents: {}, reporters: {} };
   const meta2 = { project, actorType: "agent", actorName: "web", agentPath: "research/web", agentDepth: 2 };
   const { api: api2, captured: captured2 } = fakeApi({ cwd, meta: meta2, state: state2 });
-  const result2 = await tool.execute({ action: "spawn", name: "seo", message: "做 SEO" }, api2, {});
+  const result2 = await tool.execute({ action: "spawn", name: "seo", message: "做 SEO", session: "new" }, api2, {});
   assert.equal(result2.output[0].text, "已启动 seo（新会话 #77）");
   assert.equal(captured2.childMeta.agentPath, "research/web/seo");
   assert.equal(captured2.childMeta.agentDepth, 3);

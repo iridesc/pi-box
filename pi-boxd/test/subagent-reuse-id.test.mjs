@@ -1,14 +1,15 @@
-// 票 #85（父 spec #58 / ADR 0008；收紧 #61 的基础强制模式）：
-// - AC-1：强制 reuse 时 spawn 必须带 conversation 指明复用哪一场会话；不传 → 明确报错（正文列出现有会话），不创建会话、不改任何状态；
-// - AC-2：conversation 指向的会话不属于该直属 Agent（或不存在）→ 明确报错并列出该 Agent 名下可选会话（sessionIdsHint 口径），不创建会话；
-// - AC-3：强制 new 维持现状（每次新建；与 #61 冲突报错一致）；
-// - AC-4：未配置强制模式时维持现状回落；
-// - AC-5：强制值不影响 send / stop / status；
-// - AC-6：每个 Agent 会话的注入段与助理 instructions 都注入强制状态行（未配置时该行不出现）；
-// - AC-7：subagent 工具 description 写清 session/conversation 语义与强制模式的通用规则（不写死具体强制值）。
+// 票 #284（父 spec #283，接管票 #85 的强制模式语义）：会话模式声明在被派发方定义上：
+// - AC-1：目标声明 reuse（倾向/强制）时 spawn session=reuse 沿用当前会话；
+//   显式 conversation 可指名复用哪一场（须为该 Agent 名下既有会话）；
+// - AC-2：conversation 指向不属于该 Agent 的会话 / 不存在 → 报错并列出可选会话，不创建会话；
+// - AC-3：强制声明（new! / reuse!）与本次 session 冲突 → 报错，不创建会话；
+// - AC-4：未指定声明时维持现状（由调用方的 session 决定）；
+// - AC-5：声明不影响 send / stop / status；
+// - AC-6：层级段名单每条带声明摘要，自己的声明未配置也渲染「未指定」；
+// - AC-7：subagent 工具 description 写明机制（spawn 必填 session、强制/倾向声明语义）。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -25,9 +26,7 @@ const {
   saveAssistantFile,
   loadAssistant,
   assistantInstructions,
-  parseAgentDef,
-  serializeAgentDef,
-  describeForcedSpawnSession,
+  sessionModeSummary,
 } = await import("../src/agents.mjs");
 const { makeSubagentTool, createSubagentExtension, renderAgentHierarchyPrompt, Subagents } = await import("../src/subagent-extension.mjs");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
@@ -98,9 +97,9 @@ const tool = makeSubagentTool(() => ({ name: "pi-box" }));
 
 const { updateAgentDef, restoreAgentDef, getAgentDef } = await import("../src/agent-def-store.mjs");
 
-/** 直接改存储里的定义（票 #156：数据库形态）。 */
-async function setAgentSpawnSession(agentPath, value) {
-  await updateAgentDef(project, agentPath, { spawnSession: value });
+/** 直接改存储里目标 Agent 的会话模式声明（票 #156：数据库形态）。 */
+async function setSessionMode(agentPath, value) {
+  await updateAgentDef(project, agentPath, { sessionMode: value });
 }
 
 /** web 名下两场会话（current=151），ops 名下一场（60）。 */
@@ -112,41 +111,33 @@ const twoSessionState = () => ({
   reporters: {},
 });
 
-// ── AC-1：强制 reuse 缺 conversation → 报错，不创建会话、不改任何状态 ─────────
+// ── AC-1：spawn session=reuse 沿用当前会话；conversation 可指名非当前会话 ────
 
-test("AC-1：强制 reuse 且 spawn 不带 conversation → 明确报错并列出现有会话，不创建会话、不改状态", async () => {
-  await setAgentSpawnSession("lead", "reuse");
+test("AC-1：目标声明 reuse!（强制复用）且 spawn session=reuse 不带 conversation → 沿用当前会话", async () => {
+  await setSessionMode("lead/web", "reuse!");
   const state = twoSessionState();
   const fresh = fakeApi({ cwd, meta, state, firstChildId: 200 });
 
-  const result = await tool.execute({ action: "spawn", name: "web", message: "接着干" }, fresh.api, {});
-  const text = result.output[0].text;
-  assert.match(text, /强制会话模式为 reuse/, "正文说明强制值为 reuse");
-  assert.match(text, /需要指明复用哪一场会话/, "正文说明要指明复用哪一场");
-  assert.match(text, /conversation=<[^>]*id[^>]*>/, "正文写明要带 conversation=<id>");
-  assert.match(text, /现有：#150、#151/, "正文列出该 Agent 名下现有会话（sessionIdsHint 口径）");
-  assert.equal(result.details, undefined, "报错路径不返回会话 details");
-  assert.deepEqual(fresh.captured.tasks, [], "不创建任何任务");
-  assert.deepEqual(fresh.captured.childIds, [], "不创建任何会话");
-  assert.equal(JSON.stringify(state), JSON.stringify(twoSessionState()), "不改任何状态");
+  const result = await tool.execute({ action: "spawn", name: "web", message: "接着干", session: "reuse" }, fresh.api, {});
+  assert.match(result.output[0].text, /已复用 web 的会话 #151 并发送任务/, "沿用当前会话（current=151）");
+  assert.deepEqual(fresh.captured.childIds, [], "不创建会话");
+  assert.equal(state.agents.web.current, 151);
 });
 
-test("AC-1：强制 reuse 且该 Agent 名下还没有任何会话 → 报错说明现有（无），不回落新建", async () => {
-  await setAgentSpawnSession("lead", "reuse");
+test("AC-1：声明 reuse! 但名下还没有任何会话 → 新建（没有可复用的，不报错）", async () => {
+  await setSessionMode("lead/web", "reuse!");
   const state = { agents: {}, reporters: {} };
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 250 });
-  const result = await tool.execute({ action: "spawn", name: "web", message: "开工" }, api, {});
-  assert.match(result.output[0].text, /强制会话模式为 reuse/);
-  assert.match(result.output[0].text, /现有：（无）/, "名下无会话时列出现有（无）");
-  assert.deepEqual(captured.childIds, [], "不新建会话（强制 reuse 不回落新建）");
-  assert.deepEqual(captured.tasks, []);
+  const result = await tool.execute({ action: "spawn", name: "web", message: "开工", session: "reuse" }, api, {});
+  assert.match(result.output[0].text, /已启动 web（新会话 #250）/, "没有可复用会话时新建");
+  assert.deepEqual(captured.childIds, [250]);
 });
 
-test("AC-1/AC-2：强制 reuse 且 conversation 指向名下既有会话 → 复用那一场（不一定是当前会话），排队发送", async () => {
-  await setAgentSpawnSession("lead", "reuse");
+test("AC-1：spawn session=reuse 且 conversation 指向名下非当前会话 → 复用那一场，排队发送", async () => {
+  await setSessionMode("lead/web", "reuse"); // 倾向复用
   const state = twoSessionState(); // current=151；显式复用 150
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 300 });
-  const result = await tool.execute({ action: "spawn", name: "web", message: "回到旧会话", conversation: 150 }, api, {});
+  const result = await tool.execute({ action: "spawn", name: "web", message: "回到旧会话", session: "reuse", conversation: 150 }, api, {});
   assert.match(result.output[0].text, /已复用 web 的会话 #150 并发送任务/, "复用目标会话而非当前会话");
   assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 150, message: "回到旧会话", followUp: true });
   assert.deepEqual(captured.childIds, [], "不创建会话");
@@ -156,14 +147,13 @@ test("AC-1/AC-2：强制 reuse 且 conversation 指向名下既有会话 → 复
 
 // ── AC-2：conversation 指向不属于该 Agent 的会话 / 不存在 → 报错并列出可选 ────
 
-test("AC-2：强制 reuse 且 conversation 指向别的 Agent 名下的会话 → 报错并列出本 Agent 名下现有会话", async () => {
-  await setAgentSpawnSession("lead", "reuse");
+test("AC-2：spawn session=reuse 且 conversation 指向别的 Agent 名下的会话 → 报错并列出本 Agent 名下现有会话", async () => {
+  await setSessionMode("lead/web", "reuse");
   const state = twoSessionState(); // 60 是 ops 名下的会话
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 400 });
   const before = JSON.stringify(state);
-  const result = await tool.execute({ action: "spawn", name: "web", message: "串会话", conversation: 60 }, api, {});
+  const result = await tool.execute({ action: "spawn", name: "web", message: "串会话", session: "reuse", conversation: 60 }, api, {});
   const text = result.output[0].text;
-  assert.match(text, /强制会话模式为 reuse/);
   assert.match(text, /没有会话 #60/, "指明该会话不在本 Agent 名下");
   assert.match(text, /现有：#150、#151/, "列出 web 名下可选会话（不是 ops 的）");
   assert.deepEqual(captured.tasks, []);
@@ -171,62 +161,68 @@ test("AC-2：强制 reuse 且 conversation 指向别的 Agent 名下的会话 �
   assert.equal(JSON.stringify(state), before, "不改任何状态");
 });
 
-test("AC-2：强制 reuse 且 conversation 指向不存在的会话 → 报错并列出可选会话", async () => {
-  await setAgentSpawnSession("lead", "reuse");
+test("AC-2：spawn session=reuse 且 conversation 指向不存在的会话 → 报错并列出可选会话", async () => {
+  await setSessionMode("lead/web", "reuse");
   const state = twoSessionState();
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 500 });
-  const result = await tool.execute({ action: "spawn", name: "web", message: "幽灵会话", conversation: 999 }, api, {});
+  const result = await tool.execute({ action: "spawn", name: "web", message: "幽灵会话", session: "reuse", conversation: 999 }, api, {});
   assert.match(result.output[0].text, /没有会话 #999/);
   assert.match(result.output[0].text, /现有：#150、#151/);
   assert.deepEqual(captured.childIds, []);
 });
 
-// ── AC-3：强制 new 维持现状 ──────────────────────────────────────────────────
+// ── AC-3：强制声明与本次 session 冲突 → 报错 ────────────────────────────────
 
-test("AC-3：强制 new 不需要 conversation，每次 spawn 新建独立会话（现状不变）", async () => {
-  await setAgentSpawnSession("lead", "new");
+test("AC-3：目标声明 new!（强制新会话）且本次 session=reuse → 报错（含目标名、声明值、应改用的值），不创建会话", async () => {
+  await setSessionMode("lead/web", "new!");
   const state = twoSessionState();
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 600 });
-  const first = await tool.execute({ action: "spawn", name: "web", message: "新会话一" }, api, {});
-  assert.match(first.output[0].text, /已启动 web（新会话 #600）/);
-  const second = await tool.execute({ action: "spawn", name: "web", message: "新会话二" }, api, {});
-  assert.match(second.output[0].text, /已启动 web（新会话 #601）/);
-  assert.deepEqual(captured.childIds, [600, 601]);
-  // 强制 new 下即使带了 conversation 也不影响新建（conversation 只在强制 reuse 下有意义）
-  const withConv = await tool.execute({ action: "spawn", name: "web", message: "带会话号也无妨", conversation: 150 }, api, {});
-  assert.match(withConv.output[0].text, /已启动 web（新会话 #602）/);
-});
-
-test("AC-3：强制值与调用声明的 session 冲突仍按 #61 报错（强制 new + session=reuse）", async () => {
-  await setAgentSpawnSession("lead", "new");
-  const { api, captured } = fakeApi({ cwd, meta, state: { agents: {}, reporters: {} }, firstChildId: 700 });
+  const before = JSON.stringify(state);
   const result = await tool.execute({ action: "spawn", name: "web", message: "冲突", session: "reuse" }, api, {});
-  assert.match(result.output[0].text, /强制会话模式为 new/);
-  assert.match(result.output[0].text, /请改用/);
+  const text = result.output[0].text;
+  assert.match(text, /web/, "写明目标 Agent 名");
+  assert.match(text, /new!/, "写明它的声明值");
+  assert.match(text, /请改用 session=new/, "写明应改用的值");
   assert.deepEqual(captured.childIds, []);
+  assert.equal(JSON.stringify(state), before, "不改任何状态");
 });
 
-// ── AC-4：未配置强制模式时维持现状回落 ──────────────────────────────────────
+test("AC-3：目标声明 reuse! 且本次 session=new → 报错；声明一致（new! + session=new）放行", async () => {
+  await setSessionMode("lead/web", "reuse!");
+  const state = { agents: {}, reporters: {} };
+  const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 650 });
+  const conflict = await tool.execute({ action: "spawn", name: "web", message: "冲突", session: "new" }, api, {});
+  assert.match(conflict.output[0].text, /reuse!/);
+  assert.match(conflict.output[0].text, /请改用 session=reuse/);
+  assert.deepEqual(captured.childIds, [], "冲突不创建会话");
 
-test("AC-4：未配置强制模式时维持现状（没有会话就新建；有当前会话就复用；缺 conversation 不报错）", async () => {
-  await setAgentSpawnSession("lead", null);
+  // 声明一致：new! + session=new → 新建
+  await setSessionMode("lead/web", "new!");
+  const same = await tool.execute({ action: "spawn", name: "web", message: "一致放行", session: "new" }, api, {});
+  assert.match(same.output[0].text, /已启动 web（新会话 #650）/);
+});
+
+// ── AC-4：未指定声明时维持现状（由调用方的 session 决定） ────────────────────────
+
+test("AC-4：目标未指定声明时，session=new 新建、session=reuse 沿用 / 没有就新建", async () => {
+  await setSessionMode("lead/web", null);
   const state = { agents: {}, reporters: {} };
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 800 });
-  const first = await tool.execute({ action: "spawn", name: "web", message: "第一件事" }, api, {});
-  assert.match(first.output[0].text, /已启动 web（新会话 #800）/, "没有当前会话 → 新建（现状回落）");
-  const second = await tool.execute({ action: "spawn", name: "web", message: "第二件事" }, api, {});
-  assert.match(second.output[0].text, /已复用 web 的会话 #800 并发送任务/, "有当前会话 → 沿用（现状回落，不要求 conversation）");
+  const first = await tool.execute({ action: "spawn", name: "web", message: "第一件事", session: "new" }, api, {});
+  assert.match(first.output[0].text, /已启动 web（新会话 #800）/, "session=new → 新建");
+  const second = await tool.execute({ action: "spawn", name: "web", message: "第二件事", session: "reuse" }, api, {});
+  assert.match(second.output[0].text, /已复用 web 的会话 #800 并发送任务/, "session=reuse → 沿用当前");
   assert.deepEqual(captured.childIds, [800]);
 });
 
-// ── AC-5：强制值不影响 send / stop / status ─────────────────────────────────
+// ── AC-5：声明不影响 send / stop / status ─────────────────────────────────
 
-test("AC-5：强制 reuse 下 send / stop / status 行为不变（含按 conversation 寻址）", async () => {
-  await setAgentSpawnSession("lead", "reuse");
+test("AC-5：目标声明 reuse! 时 send / stop / status 行为不变（含按 conversation 寻址）", async () => {
+  await setSessionMode("lead/web", "reuse!");
   const state = twoSessionState();
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 900 });
 
-  // send 带 conversation：发到指定会话（与强制模式无关的既有行为）
+  // send 带 conversation：发到指定会话（与声明无关的既有行为）
   const sent = await tool.execute({ action: "send", name: "web", message: "跟进旧会话", conversation: 150 }, api, {});
   assert.match(sent.output[0].text, /已发送给 web（会话 #150）/);
   assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 150, message: "跟进旧会话", followUp: false });
@@ -248,82 +244,81 @@ test("AC-5：强制 reuse 下 send / stop / status 行为不变（含按 convers
   assert.match(status.output[0].text, /（会话 #151）/);
 });
 
-// ── AC-6：强制状态注入上下文（Agent 注入段 + 助理 instructions） ─────────────
+// ── AC-6：声明注入层级段（名单摘要 + 自己的声明，未配置也渲染未指定） ─────────
 
-test("AC-6：describeForcedSpawnSession 文案含「只约束 spawn、不约束 send/stop/status」与 conversation=<id> 规则", () => {
-  const reuseLine = describeForcedSpawnSession("reuse");
-  assert.match(reuseLine, /只约束/);
-  assert.match(reuseLine, /不约束 send \/ stop \/ status/);
-  assert.match(reuseLine, /conversation=<id>/, "reuse 文案说明须带 conversation=<id>");
-  const newLine = describeForcedSpawnSession("new");
-  assert.match(newLine, /不约束 send \/ stop \/ status/);
-  assert.equal(describeForcedSpawnSession(null), null, "未配置 → 无该行");
-  assert.equal(describeForcedSpawnSession("bogus"), null, "非法值 → 无该行");
+test("AC-6：sessionModeSummary 摘要口径（强制/倾向新会话、强制/倾向复用、未指定）", () => {
+  assert.equal(sessionModeSummary("new!"), "强制新会话");
+  assert.equal(sessionModeSummary("reuse!"), "强制复用");
+  assert.equal(sessionModeSummary("new"), "倾向新会话");
+  assert.equal(sessionModeSummary("reuse"), "倾向复用");
+  assert.equal(sessionModeSummary(null), "未指定");
+  assert.equal(sessionModeSummary("bogus"), "未指定", "非法值按未指定渲染");
 });
 
-test("AC-6：renderAgentHierarchyPrompt 注入强制状态行（未配置时该行不出现）", () => {
-  const withReuse = renderAgentHierarchyPrompt({ ownPath: "lead", parentName: "项目助理", children: [], spawnSession: "reuse" });
-  assert.match(withReuse, /强制子会话模式（spawnSession=reuse）/);
-  assert.match(withReuse, /conversation=<id>/);
-  assert.match(withReuse, /不约束 send \/ stop \/ status/);
-  const withNew = renderAgentHierarchyPrompt({ ownPath: "lead", parentName: "项目助理", children: [], spawnSession: "new" });
-  assert.match(withNew, /强制子会话模式（spawnSession=new）/);
-  for (const spawnSession of [undefined, null, "bogus"]) {
-    const plain = renderAgentHierarchyPrompt({ ownPath: "lead", parentName: "项目助理", children: [], spawnSession });
-    assert.doesNotMatch(plain, /强制子会话模式/, `spawnSession=${spawnSession} 时该行不出现`);
-  }
+test("AC-6：renderAgentHierarchyPrompt 名单带声明摘要，自己的声明未配置也渲染「未指定」", () => {
+  const children = [
+    { name: "web", instructions: "第二层", sessionMode: "new!" },
+    { name: "ops", instructions: "运维", sessionMode: null },
+  ];
+  const plain = renderAgentHierarchyPrompt({ ownPath: "lead", parentName: "项目助理", children });
+  assert.match(plain, /- web（会话模式：强制新会话）：第二层/);
+  assert.match(plain, /- ops（会话模式：未指定）：运维/, "未配置的名单行也渲染未指定");
+  assert.match(plain, /你的会话模式声明：未指定/, "自己未配置也渲染未指定");
+
+  const withMode = renderAgentHierarchyPrompt({ ownPath: "lead", parentName: "项目助理", children: [], sessionMode: "reuse" });
+  assert.match(withMode, /你的会话模式声明：倾向复用/);
 });
 
-test("AC-6：agent-hierarchy section 按发起方自己的定义注入强制状态行", async () => {
+test("AC-6：agent-hierarchy section 按目标自己的定义注入声明行（未配置也是「未指定」）", async () => {
   const { extension } = createSubagentExtension();
   const render = extension.sections[0].render;
   const call = (meta) => render(
     { conversationId: 1, agent: { cwd, tools: [] }, env: undefined, shown: {}, read: { snapshot: async () => meta } },
     {},
   );
-  // 未配置：无该行（先清掉前面用例留下的强制值，保证从干净状态开始）
-  await setAgentSpawnSession("lead", null);
+  // 未配置：渲染「未指定」（先清掉前面用例留下的声明，保证从干净状态开始）
+  await setSessionMode("lead", null);
   const plain = await call(meta);
-  assert.doesNotMatch(plain, /强制子会话模式/);
-  // 强制 reuse：注入 reuse 行
-  await setAgentSpawnSession("lead", "reuse");
-  const reuse = await call(meta);
-  assert.match(reuse, /强制子会话模式（spawnSession=reuse）/);
-  assert.match(reuse, /conversation=<id>/);
-  // 存储里的非法值（绕过保存校验写入）：视为未配置，该行不出现
-  await restoreAgentDef(project, "lead", { ...(await getAgentDef(project, "lead")), spawnSession: "bogus" });
+  assert.match(plain, /你的会话模式声明：未指定/);
+  // 强制新会话：注入对应摘要
+  await setSessionMode("lead", "new!");
+  const forced = await call(meta);
+  assert.match(forced, /你的会话模式声明：强制新会话/);
+  // 存储里的非法值（绕过保存校验写入）：按未指定渲染
+  await restoreAgentDef(project, "lead", { ...(await getAgentDef(project, "lead")), sessionMode: "bogus" });
   const bogus = await call(meta);
-  assert.doesNotMatch(bogus, /强制子会话模式/);
-  await setAgentSpawnSession("lead", null);
+  assert.match(bogus, /你的会话模式声明：未指定/);
+  await setSessionMode("lead", null);
 });
 
-test("AC-6：assistantInstructions 注入助理自己的强制状态行（未配置时该行不出现）", async () => {
-  const agents = [{ name: "web", instructions: "第二层" }];
-  const plain = await assistantInstructions(project, { instructions: "助理", spawnSession: null }, agents);
-  assert.doesNotMatch(plain, /强制子会话模式/);
-  const withReuse = await assistantInstructions(project, { instructions: "助理", spawnSession: "reuse" }, agents);
-  assert.match(withReuse, /强制子会话模式（spawnSession=reuse）/);
-  assert.match(withReuse, /conversation=<id>/);
-  assert.match(withReuse, /不约束 send \/ stop \/ status/);
-  const withNew = await assistantInstructions(project, { instructions: "助理", spawnSession: "new" }, agents);
-  assert.match(withNew, /强制子会话模式（spawnSession=new）/);
+test("AC-6：assistantInstructions 的直属名单每条带声明摘要（未指定也渲染）", async () => {
+  await setSessionMode("lead/web", "new!");
+  const agents = [{ name: "web", instructions: "第二层", sessionMode: "new!" }, { name: "ops", instructions: "运维", sessionMode: null }];
+  const text = await assistantInstructions(project, { instructions: "助理" }, agents);
+  assert.match(text, /- web（会话模式：强制新会话）：第二层/);
+  assert.match(text, /- ops（会话模式：未指定）：运维/);
+  // 助理定义本身不再有 spawnSession 字段（票 #284 删除）
+  const assistant = await loadAssistant(project);
+  assert.equal(assistant.spawnSession, undefined);
+  assert.doesNotMatch(text, /强制子会话模式/, "旧的强制子会话模式行不再出现");
 });
 
-// ── AC-7：subagent 工具 description 写清语义与强制模式的通用规则 ─────────────
+// ── AC-7：subagent 工具 description 写明新机制 ─────────────────────────────
 
-test("AC-7：工具 description 写清强制模式通用规则（不写死强制值）、session 语义与 conversation 在 spawn 下的复用目标含义", () => {
-  assert.match(tool.description, /强制/, "总描述提到强制模式的存在");
-  assert.match(tool.description, /只约束 spawn/, "强制模式只约束 spawn");
-  assert.match(tool.description, /send \/ stop \/ status/, "强制模式不约束 send/stop/status");
-  assert.doesNotMatch(tool.description, /强制子会话模式为 (reuse|new)/, "总描述不写死具体强制值");
+test("AC-7：工具 description 写明 spawn 必填 session 与强制/倾向声明机制；session/conversation 参数说明同步", () => {
+  assert.match(tool.description, /spawn 必须声明 session/, "总描述写明 spawn 必填 session");
+  assert.match(tool.description, /强制声明/, "总描述提到强制声明");
+  assert.match(tool.description, /倾向声明/, "总描述提到倾向声明");
+  assert.match(tool.description, /注入在你的层级段里/, "总描述说明声明注入位置");
 
   const props = tool.parameters.properties;
   const sessionDesc = props.session.description;
-  assert.match(sessionDesc, /强制/, "session 参数说明提到强制模式");
-  assert.match(sessionDesc, /强制值优先/, "session 参数说明：强制值优先于本次声明");
-  assert.doesNotMatch(sessionDesc, /强制值为 (reuse|new)/, "session 参数说明不写死具体强制值");
+  assert.match(sessionDesc, /spawn 必填/, "session 参数说明写明 spawn 必填");
+  assert.match(sessionDesc, /send \/ stop \/ status 不需要/, "session 参数说明写明其它 action 不需要");
+  assert.match(sessionDesc, /冲突时报错/, "强制声明冲突报错");
+  assert.match(sessionDesc, /放行/, "倾向声明冲突放行");
 
   const convDesc = props.conversation.description;
   assert.match(convDesc, /spawn/, "conversation 参数说明覆盖 spawn 场景");
-  assert.match(convDesc, /复用目标会话/, "conversation 在 spawn 下表示复用目标会话");
+  assert.match(convDesc, /session=reuse/, "conversation 在 spawn 下与 session=reuse 配合");
 });

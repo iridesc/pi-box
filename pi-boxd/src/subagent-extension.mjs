@@ -10,14 +10,14 @@ import { bool, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema"
 import { AssistantEntry, LiveDoc, configure, defineDoc, defineExtension, defineTask, defineTool, section } from "@earendil-works/pi-durable";
 import {
   answerText,
-  describeForcedSpawnSession,
+  forcedSessionModeBase,
+  isForcedSessionMode,
   listAgentTree,
   listProjects,
-  loadAgentDef,
-  loadAssistant,
   loadDirectChildDef,
   resolveAgentModel,
   resolveSessionToolsForAgent,
+  sessionModeSummary,
   compactionForModel,
 } from "./agents.mjs";
 import { AgentPathError, assertDirectChild } from "./agent-paths.mjs";
@@ -170,24 +170,11 @@ export const ReporterTask = defineTask({
     }, ctx),
 });
 
-/**
- * 读「发起派发一方」定义上的强制子会话模式（票 #61 / ADR 0008）：
- * - Agent 会话：用当前会话元数据里的层级身份（agentPath，老数据回退 actorName）查自己的定义；
- * - 助理会话（ownPath 为 null）：读项目助理定义。
- * 没配置就返回 null（按现状回落）。
- */
-async function forcedSpawnSession(projectName, ownPath) {
-  if (!projectName) return null;
-  try {
-    const raw = ownPath
-      ? (await loadAgentDef(projectName, ownPath))?.spawnSession
-      : (await loadAssistant(projectName))?.spawnSession;
-    // 手写文件里可能写了非法值（保存路径会拦，但宿主机可能直接改文件）：非法值当没写，按现状回落。
-    return raw === "reuse" || raw === "new" ? raw : null;
-  } catch {
-    // 读不到定义（文件缺失等）不算强制：按现状回落，不要让派发本身失败。
-    return null;
-  }
+/** 目标 Agent 定义上的会话模式声明（票 #284）：只认合法取值；
+ *  手写文件里的非法值（绕过保存校验）视为未指定（不阻断派发）。 */
+function declaredSessionModeOf(def) {
+  const mode = def?.sessionMode;
+  return typeof mode === "string" && ["new", "reuse", "new!", "reuse!"].includes(mode) ? mode : null;
 }
 
 /** 构造 subagent 工具。getPiBoxExtension 用于 spawn 时继续移除主扩展（隔离定时任务能力）。 */
@@ -195,7 +182,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
   return defineTool({
     name: "subagent",
     description:
-      "管理持久后台直属 Agent。action：spawn（创建并派首条消息）/ send（发消息，followUp=true 排在当前回答后）/ stop（中止当前工作）/ status（查状态）。直属 Agent 干完的答案会自动回到你这里。同一个 Agent 名下可有多个会话：用 conversation（回执/status/回流里的 #id）按会话寻址，不传则作用于当前会话（stop 不传时停止它名下全部会话及后代）。若你自己的定义强制了子会话模式（见上下文注入里的「强制子会话模式」行）：强制值优先于 session 参数，冲突时报错；强制 reuse 时 spawn 必须带 conversation 指明复用目标会话，强制 new 时每次 spawn 新建独立会话；强制模式只约束 spawn，不约束 send / stop / status。",
+      "管理持久后台直属 Agent。action：spawn（创建并派首条消息）/ send（发消息，followUp=true 排在当前回答后）/ stop（中止当前工作）/ status（查状态）。spawn 必须声明 session（new 或 reuse）。子 Agent 的定义可以声明会话模式（sessionMode，注入在你的层级段里、直属 Agent 名单每条带声明摘要）：强制声明（new! / reuse!）与本次 session 冲突时报错；倾向声明（new / reuse）冲突时放行——你应当先看声明再决定传什么。声明只影响 spawn，不影响 send / stop / status。同一个 Agent 名下可有多个会话：用 conversation（回执/status/回流里的 #id）按会话寻址，不传则作用于当前会话（stop 不传时停止它名下全部会话及后代）。",
     parameters: obj({
       action: union([lit("spawn"), lit("send"), lit("stop"), lit("status")]),
       name: opt(str({ description: "直属 Agent 名（对应 .pi/agents/ 下你这一层的直属定义）" })),
@@ -203,9 +190,9 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       followUp: opt(bool({ description: "true=排在当前回答后；false=插话" })),
       // 注：opt() 只接受 schema 一个参数；描述必须挂在 union 上才会进入工具 schema（票 #85 / AC-7）。
       session: opt(union([lit("reuse"), lit("new")], {
-        description: "会话模式（仅 spawn 有意义）：new=每次新建独立子会话（不排队、立即开工，可与既有会话并发）；reuse=沿用该 Agent 当前的会话（没有则新建）。不传=与既有行为一致（复用当前会话，没有就新建）。若定义强制了子会话模式（见上下文的「强制子会话模式」行）：强制值优先，与本参数冲突时报错；强制 reuse 时必须另带 conversation 指明复用目标会话。",
+        description: "会话模式（spawn 必填；send / stop / status 不需要）：new=新建独立子会话（不排队、立即开工，可与既有会话并发）；reuse=沿用该 Agent 当前的会话（没有则新建）。目标 Agent 定义上的声明（见层级段）：强制声明（new! / reuse!）冲突时报错；倾向声明（new / reuse）冲突时放行，应先读声明再决定传什么。",
       })),
-      conversation: opt(int({ description: "会话标识（数字，即回执/status/回流里的 #id）。spawn：仅在强制 reuse 模式下有意义，指明复用目标会话（须为该 Agent 名下的既有会话）；send：不传=该 Agent 的当前会话；stop：不传=级联停止该 Agent 名下全部会话及后代，传了只停这一场会话；status：不传=列出全部会话，传了只看这一场。" })),
+      conversation: opt(int({ description: "会话标识（数字，即回执/status/回流里的 #id）。spawn：仅在 session=reuse 时可选，指明复用哪一场会话（须为该 Agent 名下的既有会话；不传则用当前会话）；send：不传=该 Agent 的当前会话；stop：不传=级联停止该 Agent 名下全部会话及后代，传了只停这一场会话；status：不传=列出全部会话，传了只看这一场。" })),
     }),
     replay: "unsafe",
     execute: async (args, api, ctx) => {
@@ -287,33 +274,36 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       const agent = Object.hasOwn(state.agents, directName) ? state.agents[directName] : undefined;
       if (action !== "spawn" && agent === undefined) return reply(`没有名为 ${directName} 的直属 Agent`);
 
-      // 票 #61：强制子会话模式（写在发起派发一方自己的定义上）优先于本次调用声明的 session。
-      // 冲突时报错让调用方自己纠正：不创建会话、不改任何状态。只在 spawn 时生效。
-      const forcedSession = action === "spawn" ? await forcedSpawnSession(projectName, ownPath) : null;
-      if (action === "spawn" && forcedSession && session !== undefined && session !== forcedSession) {
+      // 票 #284（AC-2）：spawn 必须声明 session（new 或 reuse），没有降级回落；
+      // send / stop / status 不需要 session。校验在创建会话之前：不满足就报错返回，
+      // 不创建会话、不改派发注册表、不改任何状态。
+      if (action === "spawn" && session === undefined) {
         return reply(
-          `强制会话模式为 ${forcedSession}：本次调用声明的 session=${session} 与之冲突，` +
-          `请改用 session=${forcedSession}（或省略 session 参数）。未创建会话、未改动任何状态。`,
+          `spawn 必须声明 session（new 或 reuse）：new=新建独立子会话；reuse=沿用该 Agent 当前的会话（没有则新建）。未创建会话、未改动任何状态。`,
         );
       }
-      // 票 #85（AC-1/AC-2）：强制 reuse 时 spawn 必须显式指明复用哪一场会话（conversation=该 Agent 名下的既有会话 id）。
-      // 校验全部在 commit 之前：不满足就报错返回，不创建会话、不改任何状态。
-      if (action === "spawn" && forcedSession === "reuse") {
-        if (conversation === undefined || conversation === null) {
+      // 票 #284（AC-3/AC-4）：对照**目标 Agent** 定义上的会话模式声明。
+      // 强制声明（new! / reuse!）与本次 session 冲突 → 报错（写明目标名、声明值与建议值）；
+      // 倾向声明（new / reuse）冲突 → 放行（按本次调用声明的 session 执行）；未指定 → 放行。
+      // 全部在 commit 之前：不满足就报错返回，不创建会话、不改任何状态。
+      if (action === "spawn") {
+        const declared = declaredSessionModeOf(enabledDef);
+        const forcedBase = forcedSessionModeBase(declared);
+        if (forcedBase !== null && session !== forcedBase) {
           return reply(
-            `强制会话模式为 reuse：需要指明复用哪一场会话（请带 conversation=<该 Agent 名下的既有会话 id>）。` +
-            `现有：${sessionIdsHint(agent)}。未创建会话、未改动任何状态。`,
+            `目标 Agent「${directName}」声明会话模式为 ${declared}（${sessionModeSummary(declared)}）：` +
+            `本次调用声明的 session=${session} 与之冲突，请改用 session=${forcedBase}。未创建会话、未改动任何状态。`,
           );
         }
+      }
+      // 票 #284：spawn + session=reuse 可选带 conversation 指名复用哪一场会话（须为该 Agent 名下既有会话）。
+      if (action === "spawn" && session === "reuse" && conversation !== undefined && conversation !== null) {
         if (!sessionOf(agent, conversation)) {
           return reply(
-            `强制会话模式为 reuse：conversation 必须指向该 Agent 名下的既有会话。` +
             `Agent ${directName} 名下没有会话 #${conversation}（现有：${sessionIdsHint(agent)}）。未创建会话、未改动任何状态。`,
           );
         }
       }
-      // 调用未声明 session 时按强制模式执行；两边都没指定就按现状回落（复用当前会话，没有就新建）。
-      const effectiveSession = forcedSession ?? session;
 
       if (action === "stop") {
         // 级联停止：目标自身 + 后代中正在运行的会话（已结束的后代不受影响）。
@@ -412,31 +402,35 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
         };
         let reused = false;
         let created = false;
-        let spawnReuseTargetId; // 票 #85：强制 reuse 的复用目标会话（commit 前已校验）。
+        let spawnReuseTargetId; // 票 #284：spawn+reuse 显式带 conversation 时的复用目标会话（commit 前已校验）。
         if (action === "spawn") {
-          // AC-1/2/3：session 参数语义（不传 = 与旧行为一致：复用当前会话，没有就新建）。
-          // - reused：沿用该 Agent 当前的会话；
+          // 票 #284（AC-2/AC-4）：spawn 必带 session（new / reuse），无回落。
+          // - reused：沿用该 Agent 当前的会话（显式 conversation 则锁定到那一场）；
           // - created：新建一个独立会话（不与既有会话排队，成为新的当前会话）。
           const existing = Object.hasOwn(s.agents, directName) ? s.agents[directName] : undefined;
           const current = existing ? currentSessionOf(existing) : undefined;
-          if (forcedSession === "reuse") {
-            // 票 #85（AC-1/AC-2）：强制 reuse 时锁定到显式指定的会话（不一定是当前会话）。
-            // conversation 已在 commit 前校验过属于该 Agent 名下；若 commit 里读到的注册表已变
-            // （理论上不存在），这里直接抛错中止事务，不会错误地新建会话。
-            const target = sessionOf(existing, conversation);
-            if (!target) throw new Error(`Agent ${directName} 名下没有会话 #${conversation}，强制 reuse 无法派发`);
-            spawnReuseTargetId = target.conversationId;
-            reused = true;
-          } else if (effectiveSession === "new" || !current) {
+          if (session === "reuse") {
+            if (conversation !== undefined && conversation !== null) {
+              // 显式指名复用目标：commit 前已校验属于该 Agent 名下；若注册表已变
+              //（理论上不存在），这里直接抛错中止事务，不会错误地新建会话。
+              const target = sessionOf(existing, conversation);
+              if (!target) throw new Error(`Agent ${directName} 名下没有会话 #${conversation}，无法复用`);
+              spawnReuseTargetId = target.conversationId;
+              reused = true;
+            } else if (current) {
+              reused = true;
+            } else {
+              await createChildSession();
+              created = true;
+            }
+          } else {
             await createChildSession();
             created = true;
-          } else {
-            reused = true;
           }
         }
         const agentEntry = s.agents[directName];
         // 一名多会话下，不传会话标识一律作用于该 Agent 的当前会话（send 与 spawn 同理）；
-        // 传了就按会话标识销定到那一场会话（票 #60）；强制 reuse 的 spawn 锁定到指定会话（票 #85）。
+        // 传了就按会话标识销定到那一场会话（票 #60）；spawn+reuse 显式 conversation 锁定到指定会话（票 #284）。
         targetConversationId = (action === "send" ? sessionOf(agentEntry, conversation)?.conversationId : undefined)
           ?? spawnReuseTargetId
           ?? currentSessionOf(agentEntry).conversationId;
@@ -456,26 +450,27 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
   });
 }
 
-/** 直属 Agent 名单（名字 + 一句话说明），与服务端授权同一事实来源。 */
+/** 直属 Agent 名单（名字 + 会话模式声明摘要 + 一句话说明），与服务端授权同一事实来源。
+ *  票 #284（AC-6）：每条带该 Agent 的会话模式声明摘要（未指定也渲染）。 */
 function describeChildren(children) {
   if (children.length === 0) return "（当前没有直属 Agent）";
   const lines = children.map((child) => {
     const desc = (child.instructions || "（无描述）").replace(/\n/g, " ").slice(0, 80);
-    return `- ${child.name}：${desc}`;
+    return `- ${child.name}（会话模式：${sessionModeSummary(child.sessionMode)}）：${desc}`;
   });
   return lines.join("\n");
 }
 
 /** 层级提示词：只给「自己 + 直接上级一层 + 直属 Agent 名单」。
- *  兄弟、祖先链、整棵树都不进模型视野（票 #7）。 */
-export function renderAgentHierarchyPrompt({ ownPath, parentName, children, spawnSession }) {
+ *  兄弟、祖先链、整棵树都不进模型视野（票 #7）。
+ *  票 #284（AC-6）：名单每条带会话模式声明摘要；自己的声明单占一行，
+ *  未配置也渲染「未指定」；不新增独立段落。 */
+export function renderAgentHierarchyPrompt({ ownPath, parentName, children, sessionMode }) {
   const lines = [`你的身份：${ownPath}`];
   // 无上级（项目助理）不出现上级字段。
   if (parentName) lines.push(`直接上级：${parentName}`);
   lines.push(`你的直属 Agent：\n${describeChildren(children)}`);
-  // 票 #85（AC-6）：自己的强制子会话模式写进注入段（未配置时该行不出现）。
-  const forcedLine = describeForcedSpawnSession(spawnSession);
-  if (forcedLine) lines.push(forcedLine);
+  lines.push(`你的会话模式声明：${sessionModeSummary(sessionMode)}`);
   return `<agent_hierarchy>\n${lines.join("\n")}\n</agent_hierarchy>`;
 }
 /** 创建派发扩展（工具 + 派发相关任务 + 层级/遗传提示词），供 harness 安装。 */
@@ -503,9 +498,8 @@ export function createSubagentExtension(getPiBoxExtension = () => null) {
         .sort((a, b) => a.name.localeCompare(b.name));
       // 根层 Agent 的直接上级就是项目助理；更上层祖先不注入。
       const parentName = parentPath ?? "项目助理";
-      // 票 #85（AC-6）：把自己的强制子会话模式（自己定义上的 spawnSession）带进注入段。
-      const spawnSession = await forcedSpawnSession(project, ownPath);
-      return renderAgentHierarchyPrompt({ ownPath, parentName, children, spawnSession });
+      // 票 #284（AC-6）：把自己的会话模式声明带进注入段（未配置也渲染「未指定」）。
+      return renderAgentHierarchyPrompt({ ownPath, parentName, children, sessionMode: selfNode?.sessionMode ?? null });
     }, { tag: false }),
       // 遗传提示词（票 #89 AC-4）：每个 Agent 会话都注入「系统 → 项目根 → 祖先链 → 自己」
       // 的 heredity 链（外→内）；所有层都空时不渲染该段（AC-7）。与 agent-hierarchy 段并列，

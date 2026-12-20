@@ -94,12 +94,12 @@ test("AC-2 创建与读取：定义入库、字段完整、助理保留 key 可�
     model: null,
     tools: ["read", "bash"],
     instructions: "第一版提示词",
-    spawnSession: "new",
+    sessionMode: "new",
     heredity: ["约定A", "约定B"],
   }, { at: 1000 });
   assert.equal(created.instructions, "第一版提示词");
   assert.deepEqual(created.tools, ["read", "bash"]);
-  assert.equal(created.spawnSession, "new");
+  assert.equal(created.sessionMode, "new");
   assert.deepEqual(created.heredity, ["约定A", "约定B"]);
   assert.equal(created.locked, false);
 
@@ -214,7 +214,8 @@ test("AC-3 迁移：扫描旧文件导入数据库，全部导入成功后删除
   assert.equal(assistant.instructions, "遗留项目助理提示词");
   assert.equal(assistant.icon, "🤖");
   assert.deepEqual(assistant.tools, ["read", "bash"]);
-  assert.equal(assistant.spawnSession, "new");
+  // 票 #284：旧配置残留的 spawnSession 键静默忽略（不报错、不入库）
+  assert.equal(assistant.spawnSession, undefined, "spawnSession 已删除，迁移后不保留");
 
   const research = await getAgentDef("legacy", "research");
   assert.equal(research.model, "anthropic/claude-x");
