@@ -235,3 +235,13 @@ _Avoid_: 全局重试（平台层没有统一重试次数）、退避参数配�
 **重试间隔（Retry Interval）**：
 Provider 级重试相邻两次重试之间的等待：从 1 秒起步按指数递增，单次封顶 60 秒，并带 ±30% 抖动以避免同时重试。间隔由平台固定，不提供配置。
 _Avoid_: 退避参数（用户只配次数，不配间隔）、固定间隔、立即重试
+
+### 四栏布局与栏宽
+
+**栏宽变量（Column Width Variables）**：
+主布局四栏宽度的唯一来源：`--col-tree` / `--col-sessions` / `--col-view` / `--col-tasks` 四个 CSS 变量按「轨道槽位」命名（不是按面板命名）。`display:none` 的面板不产生盒子，可见面板按 DOM 顺序自动填充剩余槽位，因此某模式（默认 / 文件 / 报告）的面板显隐变化时，在该模式块里按槽位重设这四个变量即可。断点、拖宽记忆（`pi-box.col-widths.v1`）、收起（`pi-box.collapsed-panels.v1`）都只允许覆盖这四个变量，不新增硬编码列宽。决策过程见 `docs/adr/0024-column-widths-single-css-variable-source.md`。
+_Avoid_: 硬编码列宽、按面板命名的宽度（如 --panel-tasks-width）、行内样式写死的宽度
+
+**收起条（竖窄条，Collapse Strip）**：
+「项目」「会话」栏被一键收起后的窄条形态（`--col-collapse-width`，量级 44px）：面板头与列表隐藏，只剩竖排标题，点击任意处展开还原。收起状态由 body class（`tree-collapsed` / `sessions-collapsed`）表达，写入带版本号的 localStorage 后刷新保持；收起只覆盖对应槽位的栏宽变量，省下的宽度全部由「对话」栏（1fr）吃掉，「任务图」栏宽不变。移动端（≤760px）不渲染折叠按钮与收起条，单栏 tab 行为不受收起状态影响。
+_Avoid_: 侧栏抽屉（drawer，是另一概念）、隐藏（收起可一键还原，不是消失）、折叠面板（accordion）
