@@ -149,7 +149,7 @@ function createFakeDom() {
 }
 
 // ── 用真实渲染函数搭最小运行时 ──────────────────────────────────────
-const SLICED_CONSTS = ["MARKDOWN_CACHE_MAX_ENTRIES", "MARKDOWN_CACHE_MAX_CHARS", "PROCESS_STICK_SLACK"];
+const SLICED_CONSTS = ["MARKDOWN_CACHE_MAX_ENTRIES", "MARKDOWN_CACHE_MAX_CHARS", "PROCESS_STICK_SLACK", "PROCESS_OPEN_MEMORY_MAX", "processOpenMemory"];
 const SLICED_FUNCTIONS = [
   "el",
   "messageText",
@@ -164,6 +164,10 @@ const SLICED_FUNCTIONS = [
   "stickProcessList",
   "revealStepInList",
   "renderConversationTurn",
+  "rememberProcessOpen",
+  "processFrameKey",
+  "processStepKey",
+  "syncProcessFollowButton",
 ];
 
 function makeRuntime() {

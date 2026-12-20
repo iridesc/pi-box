@@ -384,6 +384,23 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .agent-process-summary { padding: 8px 10px; color: #8b949e; font-size: 12px; background: #161b22; border-radius: 6px 6px 0 0; min-height: calc(16px + 1.5em); }
 .agent-process-summary::before, .agent-step-summary::before { content: "▶"; display: inline-block; width: 16px; font-size: 9px; transition: transform .15s; }
 .agent-process[open] > .agent-process-summary::before, .agent-step[open] > .agent-step-summary::before { transform: rotate(90deg); }
+/* #272：展开时摘要行 sticky 固定在顶部——定位基准是会话正文祖先
+   （.view-body，唯一的正文滚动容器）：框内滚动容器只有 .agent-process-list，
+   摘要行在列表外、框内滚动时天然可见；sticky 补的是正文滚动场景——
+   会话很长时过程框滚过视口顶部后标题仍钉在正文顶部可随时点收起。
+   z-index + 不透明背景（.agent-process-summary 自带的 background）确保标题
+   不被列表内容盖住。 */
+.agent-process[open] > .agent-process-summary {
+  position: sticky; top: 0; z-index: 2;
+}
+/* #272：「跟随最新步骤」按钮——用户上翻离开底部时出现在框底部；
+   display 覆盖 [hidden] 的 UA 默认，需自己补隐藏规则。 */
+.agent-process-follow {
+  display: block; margin: 0 8px 8px; padding: 4px 12px;
+  font-size: 11px; color: #e6edf3; background: #1f6feb;
+  border: 1px solid #388bfd; border-radius: 999px; cursor: pointer;
+}
+.agent-process-follow[hidden] { display: none; }
 /* 步骤多时框内滚动（#171）：高度上限与内滚自持在滚动容器（步骤列表）自己身上，
    不再依赖 <details> 的 flex 布局压扁子项（Chrome 的 ::details-content 会打破那个假设）。
    处理过程框内只有这一个滚动容器；步骤内容不自带内滚（见 .agent-step-content）。 */

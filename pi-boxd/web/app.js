@@ -4275,7 +4275,48 @@ function firstProcessList(nodes) {
   return null;
 }
 
-function renderConversationTurn(turn) {
+/**
+ * 处理过程框与步骤的展开状态记忆（issue #272 / 老问题 #173）。
+ * 运行中会话每 500ms 轮询一次，最后一个 turn 的内容指纹变化时节点会被整段重建，
+ * DOM 引用带不走「用户点开了哪些框/步骤」——用稳定键记在模块级 Map 里：
+ * - 框：会话 id + 该轮首个 entry id；
+ * - 步骤：会话 id + 该轮首个 entry id + 步骤所属 entry id + 步骤序号
+ *   （entry 是 append-only、id 不变，序号由同一轮的内容确定性地推出）。
+ * 只记录用户的 toggle 动作（默认展开不入库），因此该轮结束后默认展开的过程框
+ * 仍按原行为折叠，用户手动开合过的框/步骤则在重建（含切走再切回）后保持。
+ */
+const PROCESS_OPEN_MEMORY_MAX = 400;
+const processOpenMemory = new Map();
+
+function rememberProcessOpen(key, open) {
+  processOpenMemory.set(key, Boolean(open));
+  // 简单封顶防无限增长：Map 按插入序淘汰最旧的键。
+  while (processOpenMemory.size > PROCESS_OPEN_MEMORY_MAX) {
+    const oldest = processOpenMemory.keys().next().value;
+    if (oldest === undefined) break;
+    processOpenMemory.delete(oldest);
+  }
+}
+
+function processFrameKey(convKey, turn) {
+  return `frame|${convKey}|${turn?.entryId ?? ""}`;
+}
+
+function processStepKey(convKey, turn, entry, index) {
+  return `step|${convKey}|${turn?.entryId ?? ""}|${entry?.id ?? ""}|${index}`;
+}
+
+/**
+ * 「跟随最新步骤」按钮的显隐同步（#272）：仅当用户上翻离开底部
+ * （dataset.stick = "0"）时显示；点击回到底部并恢复跟随后隐藏，
+ * 用户手动滚回底部时由 scroll 监听同步隐藏。
+ */
+function syncProcessFollowButton(list) {
+  const btn = list?.parentNode?.querySelectorAll?.(".agent-process-follow")?.[0];
+  if (btn) btn.hidden = list.dataset.stick !== "0";
+}
+
+function renderConversationTurn(turn, convKey = "") {
   const fragment = document.createDocumentFragment();
   let attachmentsDrawn = false;
   for (const msg of turn.users) {
@@ -4306,7 +4347,11 @@ function renderConversationTurn(turn) {
   group.appendChild(groupTitle);
   if (processItems.length > 0) {
     const process = el("details", "agent-process");
-    process.open = finalIndex < 0;
+    // 展开状态记忆（#272）：用户手动开合过的框在节点重建后保持；
+    // 未记录过（默认展开）时仍按「运行中展开、结束后折叠」的原行为。
+    const frameKey = processFrameKey(convKey, turn);
+    const rememberedFrame = processOpenMemory.get(frameKey);
+    process.open = rememberedFrame === undefined ? finalIndex < 0 : rememberedFrame;
     const summary = el("summary", "agent-process-summary", `处理过程 · ${processItems.length} 个步骤`);
     process.appendChild(summary);
     const list = el("div", "agent-process-list");
@@ -4316,19 +4361,42 @@ function renderConversationTurn(turn) {
     list.addEventListener("scroll", () => {
       if (list.dataset.stickScroll === "1") { delete list.dataset.stickScroll; return; }
       list.dataset.stick = processListStuck(list) ? "1" : "0";
+      syncProcessFollowButton(list);
     }, { passive: true });
-    processItems.forEach(({ entry, msg }) => {
+    processItems.forEach(({ entry, msg }, index) => {
       const step = el("details", `agent-step agent-step-${msg.role}`);
+      // 步骤展开状态记忆（#272）：重建后用户点开过的步骤不再自己合上。
+      const stepKey = processStepKey(convKey, turn, entry, index);
+      step.open = processOpenMemory.get(stepKey) === true;
       step.appendChild(el("summary", "agent-step-summary", messageRoleLabel(msg, entry)));
       const content = el("div", "agent-step-content");
       content.appendChild(markdownBlock(messageText(msg)));
       step.appendChild(content); list.appendChild(step);
       // 展开时把该步骤滚进列表可视区；只滚列表自身，不带动外层页面（#171）。
-      step.addEventListener("toggle", () => { if (step.open) revealStepInList(list, step); });
+      // 同时把开合状态记进稳定键（#272），供重建后的节点恢复。
+      step.addEventListener("toggle", () => {
+        rememberProcessOpen(stepKey, step.open);
+        if (step.open) revealStepInList(list, step);
+      });
     });
     process.appendChild(list);
-    // 折叠着的时候量不到高度；展开时补一次贴底。
-    process.addEventListener("toggle", () => { if (process.open) stickProcessList(list); });
+    // 「跟随最新步骤」按钮（#272）：默认隐藏，仅当用户上翻离开底部时出现；
+    // 点击回到底部并恢复自动跟随。
+    const follow = el("button", "agent-process-follow", "跟随最新步骤 ↓");
+    follow.type = "button";
+    follow.hidden = true;
+    follow.addEventListener("click", () => {
+      list.dataset.stick = "1";
+      delete list.dataset.stickScroll;
+      list.scrollTop = list.scrollHeight;
+      syncProcessFollowButton(list);
+    });
+    process.appendChild(follow);
+    // 折叠着的时候量不到高度；展开时补一次贴底；开合状态记进稳定键（#272）。
+    process.addEventListener("toggle", () => {
+      rememberProcessOpen(frameKey, process.open);
+      if (process.open) stickProcessList(list);
+    });
     group.appendChild(process);
   }
   if (finalIndex >= 0) {
@@ -4479,7 +4547,7 @@ function conversationTurnAnchor(body) {
 /** 把一个 turn 渲染成节点，前插到已渲染内容之前（或追加到末尾），并登记进缓存。 */
 function insertConversationTurn(entry, turn, { prepend = false } = {}) {
   const id = turnIdentity(turn);
-  const node = renderConversationTurn(turn);
+  const node = renderConversationTurn(turn, entry.body?.dataset?.convId ?? "");
   // 必须在 appendChild 之前取 childNodes：fragment 被追加后就被清空了。
   const nodes = [...node.childNodes];
   const anchor = prepend ? conversationTurnAnchor(entry.body) : null;
@@ -4725,7 +4793,9 @@ function renderConversationBody(convKey, detail) {
       const oldNodes = cached[cachedLast].nodes;
       // 替换节点会丢掉「用户是否手动上翻」的状态，先记下来再迁移过去。
       const stickState = firstProcessList(oldNodes)?.dataset.stick;
-      const fragment = renderConversationTurn(lastTurn);
+      // convKey 传进渲染（#272）：展开状态按「会话 id + entry id + 步骤序号」记忆，
+      // 重建后的节点从 processOpenMemory 恢复开合状态。
+      const fragment = renderConversationTurn(lastTurn, convKey);
       const newNodes = [...fragment.childNodes];
       const parent = oldNodes[0]?.parentNode;
       if (parent) {
@@ -4735,6 +4805,8 @@ function renderConversationBody(convKey, detail) {
       }
       const newList = firstProcessList(newNodes);
       if (newList && stickState === "0") newList.dataset.stick = "0";
+      // 按钮显隐跟迁移后的 stick 状态对齐（#272）。
+      syncProcessFollowButton(newList);
       cached[cachedLast].nodes = newNodes;
       cached[cachedLast].sig = id.sig;
     }
