@@ -2,7 +2,7 @@
 // 规则集中实现见 src/agent-paths.mjs —— 这里是它对外承诺的行为。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, mkdir, writeFile, symlink } from "node:fs/promises";
+import { mkdtemp, rm, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -24,7 +24,7 @@ const { harness, context, mcpBridge } = await createHarness();
 
 const { normalizeAgentPath, canonicalAgentPath, assertDirectChild, AgentPathError } =
   await import("../src/agent-paths.mjs");
-const { agentFilePath, agentRootDir, saveAgentFile, loadAgentDef, listAgentTree } =
+const { saveAgentFile, loadAgentDef, listAgentTree } =
   await import("../src/agents.mjs");
 
 test.after(async () => {
@@ -101,8 +101,8 @@ test("读 / 写 / 派发查找用同一个解析器：非法路径三处都报�
   );
   // 读
   await assert.rejects(() => loadAgentDef(project, "../escape"), /路径逃逸/);
-  // 路径解析本身
-  assert.throws(() => agentFilePath(project, "../escape", "project"), /路径逃逸/);
+  // 路径解析本身（票 #157：文件层 agentFilePath 已删，规则入口是 agent-paths.mjs）
+  assert.throws(() => normalizeAgentPath("../escape"), /路径逃逸/);
 });
 
 test("合法路径在读 / 写 / 派发查找上一致", async () => {
@@ -121,5 +121,5 @@ test("合法路径在读 / 写 / 派发查找上一致", async () => {
   assert.ok(tree.find((node) => node.path === "research/web"));
 });
 
-// 符号链接逃逸防护是文件层语义（assertWithinAgentRoot）；票 #156 起定义在
-// 数据库里，不再有目录扫描/符号链接面。文件层代码删除时（#157）连同用例移除。
+// 符号链接逃逸防护是文件层语义；票 #156 起定义在数据库里，不再有目录扫描/符号链接面，
+// 文件层代码已在票 #157 删除（含对应用例）。
