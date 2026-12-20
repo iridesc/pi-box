@@ -6200,6 +6200,10 @@ function renderSourceModels() {
     if ((m.input ?? []).includes("image")) tags.appendChild(el("span", "provider-tab-badge", "图片"));
     tags.appendChild(el("span", "muted", `${m.contextWindow ?? 128000} / ${m.maxTokens ?? 16384}`));
     head.appendChild(tags);
+    // 票 #267 AC-4：操作入口收进独立容器，与 ID/徽标不挤在一层；
+    // 默认勾选控件的预留槽位（控件本体由默认模型票提供，这里只占位）。
+    const actions = el("div", "cfg-model-actions");
+    actions.appendChild(el("span", "cfg-model-default-slot"));
     const edit = el("button", "cfg-chip-remove", "⚙");
     edit.type = "button";
     edit.title = "编辑能力";
@@ -6208,7 +6212,6 @@ function renderSourceModels() {
       renderSourceTree();
       renderSourceModels();
     };
-    head.appendChild(edit);
     const rm = el("button", "cfg-chip-remove", "×");
     rm.type = "button";
     rm.title = "移除";
@@ -6217,7 +6220,9 @@ function renderSourceModels() {
       if (cfgEditingModel === m.id) cfgEditingModel = "";
       renderSourceModels();
     };
-    head.appendChild(rm);
+    actions.appendChild(edit);
+    actions.appendChild(rm);
+    head.appendChild(actions);
     item.appendChild(head);
     // 票 #210：每个模型一行并发上限（AC-1）+ 占用/上限/排队展示（AC-2）。
     item.appendChild(modelLimitRow(source.id, m.id));
