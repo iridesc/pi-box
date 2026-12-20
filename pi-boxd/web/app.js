@@ -493,9 +493,36 @@ function updateSseIndicator(state, reason) {
   }
 }
 
+/** 维护态下的本地数据保留（票 #188 AC-1）。收到带维护标记的快照时，若服务端的
+ *  列表字段是空占位形状（无上一份好快照的兜底），不用它覆盖本地已有的项目/会话/详情数据；
+ *  非空数据照常采纳。没有维护标记的快照原样透传（AC-3：维护结束后实时快照直接驱动界面）。
+ *  纯函数，便于按函数切出单测。 */
+function preserveSnapshotUnderMaintenance(prev, next) {
+  if (!next || typeof next !== "object" || !next.maintenance) return next;
+  if (!prev || typeof prev !== "object") return next;
+  const isEmptyShape = (v) => v === undefined
+    || (Array.isArray(v) && v.length === 0)
+    || (v && typeof v === "object" && Object.keys(v).length === 0);
+  const hasLocal = (v) => !isEmptyShape(v);
+  const merged = { ...next };
+  for (const key of [
+    "projects", "conversations",
+    "agentsByProject", "metaAgents", "globalAgents",
+    "assistantByProject", "projectIcons", "schedulesByProject", "availableTools",
+  ]) {
+    if (isEmptyShape(next[key]) && hasLocal(prev[key])) merged[key] = prev[key];
+  }
+  return merged;
+}
+
 async function refresh() {
   const res = await fetch("/api/state");
-  state = rememberStaticVersions(await res.json());
+  // 票 #188 AC-4：先判 HTTP 状态码。非 2xx 的响应体（错误文案 / 503 维护提示）
+  // 不是状态，不得覆盖本地已有状态；保持现状等下一次推送。
+  if (!res.ok) return;
+  const incoming = preserveSnapshotUnderMaintenance(state, await res.json());
+  if (!incoming) return;
+  state = rememberStaticVersions(incoming);
   agentsCache = state.agentsByProject ?? {};
   schedulesCache = state.schedulesByProject ?? {};
   // 清掉已经删除或重命名的旧项目记录，避免本地状态无限累积。
@@ -540,7 +567,9 @@ function render() {
 
 function renderStatus() {
   const m = state?.model ?? {};
-  const noKey = !state?.hasKey;
+  // 票 #188 AC-2：只有明确拿到 hasKey === false 才提示「未配置 API Key」。
+  // 维护态兜底快照 / 加载中 hasKey 可能是 undefined，不能把「不知道」当成「没配」。
+  const noKey = state?.hasKey === false;
   const bar = document.getElementById("status-bar");
   // 内容没变就不动 DOM：SSE 推送频率高，避免每次重建状态栏节点。
   const signature = `${m.provider}/${m.modelId}|${state?.projects?.length ?? 0}|${noKey}`;
@@ -551,6 +580,26 @@ function renderStatus() {
       (noKey ? ' · <span style="color:#d29922">⚠ 未配置 API Key</span>' : "");
   }
   document.getElementById("new-project").disabled = noKey;
+  renderMaintenanceBanner();
+}
+
+/** 维护横幅（票 #188 AC-1/AC-3）：按快照里的 maintenance 标记显隐，步骤文案与清理抽屉共用
+ *  cleanupStepLabel。标记消失（维护结束）后下一次快照渲染时横幅自动移除。 */
+function renderMaintenanceBanner() {
+  const banner = document.getElementById("maintenance-banner");
+  if (!banner) return;
+  const m = state?.maintenance;
+  if (!m || typeof m !== "object") {
+    if (!banner.classList.contains("hidden")) {
+      banner.classList.add("hidden");
+      banner.textContent = "";
+    }
+    return;
+  }
+  const step = m.step ? cleanupStepLabel(m.step) : "准备中";
+  const recovering = m.recovering ? "，故障恢复中" : "";
+  banner.textContent = `🔧 维护中（${step}）：界面显示的是最近一次可用数据${recovering}，维护结束后自动恢复。`;
+  banner.classList.remove("hidden");
 }
 
 // ─── 快照差异比对（P0-1）──────────────────────────────────────────────────────
@@ -588,6 +637,8 @@ function diffSnapshot(prev, next) {
   if (!sameJson(prev.agentsStatus, next.agentsStatus)) diff.agents = true;
   if (!sameJson(prev.assistantStatus, next.assistantStatus)) diff.agents = true;
   if (!sameJson(prev.model, next.model) || prev.hasKey !== next.hasKey) diff.status = true;
+  // 票 #188：维护标记出现/消失/换步骤都要重走状态栏 + 横幅渲染（AC-1/AC-3）。
+  if (!sameJson(prev.maintenance ?? null, next.maintenance ?? null)) diff.status = true;
 
   const prevMap = new Map((prev.conversations ?? []).map((c) => [String(c.id), c]));
   const nextMap = new Map((next.conversations ?? []).map((c) => [String(c.id), c]));
@@ -6342,7 +6393,8 @@ async function renderDrawerAgents(panel) {
   panel.innerHTML = `<div class="drawer-loading">加载中…</div>`;
   const [{ agents }, stateRes] = await Promise.all([
     fetch("/api/global-agents").then((r) => r.json()),
-    fetch("/api/state").then((r) => r.json()),
+    // 票 #188 AC-4：状态请求先判状态码，非 2xx 不把响应体当状态。
+    fetch("/api/state").then((r) => (r.ok ? r.json() : {})),
   ]);
   const metaAgents = stateRes.metaAgents ?? [];
   const metaName = stateRes.metaProject ?? "meta";
@@ -8796,13 +8848,15 @@ function closeSse() {
 /** 重建连接前先补一次快照：即使事件流恢复不了，界面也不至于停在旧状态。 */
 function resyncSnapshot() {
   fetch("/api/state")
-    .then((r) => r.json())
+    .then((r) => (r.ok ? r.json() : null)) // 票 #188 AC-4：非 2xx 不当状态用
     .then((next) => {
       if (!next || !Array.isArray(next.conversations)) return;
-      rememberStaticVersions(next);
+      const merged = preserveSnapshotUnderMaintenance(state, next);
+      if (!merged) return;
+      rememberStaticVersions(merged);
       const prev = state;
-      const diff = diffSnapshot(prev, next);
-      state = next;
+      const diff = diffSnapshot(prev, merged);
+      state = merged;
       agentsCache = state.agentsByProject ?? {};
       schedulesCache = state.schedulesByProject ?? {};
       applySnapshotDiff(prev, diff);
@@ -8858,7 +8912,8 @@ function connectSse() {
     // 旧版全量快照原样透传。
     const merged = mergeSnapshotPayload(prev, next, heldStaticVersions);
     heldStaticVersions = merged.held;
-    next = merged.state;
+    // 票 #188 AC-1：维护标记快照的空占位不覆盖本地已有数据。
+    next = preserveSnapshotUnderMaintenance(prev, merged.state);
     const diff = diffSnapshot(prev, next);
     state = next;
     agentsCache = state.agentsByProject ?? {};

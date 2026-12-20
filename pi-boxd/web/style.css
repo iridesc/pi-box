@@ -1139,6 +1139,9 @@ body.density-compact .tree-item { padding-top: 3px; padding-bottom: 3px; font-si
 #tab-cleanup .checkbox-item { margin: 8px 0; }
 #tab-cleanup .form-status { margin-top: 8px; min-height: 18px; }
 .cleanup-busy { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: var(--warn-bg); color: var(--warn-fg); font-size: 12px; }
+/* 维护横幅（票 #188）：顶部通栏，警告色系 */
+.maintenance-banner { padding: 8px 14px; background: var(--warn-bg); color: var(--warn-fg-strong); font-size: 13px; border-bottom: 1px solid #21262d; }
+.maintenance-banner.hidden { display: none; }
 #tab-cleanup .form-row > label { width: 108px; }
 #tab-cleanup .form-row { flex-wrap: nowrap; }
 .cleanup-flash { margin-bottom: 16px; padding: 10px 12px; border-radius: 6px; background: rgba(46, 160, 67, .15); color: #7ee787; font-size: 13px; }
