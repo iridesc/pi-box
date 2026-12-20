@@ -564,6 +564,25 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
       },
     },
     // 重命名会话（只改显示名，不动角色/项目归属）。
+    // 历史会话按需查询（票 #167 AC-3 接口契约）：快照/SSE 只带「活跃 + 最近 N 条」，
+    // 其余会话由客户端按当前选中 actor 用游标分页拉取。只读，不写任何会话数据。
+    "/api/conversations/query": {
+      method: "GET",
+      async handler(req, res) {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const project = url.searchParams.get("project") || null;
+        const actorType = url.searchParams.get("actorType") || null;
+        const agentPath = url.searchParams.get("agentPath") || null;
+        const cursor = url.searchParams.get("cursor");
+        const limit = url.searchParams.get("limit");
+        try {
+          const result = await queryConversationSummaries(harness, { project, actorType, agentPath, cursor, limit });
+          sendJson(res, 200, result);
+        } catch (error) {
+          sendJson(res, 500, { error: error?.message ?? String(error) });
+        }
+      },
+    },
     "/api/conversation/rename": {
       method: "POST",
       async handler(req, res) {

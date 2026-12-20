@@ -1067,8 +1067,14 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
       candidatesOf: configSourceIdsFor,
     },
   );
+  const snapshotConversations = selectSnapshotConversations(activeConversations);
   const dynamic = {
-    conversations: activeConversations,
+    // 票 #167 快照瘦身：conversations 不再无条件全量下发，只带「活跃会话 + 最近
+    // SNAPSHOT_CONV_RECENT_LIMIT 条」；其余历史会话由客户端按当前选中 actor 通过
+    // /api/conversations/query（游标 + 过滤条件）按需拉取。coverage 标记告诉客户端
+    // 这份列表是不完整的（AC-2：客户端据此补拉，不得静默少显示）。
+    conversations: snapshotConversations,
+    convCoverage: conversationCoverage(activeConversations, snapshotConversations.length),
     // 交给 boxSnapshotParts：这次快照撞上了会话级故障（durable 会话已 failed），需要重建运行时后再快照。
     ...(sessionFailed ? { sessionFailed: true, failedConversationId } : {}),
     taskGraph,
@@ -1081,7 +1087,85 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
     assistantStatus,
     modelRuns,
   };
-  return { dynamic, static: { blocks: staticParts.blocks, versions: staticParts.versions } };
+  // fullConversations：瘦身前的全量会话摘要（同一扫描/回填/销毁过滤口径），
+  // 仅供 queryConversationSummaries 内部使用；boxSnapshotParts 会把它剥掉，
+  // 不进任何对外通道（AC-4：两个对外通道的会话集合口径一致，都是瘦身后的集合）。
+  return { dynamic, static: { blocks: staticParts.blocks, versions: staticParts.versions }, fullConversations: activeConversations };
+}
+
+// ── 票 #167：会话摘要按需下发（快照瘦身）──
+
+/** 快照默认携带的「最近会话」条数（活跃会话不受此限，全部携带）。 */
+export const SNAPSHOT_CONV_RECENT_LIMIT = 60;
+
+/** 「活跃」状态集合：非 idle 的会话一律随快照下发（状态变化必须立即可见）。 */
+const ACTIVE_CONVERSATION_STATUSES = new Set(["running", "waiting-tool", "queued"]);
+
+/**
+ * 从全量会话摘要里选出随快照下发的子集：活跃会话 ∪ 最近 recentLimit 条。
+ * 排序口径与前端分桶一致（createdAt 降序，缺失视为最旧；同刻按 id 降序），
+ * 保证两个客户端看到的「最近 N 条」是同一批。
+ */
+export function selectSnapshotConversations(conversations, { recentLimit = SNAPSHOT_CONV_RECENT_LIMIT } = {}) {
+  const keep = new Set();
+  for (const c of conversations) {
+    if (ACTIVE_CONVERSATION_STATUSES.has(c.status)) keep.add(String(c.id));
+  }
+  const createdAtOf = (c) => (Number.isFinite(Number(c.createdAt)) ? Number(c.createdAt) : 0);
+  const ranked = [...conversations].sort((a, b) =>
+    createdAtOf(b) - createdAtOf(a) || String(b.id ?? "").localeCompare(String(a.id ?? "")));
+  for (const c of ranked.slice(0, recentLimit)) keep.add(String(c.id));
+  // 保持入参顺序（扫描序），只过滤不重排：减少 SSE 差量帧里的位置抖动。
+  return conversations.filter((c) => keep.has(String(c.id)));
+}
+
+/** 瘦身标记：告诉客户端本次快照的会话列表是不完整子集，全量见 /api/conversations/query。 */
+export function conversationCoverage(allConversations, selectedCount = null) {
+  return {
+    total: allConversations.length,
+    rule: "active+recent",
+    recentLimit: SNAPSHOT_CONV_RECENT_LIMIT,
+    ...(selectedCount == null ? {} : { included: selectedCount }),
+  };
+}
+
+/**
+ * 历史会话按需查询（票 #167 AC-3 接口契约）：
+ *   GET /api/conversations/query?project=&actorType=&agentPath=&cursor=&limit=
+ *   → { conversations: [...], nextCursor: string|null, total }
+ * 过滤口径与快照同一扫描管线（同一摘要形状、同一销毁/降级/归属回填过滤，AC-4）；
+ * 游标 = 确定性排序（createdAt 升序、缺失视为 0；同刻按 id 升序）上的偏移量字符串；
+ * 翻页期间若有新会话插入可能重复/漏项，客户端按 id 去重合并即可（契约如此声明）。
+ */
+export async function queryConversationSummaries(harness, {
+  project = null, actorType = null, agentPath = null, cursor = null, limit = 200,
+} = {}) {
+  const built = await buildBoxSnapshotParts(harness, { staticFresh: false });
+  let list = built.fullConversations;
+  if (project) list = list.filter((c) => c.project === project);
+  if (actorType) list = list.filter((c) => c.actorType === actorType);
+  if (agentPath) list = list.filter((c) => (c.agentPath ?? c.actorName) === agentPath);
+  const createdAtOf = (c) => (Number.isFinite(Number(c.createdAt)) ? Number(c.createdAt) : 0);
+  const idOf = (c) => {
+    const n = Number(c.id);
+    return Number.isSafeInteger(n) ? n : Number.MAX_SAFE_INTEGER;
+  };
+  list = [...list].sort((a, b) => createdAtOf(a) - createdAtOf(b)
+    || (idOf(a) - idOf(b) || String(a.id ?? "").localeCompare(String(b.id ?? ""))));
+  const total = list.length;
+  const maxLimit = Math.min(Math.max(Math.trunc(Number(limit)) || 200, 1), 500);
+  let offset = 0;
+  if (cursor !== null && cursor !== "") {
+    const parsed = Number(cursor);
+    if (Number.isInteger(parsed) && parsed >= 0) offset = parsed;
+  }
+  const page = list.slice(offset, offset + maxLimit);
+  const nextOffset = offset + maxLimit;
+  return {
+    conversations: page,
+    nextCursor: nextOffset < total ? String(nextOffset) : null,
+    total,
+  };
 }
 
 /** 快照动静分离装配（票 #57 + 票 #75）：
@@ -1109,6 +1193,8 @@ export async function boxSnapshotParts(harness, { staticFresh = false } = {}) {
       }
     }
   }
+  // fullConversations 是查询端点的内部数据，不进对外通道（AC-4）。
+  delete parts.fullConversations;
   delete parts.dynamic.sessionFailed;
   delete parts.dynamic.failedConversationId;
   // 降级会话：从正常会话列表隔离，单独列出来；可被单独查询（/api/degraded?id=）。

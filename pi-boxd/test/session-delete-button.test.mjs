@@ -162,6 +162,8 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
     const composerCache = new Map();
     const draftCache = new Map();
     const sessionItemNodes = new Map();
+    // 票 #167：历史会话缓存（删除后摘除陈旧条目）。
+    const convHistoryCache = new Map();
     ${sliceDecl("deletingConversations")}
     ${sliceFunction("conversationBusy")}
     ${sliceFunction("conversationDisplayTitle")}
@@ -172,6 +174,7 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
     ${sliceFunction("formatDateTime")}
     ${sliceFunction("el")}
     ${sliceFunction("updateTitleBadge")}
+    ${sliceFunction("dropConversationFromHistoryCaches")}
     ${sliceFunction("forgetDeletedConversation")}
     ${sliceFunction("createSessionItemNode")}
     ${sliceFunction("patchSessionItemNode")}
