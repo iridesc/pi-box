@@ -187,8 +187,9 @@ test("AC-2：本项目助理会话的 instructions / model / tools 仍被刷新"
   await syncAfterConfigChange(harness, { scope: "project", projectName: PROJECT, agentName: null });
 
   for (const id of [1200, 1201]) {
-    // 助理提示词会拼上直属 Agent 清单后缀，所以用前缀 / 旧值断言。
-    assert.match(harness.states[id].instructions, /^新版助理提示词/, `会话 #${id} 应刷新提示词`);
+    // 票 #179 AC-9：助理提示词前置「你是助理「名字」。」；后面还会拼直属 Agent 清单，
+    // 所以用前缀 / 旧值断言。
+    assert.match(harness.states[id].instructions, /^你是助理「.+」。新版助理提示词/, `会话 #${id} 应刷新提示词`);
     assert.ok(harness.states[id].instructions !== `旧提示词 ${PROJECT} #${id}`,
       `会话 #${id} 提示词应已被刷新`);
     assert.ok(Array.isArray(harness.states[id].tools), `会话 #${id} 应写入工具数组`);
@@ -277,8 +278,8 @@ test("AC-5：POST /api/assistant 返回 { ok: true, file }，GET 读回新配置
   const stored = await getAgentDef(E2E, null);
   assert.equal(stored.instructions, "端到端新提示词");
 
-  // 保存后同步：本项目会话刷新为新提示词；其它项目会话不受影响。
-  assert.match(harness.states[1700].instructions, /^端到端新提示词/);
+  // 保存后同步：本项目会话刷新为新提示词（票 #179：前置助理名）；其它项目会话不受影响。
+  assert.match(harness.states[1700].instructions, /^你是助理「.+」。端到端新提示词/);
   assert.equal(harness.states[1800].instructions, `旧提示词 ${OTHER} #1800`);
 
   const loaded = await call("GET", undefined, `/api/assistant?project=${E2E}`);

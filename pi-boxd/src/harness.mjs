@@ -23,6 +23,7 @@ import {
   listAgents,
   listAgentTree,
   loadAssistant,
+  assistantDisplayName,
   loadEnabledAgentDef,
   assistantInstructions,
   resolveAgentModel,
@@ -270,7 +271,8 @@ export async function ensureProjectConversations(harness) {
           ...(mainCompaction ? { compaction: mainCompaction } : {}),
         },
         init: (tx, conversationId) => setConversationMeta(tx, conversationId, {
-          project: name, actorType: "assistant", actorName: "助理", agentPath: null, agentDepth: 0,
+          // 票 #179 AC-7：actorName 写助理当前生效的名字（不再是字面量「助理」）。
+          project: name, actorType: "assistant", actorName: assistantDisplayName(name, assistant), agentPath: null, agentDepth: 0,
           source: "main", title: "项目主会话", createdAt: new Date().toISOString(),
         }),
       },
@@ -321,7 +323,8 @@ export async function createRoleConversation(harness, projectName, actorType, ac
       cwd,
       ...(assistantCompaction ? { compaction: assistantCompaction } : {}),
     };
-    resolvedActorName = "助理";
+    // 票 #179 AC-7：助理角色的 actorName 同样取定义里的当前名字。
+    resolvedActorName = assistantDisplayName(projectName, assistant);
   } else if (actorType === "agent") {
     const def = await loadEnabledAgentDef(projectName, actorName);
     if (!def) {

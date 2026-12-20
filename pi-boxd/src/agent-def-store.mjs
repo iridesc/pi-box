@@ -203,6 +203,9 @@ function normalizeDefInput(existing, input) {
   else if (incomingCompaction === null) compaction = {};
   else compaction = { ...(existing?.compaction ?? {}), ...incomingCompaction };
   return {
+    // 名字（票 #179）：助理定义用它存唯一名字；Agent 定义不用该字段
+    //（Agent 的名字由路径末段派生，loadAgentDef 会覆盖）。
+    name: pick("name"),
     icon: pick("icon"),
     model: pick("model"),
     tools: pick("tools"),
