@@ -24,6 +24,8 @@ const source = await readFile(APP_JS, "utf8");
 function sliceFunction(name) {
   const anchor = source.indexOf(`function ${name}(`);
   assert.ok(anchor >= 0, `web/app.js 里找不到函数 ${name}`);
+  // async 函数要连 async 前缀一起切，否则切出来的函数体里的 await 非法。
+  const start = source.lastIndexOf("async ", anchor) === anchor - 6 ? anchor - 6 : anchor;
   let i = anchor + `function ${name}`.length;
   let parens = 0;
   for (; i < source.length; i += 1) {
@@ -40,7 +42,7 @@ function sliceFunction(name) {
     if (source[j] === "{") depth += 1;
     else if (source[j] === "}") {
       depth -= 1;
-      if (depth === 0) return source.slice(anchor, j + 1);
+      if (depth === 0) return source.slice(start, j + 1);
     }
   }
   throw new Error(`函数 ${name} 的源码没切完（花括号不配平）`);
@@ -174,6 +176,12 @@ const SLICED_FUNCTIONS = [
   "createSessionItemNode",
   "patchSessionItemNode",
   "renderSessionItemsInto",
+  // 票 #167：renderSessions 依赖历史会话按需拉取的一组函数。
+  "actorConvCacheKey",
+  "convMatchesActor",
+  "actorConversationList",
+  "dropConversationFromHistoryCaches",
+  "ensureConvHistory",
   "renderSessions",
 ];
 const SLICED_CONSTS = ["SESSION_BUCKET_FRESH_MS", "SESSION_BUCKET_DAY_MS", "SESSION_BUCKET_WEEK_MS"];
@@ -219,6 +227,10 @@ function makeRuntime({ conversations = [], selected = null, unread = new Set() }
     const sessionBucketNodes = new Map();
     const sessionBucketOpen = new Map();
     const deletingConversations = new Set();
+    // 票 #167：历史会话按需拉取的容器与常量。
+    const convHistoryCache = new Map();
+    let convHistoryInflight = null;
+    ${["CONV_HISTORY_TTL_MS", "CONV_HISTORY_PAGE_SIZE"].map((n) => source.match(new RegExp(`^const ${n} = [^\\n]*;`, "m"))[0]).join("\n")}
     ${runtimeSource}
     `,
   )(
