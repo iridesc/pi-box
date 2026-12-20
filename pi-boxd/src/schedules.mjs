@@ -8,7 +8,7 @@ import { loadCleanupConfig } from "./cleanup.mjs";
 import { ScheduleCommandTask } from "./extension.mjs";
 import { ConversationMeta } from "./conversation-meta.mjs";
 import { exclusionReason, pendingDestroyState } from "./project-destroy.mjs";
-import { projectCwd } from "./paths.mjs";
+import { projectCwd, projectFromCwd } from "./paths.mjs";
 import { isDegraded } from "./resilience.mjs";
 
 const DEFAULT_MAX_RUNS = 300;
@@ -359,6 +359,67 @@ export async function deleteSchedule(project, id) {
     if (store.schedules.length === length) throw new Error("定时任务不存在");
     await saveScheduleStore(project, store);
   });
+}
+
+/**
+ * 票 #187 AC-1：找出「指向」某会话 id 的启用中定时任务。
+ *
+ * 口径：定时任务的运行 home 是项目主会话——持久会话 LLM 段与 durable task
+ * 归属都落在 mainConversationId 上；主会话被删后，该项目的全部定时任务
+ * 都会对着已不存在的会话 id 反复失败（「找不到定时任务的 LLM 会话」）。
+ * 因此：被删会话是某项目的主会话 → 返回该项目全部启用中的定时任务；
+ * 不是主会话 → 返回空（不波及其它定时任务）。只读，不改状态。
+ */
+export async function findSchedulesPointingToConversation(harness, context, conversationId) {
+  const id = Number(conversationId);
+  if (!Number.isSafeInteger(id) || id <= 0) return [];
+  const { AgentDoc } = await import("@earendil-works/pi-durable");
+  const meta = await harness.snapshot(ConversationMeta, id, context).catch(() => null);
+  // 主会话可能没有 meta（历史会话）：回退 AgentDoc.cwd → 项目名。
+  let project = meta?.project ?? null;
+  if (!project) {
+    const agent = await harness.snapshot(AgentDoc, id, context).catch(() => null);
+    project = projectFromCwd(agent?.cwd);
+  }
+  if (!project) return [];
+  // 注意：必须在记账（markConversationDestroyed）之前调用——记账后
+  // projectConversation 会把待销毁会话排除，找不到归属项目。
+  const main = await projectConversation(harness, project, context);
+  if (!main || Number(main.id) !== id) return [];
+  const { schedules } = await listSchedules(project);
+  return schedules
+    .filter((schedule) => schedule.enabled !== false)
+    .map((schedule) => ({ id: schedule.id, name: schedule.name, project }));
+}
+
+/**
+ * 票 #187 AC-1/AC-4：停用指定 id 的定时任务（置 enabled=false，不再被调度执行）。
+ * 只动名单内的任务，其它定时任务不受影响；写入失败时删除主路径（记账/隐藏）
+ * 已完成，不回滚，失败项如实回传给调用方展示（AC-4）。
+ * 返回 { disabled: [{id, name}], failed: [{id, name, error}] }。
+ */
+export async function disableSchedules(project, ids) {
+  const result = { disabled: [], failed: [] };
+  const wanted = new Set((ids ?? []).map(String));
+  if (!project || wanted.size === 0) return result;
+  await withScheduleStoreLock(project, async () => {
+    const store = await loadScheduleStore(project);
+    for (const schedule of store.schedules) {
+      if (!wanted.has(String(schedule.id)) || schedule.enabled === false) continue;
+      schedule.enabled = false;
+      schedule.updatedAt = new Date().toISOString();
+      result.disabled.push({ id: schedule.id, name: schedule.name });
+    }
+    if (result.disabled.length === 0) return;
+    try {
+      await saveScheduleStore(project, store);
+    } catch (error) {
+      // 整份 store 一次写入：写失败时全部停用项都算失败，如实回传。
+      result.failed = result.disabled.map((item) => ({ ...item, error: error?.message ?? String(error) }));
+      result.disabled = [];
+    }
+  });
+  return result;
 }
 
 /** 落盘 run 记录（票 #46：必须在 createTask 之前，任务可能在记录落盘前就到终态出口）。 */

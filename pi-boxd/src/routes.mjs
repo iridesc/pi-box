@@ -19,7 +19,7 @@ import { ConversationMeta, setConversationMeta } from "./extension.mjs";
 import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
 import { mcpConfigCacheStats } from "./mcp-config-cache.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
-import { deleteSchedule, listSchedules, loadScheduleStore, triggerSchedule, upsertSchedule } from "./schedules.mjs";
+import { deleteSchedule, listSchedules, loadScheduleStore, triggerSchedule, upsertSchedule, findSchedulesPointingToConversation, disableSchedules } from "./schedules.mjs";
 import { readLogTail, scheduleLogDir, scheduleLogRoot } from "./schedule-log.mjs";
 import { harness as runtimeHarness, context as runtimeContext, mcpBridge as runtimeMcpBridge, clearRecoveryFailure, getMaintenance, getRecoveryState, isMaintenance, restartRuntime } from "./runtime.mjs";
 import { clearDegraded, getDegraded, isDegraded, listDegraded, markDegraded, repairGuidance, requestRecovery } from "./resilience.mjs";
@@ -2291,9 +2291,23 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           }
           // AC-4：先记账后隐藏——记账写入失败时抛出（→ 500），会话保持可见，
           // 不产生「界面已删、库里无账」的中间态。记账成功后会话即被快照/详情/列表过滤。
+          // 票 #187 AC-1：记账前算出「指向该会话 id」的定时任务（运行 home 是被删会话），
+          // 记账成功后一并停用；其它定时任务不受影响。
+          const pointing = await findSchedulesPointingToConversation(harness, context, numericId);
           const record = await markConversationDestroyed({ conversationId: numericId });
-          // AC-9：回传被记入账本的会话 id 与记账时间，便于界面提示与人工核对。
-          sendJson(res, 200, { ok: true, deleted: 1, conversationId: record.conversationId, recordedAt: record.recordedAt });
+          // 票 #187 AC-4：停用失败不影响删除成功（记账与隐藏是主路径），失败项如实回传。
+          const { disabled, failed } = await disableSchedules(pointing[0]?.project, pointing.map((item) => item.id));
+          if (disabled.length > 0) invalidateStaticCache(); // 停用清单进快照静态块，立即生效
+          // AC-9：回传被记入账本的会话 id 与记账时间，便于界面提示与人工核对；
+          // 票 #187 AC-2：同时回传受影响的定时任务清单（id / 名称）。
+          sendJson(res, 200, {
+            ok: true,
+            deleted: 1,
+            conversationId: record.conversationId,
+            recordedAt: record.recordedAt,
+            disabledSchedules: disabled,
+            scheduleDisableFailures: failed,
+          });
         } catch (error) {
           sendJson(res, error?.status ?? 500, { error: error?.message ?? String(error) });
         }
