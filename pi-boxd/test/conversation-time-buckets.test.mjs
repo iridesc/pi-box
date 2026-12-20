@@ -162,6 +162,9 @@ function createFakeDom() {
 const SLICED_FUNCTIONS = [
   "el",
   "isActiveConversationStatus",
+  // 票 #180：renderSessions 的会话区标题读助理名，seam 必须一并切出；
+  // conversationDisplayTitle / state 由 makeRuntime 形参注入，不重复切。
+  "assistantDisplayNameFor",
   // #232（票 #150）引入：patchSessionItemNode 经状态点纯函数渲染行内状态点，
   // seam 必须一并切出，否则渲染路径 ReferenceError（票 #255）。
   "isHumanFacingConversation",
