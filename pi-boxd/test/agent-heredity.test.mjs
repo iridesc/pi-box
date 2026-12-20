@@ -12,6 +12,9 @@ process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 await mkdir(join(root, "workspace"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
 await mkdir(process.env.PI_BOXD_DATA_DIR, { recursive: true });
@@ -30,6 +33,11 @@ const {
   listAgentTree,
   assistantInstructions,
 } = await import("../src/agents.mjs");
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
 const {
   loadSystemHeredity,
   saveSystemHeredity,
@@ -50,7 +58,11 @@ const callSection = (meta) => hereditySection.render(
   {},
 );
 
-test.after(async () => { await rm(root, { recursive: true, force: true }); });
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true });
+});
 
 // ── AC-1：解析 / 序列化往返一致 ────────────────────────────────────────────
 
@@ -73,23 +85,22 @@ test("AC-1：没有 heredity 字段时解析为 null，序列化不出现该行"
 
 // ── AC-2：保存保留 + 非法值报错 ────────────────────────────────────────────
 
-test("AC-2：saveAgentFile 未传 heredity 时保留文件里已有的值", async () => {
+const { getAgentDef } = await import("../src/agent-def-store.mjs");
+
+test("AC-2：saveAgentFile 未传 heredity 时保留已有定义里的值", async () => {
   await saveAgentFile(project, "keeper", "project", { tools: ["read"], instructions: "初版", heredity: ["约定K"] });
   // 页面上改别的字段（不带 heredity）→ 不被冲掉
   await saveAgentFile(project, "keeper", "project", { tools: ["read", "write"], instructions: "改过了" });
-  const def = parseAgentDef(await (await import("node:fs/promises")).readFile(
-    join(cwd, ".pi", "agents", "keeper.md"), "utf-8"));
+  const def = await getAgentDef(project, "keeper");
   assert.deepEqual(def.heredity, ["约定K"]);
   assert.equal(def.instructions, "改过了");
 });
 
 test("AC-2：显式传 heredity 写入；传 null 清空", async () => {
   await saveAgentFile(project, "clearrer", "project", { tools: ["read"], instructions: "x", heredity: ["约定C"] });
-  let file = join(cwd, ".pi", "agents", "clearrer.md");
-  let { readFile } = await import("node:fs/promises");
-  assert.deepEqual(parseAgentDef(await readFile(file, "utf-8")).heredity, ["约定C"]);
+  assert.deepEqual((await getAgentDef(project, "clearrer")).heredity, ["约定C"]);
   await saveAgentFile(project, "clearrer", "project", { tools: ["read"], instructions: "x", heredity: null });
-  assert.equal(parseAgentDef(await readFile(file, "utf-8")).heredity, null);
+  assert.equal((await getAgentDef(project, "clearrer")).heredity, null);
 });
 
 test("AC-2：非法取值（非数组 / 空项 / 非字符串条目）保存时明确报错", async () => {

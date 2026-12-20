@@ -6,7 +6,12 @@ import { tmpdir } from "node:os";
 
 const root = await mkdtemp(join(tmpdir(), "pi-boxd-test-"));
 process.env.PI_BOX_WORKSPACE = join(root, "workspace");
+// 票 #156：迁移会扫描项目/元项目目录并导入旧定义 —— 必须显式隔离，
+// 不依赖继承来的沙箱环境变量。
+process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
+process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+await mkdir(join(root, "meta"), { recursive: true });
 // 技能库隔离到临时目录（避免测试碰到镜像内置库或宿主 ~/.pi）
 process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
 process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
@@ -52,7 +57,14 @@ const { createDurableMcpTools, validatePublicMcpConfig } = await import("../src/
 const { compileScheduleRule, deleteSchedule, listSchedules, nextScheduleRun, scheduleDescription, triggerSchedule, upsertSchedule, validateScheduleInput } = await import("../src/schedules.mjs");
 const { verifyBasicAuthorization } = await import("../src/auth.mjs");
 
+// 票 #156：定义存储在数据库；模块级共享 harness 绑定存储层。
+// 同一 SQLite 库不允许两个 harness 并存，用例一律复用共享实例。
+await initProvider();
+const shared = await createHarness();
+
 test.after(async () => {
+  await shared.harness.close(shared.context).catch(() => {});
+  await shared.mcpBridge.close().catch(() => {});
   await rm(root, { recursive: true, force: true });
 });
 
@@ -128,11 +140,10 @@ test("an explicitly empty agent tool selection survives serialization", () => {
   assert.deepEqual(parseAgentDef(markdown).mcps, []);
 });
 
-test("project agents are always enabled while global agents require assistant selection", async () => {
+test("project agents are always enabled; the global library is gone (ticket #156)", async () => {
   const project = "catalog-test";
   await mkdir(join(process.env.PI_BOX_WORKSPACE, project), { recursive: true });
   await saveAgentFile(project, "项目助手", "project", { tools: ["read"], instructions: "project" });
-  await saveAgentFile(null, "全局助手", "global", { tools: ["read"], instructions: "global" });
   await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "main" });
 
   const assistant = await loadAssistant(project);
@@ -141,27 +152,18 @@ test("project agents are always enabled while global agents require assistant se
 
   const catalog = await listAgentCatalog(project);
   assert.deepEqual(catalog.project.map((agent) => agent.name), ["项目助手"]);
-  assert.deepEqual(catalog.global.map((agent) => agent.name), ["全局助手"]);
+  // 全局 Agent 库已废除（spec #153）：global 恒为空。
+  assert.deepEqual(catalog.global, []);
   assert.deepEqual((await listAgents(project)).map((agent) => agent.name), ["项目助手"]);
-  assert.equal(await loadEnabledAgentDef(project, "全局助手"), null);
-
-  await saveAssistantFile(project, { agents: ["全局助手"], instructions: "main" });
-  assert.deepEqual((await listAgents(project)).map((agent) => agent.name), ["全局助手", "项目助手"]);
-  assert.equal((await loadEnabledAgentDef(project, "全局助手")).scope, "global");
 });
 
-test("agent definitions can be renamed and global assistant references follow", async () => {
+test("agent definitions can be renamed in the database (ticket #156)", async () => {
   const project = "agent-rename-test";
   await mkdir(join(process.env.PI_BOX_WORKSPACE, project), { recursive: true });
   await saveAgentFile(project, "旧项目Agent", "project", { tools: ["read"], instructions: "project rename" });
-  await renameAgentSubtree(project, "旧项目Agent", "新项目Agent", "project");
+  const { renameAgentSubtree: renameDefs } = await import("../src/agent-def-store.mjs");
+  await renameDefs(project, "旧项目Agent", "新项目Agent");
   assert.deepEqual((await listAgents(project)).map((agent) => agent.name), ["新项目Agent"]);
-
-  await saveAgentFile(null, "旧全局Agent", "global", { tools: ["read"], instructions: "global rename" });
-  await saveAssistantFile(project, { agents: ["旧全局Agent"], instructions: "main" });
-  await renameAgentSubtree(null, "旧全局Agent", "新全局Agent", "global");
-  assert.deepEqual((await loadAssistant(project)).agents, ["新全局Agent"]);
-  assert.ok((await listAgents(project)).some((agent) => agent.name === "新全局Agent"));
 });
 
 test("spawn reuses a renamed persistent subagent and returns visible durable output", async () => {
@@ -418,8 +420,8 @@ test("an isolated schedule occurrence runs with an ephemeral assistant session",
 });
 
 test("harness installs custom tasks and can start its recovery scheduler", async () => {
-  await initProvider();
-  const { harness, context, PiBoxExtension, SubagentExtension, mcpBridge } = await createHarness();
+  // 票 #156：复用共享 harness（同一 SQLite 库不允许两个 harness 并存）。
+  const { PiBoxExtension, SubagentExtension } = shared;
   // 派发能力（anchor/reporter）已拆为独立扩展（票 #6），主扩展只留定时任务。
   assert.deepEqual(
     PiBoxExtension.tasks.map((task) => task.definition.name),
@@ -430,9 +432,6 @@ test("harness installs custom tasks and can start its recovery scheduler", async
     ["pibox.anchor", "pibox.reporter"],
   );
   assert.deepEqual(SubagentExtension.tools.map((tool) => tool.name), ["subagent"]);
-  harness.resume();
-  await harness.close(context);
-  await mcpBridge.close();
 });
 
 // ── 会话历史读取（/api/conversation）────────────────────────────────────────
@@ -460,23 +459,19 @@ test("loadConversationDetail：默认返回尾部一页并映射字段（旧的�
 });
 
 test("loadAllDetailEntries：真机 harness 读全被动条目（1.10 移除 viewState 的回归）", async () => {
-  const { harness, context, mcpBridge } = await createHarness();
-  try {
-    harness.resume();
-    const root = await harness.root(context);
-    await root.commit((tx) => tx.appendEntry(root.id, { kind: "pibox-test", data: { n: 1 } }), context);
-    await root.commit((tx) => tx.appendEntry(root.id, { kind: "pibox-test", data: { n: 2 } }), context);
-    const entries = await loadAllDetailEntries(harness, root.id, context);
-    assert.deepEqual(
-      entries.map((entry) => entry.data),
-      [{ n: 1 }, { n: 2 }],
-      "按 ID 升序全量返回",
-    );
-    assert.ok(entries.every((entry) => entry.conversationId === String(root.id) && entry.kind === "pibox-test"));
-  } finally {
-    await harness.close(context);
-    await mcpBridge.close();
-  }
+  // 票 #156：复用共享 harness（同一 SQLite 库不允许两个 harness 并存）。
+  const { harness, context } = shared;
+  harness.resume();
+  const root = await harness.root(context);
+  await root.commit((tx) => tx.appendEntry(root.id, { kind: "pibox-test", data: { n: 1 } }), context);
+  await root.commit((tx) => tx.appendEntry(root.id, { kind: "pibox-test", data: { n: 2 } }), context);
+  const entries = await loadAllDetailEntries(harness, root.id, context);
+  assert.deepEqual(
+    entries.map((entry) => entry.data),
+    [{ n: 1 }, { n: 2 }],
+    "按 ID 升序全量返回",
+  );
+  assert.ok(entries.every((entry) => entry.conversationId === String(root.id) && entry.kind === "pibox-test"));
 });
 
 // ── Skills ───────────────────────────────────────────────────────────────

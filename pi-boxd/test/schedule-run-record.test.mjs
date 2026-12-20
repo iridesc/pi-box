@@ -73,11 +73,12 @@ test("finalizeRun 先于记录落盘时，记录出现后终态仍能回写（�
 test("抢锁失败的 run 终态回写为 skipped-running；triggerSchedule 返回时记录已落盘", async () => {
   const project = "run-record-e2e";
   await mkdir(join(root, "workspace", project), { recursive: true });
-  await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
   await initProvider();
 
+  // 票 #156：createHarness 内部绑定定义存储层；先建 harness 再写种子。
   const { createHarness, ensureProjectConversations } = await import("../src/harness.mjs");
   const { harness, context, mcpBridge } = await createHarness();
+  await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
   await ensureProjectConversations(harness);
   harness.resume();
   try {

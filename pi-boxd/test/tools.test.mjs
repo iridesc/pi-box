@@ -10,8 +10,16 @@ process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 await mkdir(join(root, "workspace", "demo", ".pi", "agents"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
+
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
 
 const {
   resolveAgentTools,
@@ -28,6 +36,8 @@ const {
 } = await import("../src/agents.mjs");
 
 test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
   await rm(root, { recursive: true, force: true });
 });
 
@@ -211,16 +221,14 @@ test("mcpCatalog: 按 server 分组，label 去掉前缀", () => {
   assert.deepEqual(hub.tools.map((t) => t.label), ["send", "list"]);
 });
 // ── 助理文件不存在 vs 字段缺失 ──
-test("loadAssistant: 文件不存在 → 默认内置 4 个（新项目不该是哑巴）", async () => {
+test("loadAssistant: 定义不存在 → 默认内置 4 个（新项目不该是哑巴）", async () => {
   const asst = await loadAssistant("no-such-project");
   assert.deepEqual(asst.tools, ["read", "write", "edit", "bash"]);
 });
 
-test("loadAssistant: 文件存在但没写 tools → 零工具（显式）", async () => {
-  const { writeFile } = await import("node:fs/promises");
-  const dir = join(root, "workspace", "hasfile", ".pi");
-  await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, "assistant.md"), "---\n---\n\n助理\n", "utf-8");
+test("loadAssistant: 定义存在但没写 tools → 零工具（显式）", async () => {
+  const { saveAssistantFile } = await import("../src/agents.mjs");
+  await saveAssistantFile("hasfile", { instructions: "助理" });
   const asst = await loadAssistant("hasfile");
   assert.equal(asst.tools, null);
 });

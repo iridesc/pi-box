@@ -11,15 +11,25 @@ process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 // 关键：basename 不是 "meta"，旧实现用 basename(cwd) 会解析出错误项目名。
 process.env.PI_BOX_META_DIR = join(root, "admin-console");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 await mkdir(join(root, "workspace"), { recursive: true });
 await mkdir(join(root, "admin-console"), { recursive: true });
 
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
 const { META_DIR, META_PROJECT, PROJECTS_DIR, projectCwd, projectFromCwd } = await import("../src/paths.mjs");
-const { saveAgentFile, saveAssistantFile, loadAssistant, renameAgentSubtree } = await import("../src/agents.mjs");
+const { saveAgentFile } = await import("../src/agents.mjs");
 const { makeSubagentTool, Subagents } = await import("../src/subagent-extension.mjs");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 
 test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
   await rm(root, { recursive: true, force: true });
 });
 
@@ -64,12 +74,4 @@ test("元项目路径自定义后，元项目 Agent 仍能正确解析项目并�
   assert.equal(state.agents.child.path, "lead/child");
 });
 
-test("全局 Agent 改名后的项目助理授权引用迁移只有一份实现", async () => {
-  const project = "alpha";
-  await mkdir(join(PROJECTS_DIR, project), { recursive: true });
-  await saveAgentFile(null, "旧全局", "global", { tools: ["read"], instructions: "global" });
-  await saveAssistantFile(project, { agents: ["旧全局"], instructions: "main" });
-
-  await renameAgentSubtree(null, "旧全局", "新全局", "global");
-  assert.deepEqual((await loadAssistant(project)).agents, ["新全局"]);
-});
+// 「全局 Agent 改名后的授权引用迁移」用例随全局库废除删除（票 #156 / spec #153）。

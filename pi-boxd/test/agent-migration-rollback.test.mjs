@@ -1,12 +1,13 @@
-// 子树迁移中途失败的完整回滚（票 #32）。
+// 子树迁移中途失败的完整回滚（票 #32；票 #156 起为数据库形态）。
 //
-// 覆盖三条失败路径：
-//   1. 定义文件已搬走、下级目录迁移失败 → 磁盘与会话引用都回到操作前状态；
-//   2. 目标位置已存在导致迁移根本没发生 → 返回原始拒绝错误，不误报「回滚未完成」；
-//   3. 回滚本身也失败 → 抛出同时包含原始错误与回滚错误的可观测错误。
+// 数据库形态下的等价语义：
+//   1. 子树迁移在单个 commit 事务里整体搬家，事务失败 → 什么都没发生；
+//   2. 引用迁移在迁移之后单独执行，失败 → 逆向搬回，树与定义回到操作前；
+//   3. 目标已存在 → 原始拒绝错误，不误报「回滚未完成」；
+//   4. 回滚本身失败 → 抛出同时包含原始错误与回滚错误的可观测错误。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, mkdir, readFile, stat } from "node:fs/promises";
+import { mkdtemp, rm, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -15,187 +16,156 @@ process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 await mkdir(join(root, "workspace"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
 
-const {
-  saveAgentFile,
-  listAgentTree,
-  renameAgentSubtree,
-  saveAgentWithRollback,
-} = await import("../src/agents.mjs");
-const { renameAgentReferences } = await import("../src/harness.mjs");
-const { AgentDoc } = await import("@earendil-works/pi-durable");
-const { ConversationMeta } = await import("../src/conversation-meta.mjs");
-const { Subagents } = await import("../src/subagent-extension.mjs");
+if (!process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())
+    || process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd")) {
+  console.error("DATA_DIR 未隔离，拒绝执行");
+  process.exit(1);
+}
+
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+const { saveAgentFile, listAgentTree, saveAgentWithRollback } = await import("../src/agents.mjs");
+const { initAgentDefStore, getAgentDef } = await import("../src/agent-def-store.mjs");
+
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
 
 test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
   await rm(root, { recursive: true, force: true });
 });
 
-const exists = async (p) => {
-  try { await stat(p); return true; } catch { return false; }
-};
-
-/** 每个用例一个独立项目目录：避免上一个用例留下的定义污染下一个用例的断言。 */
+/** 每个用例一个独立项目：避免上一个用例留下的定义污染下一个用例的断言。 */
 let seq = 0;
 async function seedTree() {
   const project = `migrate-rb-${++seq}`;
-  const agentsDir = join(root, "workspace", project, ".pi", "agents");
-  const cwd = join(root, "workspace", project);
-  await mkdir(cwd, { recursive: true });
+  await mkdir(join(root, "workspace", project), { recursive: true });
   await saveAgentFile(project, "lead", "project", { tools: ["read"], instructions: "第一层" });
   await saveAgentFile(project, "web", "project", { tools: ["read"], instructions: "第二层" }, "lead/web");
-  return { project, agentsDir, cwd };
+  return { project };
 }
 
-/** 会话引用替身：记录每个会话的 agentPath / 直属 Agent 引用。 */
-function fakeHarness(cwd, metas, subDocs) {
-  return {
-    async commit(fn) {
-      return fn({
-        scanConversations: () => ({ items: Object.keys(metas).map((id) => ({ id: Number(id) })) }),
-        doc: async (def, id) => {
-          const key = String(id);
-          if (def === ConversationMeta) return metas[key] ?? {};
-          if (def === Subagents || def?.kind === "pibox.subagents") return subDocs[key] ?? { agents: {}, reporters: {} };
-          return {};
-        },
-      });
+/** 把存储层重新绑定到可让 commit 按次失败的代理 harness（测回滚失败路径用）。 */
+function rebindFailingStore(failFrom) {
+  let calls = 0;
+  const proxy = new Proxy(harness, {
+    get(target, prop) {
+      if (prop === "commit") {
+        return async (fn, ctx) => {
+          calls += 1;
+          if (calls >= failFrom) throw new Error("模拟存储故障");
+          return target.commit(fn, ctx);
+        };
+      }
+      const value = target[prop];
+      return typeof value === "function" ? value.bind(target) : value;
     },
-    async snapshot(def, id) {
-      const key = String(id);
-      if (def === AgentDoc) return { cwd };
-      if (def === ConversationMeta) return metas[key] ?? null;
-      if (def === Subagents || def?.kind === "pibox.subagents") return subDocs[key] ?? null;
-      return null;
-    },
-  };
+  });
+  initAgentDefStore({ harness: proxy, context });
 }
 
-/** 构造一个底层 rename：让第 n 次失败，其余走真实 fs.rename。 */
-function failRenameAt(n, message) {
-  let count = 0;
-  return async (from, to) => {
-    count += 1;
-    if (count === n) throw new Error(message);
-    const { rename } = await import("node:fs/promises");
-    return rename(from, to);
-  };
-}
-
-test("定义文件已迁移、下级目录迁移失败时，定义文件、下级目录与会话引用全部恢复", async () => {
-  const { project, agentsDir, cwd } = await seedTree();
-  const metas = {
-    7: { project, actorType: "agent", actorName: "web", agentPath: "lead/web", agentDepth: 2, title: "lead/web" },
-  };
-  const subDocs = {
-    1: { agents: { lead: { conversationId: 7, reported: [], path: "lead" } }, reporters: {} },
-  };
-  const harness = fakeHarness(cwd, metas, subDocs);
-
-  // 第 2 次 rename 是「下级目录」这一步（定义文件是第 1 次）→ 让它失败。
-  const rename = failRenameAt(2, "模拟下级目录迁移失败");
-  await assert.rejects(
-    () => renameAgentSubtree(project, "lead", "lead2", "project", { rename }),
-    (error) => {
-      assert.match(error.message, /模拟下级目录迁移失败/);
-      assert.doesNotMatch(error.message, /回滚未完成/, "回滚成功时不应误报回滚失败");
-      return true;
-    },
-  );
-  // 磁盘：定义文件回到原路径，下级目录仍在原处，新路径不留残骸。
-  assert.ok(await exists(join(agentsDir, "lead.md")), "定义文件应回到原路径");
-  assert.ok(await exists(join(agentsDir, "lead", "web.md")), "下级目录应留在原处");
-  assert.equal(await exists(join(agentsDir, "lead2.md")), false, "新路径不应残留");
-  assert.equal(await exists(join(agentsDir, "lead2")), false, "新目录不应残留");
-  assert.match(await readFile(join(agentsDir, "lead.md"), "utf-8"), /第一层/);
-
-  // 会话引用：迁移未完成，引用不应被动过。
-  assert.equal(metas[7].agentPath, "lead/web");
-  assert.deepEqual(subDocs[1].agents.lead, { conversationId: 7, reported: [], path: "lead" });
+test("迁移事务失败时，定义与子树全部保持原状（原子搬家）", async () => {
+  const { project } = await seedTree();
+  rebindFailingStore(1);
+  try {
+    await assert.rejects(
+      () => saveAgentWithRollback(project, {
+        name: "lead2",
+        scope: "project",
+        oldName: "lead",
+        oldPath: "lead",
+        agentPath: "lead2",
+        fields: { model: null, tools: ["read"], instructions: "改名后的第一层" },
+      }),
+      /模拟存储故障/,
+    );
+  } finally {
+    initAgentDefStore({ harness, context });
+  }
+  assert.deepEqual((await listAgentTree(project)).map((n) => n.path), ["lead", "lead/web"]);
+  const lead = await getAgentDef(project, "lead");
+  assert.equal(lead.instructions, "第一层");
 });
 
 test("目标位置已存在导致迁移未发生时，返回原始拒绝错误且不误报回滚失败", async () => {
-  const { project, agentsDir } = await seedTree();
+  const { project } = await seedTree();
   await saveAgentFile(project, "taken", "project", { tools: ["read"], instructions: "占位" });
   await assert.rejects(
-    () => renameAgentSubtree(project, "lead", "taken", "project"),
+    () => saveAgentWithRollback(project, {
+      name: "taken",
+      scope: "project",
+      oldName: "lead",
+      oldPath: "lead",
+      agentPath: "taken",
+      fields: { model: null, tools: ["read"], instructions: "不应写入" },
+    }),
     (error) => {
       assert.match(error.message, /目标位置已存在 Agent/);
       assert.doesNotMatch(error.message, /回滚未完成/);
       return true;
     },
   );
-  // 两边文件都没变。
-  assert.match(await readFile(join(agentsDir, "lead.md"), "utf-8"), /第一层/);
-  assert.match(await readFile(join(agentsDir, "taken.md"), "utf-8"), /占位/);
+  assert.equal((await getAgentDef(project, "lead")).instructions, "第一层");
+  assert.equal((await getAgentDef(project, "taken")).instructions, "占位");
 });
 
-test("回滚本身失败时抛出同时包含原始错误与回滚错误的可观测错误", async () => {
+test("引用迁移中途失败时，定义与子树逆向搬回、会话引用未被改动", async () => {
   const { project } = await seedTree();
-
-  // 第 2 次（下级目录）失败，第 3 次（把定义文件搬回去）也失败 → 回滚没完成。
-  let count = 0;
-  const rename = async (from, to) => {
-    count += 1;
-    if (count === 1) {
-      const { rename: realRename } = await import("node:fs/promises");
-      return realRename(from, to);
-    }
-    if (count === 2) throw new Error("模拟下级目录迁移失败");
-    if (count === 3) throw new Error("模拟回滚失败");
-    throw new Error("模拟不应发生的迁移");
-  };
-  await assert.rejects(
-    () => renameAgentSubtree(project, "lead", "lead2", "project", { rename }),
-    (error) => {
-      assert.match(error.message, /模拟下级目录迁移失败/);
-      assert.match(error.message, /模拟回滚失败/);
-      return true;
-    },
-  );
-});
-
-test("保存链路：迁移中途失败时定义文件、下级目录与会话引用都回到操作前状态", async () => {
-  const { project, agentsDir, cwd } = await seedTree();
-  const metas = {
-    7: { project, actorType: "agent", actorName: "web", agentPath: "lead/web", agentDepth: 2, title: "lead/web" },
-  };
-  const subDocs = {
-    1: { agents: { lead: { conversationId: 7, reported: [], path: "lead" } }, reporters: {} },
-  };
-  const harness = fakeHarness(cwd, metas, subDocs);
-
-  const rename = failRenameAt(2, "模拟下级目录迁移失败");
+  let refCalls = 0;
   await assert.rejects(
     () => saveAgentWithRollback(project, {
-      rename,
       name: "lead2",
       scope: "project",
       oldName: "lead",
       oldPath: "lead",
       agentPath: "lead2",
       fields: { model: null, tools: ["read"], instructions: "改名后的第一层" },
-      migrateReferences: (from, to) => renameAgentReferences(harness, { scope: "project", projectName: project, oldPath: from, newPath: to }),
+      migrateReferences: async () => {
+        refCalls += 1;
+        if (refCalls === 1) throw new Error("模拟引用迁移失败");
+        // 回滚时的逆向迁移正常完成。
+      },
     }),
     (error) => {
-      assert.match(error.message, /模拟下级目录迁移失败/);
-      assert.doesNotMatch(error.message, /回滚未完成/);
+      assert.match(error.message, /模拟引用迁移失败/);
+      assert.doesNotMatch(error.message, /回滚未完成/, "回滚成功时不应误报回滚失败");
       return true;
     },
   );
-  // 磁盘回到操作前：定义文件在原路径、内容未变，下级目录在原处。
-  assert.ok(await exists(join(agentsDir, "lead.md")));
-  assert.ok(await exists(join(agentsDir, "lead", "web.md")));
-  assert.equal(await exists(join(agentsDir, "lead2.md")), false);
-  assert.match(await readFile(join(agentsDir, "lead.md"), "utf-8"), /第一层/);
-  // 会话引用没被动过。
-  assert.equal(metas[7].agentPath, "lead/web");
-  assert.deepEqual(subDocs[1].agents.lead, { conversationId: 7, reported: [], path: "lead" });
-  // 树结构保持不变。
-  assert.deepEqual(
-    (await listAgentTree(project)).map((n) => n.path),
-    ["lead", "lead/web"],
-  );
+  assert.equal(refCalls, 2, "应发生一次正向 + 一次逆向引用迁移");
+  assert.deepEqual((await listAgentTree(project)).map((n) => n.path), ["lead", "lead/web"]);
+  assert.equal((await getAgentDef(project, "lead")).instructions, "第一层");
+  assert.equal((await getAgentDef(project, "lead/web")).instructions, "第二层");
+});
+
+test("回滚本身失败时抛出同时包含原始错误与回滚错误的可观测错误", async () => {
+  const { project } = await seedTree();
+  // commit #1（子树迁移）成功；#2（保存写入）失败 → 回滚里的恢复 commit #3 也失败。
+  rebindFailingStore(2);
+  try {
+    await assert.rejects(
+      () => saveAgentWithRollback(project, {
+        name: "lead2",
+        scope: "project",
+        oldName: "lead",
+        oldPath: "lead",
+        agentPath: "lead2",
+        fields: { model: null, tools: ["read"], instructions: "改名后的第一层" },
+      }),
+      (error) => {
+        assert.match(error.message, /保存失败且回滚未完成/);
+        assert.match(error.message, /回滚错误/);
+        return true;
+      },
+    );
+  } finally {
+    initAgentDefStore({ harness, context });
+  }
 });

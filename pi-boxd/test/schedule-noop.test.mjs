@@ -30,14 +30,16 @@ const { loadScheduleStore, triggerSchedule, upsertSchedule } = await import("../
 const { scheduleLogDir } = await import("../src/schedule-log.mjs");
 const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
 
+await initProvider();
+// 票 #156：createHarness 内部绑定定义存储层，种子写入必须放在其后。
+const { harness, context, mcpBridge } = await createHarness();
+
 const projects = ["noop-cmd-llm", "noop-cmd-only", "noop-fail", "noop-lock"];
 for (const project of projects) {
   await mkdir(join(root, "workspace", project), { recursive: true });
   await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
 }
 
-await initProvider();
-const { harness, context, mcpBridge } = await createHarness();
 await ensureProjectConversations(harness);
 harness.resume();
 

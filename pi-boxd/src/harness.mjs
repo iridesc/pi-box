@@ -11,6 +11,7 @@ import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-searc
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { initAgentDefStore, migrateAgentDefinitionsFromFileLayer } from "./agent-def-store.mjs";
 
 import { DATA_DIR, GLOBAL_AGENTS_DIR, META_PROJECT, META_DIR, projectCwd, projectFromCwd } from "./paths.mjs";
 import { acquireDataDirLock } from "./data-dir-lock.mjs";
@@ -188,6 +189,20 @@ export async function createHarness() {
   // 闸门心跳：对账 + 租约过期回收（AC-4 / AC-5）。harness 关闭时由 closeModelGate 停掉。
   modelGate.startHeartbeat();
 
+  // Agent 定义的真相已切到数据库（票 #156 / spec #153）：绑定存储层，并执行
+  // 旧文件层的一次性导入迁移（幂等：已导入的 key 跳过，只清理残留旧文件）。
+  // 迁移失败时旧文件仍在磁盘上（原子导入），但此时数据库为空 —— 继续启动会让
+  // 所有助理/Agent 静默变成默认配置，所以如实报错阻止启动。
+  initAgentDefStore({ harness, context });
+  try {
+    const result = await migrateAgentDefinitionsFromFileLayer();
+    if (result.imported.length > 0) {
+      console.log(`[agents] 已把 ${result.imported.length} 个旧 .md 定义导入数据库并清理旧文件`);
+    }
+  } catch (error) {
+    throw new Error(`Agent 定义文件层导入迁移失败（旧文件仍在磁盘上，可修复后重启）：${error.message}`, { cause: error });
+  }
+
   return { harness, context, PiBoxExtension: piBoxExt, SubagentExtension, mcpBridge, modelGate };
 }
 
@@ -265,7 +280,7 @@ export async function ensureProjectConversations(harness) {
     const tag = name === META_PROJECT ? "元项目" : "项目";
     console.log(`[project] 新建${tag}会话 #${conv.id} → ${name}`);
   }
-  // 文件是配置源；每次启动都对账，修复上次写文件后、configure 前崩溃造成的漂移。
+  // 定义以数据库为配置源（票 #156）；每次启动都对账，修复上次保存后、configure 前崩溃造成的漂移。
   await syncAllConfig(harness);
 }
 

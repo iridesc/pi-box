@@ -10,8 +10,16 @@ process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 await mkdir(join(root, "workspace"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
+
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
 
 const { saveAgentFile } = await import("../src/agents.mjs");
 const { createSubagentExtension, renderAgentHierarchyPrompt } = await import("../src/subagent-extension.mjs");
@@ -32,7 +40,11 @@ const call = (meta) => render(
   {},
 );
 
-test.after(async () => { await rm(root, { recursive: true, force: true }); });
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true });
+});
 
 test("第一层 Agent：自己的名字 + 上级（项目助理）+ 直属名单，不含兄弟与孙辈", async () => {
   const text = await call({ project, actorType: "agent", actorName: "lead", agentPath: "lead", agentDepth: 1 });

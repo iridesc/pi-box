@@ -32,7 +32,11 @@ const {
 const { makeSubagentTool, createSubagentExtension, renderAgentHierarchyPrompt, Subagents } = await import("../src/subagent-extension.mjs");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 
-test.after(async () => { await rm(root, { recursive: true, force: true }); });
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true });
+});
 
 /** 假 api（沿用 test/subagent-session.test.mjs / agent-spawn-session.test.mjs 的 seam）：
  *  注册表 state 走 tx.doc(Subagents)；新建会话分配递增 id；conversation() 返回可记录的 abort 句柄。 */
@@ -78,6 +82,12 @@ function fakeApi({ cwd, meta = {}, state = { agents: {}, reporters: {} }, firstC
 const project = "reuse-tree";
 const cwd = join(process.env.PI_BOX_WORKSPACE, project);
 await mkdir(cwd, { recursive: true });
+// 票 #156：定义存储在数据库；种子写入之前先绑定存储层。
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
 await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理" });
 await saveAgentFile(project, "lead", "project", { tools: ["read"], instructions: "第一层" });
 await saveAgentFile(project, "web", "project", { tools: ["read"], instructions: "第二层" }, "lead/web");
@@ -86,11 +96,11 @@ await saveAgentFile(project, "ops", "project", { tools: ["read"], instructions: 
 const meta = { project, actorType: "agent", actorName: "lead", agentPath: "lead", agentDepth: 1 };
 const tool = makeSubagentTool(() => ({ name: "pi-box" }));
 
-/** 直接改定义文件 frontmatter（模拟宿主机手写）—— 用真实的 parse/serialize 路径。 */
+const { updateAgentDef, restoreAgentDef, getAgentDef } = await import("../src/agent-def-store.mjs");
+
+/** 直接改存储里的定义（票 #156：数据库形态）。 */
 async function setAgentSpawnSession(agentPath, value) {
-  const file = join(root, "workspace", project, ".pi", "agents", ...agentPath.split("/"));
-  const def = parseAgentDef(await readFile(`${file}.md`, "utf-8"));
-  await writeFile(`${file}.md`, serializeAgentDef({ ...def, spawnSession: value }), "utf-8");
+  await updateAgentDef(project, agentPath, { spawnSession: value });
 }
 
 /** web 名下两场会话（current=151），ops 名下一场（60）。 */
@@ -280,10 +290,8 @@ test("AC-6：agent-hierarchy section 按发起方自己的定义注入强制状�
   const reuse = await call(meta);
   assert.match(reuse, /强制子会话模式（spawnSession=reuse）/);
   assert.match(reuse, /conversation=<id>/);
-  // 手写非法值：视为未配置，该行不出现
-  const file = join(root, "workspace", project, ".pi", "agents", "lead.md");
-  const def = parseAgentDef(await readFile(file, "utf-8"));
-  await writeFile(file, serializeAgentDef({ ...def, spawnSession: "bogus" }), "utf-8");
+  // 存储里的非法值（绕过保存校验写入）：视为未配置，该行不出现
+  await restoreAgentDef(project, "lead", { ...(await getAgentDef(project, "lead")), spawnSession: "bogus" });
   const bogus = await call(meta);
   assert.doesNotMatch(bogus, /强制子会话模式/);
   await setAgentSpawnSession("lead", null);

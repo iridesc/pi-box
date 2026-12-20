@@ -1,7 +1,8 @@
 // 实体图标（项目 / 助理 / Agent）单测：
-// - emoji 存在各自实体的文件里，不落全局配置
+// - 项目图标存 .pi/project.json（仍是文件）；助理/Agent 图标在数据库定义里
 // - 只改图标不能丢其它配置
-// - 元项目图标不可改；长度与换行注入要挡住
+// - 元项目的项目图标不可改；助理/Agent 图标票 #156 起可改（禁写特例废除）
+// - 长度与换行注入要挡住
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile, stat } from "node:fs/promises";
@@ -13,9 +14,20 @@ process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
-await mkdir(join(root, "workspace", "demo", ".pi", "agents"), { recursive: true });
+process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
+await mkdir(join(root, "workspace", "demo"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
 
+if (!process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())
+    || process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd")) {
+  console.error("DATA_DIR 未隔离，拒绝执行");
+  process.exit(1);
+}
+
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
 const {
   parseAgentDef,
   serializeAgentDef,
@@ -24,9 +36,17 @@ const {
   saveProjectIcon,
   setAssistantIcon,
   setAgentIcon,
+  saveAssistantFile,
+  saveAgentFile,
 } = await import("../src/agents.mjs");
+const { getAgentDef } = await import("../src/agent-def-store.mjs");
+
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
 
 test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
   await rm(root, { recursive: true, force: true });
 });
 
@@ -82,32 +102,31 @@ test("项目图标存 .pi/project.json；恢复默认时删除文件", async () 
 });
 
 test("只改图标不会丢助理/Agent 的其它配置", async () => {
-  const assistantFile = join(root, "workspace", "demo", ".pi", "assistant.md");
-  await writeFile(
-    assistantFile,
-    serializeAgentDef({ model: "m1", tools: ["read"], agents: ["x"], instructions: "助理提示词" }),
-    "utf8",
-  );
+  await saveAssistantFile("demo", {
+    model: "m1", tools: ["read"], agents: ["x"], instructions: "助理提示词",
+  });
   await setAssistantIcon("demo", "✨");
-  const assistant = parseAgentDef(await readFile(assistantFile, "utf8"));
+  const assistant = await getAgentDef("demo", null);
   assert.equal(assistant.icon, "✨");
   assert.equal(assistant.model, "m1");
   assert.deepEqual(assistant.tools, ["read"]);
   assert.deepEqual(assistant.agents, ["x"]);
   assert.equal(assistant.instructions, "助理提示词");
 
-  const agentFile = join(root, "workspace", "demo", ".pi", "agents", "研究员.md");
-  await writeFile(agentFile, serializeAgentDef({ model: "m2", instructions: "研究" }), "utf8");
+  await saveAgentFile("demo", "研究员", "project", { model: "m2", instructions: "研究" });
   await setAgentIcon("demo", "研究员", "project", "🧪");
-  const agent = parseAgentDef(await readFile(agentFile, "utf8"));
+  const agent = await getAgentDef("demo", "研究员");
   assert.equal(agent.icon, "🧪");
   assert.equal(agent.model, "m2");
   assert.equal(agent.instructions, "研究");
 });
 
-test("元项目图标固定，不可修改", async () => {
+test("元项目：项目图标仍固定，助理/Agent 图标可改（票 #156）", async () => {
   await assert.rejects(saveProjectIcon("meta", "🎯"), /元项目/);
-  await assert.rejects(setAssistantIcon("meta", "🎯"), /元项目/);
-  await assert.rejects(setAgentIcon("meta", "x", "meta", "🎯"), /元项目/);
   assert.equal(await loadProjectIcon("meta"), null);
+
+  await saveAgentFile("meta", "meta-icon-agent", "meta", { instructions: "x" });
+  assert.equal(await setAgentIcon("meta", "meta-icon-agent", "meta", "🎯"), "🎯");
+  const agent = await getAgentDef("meta", "meta-icon-agent");
+  assert.equal(agent.icon, "🎯");
 });

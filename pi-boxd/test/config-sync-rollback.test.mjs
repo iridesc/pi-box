@@ -1,11 +1,10 @@
-// 配置同步失败与全局改名跨项目同步失败的回归保护（票 #33）。
+// 配置同步失败回滚的回归保护（票 #33；票 #156 起为数据库形态）。
 //
-// 两条主线：
-//   1. 配置同步中途失败 → 已刷新的会话配置全部恢复；回滚本身失败时暴露可观测错误；
-//   2. 全局 Agent 改名跨多个项目同步中途失败 → 各项目磁盘定义、会话引用与会话配置都保持操作前状态。
+// 全局 Agent 库已废除（spec #153）：全局改名跨项目同步的回滚用例随概念删除。
+// 主线：配置同步中途失败 → 已刷新的会话配置全部恢复；回滚本身失败时暴露可观测错误。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -14,17 +13,34 @@ process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 await mkdir(join(root, "workspace"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
 
-const { saveAgentFile, saveAssistantFile, loadAssistant } = await import("../src/agents.mjs");
-const { syncAfterConfigChange, renameAgentReferences } = await import("../src/harness.mjs");
+if (!process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())
+    || process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd")) {
+  console.error("DATA_DIR 未隔离，拒绝执行");
+  process.exit(1);
+}
+
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+const { syncAfterConfigChange } = await import("../src/harness.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 const { Subagents } = await import("../src/subagent-extension.mjs");
-const { GLOBAL_AGENTS_DIR } = await import("../src/paths.mjs");
 
-test.after(async () => { await rm(root, { recursive: true, force: true }); });
+// 存储层绑定真实 harness（syncProjectAssistant 里的 loadAssistant 走数据库）。
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true });
+});
 
 /**
  * durable 替身：
@@ -75,13 +91,13 @@ test("配置同步中途失败：先刷新过的会话配置全部恢复，回�
     101: { cwd, instructions: "旧助理提示词", model: oldModel, tools: ["read"] },
     102: { cwd, instructions: "旧助理提示词", model: oldModel, tools: ["read"] },
   };
-  const harness = fakeHarness({ states, failOnConfigureFor: [102], cwd });
+  const harnessDouble = fakeHarness({ states, failOnConfigureFor: [102], cwd });
   await assert.rejects(
-    () => syncAfterConfigChange(harness, { scope: "project", projectName: "sync-demo", agentName: null }),
+    () => syncAfterConfigChange(harnessDouble, { scope: "project", projectName: "sync-demo", agentName: null }),
     /模拟配置同步失败 102/,
   );
   // 失败前 101 已经被刷新过 —— 否则本用例没覆盖「部分刷新」路径。
-  const partial = harness.getObserved();
+  const partial = harnessDouble.getObserved();
   assert.ok(partial, "应在 102 刷新失败前观察到 101 已被刷新");
   assert.notEqual(partial[101].instructions, "旧助理提示词");
   // 全部恢复。
@@ -102,105 +118,4 @@ test("配置同步中途失败：先刷新过的会话配置全部恢复，回�
       return true;
     },
   );
-});
-
-test("全局 Agent 改名跨项目同步中途失败：各项目磁盘定义、会话引用与会话配置保持操作前状态", async () => {
-  const oldName = "cross-global-old";
-  const newName = "cross-global-new";
-  const projectA = "cross-alpha";
-  const projectB = "cross-beta";
-  await saveAgentFile(null, oldName, "global", { tools: ["read"], instructions: "全局旧" });
-  await saveAssistantFile(projectA, { tools: ["read"], mcps: [], agents: [oldName], instructions: "助理A" });
-  await saveAssistantFile(projectB, { tools: ["read"], mcps: [], agents: [oldName], instructions: "助理B" });
-  // 项目内另有自己的 Agent 定义：全局改名不应触碰它。
-  await saveAgentFile(projectA, "local", "project", { tools: ["read"], instructions: "项目内本地" });
-
-  const cwdA = join(process.env.PI_BOX_PROJECTS_DIR, projectA);
-  const cwdB = join(process.env.PI_BOX_PROJECTS_DIR, projectB);
-  const oldModel = { provider: "openai", modelId: "old-model" };
-  const states = {
-    201: { cwd: cwdA, instructions: "旧Agent配置", model: oldModel, tools: ["read"] },
-    202: { cwd: cwdB, instructions: "旧Agent配置", model: oldModel, tools: ["read"] },
-    301: { cwd: cwdA, instructions: "旧助理A", model: oldModel, tools: ["read"] },
-    302: { cwd: cwdB, instructions: "旧助理B", model: oldModel, tools: ["read"] },
-  };
-  const metas = {
-    201: { project: projectA, actorType: "agent", actorName: oldName, agentPath: oldName, title: oldName },
-    202: { project: projectB, actorType: "agent", actorName: oldName, agentPath: oldName, title: oldName },
-  };
-  const harness = fakeHarness({ states, metas, failOnConfigureFor: [302] });
-  const { saveAgentWithRollback } = await import("../src/agents.mjs");
-
-  await assert.rejects(
-    () => saveAgentWithRollback(null, {
-      name: newName,
-      scope: "global",
-      oldName,
-      fields: { model: null, tools: ["read"], instructions: "全局新" },
-      migrateReferences: (from, to) => renameAgentReferences(harness, { scope: "global", projectName: null, oldPath: from, newPath: to }),
-      sync: ({ agentName }) => syncAfterConfigChange(harness, { scope: "global", projectName: null, agentName }),
-    }),
-    /模拟配置同步失败 302/,
-  );
-
-  // 失败前 beta 的配置已经被刷新过 —— 证明走的是「部分刷新后同步失败」路径。
-  const partial = harness.getObserved();
-  assert.ok(partial, "应在 beta 配置失败前观察到 alpha 已刷新");
-  assert.notEqual(partial[301].instructions, "旧助理A");
-
-  // 全局定义文件保持旧名，新名不残留。
-  assert.match(await readFile(join(GLOBAL_AGENTS_DIR, oldName + ".md"), "utf-8"), /全局旧/);
-  await assert.rejects(() => readFile(join(GLOBAL_AGENTS_DIR, newName + ".md"), "utf-8"), { code: "ENOENT" });
-  // 项目内自己的定义文件不受影响。
-  assert.match(await readFile(join(cwdA, ".pi/agents/local.md"), "utf-8"), /项目内本地/);
-  // 各项目助理里的授权引用保持旧名。
-  assert.deepEqual((await loadAssistant(projectA)).agents, [oldName]);
-  assert.deepEqual((await loadAssistant(projectB)).agents, [oldName]);
-  // 会话引用保持旧名。
-  for (const id of [201, 202]) {
-    assert.equal(metas[id].agentPath, oldName);
-    assert.equal(metas[id].actorName, oldName);
-    assert.equal(metas[id].title, oldName);
-  }
-  // 已部分刷新的会话配置全部恢复。
-  assert.equal(states[201].instructions, "旧Agent配置");
-  assert.equal(states[202].instructions, "旧Agent配置");
-  assert.equal(states[301].instructions, "旧助理A");
-  assert.equal(states[302].instructions, "旧助理B");
-  for (const id of [201, 202, 301, 302]) {
-    assert.deepEqual(states[id].tools, ["read"]);
-    assert.deepEqual(states[id].model, oldModel);
-  }
-});
-
-test("全局 Agent 改名时目标项目的授权引用写入失败会回滚定义文件与已改项目", async () => {
-  const oldName = "auth2-global-old";
-  const newName = "auth2-global-new";
-  const projectA = "auth2-alpha";
-  const projectB = "auth2-beta";
-  await saveAgentFile(null, oldName, "global", { tools: ["read"], instructions: "授权旧" });
-  await saveAssistantFile(projectA, { tools: ["read"], mcps: [], agents: [oldName], instructions: "A" });
-  const betaFile = await saveAssistantFile(projectB, { tools: ["read"], mcps: [], agents: [oldName], instructions: "B" });
-  await chmod(betaFile, 0o444);
-  try {
-    const { saveAgentWithRollback } = await import("../src/agents.mjs");
-    await assert.rejects(
-      () => saveAgentWithRollback(null, {
-        name: newName,
-        scope: "global",
-        oldName,
-        fields: { model: null, tools: ["read"], instructions: "授权新" },
-      }),
-      (error) => {
-        assert.doesNotMatch(error.message, /回滚未完成/);
-        return true;
-      },
-    );
-  } finally {
-    await chmod(betaFile, 0o644);
-  }
-  assert.deepEqual((await loadAssistant(projectA)).agents, [oldName]);
-  assert.deepEqual((await loadAssistant(projectB)).agents, [oldName]);
-  assert.match(await readFile(join(GLOBAL_AGENTS_DIR, oldName + ".md"), "utf-8"), /授权旧/);
-  await assert.rejects(() => readFile(join(GLOBAL_AGENTS_DIR, newName + ".md"), "utf-8"), { code: "ENOENT" });
 });

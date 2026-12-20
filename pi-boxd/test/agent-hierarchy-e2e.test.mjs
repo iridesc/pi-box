@@ -28,11 +28,14 @@ const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-
 
 const project = "hier-e2e";
 await mkdir(join(root, "workspace", project), { recursive: true });
+// 票 #156：定义存储在数据库；种子写入之前先绑定存储层（createHarness 内部接线）。
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
 await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
 await saveAgentFile(project, "lead", "project", { tools: ["read"], instructions: "第一层LEAD" });
 await saveAgentFile(project, "worker", "project", { tools: ["read"], instructions: "第二层WORKER" }, "lead/worker");
 
-await initProvider();
 const faux = getFaux();
 
 /** 从 system 段取角色首行，判断这次请求是谁在调用模型。 */
@@ -72,8 +75,7 @@ faux.appendResponses(
 );
 
 test("两级派发与答案逐级回流（worker 原始答案不进入助理历史）", async () => {
-  const { harness, context, mcpBridge } = await createHarness();
-  try {
+  {
     await ensureProjectConversations(harness);
     harness.resume();
     const snap = await boxSnapshot(harness);
@@ -114,9 +116,11 @@ test("两级派发与答案逐级回流（worker 原始答案不进入助理历�
     assert.ok(worker, "应有第二层 Agent 会话（agentPath=lead/worker）");
     assert.equal(worker.actorName, "worker");
     assert.equal(worker.agentDepth, 2);
-  } finally {
-    await harness.close(context);
-    await mcpBridge.close();
-    await rm(root, { recursive: true, force: true });
   }
+});
+
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true }).catch(() => {});
 });

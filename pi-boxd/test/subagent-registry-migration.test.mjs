@@ -8,7 +8,11 @@ import { tmpdir } from "node:os";
 
 const root = await mkdtemp(join(tmpdir(), "pibox-subagent-migrate-"));
 process.env.PI_BOX_WORKSPACE = join(root, "workspace");
+// 票 #156：createHarness 会执行旧文件导入迁移 —— 显式隔离项目/元项目目录。
+process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
+process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+await mkdir(join(root, "meta"), { recursive: true });
 process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
 process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
 process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");

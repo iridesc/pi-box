@@ -43,7 +43,15 @@ const {
   loadPublicIndex,
 } = await import("../src/reports.mjs");
 
+// 票 #156：定义存储在数据库；绑定真实 harness（临时 DATA_DIR）。
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
 test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
   await rm(root, { recursive: true, force: true });
 });
 
@@ -307,13 +315,12 @@ test("agent frontmatter 的 reports 绑定：round-trip 且只改图标时保留
   assert.deepEqual(again.reports, ["daily-audit", "weekly-audit"]);
   assert.equal(again.icon, "🕵️");
 
-  // 保存时若不传 reports（例如只改图标），必须从旧文件读回保留
-  const dir = join(root, "workspace", "demo", ".pi", "agents");
-  await mkdir(dir, { recursive: true });
-  const { writeFile } = await import("node:fs/promises");
-  await writeFile(join(dir, "audit.md"), md, "utf-8");
-  await saveAgentFile("demo", "audit", "project", { instructions: "新提示词" });
-  const saved = parseAgentDef(await readFile(join(dir, "audit.md"), "utf-8"));
+  // 保存时若不传 reports（例如只改图标），必须从已有定义读回保留（票 #156：数据库形态）
+  const { saveAgentFile: save } = await import("../src/agents.mjs");
+  const { getAgentDef } = await import("../src/agent-def-store.mjs");
+  await save("demo", "audit", "project", def);
+  await save("demo", "audit", "project", { instructions: "新提示词" });
+  const saved = await getAgentDef("demo", "audit");
   assert.deepEqual(saved.reports, ["daily-audit", "weekly-audit"], "改别的字段不能把报告绑定冲掉");
   assert.equal(saved.icon, "🕵️");
   assert.equal(saved.instructions, "新提示词");

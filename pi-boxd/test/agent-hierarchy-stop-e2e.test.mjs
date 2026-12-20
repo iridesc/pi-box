@@ -29,11 +29,14 @@ const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-
 
 const project = "stop-e2e";
 await mkdir(join(root, "workspace", project), { recursive: true });
+// 票 #156：定义存储在数据库；种子写入之前先绑定存储层（createHarness 内部接线）。
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
 await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
 await saveAgentFile(project, "lead", "project", { tools: ["read"], instructions: "第一层LEAD" });
 await saveAgentFile(project, "worker", "project", { tools: ["read"], instructions: "第二层WORKER" }, "lead/worker");
 
-await initProvider();
 const faux = getFaux();
 
 function speakerOf(context) {
@@ -77,8 +80,7 @@ faux.appendResponses(
 );
 
 test("端到端级联停止：停止 lead 时运行中的 worker 会话被一并中止", async () => {
-  const { harness, context, mcpBridge } = await createHarness();
-  try {
+  {
     await ensureProjectConversations(harness);
     harness.resume();
     const snap = await boxSnapshot(harness);
@@ -129,9 +131,11 @@ test("端到端级联停止：停止 lead 时运行中的 worker 会话被一并
     assert.notEqual(workerAfter.status, "running", "worker 应已停止");
     const workerEntries = await loadAllDetailEntries(harness, workerAfter.id, context);
     assert.doesNotMatch(JSON.stringify(workerEntries), /WORKER_END/, "被中止的回答不应完整落库");
-  } finally {
-    await harness.close(context);
-    await mcpBridge.close();
-    await rm(root, { recursive: true, force: true });
   }
+});
+
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true }).catch(() => {});
 });

@@ -1,11 +1,10 @@
 // agent 定义 / 助理 / 项目扫描
-// 配置形态（文件即真相）：
-//   全局 agent 库   <WORKSPACE>/.pi-box/agents/<name>.md     —— 共享模板
-//   项目覆盖        <PROJECTS_DIR>/<project>/.pi/agents/<name>.md
-//   项目助理        <PROJECTS_DIR>/<project>/.pi/assistant.md   —— prompt + agents:[引用列表]
-//   元项目（meta）   <META_DIR>/assistant.md + <META_DIR>/agents/<name>.md
-//                   —— 平台管理员，身份特殊，业务项目助理看不到这里的直属 Agent
-// 加载链：项目内同名优先 → 全局库兜底
+// 配置形态（票 #156 起：数据库即真相）：
+//   所有 Agent 定义（项目助理、元项目助理、项目/元项目 Agent）都存在
+//   agent-def-store 的数据库文档族 pibox.agent-defs 里（key <项目>/<agentPath>）。
+//   元项目（meta）与业务项目同一套规则，不再有「API 禁写」特例；
+//   全局 Agent 库已废除（spec #153）。
+//   层级语义不变：路径层级决定父子关系（ADR-0001，介质从目录变为 family key）。
 import { readdir, readFile, writeFile, mkdir, unlink, rename, rm, stat, realpath } from "node:fs/promises";
 import { join, dirname, resolve, sep } from "node:path";
 import { PROJECTS_DIR, GLOBAL_AGENTS_DIR, META_PROJECT, META_DIR, META_AGENTS_DIR } from "./paths.mjs";
@@ -13,6 +12,18 @@ import { currentModel, models, resolveModelRef } from "./model.mjs";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { AgentPathError, assertDirectChild, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 import { buildHeredityChain, renderAgentHeredityPrompt } from "./heredity.mjs";
+import {
+  agentDefKey,
+  isAgentDefStoreBound,
+  getAgentDef,
+  createAgentDef,
+  updateAgentDef,
+  restoreAgentDef,
+  retireAgentDefSelf,
+  deleteAgentDef as deleteAgentDefsSubtree,
+  listProjectAgentDefs,
+  renameAgentSubtree as renameAgentDefsSubtree,
+} from "./agent-def-store.mjs";
 
 /** 内置工具（CodingTools）：名字允许写进 tools，且严格校验，写错即报错。 */
 const BUILTIN_TOOL_BY_NAME = new Map((CodingTools.tools ?? []).map((tool) => [tool.name, tool]));
@@ -634,55 +645,62 @@ export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, age
   return fm.length ? `---\n${fm.join("\n")}\n---\n\n${body}\n` : `${body}\n`;
 }
 
-/** agent 定义路径候选：项目优先、全局兜底。
- *  元项目（meta）复用完全相同的嵌套规则（票 #13）：定义在 META_AGENTS_DIR 下。
- *  含路径分隔符的路径（嵌套）只查项目/元项目目录 —— 全局库是平铺的，不会有嵌套定义。 */
-function agentDefCandidates(projectName, agentPath) {
-  const list = [];
-  const nested = String(agentPath).includes("/");
-  if (projectName) {
-    const scope = projectName === META_PROJECT ? "meta" : "project";
-    list.push(agentFilePath(projectName, agentPath, scope));
-  }
-  if (!nested) list.push(agentFilePath(projectName, agentPath, "global"));
-  return list;
-}
-
-/** 读 agent 定义（项目优先 → 全局兜底）。找不到返回 null。
- *  路径规范化与写入路径完全一致（都走 agentFilePath）。 */
+/** 读 agent 定义（数据库）。找不到返回 null。
+ *  路径规范化与写入路径完全一致（都走 canonicalAgentPath）。 */
 export async function loadAgentDef(projectName, agentPath) {
   const canonical = canonicalAgentPath(agentPath);
-  for (const p of agentDefCandidates(projectName, canonical)) {
-    try {
-      return {
-        name: canonical.split("/").pop(),
-        path: canonical,
-        source: p,
-        scope: p.startsWith(GLOBAL_AGENTS_DIR) ? "global" : "project",
-        ...parseAgentDef(await readFile(p, "utf-8")),
-      };
-    } catch {
-      /* try next */
-    }
-  }
-  return null;
+  if (!isAgentDefStoreBound()) return null; // 纯逻辑场景：存储层未绑定 = 没有定义
+  const def = await getAgentDef(projectName, canonical);
+  if (def === null) return null;
+  return {
+    name: canonical.split("/").pop(),
+    path: canonical,
+    scope: projectName === META_PROJECT ? "meta" : "project",
+    ...def,
+  };
 }
 
-async function listAgentsInDir(dir, scope, projectName) {
-  const names = [];
-  try {
-    for (const f of await readdir(dir)) if (f.endsWith(".md")) names.push(f.replace(/\.md$/, ""));
-  } catch {
-    return [];
+// ── 层级树（路径层级 = 层级的唯一事实来源，ADR-0001 语义不变，票 #156 起介质是 family key） ──
+
+/** 路径段数 = 深度；根层直属 Agent 深度为 1。 */
+function depthOfPath(path) {
+  return path.split("/").length;
+}
+
+/** 把扁平节点补上 children（直属 Agent 的 path 列表）。 */
+function withChildren(nodes) {
+  const known = new Set(nodes.map((node) => node.path));
+  for (const node of nodes) {
+    node.children = nodes
+      .filter((other) => other.parentPath === node.path)
+      .map((other) => other.path)
+      .sort();
+    node.parentMissing = node.parentPath !== null && !known.has(node.parentPath);
   }
-  const out = [];
-  for (const name of names) {
-    const source = join(dir, `${name}.md`);
-    const def = parseAgentDef(await readFile(source, "utf-8"));
-    out.push({
-      name,
-      source,
-      scope,
+  return nodes;
+}
+
+/**
+ * Agent 列表接口返回整棵树（含嵌套）；每个条目带 path / parentPath / depth / children。
+ *
+ * 全局 Agent 库已废除（票 #156 / spec #153）：不再合并全局节点，不再有
+ * shadowsGlobal；层级完全由定义 key 的路径决定。
+ */
+export async function listAgentTree(projectName) {
+  if (!isAgentDefStoreBound()) return []; // 纯逻辑场景：存储层未绑定 = 没有定义
+  const defs = await listProjectAgentDefs(projectName);
+  const nodes = [];
+  for (const { agentPath, def } of defs) {
+    if (agentPath === null) continue; // 助理保留 key 不进树
+    const path = agentPath;
+    nodes.push({
+      name: path.split("/").pop(),
+      path,
+      parentPath: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : null,
+      depth: depthOfPath(path),
+      parentMissing: false,
+      children: [],
+      scope: projectName === META_PROJECT ? "meta" : "project",
       model: def.model ?? null,
       tools: def.tools ?? null,
       mcps: def.mcps ?? null,
@@ -697,153 +715,7 @@ async function listAgentsInDir(dir, scope, projectName) {
       instructions: def.instructions ?? "",
     });
   }
-  return out.sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/** 全局 Agent 模板库；不会自动出现在任何项目中。 */
-export async function listGlobalAgents() {
-  return listAgentsInDir(GLOBAL_AGENTS_DIR, "global", null);
-}
-
-// ── 层级树（目录结构 = 层级的唯一事实来源，见 ADR-0001） ────────────────────
-//
-// 布局：<agents>/<name>.md 是助理的直属 Agent；<agents>/<name>/<child>.md 是
-// <name> 的直属 Agent；依此类推。目录名 = 上级 Agent 的路径末段。
-//
-// 身份 = 相对路径（path）：根层 path 就是名字，嵌套 path 是 "上级/自己"。
-// 同名不同路径是两个不同的 Agent，互不覆盖。
-//
-// 目录扫描只认真实目录（readdir 的 dirent 对符号链接给 isSymbolicLink 而不是
-// isDirectory），所以符号链接目录不会被跟进 —— 层级边界不能被链接绕过。
-
-/** 路径段数 = 深度；根层直属 Agent 深度为 1。 */
-function depthOfPath(path) {
-  return path.split("/").length;
-}
-
-/**
- * 递归扫描 Agent 目录，返回带层级信息的节点（扁平数组，按路径排序）。
- *
- * parentPath = null 表示是助理的直属 Agent。子目录 X 里的定义属于 Agent X，
- * 但 X 自己可能没有对应的 .md（上级被删）—— 此时它的直属 Agent 标记
- * parentMissing，界面据此提示"上级已失效"而不是静默当作项目根。
- */
-async function readAgentTree(dir, scope, parentPath = null) {
-  let entries;
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const nodes = [];
-  const childDirs = [];
-  for (const entry of entries) {
-    if (entry.name.startsWith(".")) continue;
-    if (entry.isFile() && entry.name.endsWith(".md")) {
-      const name = entry.name.replace(/\.md$/, "");
-      const source = join(dir, entry.name);
-      let def;
-      try {
-        def = parseAgentDef(await readFile(source, "utf-8"));
-      } catch {
-        continue;
-      }
-      const path = parentPath ? `${parentPath}/${name}` : name;
-      nodes.push({
-        name,
-        path,
-        parentPath,
-        depth: depthOfPath(path),
-        parentMissing: false,
-        children: [],
-        source,
-        scope,
-        model: def.model ?? null,
-        tools: def.tools ?? null,
-        mcps: def.mcps ?? null,
-        mcpTools: def.mcpTools ?? null,
-        skills: def.skills ?? null,
-        reports: def.reports ?? null,
-        spawnSession: def.spawnSession ?? null,
-        heredity: def.heredity ?? null,
-        compaction: def.compaction ?? {},
-        locked: !!def.locked,
-        icon: def.icon ?? null,
-        instructions: def.instructions ?? "",
-      });
-    } else if (entry.isDirectory()) {
-      childDirs.push(entry.name);
-    }
-  }
-  for (const dirName of childDirs.sort()) {
-    const childParentPath = parentPath ? `${parentPath}/${dirName}` : dirName;
-    const children = await readAgentTree(join(dir, dirName), scope, childParentPath);
-    // 上级 Agent 的定义文件不在了 → 它的直属 Agent 是孤儿。
-    const parentExists = nodes.some((node) => node.path === childParentPath);
-    for (const child of children) {
-      if (!parentExists) child.parentMissing = true;
-    }
-    nodes.push(...children);
-  }
-  return nodes.sort((a, b) => a.path.localeCompare(b.path));
-}
-
-/** 把扁平节点补上 children（直属 Agent 的 path 列表）。 */
-function withChildren(nodes) {
-  const known = new Set(nodes.map((node) => node.path));
-  const globalPaths = new Set(nodes.filter((node) => node.scope === "global").map((node) => node.path));
-  for (const node of nodes) {
-    if (node.scope === "global") {
-      // 全局库保持扁平（ADR-0002）：全局 Agent 永远没有直属 Agent，
-      // 也不抳项目里同名的孤儿目录。
-      node.children = [];
-      node.parentMissing = false;
-      continue;
-    }
-    node.children = nodes
-      .filter((other) => other.parentPath === node.path)
-      .map((other) => other.path)
-      .sort();
-    node.parentMissing = node.parentPath !== null
-      && (!known.has(node.parentPath) || globalPaths.has(node.parentPath));
-  }
-  return nodes;
-}
-
-/**
- * Agent 列表接口返回整棵树（含嵌套）；每个条目带 path / parentPath / depth / children。
- *
- * 全局 Agent 库保持扁平（ADR-0002）：被启用的全局 Agent 表现为助理的直属 Agent，
- * 但自身没有直属 Agent。
- */
-export async function listAgentTree(projectName) {
-  if (projectName === META_PROJECT) {
-    return withChildren(await readAgentTree(META_AGENTS_DIR, "meta"));
-  }
-  const projectNodes = await readAgentTree(
-    join(PROJECTS_DIR, projectName, ".pi", "agents"),
-    "project",
-  );
-  const assistant = await loadAssistant(projectName);
-  const enabledGlobals = new Set(assistant.agents ?? []);
-  // 全局 Agent 表现为助理的直属 Agent → 只有根层同名才算冲突；
-  // 嵌套里的同名 Agent 路径不同，是另一个 Agent。
-  const rootNames = new Set(projectNodes.filter((node) => node.parentPath === null).map((node) => node.name));
-  // 同名时项目定义优先，且明确标记被遮蔽的全局 Agent 启用项。
-  for (const node of projectNodes) {
-    if (node.parentPath === null && enabledGlobals.has(node.name)) node.shadowsGlobal = true;
-  }
-  const globalNodes = (await listGlobalAgents())
-    .filter((agent) => enabledGlobals.has(agent.name) && !rootNames.has(agent.name))
-    .map((agent) => ({
-      ...agent,
-      path: agent.name,
-      parentPath: null,
-      depth: 1,
-      parentMissing: false,
-      children: [],
-    }));
-  return withChildren([...projectNodes, ...globalNodes]);
+  return withChildren(nodes.sort((a, b) => a.path.localeCompare(b.path)));
 }
 
 /** 元项目助理的强制工具：平台管理员要读项目源码、写项目配置、跑脚本、调后端 API。
@@ -875,18 +747,10 @@ export async function listAgents(projectName) {
   return await listDirectAgents(projectName);
 }
 
-/** 助理配置页所需的完整目录，区分项目内置与全局可选项。
- *  业务项目查不到 meta agent；元项目只看到自己的直属 Agent。
- *  project 只含项目内定义（scope=project/meta）：启用的全局 agent 在 global 侧单列。 */
+/** 助理配置页所需的完整目录。
+ *  全局库已废除（票 #156）：global 字段保留为空数组，响应形状与旧版兼容。 */
 export async function listAgentCatalog(projectName) {
-  if (projectName === META_PROJECT) {
-    return { project: await listAgentTree(META_PROJECT), global: [] };
-  }
-  const tree = await listAgentTree(projectName);
-  return {
-    project: tree.filter((node) => node.scope === "project"),
-    global: await listGlobalAgents(),
-  };
+  return { project: await listAgentTree(projectName), global: [] };
 }
 
 /** 后端派发时再次检查授权，避免仅靠前端隐藏全局 Agent。
@@ -904,11 +768,8 @@ export async function loadEnabledAgentDef(projectName, agentPath) {
   const node = tree.find((item) => item.path === canonical);
   if (!node) return null;
   // 元项目与业务项目统一：可直接作为会话/定时任务角色的只有助理直属 Agent。
+  // 全局库已废除（票 #156）：不再有「全局 Agent 需助理显式启用」检查。
   if (node.parentPath !== null) return null;
-  if (projectName !== META_PROJECT && node.scope === "global") {
-    const assistant = await loadAssistant(projectName);
-    if (!(assistant.agents ?? []).includes(node.name)) return null;
-  }
   return node;
 }
 
@@ -928,10 +789,6 @@ export async function loadActorAgentDef(projectName, meta) {
   const tree = await listAgentTree(projectName);
   const node = tree.find((item) => item.path === canonical);
   if (!node || node.parentMissing) return null;
-  if (projectName !== META_PROJECT && node.scope === "global") {
-    const assistant = await loadAssistant(projectName);
-    if (!(assistant.agents ?? []).includes(node.name)) return null;
-  }
   return node;
 }
 
@@ -953,15 +810,8 @@ export async function loadDirectChildDef(projectName, parentPath, name) {
   const node = tree.find((item) => item.path === childPath);
   if (!node) return null;
   if (node.parentMissing) return null;
-  if (parentPath === null) {
-    if (projectName !== META_PROJECT && node.scope === "global") {
-      const assistant = await loadAssistant(projectName);
-      if (!(assistant.agents ?? []).includes(node.name)) return null;
-    }
-    return node;
-  }
-  // 嵌套层：全局库扁平，不会有嵌套定义。
-  return node.scope === "global" ? null : node;
+  // 全局库已废除（票 #156）：所有层级的定义一视同仁。
+  return node;
 }
 
 /** 某个 Agent 会话应该装配的工具。
@@ -972,8 +822,6 @@ export async function resolveSessionToolsForAgent(projectName, agentPath, def = 
   if (!resolved) return [];
   const declared = resolveAgentTools(resolved.tools, resolved.mcps, resolved.mcpTools, { role: "agent" })
     .filter((tool) => tool.name !== "subagent");
-  // 全局 Agent 永远没有直属 Agent，不获得派发工具（ADR-0002）。
-  if (resolved.scope === "global") return declared;
   const tree = await listAgentTree(projectName);
   const path = resolved.path ?? canonicalAgentPath(agentPath);
   const hasChildren = tree.some((node) => node.parentPath === path);
@@ -987,32 +835,11 @@ export async function resolveSessionToolsForAgent(projectName, agentPath, def = 
  *  文件不存在是从未配置过 —— 新建项目不该一上来就是个哑巴助理。 */
 const DEFAULT_ASSISTANT_TOOLS = ["read", "write", "edit", "bash"];
 
-/** 读助理定义。元项目读 <META_DIR>/assistant.md；业务项目读 .pi/assistant.md。 */
+/** 读助理定义（数据库保留 key <项目>/@assistant）。
+ *  定义不存在（而非字段缺失）时给默认内置工具，保证助理至少能读写文件。 */
 export async function loadAssistant(projectName) {
-  const p = projectName === META_PROJECT
-    ? join(META_DIR, "assistant.md")
-    : join(PROJECTS_DIR, projectName, ".pi", "assistant.md");
-  try {
-    const def = parseAgentDef(await readFile(p, "utf-8"));
-    return {
-      model: def.model,
-      // 元项目助理：强制工具不可关闭（见 META_ASSISTANT_REQUIRED_TOOLS）。
-      tools: projectName === META_PROJECT
-        ? [...new Set([...META_ASSISTANT_REQUIRED_TOOLS, ...(def.tools ?? [])])]
-        : def.tools,
-      mcps: def.mcps,
-      mcpTools: def.mcpTools ?? null,
-      skills: def.skills ?? null,
-      agents: def.agents ?? [],
-      reports: def.reports ?? null,
-      spawnSession: def.spawnSession ?? null,
-      heredity: def.heredity ?? null,
-      compaction: def.compaction ?? {},
-      icon: def.icon ?? null,
-      instructions: def.instructions,
-    };
-  } catch {
-    // 文件不存在（而非字段缺失）：给默认内置工具，保证助理至少能读写文件。
+  const def = isAgentDefStoreBound() ? await getAgentDef(projectName, null) : null;
+  if (def === null) {
     return {
       model: null,
       tools: projectName === META_PROJECT
@@ -1030,6 +857,23 @@ export async function loadAssistant(projectName) {
       instructions: "",
     };
   }
+  return {
+    model: def.model,
+    // 元项目助理：强制工具不可关闭（见 META_ASSISTANT_REQUIRED_TOOLS）。
+    tools: projectName === META_PROJECT
+      ? [...new Set([...META_ASSISTANT_REQUIRED_TOOLS, ...(def.tools ?? [])])]
+      : def.tools,
+    mcps: def.mcps,
+    mcpTools: def.mcpTools ?? null,
+    skills: def.skills ?? null,
+    agents: def.agents ?? [],
+    reports: def.reports ?? null,
+    spawnSession: def.spawnSession ?? null,
+    heredity: def.heredity ?? null,
+    compaction: def.compaction ?? {},
+    icon: def.icon ?? null,
+    instructions: def.instructions,
+  };
 }
 
 /** 票 #85（AC-6/AC-7）：强制子会话模式的注入行文案（助理 instructions 与 agent-hierarchy 注入段共用）。
@@ -1203,51 +1047,28 @@ export async function assertWithinAgentRoot(rootDir, filePath) {
   return target;
 }
 
-/** 保存 agent 定义到文件。agentPath 是相对路径（如 "research/web"）；未传时用 name。
- *  未传 icon / reports / mcpTools / spawnSession / heredity 时保留文件里已有的值，避免在编辑器里改配置时把它们冲掉。 */
+/** 保存 agent 定义（数据库）。agentPath 是相对路径（如 "research/web"）；未传时用 name。
+ *  未传 icon / reports / mcpTools / spawnSession / heredity / compaction 时保留已有值，
+ *  避免在编辑器里改配置时把它们冲掉（合并语义由 agent-def-store 统一实现，
+ *  与文件时代 saveAgentFile 的部分更新语义一致）。
+ *  返回定义的规范路径（文件时代返回落盘文件路径）。 */
 export async function saveAgentFile(projectName, name, scope, def, agentPath = null) {
-  const file = agentFilePath(projectName, agentPath ?? name, scope);
-  // 先建目录（根目录本身可能还不存在），再确认落点仍在 agent 根目录内
-  // （防符号链接把写操作引到外部）。
-  await mkdir(dirname(file), { recursive: true });
-  await assertWithinAgentRoot(agentRootDir(projectName, scope), file);
-  let icon = def.icon;
-  let reports = def.reports;
-  let mcpTools = def.mcpTools;
-  // spawnSession 先过校验（非法值当场报错，说明合法取值）；heredity 同理（非数组/空项报错）；
-  // compaction（票 #111）同理：百分比越界/类型不对当场报错，未传则保留文件里已有的值。
-  let spawnSession = normalizeSpawnSession(def.spawnSession);
-  let heredity = normalizeHeredity(def.heredity);
-  // compaction 部分更新合并（票 #113 AC-3）：
-  //   未传（undefined） → 保留文件里已有的压缩字段；
-  //   只给部分字段     → 与文件里已有的压缩字段合并（改一个不影响其它）；
-  //   显式 null        → 清空压缩配置（回到默认值）。
-  const incomingCompaction = normalizeCompaction(def.compaction);
-  const compactionNeedsExisting = incomingCompaction === undefined
-    || (typeof incomingCompaction === "object" && incomingCompaction !== null);
-  let compaction;
-  if (icon === undefined || reports === undefined || mcpTools === undefined || spawnSession === undefined || heredity === undefined || compactionNeedsExisting) {
-    const existing = await readFile(file, "utf-8")
-      .then((md) => parseAgentDef(md))
-      .catch(() => null);
-    if (icon === undefined) icon = existing?.icon ?? null;
-    if (reports === undefined) reports = existing?.reports ?? null;
-    if (mcpTools === undefined) mcpTools = existing?.mcpTools ?? null;
-    if (spawnSession === undefined) spawnSession = existing?.spawnSession ?? null;
-    if (heredity === undefined) heredity = existing?.heredity ?? null;
-    compaction = compactionNeedsExisting ? mergeCompactionForSave(existing?.compaction ?? null, incomingCompaction) : incomingCompaction;
-  } else {
-    compaction = incomingCompaction;
-  }
-  await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools, spawnSession, heredity, compaction }), "utf-8");
-  return file;
+  const target = canonicalAgentPath(agentPath ?? name);
+  const existing = await getAgentDef(projectName, target);
+  if (existing === null) await createAgentDef(projectName, target, def);
+  else await updateAgentDef(projectName, target, def);
+  return target;
 }
 
 /**
- * 保存 Agent 定义：可选地先做子树迁移与引用迁移，任何一步失败都回滚定义文件、下级目录、
- * 会话引用与旧内容，避免半提交。
+ * 保存 Agent 定义（数据库形态，票 #156）：可选地先做子树迁移与引用迁移，
+ * 任何一步失败都回滚定义、子树位置与会话引用，避免半提交。
  *
- * 回滚未完成时不再只打日志：抛出同时包含原始错误与回滚错误的错误，接口层可观测。
+ * 与文件时代的等价性：
+ *   - 子树迁移在单个 commit 事务里整体搬家（含各成员 revision 历史）；
+ *   - 保存前备份旧定义（迁移时备份源路径），失败时原样恢复（restoreAgentDef
+ *     不做字段合并，保证逐字段还原）；保存前不存在定义则单点撤销刚创建的文档；
+ *   - 回滚未完成时抛出同时包含原始错误与回滚错误的错误，接口层可观测。
  */
 export async function saveAgentWithRollback(projectName, {
   name,
@@ -1258,49 +1079,41 @@ export async function saveAgentWithRollback(projectName, {
   oldPath = null,
   migrateReferences = null,
   sync = null,
-  // 底层 rename 的可替换实现（默认 fs.rename）。子树迁移是多步操作，测试需要
-  // 精确制造「文件已搬走、目录迁移失败」而不改磁盘语义；通过参数注入，不引入模块级可变状态。
-  rename: renameFn = rename,
 }) {
   const fromPath = oldPath ?? (oldName && oldName !== name ? oldName : null);
   const toPath = agentPath ?? (oldName && oldName !== name ? name : null);
   const targetPath = agentPath ?? name;
   const migration = fromPath && toPath && fromPath !== toPath ? { from: fromPath, to: toPath } : null;
-  // 副作用阶段开始前备份旧定义内容：任一落盘/迁移/同步失败时恢复磁盘与会话引用。
-  const originalFile = agentFilePath(projectName, migration ? migration.from : targetPath, scope);
-  const backup = await readFile(originalFile, "utf-8").catch((error) => {
-    if (error?.code === "ENOENT") return null;
-    throw error;
-  });
-  // 只有迁移实际成功、或落盘阶段已开始，才需要/能够回滚对应副作用；
-  // 不能靠「目标路径是否存在」推断，因为目标位置可能是迁移前就已有的无关文件。
+  // 副作用阶段开始前备份旧定义：任一迁移/保存/同步失败时恢复存储与会话引用。
+  const backup = await getAgentDef(projectName, migration ? migration.from : targetPath);
+  // 只有迁移实际成功、或保存阶段已开始，才需要/能够回滚对应副作用；
+  // 不能靠「目标路径是否存在」推断，因为目标位置可能是迁移前就已有的无关定义。
   let migrationApplied = false;
   let saveAttempted = false;
   try {
     if (migration) {
-      await renameAgentSubtree(projectName, migration.from, migration.to, scope, { rename: renameFn });
+      await renameAgentDefsSubtree(projectName, migration.from, migration.to);
       migrationApplied = true;
       if (migrateReferences) await migrateReferences(migration.from, migration.to);
     }
     saveAttempted = true;
-    const file = await saveAgentFile(projectName, name, scope, fields, agentPath);
+    const saved = await saveAgentFile(projectName, name, scope, fields, agentPath);
     if (sync) await sync({ agentName: agentPath ?? name });
-    return file;
+    return saved;
   } catch (error) {
     let rollbackFailure = null;
     try {
-      if (migrationApplied) {
-        await renameAgentSubtree(projectName, migration.to, migration.from, scope, { rename: renameFn });
-        if (migrateReferences) await migrateReferences(migration.to, migration.from);
-      }
       if (saveAttempted) {
         if (backup !== null) {
-          await writeFile(originalFile, backup, "utf-8");
+          await restoreAgentDef(projectName, targetPath, backup);
         } else {
-          await unlink(agentFilePath(projectName, targetPath, scope)).catch((unlinkError) => {
-            if (unlinkError?.code !== "ENOENT") throw unlinkError;
-          });
+          // 保存前不存在定义：单点撤销刚创建的文档（不动后代，等价 unlink 单文件）。
+          await retireAgentDefSelf(projectName, targetPath);
         }
+      }
+      if (migrationApplied) {
+        await renameAgentDefsSubtree(projectName, migration.to, migration.from);
+        if (migrateReferences) await migrateReferences(migration.to, migration.from);
       }
     } catch (rollbackError) {
       console.error(`[agents] 保存失败且回滚未完成 ${projectName}/${targetPath}: ${rollbackError.message}`);
@@ -1388,121 +1201,51 @@ export async function renameAgentSubtree(projectName, oldPath, newPath, scope, {
   return newFile;
 }
 
-/** 删除前的只读影响面：目标本体 + 它的整棵子树（不修改任何文件）。
+/** 删除前的只读影响面：目标本体 + 它的整棵子树（不修改任何定义）。
  *  locked 列出子树（含目标自身）里被锁定的节点，上层据此拒绝整次删除。 */
 export async function planAgentDeletion(projectName, agentPath, scope) {
   const canonical = canonicalAgentPath(agentPath);
+  const tree = await listAgentTree(projectName);
   const targets = [];
-  if (scope === "project") {
-    const tree = await listAgentTree(projectName);
-    for (const node of tree) {
-      if (node.path === canonical || node.path.startsWith(`${canonical}/`)) {
-        targets.push({ path: node.path, name: node.name, depth: node.depth, locked: !!node.locked });
-      }
-    }
-  }
-  if (targets.length === 0) {
-    // 全局/元项目库是扁平的；或项目树里没有（例如定义文件已被移走）→ 只看目标自身。
-    const file = agentFilePath(projectName, canonical, scope);
-    await assertWithinAgentRoot(agentRootDir(projectName, scope), file);
-    try {
-      const def = parseAgentDef(await readFile(file, "utf-8"));
-      targets.push({
-        path: canonical,
-        name: canonical.split("/").pop(),
-        depth: canonical.split("/").length,
-        locked: !!def.locked,
-      });
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
+  for (const node of tree) {
+    if (node.path === canonical || node.path.startsWith(`${canonical}/`)) {
+      targets.push({ path: node.path, name: node.name, depth: node.depth, locked: !!node.locked });
     }
   }
   targets.sort((a, b) => a.path.localeCompare(b.path));
   return { path: canonical, targets, locked: targets.filter((t) => t.locked).map((t) => t.path) };
 }
 
-/** 递归删除 Agent 及其整棵子树（先确认无 locked 后代）。
- *  磁盘上不留孤儿目录；符号链接跑出根目录会被 assertWithinAgentRoot 拒绝。 */
+/** 删除 Agent 及其整棵子树（先确认无 locked 后代；目标不存在视为成功）。 */
 export async function deleteAgentSubtree(projectName, agentPath, scope) {
   const canonical = canonicalAgentPath(agentPath);
   const plan = await planAgentDeletion(projectName, canonical, scope);
   if (plan.locked.length > 0) {
     throw new Error(`删除被拒绝：子树中存在被锁定的 Agent（locked=true）：${plan.locked.join("、")}。可通过 tools:[] 软停用。`);
   }
-  const rootDir = agentRootDir(projectName, scope);
-  const file = agentFilePath(projectName, canonical, scope);
-  await assertWithinAgentRoot(rootDir, file);
-  try {
-    await unlink(file);
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  const childDir = file.replace(/\.md$/, "");
-  await assertWithinAgentRoot(rootDir, childDir);
-  await rm(childDir, { recursive: true, force: true });
-  return plan.targets.map((t) => t.path);
+  return await deleteAgentDefsSubtree(projectName, canonical);
 }
 
-/** 删除 agent 定义文件。locked=true 拒绝。
+/** 删除单个 agent 定义。locked=true 拒绝；不存在也算成功。
  *  agentPath 给出时按路径定位（嵌套 Agent 的身份是路径）。
- *  只删单个定义文件；带后代的递归删除走 deleteAgentSubtree（票 #10）。 */
+ *  带后代的递归删除走 deleteAgentSubtree（票 #10）。 */
 export async function deleteAgentFile(projectName, name, scope, agentPath = null) {
-  const file = agentFilePath(projectName, agentPath ?? name, scope);
-  // 删除同样要确认落点在 agent 根目录内（防符号链接把删除引到外部）。
-  await assertWithinAgentRoot(agentRootDir(projectName, scope), file);
-  let current;
-  try {
-    current = parseAgentDef(await readFile(file, "utf-8"));
-  } catch (error) {
-    if (error?.code === "ENOENT") return; // 不存在也算成功
-    throw error;
-  }
-  if (current.locked) throw new Error(`Agent “${name}” 已锁定（locked=true），不可删除。可通过 tools:[] 软停用。`);
-  try {
-    await unlink(file);
-  } catch {
-    /* 不存在也算成功 */
-  }
+  const target = canonicalAgentPath(agentPath ?? name);
+  const def = await getAgentDef(projectName, target);
+  if (def === null) return; // 不存在也算成功
+  if (def.locked) throw new Error(`Agent “${name}” 已锁定（locked=true），不可删除。可通过 tools:[] 软停用。`);
+  await retireAgentDefSelf(projectName, target);
 }
 
-/** 保存助理定义到 .pi/assistant.md。
- * 元项目：只允许首启 force 写入；后续通过 API 改写会被拒（文件 chmod 444 + UI 隐藏）。 */
+/** 保存助理定义（数据库保留 key <项目>/@assistant）。
+ *  元项目「API 禁写」特例已废除（票 #156 / spec #153）：元项目助理与业务项目
+ *  助理一视同仁，都写数据库。未传字段保留现有值（合并语义由存储层实现）。
+ *  force 是文件时代的遗留参数，为签名兼容保留，不再有受保护写入。 */
 export async function saveAssistantFile(projectName, def, { force = false } = {}) {
-  if (projectName === META_PROJECT && !force) {
-    throw new Error(`元项目助理文件受保护，不能通过 API 改写。请在宿主机直接编辑 ${META_DIR}/assistant.md。`);
-  }
-  const file = projectName === META_PROJECT
-    ? join(META_DIR, "assistant.md")
-    : join(PROJECTS_DIR, projectName, ".pi", "assistant.md");
-  // 未传 icon / reports / mcpTools / spawnSession / heredity / compaction 时保留现有值，避免改模型或工具时把它们冲掉。
-  let icon = def.icon;
-  let reports = def.reports;
-  let mcpTools = def.mcpTools;
-  // spawnSession 先过校验（非法值当场报错，说明合法取值）；heredity 同理（非数组/空项报错）；
-  // compaction（票 #111）同理：百分比越界/类型不对当场报错，未传则保留文件里已有的值。
-  let spawnSession = normalizeSpawnSession(def.spawnSession);
-  let heredity = normalizeHeredity(def.heredity);
-  // compaction 部分更新合并（票 #113 AC-3）：未传 → 保留现有；只给部分字段 → 与现有合并；显式 null → 清空。
-  const incomingCompaction = normalizeCompaction(def.compaction);
-  const compactionNeedsExisting = incomingCompaction === undefined
-    || (typeof incomingCompaction === "object" && incomingCompaction !== null);
-  let compaction;
-  if (icon === undefined || reports === undefined || mcpTools === undefined || spawnSession === undefined || heredity === undefined || compactionNeedsExisting) {
-    const existing = await readFile(file, "utf-8")
-      .then((md) => parseAgentDef(md))
-      .catch(() => null);
-    if (icon === undefined) icon = existing?.icon ?? null;
-    if (reports === undefined) reports = existing?.reports ?? null;
-    if (mcpTools === undefined) mcpTools = existing?.mcpTools ?? null;
-    if (spawnSession === undefined) spawnSession = existing?.spawnSession ?? null;
-    if (heredity === undefined) heredity = existing?.heredity ?? null;
-    compaction = compactionNeedsExisting ? mergeCompactionForSave(existing?.compaction ?? null, incomingCompaction) : incomingCompaction;
-  } else {
-    compaction = incomingCompaction;
-  }
-  await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, serializeAgentDef({ ...def, icon, reports, mcpTools, spawnSession, heredity, compaction }), "utf-8");
-  return file;
+  const existing = await getAgentDef(projectName, null);
+  if (existing === null) await createAgentDef(projectName, null, def);
+  else await updateAgentDef(projectName, null, def);
+  return agentDefKey(projectName, null);
 }
 
 // ─── 实体图标（项目 / 助理 / Agent） ──────────────────────────────
@@ -1560,28 +1303,25 @@ export async function saveProjectIcon(projectName, icon) {
   return normalized;
 }
 
-/** 只改助理图标：原地重写 frontmatter，其余字段（模型/工具/提示词）原样保留。
+/** 只改助理图标：只更新 icon 字段，其余字段（模型/工具/提示词）原样保留。
  * 单独提供而不复用 saveAssistantFile，是为了避免「改个图标」也要经过
- * skills/tools 校验链，或因为前端拿着旧快照而把助理配置写回旧版本。 */
+ * skills/tools 校验链，或因为前端拿着旧快照而把助理配置写回旧版本。
+ * 元项目图标不再固定（票 #156）：助理定义是数据库文档，API 一律可改。 */
 export async function setAssistantIcon(projectName, icon) {
-  if (projectName === META_PROJECT) throw new Error("元项目图标固定，不可修改");
-  const file = join(PROJECTS_DIR, projectName, ".pi", "assistant.md");
-  const def = await readFile(file, "utf-8")
-    .then((md) => parseAgentDef(md))
-    .catch(() => ({ model: null, tools: null, mcps: null, skills: null, agents: null, instructions: "" }));
-  await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, serializeAgentDef({ ...def, icon: normalizeIcon(icon) }), "utf-8");
-  return normalizeIcon(icon);
+  const saved = normalizeIcon(icon);
+  const existing = await getAgentDef(projectName, null);
+  if (existing === null) await createAgentDef(projectName, null, { icon: saved });
+  else await updateAgentDef(projectName, null, { icon: saved });
+  return saved;
 }
 
-/** 只改 Agent 图标；同理保留其余 frontmatter 字段。 */
+/** 只改 Agent 图标；同理保留其余定义字段。元项目 Agent 图标同样可改（票 #156）。 */
 export async function setAgentIcon(projectName, name, scope, icon) {
-  if (scope === "meta") throw new Error("元项目 Agent 图标固定，不可修改");
   // name 可能是嵌套路径（如 "research/web"）：路径规范化与其它入口同一处实现。
-  const file = agentFilePath(projectName, name, scope);
-  await assertWithinAgentRoot(agentRootDir(projectName, scope), file);
-  const def = await readFile(file, "utf-8").then((md) => parseAgentDef(md)).catch(() => null);
-  if (!def) throw new Error(`Agent 定义不存在：${name}`);
-  await writeFile(file, serializeAgentDef({ ...def, icon: normalizeIcon(icon) }), "utf-8");
-  return normalizeIcon(icon);
+  const target = canonicalAgentPath(name);
+  const saved = normalizeIcon(icon);
+  const existing = await getAgentDef(projectName, target);
+  if (!existing) throw new Error(`Agent 定义不存在：${name}`);
+  await updateAgentDef(projectName, target, { icon: saved });
+  return saved;
 }

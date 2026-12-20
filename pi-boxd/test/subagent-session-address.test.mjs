@@ -25,11 +25,21 @@ const { saveAgentFile } = await import("../src/agents.mjs");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 const { LiveDoc } = await import("@earendil-works/pi-durable");
 
-test.after(async () => { await rm(root, { recursive: true, force: true }); });
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true });
+});
 
 const project = "address-tree";
 const cwd = join(process.env.PI_BOX_WORKSPACE, project);
 await mkdir(cwd, { recursive: true });
+// 票 #156：定义存储在数据库；种子写入之前先绑定存储层。
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
 await saveAgentFile(project, "lead", "project", { tools: ["read"], instructions: "第一层" });
 await saveAgentFile(project, "web", "project", { tools: ["read"], instructions: "第二层" }, "lead/web");
 await saveAgentFile(project, "seo", "project", { tools: ["read"], instructions: "第三层" }, "web/seo");

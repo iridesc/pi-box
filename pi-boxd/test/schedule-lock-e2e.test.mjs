@@ -30,14 +30,8 @@ const { loadScheduleStore, triggerSchedule, upsertSchedule } = await import("../
 const { scheduleLogDir } = await import("../src/schedule-log.mjs");
 const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
 
-// 三个场景各用独立项目，避免运行记录/日志目录互相干扰。
-const projects = ["lock-cmd-llm", "lock-llm-only", "lock-exits"];
-for (const project of projects) {
-  await mkdir(join(root, "workspace", project), { recursive: true });
-  await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
-}
-
 await initProvider();
+
 const faux = getFaux();
 // 定时任务 LLM 段统一回一个较长的答案（慢流式），保证 llm 阶段有可观察的存活窗口。
 faux.appendResponses(
@@ -53,6 +47,18 @@ async function ensureHarness() {
     harnessCtx = { harness, context, mcpBridge };
   }
   return harnessCtx;
+}
+
+// 三个场景各用独立项目，避免运行记录/日志目录互相干扰。
+const projects = ["lock-cmd-llm", "lock-llm-only", "lock-exits"];
+for (const project of projects) {
+  await mkdir(join(root, "workspace", project), { recursive: true });
+}
+
+// 票 #156：createHarness 内部绑定定义存储层；先建 harness（含项目主会话对账）再写种子。
+await ensureHarness();
+for (const project of projects) {
+  await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
 }
 
 test.after(async () => {

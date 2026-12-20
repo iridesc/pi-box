@@ -1,8 +1,9 @@
-// Agent 层级读取单测：目录结构 = 层级的唯一事实来源（ADR-0001）。
+// Agent 层级读取单测：路径层级 = 层级的唯一事实来源（ADR-0001 语义不变）。
+// 票 #156 起存储在数据库（agent-def-store）；全局 Agent 库已废除（spec #153）。
 // 只断言外部可观察行为：读到的节点长什么样、路径身份怎么算、谁能被派发。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -11,24 +12,38 @@ process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 await mkdir(join(root, "workspace"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
 
+if (!process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())
+    || process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd")) {
+  console.error("DATA_DIR 未隔离，拒绝执行");
+  process.exit(1);
+}
+
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
 const { listAgentTree, listAgents, listDirectAgents, listAgentCatalog, saveAgentFile, saveAssistantFile } =
   await import("../src/agents.mjs");
 
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
+
 test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
   await rm(root, { recursive: true, force: true });
 });
 
 /** 在项目里放一个 Agent 定义（可带嵌套路径）。 */
 async function define(project, agentPath, instructions = "do it") {
-  const file = join(root, "workspace", project, ".pi", "agents", `${agentPath}.md`);
-  await mkdir(join(file, ".."), { recursive: true });
-  await writeFile(file, `---\ntools: [read]\n---\n\n${instructions}\n`, "utf-8");
+  await saveAgentFile(project, agentPath.split("/").pop(), "project", { tools: ["read"], instructions }, agentPath);
 }
 
-test("嵌套定义按目录读成一棵树，带路径 / 上级 / 深度 / 直属名单", async () => {
+test("嵌套定义按路径读成一棵树，带路径 / 上级 / 深度 / 直属名单", async () => {
   const project = "tree-project";
   await define(project, "research");
   await define(project, "research/web");
@@ -93,7 +108,7 @@ test("助理只能派发给直属 Agent：嵌套 Agent 不在直属名单里", a
 test("上级定义被删后，下级被标记为上级失效而不是当作项目根", async () => {
   const project = "orphan-project";
   await define(project, "research/web");
-  // 注意：故意不定义 research.md —— research/ 目录存在但上级没有定义。
+  // 注意：故意不定义 research —— 只有下级的定义 key。
 
   const tree = await listAgentTree(project);
   const web = tree.find((node) => node.path === "research/web");
@@ -102,43 +117,7 @@ test("上级定义被删后，下级被标记为上级失效而不是当作项�
   assert.equal(web.parentMissing, true);
 });
 
-test("启用的全局 Agent 表现为助理的直属 Agent，且没有自己的下级", async () => {
-  const project = "global-project";
-  await define(project, "local");
-  await saveAgentFile(null, "shared", "global", { tools: ["read"], instructions: "shared" });
-  await saveAssistantFile(project, { agents: ["shared"], instructions: "main" });
-
-  const tree = await listAgentTree(project);
-  const shared = tree.find((node) => node.name === "shared");
-  assert.ok(shared, "启用的全局 Agent 应出现在树里");
-  assert.equal(shared.scope, "global");
-  assert.equal(shared.parentPath, null);
-  assert.deepEqual(shared.children, []);
-});
-
-test("未启用的全局 Agent 不出现在项目树里", async () => {
-  const project = "global-off-project";
-  await define(project, "local");
-  await saveAgentFile(null, "unused", "global", { tools: ["read"], instructions: "unused" });
-  await saveAssistantFile(project, { agents: [], instructions: "main" });
-
-  const tree = await listAgentTree(project);
-  assert.equal(tree.find((node) => node.name === "unused"), undefined);
-});
-
-test("项目里同名 Agent 优先于同名全局 Agent（全局被排除）", async () => {
-  const project = "shadow-project";
-  await define(project, "dup");
-  await saveAgentFile(null, "dup", "global", { tools: ["read"], instructions: "global dup" });
-  await saveAssistantFile(project, { agents: ["dup"], instructions: "main" });
-
-  const tree = await listAgentTree(project);
-  const matches = tree.filter((node) => node.name === "dup");
-  assert.equal(matches.length, 1);
-  assert.equal(matches[0].scope, "project");
-});
-
-test("助理授权目录返回整棵树", async () => {
+test("助理授权目录返回整棵树；global 字段恒为空（全局库已废除）", async () => {
   const project = "catalog-tree-project";
   await define(project, "research");
   await define(project, "research/web");
@@ -148,4 +127,13 @@ test("助理授权目录返回整棵树", async () => {
   assert.ok(byPath.has("research"));
   assert.ok(byPath.has("research/web"));
   assert.deepEqual(byPath.get("research").children, ["research/web"]);
+  assert.deepEqual(catalog.global, []);
+});
+
+test("助理 agents 引用不再有全局名过滤：引用什么就存什么", async () => {
+  const project = "ref-project";
+  await saveAssistantFile(project, { agents: ["anything"], instructions: "main" });
+  const { loadAssistant } = await import("../src/agents.mjs");
+  const assistant = await loadAssistant(project);
+  assert.deepEqual(assistant.agents, ["anything"]);
 });

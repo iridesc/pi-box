@@ -66,6 +66,13 @@ export function initAgentDefStore({ harness, context }) {
   bound = { harness, context };
 }
 
+/** 存储层是否已绑定（createHarness 会绑定；纯逻辑测试场景可能未绑定，
+ *  agents.mjs 的读路径据此把「未绑定」视作「没有定义」，与文件时代
+ *  「文件不存在」等价；写路径不豁免——未绑定就是误用，照旧报错）。 */
+export function isAgentDefStoreBound() {
+  return bound !== null;
+}
+
 function requireStore() {
   if (!bound) {
     throw new Error("agent-def-store 未初始化：先调用 initAgentDefStore({ harness, context })");
@@ -256,6 +263,38 @@ export async function rollbackAgentDef(projectName, agentPath, at, { now = Date.
     throw new Error(`快照时刻 ${at} 早于定义的第一条修订或定义不存在`);
   }
   return await updateAgentDef(projectName, agentPath, value, { at: now });
+}
+
+/** 把一个 def **原样**追加为新修订（不做 normalizeDefInput 的字段合并）：
+ *  供 #156 的保存失败回滚使用 —— 备份 def 必须逐字段恢复，不能与当前值
+ *  发生合并（尤其 compaction 的对象合并语义会污染精确恢复）。定义不存在时报错。 */
+export async function restoreAgentDef(projectName, agentPath, def, { at = Date.now() } = {}) {
+  const { harness, context } = requireStore();
+  const key = agentDefKey(projectName, agentPath);
+  const record = await getAgentDefRecord(projectName, agentPath);
+  if (record === null) {
+    throw new Error(`Agent 定义不存在：${key}`);
+  }
+  const revisions = [...record.revisions, { at, def }];
+  await harness.commit(async (tx) => {
+    const draft = await tx.doc(AgentDefs, key, { revisions });
+    draft.revisions = revisions;
+  }, context);
+  return def;
+}
+
+/** 只删除给定路径**自身**的定义文档（不动后代、不检查 locked）：供 #156
+ *  保存失败回滚单点撤销刚创建的定义（等价文件时代 unlink 单个文件）。
+ *  目标不存在时返回 false（不报错）。 */
+export async function retireAgentDefSelf(projectName, agentPath) {
+  const { harness, context } = requireStore();
+  const key = agentDefKey(projectName, agentPath);
+  const record = await getAgentDefRecord(projectName, agentPath);
+  if (record === null) return false;
+  await harness.commit(async (tx) => {
+    await tx.retireDoc(AgentDefs, key);
+  }, context);
+  return true;
 }
 
 // ── 删除 / 改名（AC-2 / AC-5） ─────────────────────────────────────────

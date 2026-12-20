@@ -18,8 +18,16 @@ process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 process.env.PI_BOX_META_DIR = join(root, "meta");
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
+process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
 await mkdir(join(root, "workspace"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
+
+const { initProvider } = await import("../src/model.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+await initProvider();
+const { harness, context, mcpBridge } = await createHarness();
 
 const {
   parseAgentDef,
@@ -37,7 +45,11 @@ const { buildExtraRoutes } = await import("../src/routes.mjs");
 
 setToolCatalog([{ extension: { name: "pi-box-reports" }, tool: { name: "report_publish", parameters: {}, execute: async () => ({}) } }]);
 
-test.after(async () => { await rm(root, { recursive: true, force: true }); });
+test.after(async () => {
+  await harness.close(context).catch(() => {});
+  await mcpBridge.close().catch(() => {});
+  await rm(root, { recursive: true, force: true });
+});
 
 /** 假 api：注册表 state 走 tx.doc(Subagents)；新建会话分配递增 id。 */
 function fakeApi({ cwd, meta = {}, state = { agents: {}, reporters: {} }, firstChildId = 100 }) {
@@ -86,13 +98,11 @@ const tool = makeSubagentTool(() => ({ name: "pi-box" }));
 const meta = { project, actorType: "agent", actorName: "lead", agentPath: "lead", agentDepth: 1 };
 const assistantMeta = { project, actorType: "assistant", actorName: "助理", agentPath: null, agentDepth: 0 };
 
-/** 直接改定义文件 frontmatter（模拟宿主机手写）—— 用真实的 parse/serialize 路径。 */
+const { updateAgentDef, restoreAgentDef, getAgentDef } = await import("../src/agent-def-store.mjs");
+
+/** 直接改存储里的定义（模拟绕过保存校验的写入）。 */
 async function setAgentSpawnSession(agentPath, value) {
-  const file = agentPath.includes("/")
-    ? join(root, "workspace", project, ".pi", "agents", ...agentPath.split("/"))
-    : join(root, "workspace", project, ".pi", "agents", agentPath);
-  const def = parseAgentDef(await readFile(`${file}.md`, "utf-8"));
-  await writeFile(`${file}.md`, serializeAgentDef({ ...def, spawnSession: value }), "utf-8");
+  await updateAgentDef(project, agentPath, { spawnSession: value });
 }
 async function setAssistantSpawnSession(value) {
   await saveAssistantFile(project, { ...(await loadAssistant(project)), spawnSession: value });
@@ -301,12 +311,10 @@ test("AC-5：未配置强制模式时按现状回落（复用当前会话，没�
   assert.deepEqual(captured.childIds, [400]);
 });
 
-test("AC-5（防御）：文件里手写了非法 spawnSession 值（绕过保存校验）→ 当没写，按现状回落", async () => {
-  // 直接改 .md（模拟宿主机手写）：绕过了 saveAgentFile 的校验
-  const file = join(root, "workspace", project, ".pi", "agents", "lead.md");
-  const def = parseAgentDef(await readFile(file, "utf-8"));
-  await writeFile(file, serializeAgentDef({ ...def, spawnSession: "bogus" }), "utf-8");
-  assert.equal((await loadAgentDef(project, "lead")).spawnSession, "bogus", "解析不拦手写文件");
+test("AC-5（防御）：存储里被写入非法 spawnSession 值（绕过保存校验）→ 当没写，按现状回落", async () => {
+  // restoreAgentDef 原样写入（不做字段规范化）：模拟旧文件迁移进来的非法值 / 绕过校验的写入
+  await restoreAgentDef(project, "lead", { ...(await getAgentDef(project, "lead")), spawnSession: "bogus" });
+  assert.equal((await loadAgentDef(project, "lead")).spawnSession, "bogus", "解析不拦非法存储值");
 
   const state = { agents: {}, reporters: {} };
   const { api } = fakeApi({ cwd, meta, state, firstChildId: 450 });
