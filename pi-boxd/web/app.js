@@ -1585,10 +1585,15 @@ export function renderSessions() {
     });
   }
   if (conversations.length === 0) {
-    body.appendChild(el("div", "session-empty", actor.actorType === "agent" ? "这个 Agent 还没有会话；助理首次派发任务后会自动创建。" : "暂无会话。"));
+    // 票 #264 评审 F-1：切到零会话 actor 时旧会话行/抽屉不能残留——整体清空。
+    body.replaceChildren(el("div", "session-empty", actor.actorType === "agent" ? "这个 Agent 还没有会话；助理首次派发任务后会自动创建。" : "暂无会话。"));
     sessionItemNodes.clear();
     sessionBucketNodes.clear();
     return;
+  }
+  // 非空分支：先移除残留的空态占位，再增量渲染会话条目。
+  for (const child of [...body.children]) {
+    if (child.className === "session-empty") child.remove();
   }
   // 按创建时间分桶：默认区（待读 → 活跃 → 3 小时内普通）+ 三个时间抽屉（票 #160）。
   const grouped = bucketSessions(conversations, { isUnread: (conversation) => unreadConversations.has(String(conversation.id)) });

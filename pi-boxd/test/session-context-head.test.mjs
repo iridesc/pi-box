@@ -47,14 +47,21 @@ function makeNode(tagName, className = "") {
     textContent: "",
     hidden: false,
     children: [],
-    appendChild(child) { this.children.push(child); return child; },
-    replaceChildren(...children) { this.children = children; },
+    appendChild(child) { child.parent = this; this.children.push(child); return child; },
+    replaceChildren(...children) {
+      this.children = children;
+      for (const child of children) child.parent = this;
+    },
+    remove() {
+      const idx = this.parent?.children?.indexOf(this) ?? -1;
+      if (idx >= 0) this.parent.children.splice(idx, 1);
+    },
     querySelector() { return null; },
     addEventListener() {},
   };
 }
 
-function makeRuntime({ actor = null, nested = false } = {}) {
+function makeRuntime({ actor = null, nested = false, conversations = [] } = {}) {
   const sessionList = makeNode("div");
   const createButton = makeNode("button");
   const contextBar = makeNode("div", "session-context");
@@ -76,9 +83,15 @@ function makeRuntime({ actor = null, nested = false } = {}) {
     document, el,
     () => actor, () => nested, () => "🤖", (project) => "助理名",
     () => Promise.resolve(false), () => "k",
-    () => [], new Set(),
-    () => ({ default: [], drawers: [] }),
-    () => {}, new Map(), new Map(), new Map(), null,
+    () => conversations, new Set(),
+    () => ({ default: conversations, drawers: [] }),
+    // 仿真真实行为：每个会话往容器里补一个 session-item 节点。
+    (container, items) => {
+      for (const conversation of items) {
+        container.appendChild(makeNode("div", "session-item"));
+      }
+    },
+    new Map(), new Map(), new Map(), null,
   );
   return { renderSessions: fn, sessionList, createButton, contextBar };
 }
@@ -149,4 +162,25 @@ test("AC-3：多次调用 renderSessions 不重建栏头/不重建身份条节�
   actions.appendChild(collapseBtn);
   rt.renderSessions();
   assert.equal(actions.children[0], collapseBtn, "collapse 按钮节点不受 renderSessions 影响");
+});
+test("F-1：切到零会话 actor 时旧会话行/抽屉不残留（整体清空为空提示）", () => {
+  const rt = makeRuntime({ actor: { project: "demo", actorType: "assistant" }, conversations: [] });
+  // 预置旧 actor 的残留：会话行 + 抽屉节点。
+  rt.sessionList.appendChild(makeNode("div", "session-item"));
+  rt.sessionList.appendChild(makeNode("div", "session-history-group"));
+  rt.renderSessions();
+  assert.equal(rt.sessionList.children.length, 1, "只剩一个节点");
+  assert.equal(rt.sessionList.children[0].textContent, "暂无会话。", "内容是空态提示");
+});
+
+test("F-1：非空分支先移除残留空态占位再增量渲染", () => {
+  const rt = makeRuntime({
+    actor: { project: "demo", actorType: "assistant" },
+    conversations: [{ id: 1 }],
+  });
+  // 预置上一轮的空态占位。
+  rt.sessionList.appendChild(makeNode("div", "session-empty"));
+  rt.renderSessions();
+  assert.equal(rt.sessionList.children.length, 1, "空态占位被移除，只剩会话条目");
+  assert.equal(rt.sessionList.children[0].className, "session-item");
 });
