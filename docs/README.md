@@ -45,3 +45,18 @@
 | 安全建议 | [operations.md](guide/operations.md#安全建议) |
 
 > 迁移时按事实核对清单修正了与当前实现不符的描述：镜像地址统一为 `ghcr.io/iridesc/pi-box:latest`；界面布局按当前 main 的三栏实现改写（不再宣称「第四栏展示 Durable 任务图」，第四栏仅在文件浏览模式作为预览区出现）。
+
+## 许可证
+
+本项目采用 [MIT 许可证](../LICENSE)（标准 MIT 全文，版权行 `Copyright (c) 2026 iridesc`）。
+
+## 仓库元信息（人工设置清单）
+
+以下两项**只能在 GitHub 仓库设置页（Settings → General）修改，代码无法代劳**，请仓库管理员照单执行：
+
+| 字段 | 建议值 |
+|---|---|
+| Description | `多项目、多 Agent 的持久化 AI 工作台：会话/定时任务落盘可恢复，自托管 Docker，MCP 接入`（围绕「多项目、多 Agent 的持久化管理台」；不要沿用含已废弃 pi-web / cron 说法的旧描述） |
+| Topics | `pi-box` · `agent` · `multi-agent` · `ai` · `llm` · `self-hosted` · `docker` · `mcp` · `durable` · `automation` |
+
+> 设置入口：仓库主页 → Settings → General → Description / Topics。LICENSE 文件已随本票提交（仓库根目录），GitHub 会自动识别为 MIT。
