@@ -49,6 +49,8 @@ function sliceConst(name) {
 // 用真实源码搭最小求值环境（纯函数，不需要 DOM）。
 const runtimeSource = `
   ${sliceConst("DEFAULT_ICONS")}
+  let state = null; // 票 #180：conversationDisplayTitle 会读快照里的助理名
+  ${sliceFunction("assistantDisplayNameFor")}
   ${sliceFunction("isActiveConversationStatus")}
   ${sliceFunction("conversationDisplayTitle")}
   ${sliceFunction("activeNodeStatus")}

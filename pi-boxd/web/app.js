@@ -365,9 +365,24 @@ function conversationBusy(conversation) {
   return ["running", "waiting-tool", "pending", "queued"].includes(conversation?.status);
 }
 
-/** 会话显示名（重命名前的默认值）。 */
+/** 票 #180：助理当前生效的名字——快照 assistantByProject[project].name，
+ * 缺省回落「助理」。typeof 守卫：单测会把本函数切片到无 state 的最小求值环境。 */
+function assistantDisplayNameFor(project) {
+  const root = typeof state !== "undefined" ? state : null;
+  const name = root?.assistantByProject?.[project]?.name;
+  return typeof name === "string" && name.trim() ? name.trim() : "助理";
+}
+
+/** 会话显示名（重命名前的默认值）。票 #180：助理会话默认标题用助理当前名字。 */
 function conversationDisplayTitle(conversation) {
-  return conversation.title || (conversation.actorType === "assistant" ? "助理会话" : conversation.actorName) || `会话 #${conversation.id}`;
+  return conversation.title
+    || (conversation.actorType === "assistant" ? `${assistantDisplayNameFor(conversation.project)}会话` : conversation.actorName)
+    || `会话 #${conversation.id}`;
+}
+
+/** 票 #180 AC-5：定时任务角色下拉里的助理项标签——自定义名 + 「项目助理」身份提示。 */
+function scheduleAssistantRoleLabel(project) {
+  return `${assistantDisplayNameFor(project)}（项目助理）`;
 }
 
 /** 重命名会话：只改显示名。 */
@@ -629,6 +644,7 @@ function diffSnapshot(prev, next) {
   const diff = {
     projects: false,
     agents: false,
+    assistants: false, // 票 #180：助理定义（含名字）变化
     status: false,
     conversations: new Set(), // 字段发生变化的会话 id
     conversationList: false, // 会话增删（会影响第二栏的列表结构）
@@ -646,6 +662,8 @@ function diffSnapshot(prev, next) {
     diff.projects = true;
   }
   if (!sameJson(prev.agentsByProject, next.agentsByProject)) diff.agents = true;
+  // 票 #180 AC-7：助理定义（含名字）变了也要重绘树/会话列表/会话头部（改名后自动刷新）。
+  if (!sameJson(prev.assistantByProject, next.assistantByProject)) diff.assistants = true;
   // Agent / 助理运行状态变了也要重绘左栏（⚙ 转速/闪烁）
   if (!sameJson(prev.agentsStatus, next.agentsStatus)) diff.agents = true;
   if (!sameJson(prev.assistantStatus, next.assistantStatus)) diff.agents = true;
@@ -908,7 +926,7 @@ function renderTree() {
       });
     }, "entity-icon-assistant");
     aNode.appendChild(asstIcon);
-    aNode.appendChild(el("span", "tree-label", "助理"));
+    aNode.appendChild(el("span", "tree-label", assistantDisplayNameFor(proj)));
     const assistantSettings = el("button", "tree-settings", "⚙");
     assistantSettings.type = "button";
     assistantSettings.title = "助理设置";
@@ -2126,9 +2144,9 @@ function updateTitleBadge() {
   if (document.title !== next) document.title = next;
 }
 
-/** 会话标题：项目 / 助理或 Agent 名；没有就用会话标题。 */
+/** 会话标题：项目 / 助理或 Agent 名；没有就用会话标题。票 #180：助理取当前名字（老会话也显示新名字）。 */
 function conversationNotifyTitle(conv) {
-  const who = conv.actorName || (conv.actorType === "assistant" ? "助理" : "");
+  const who = conv.actorType === "assistant" ? assistantDisplayNameFor(conv.project) : (conv.actorName || "");
   const project = conv.project || "";
   if (project && who) return `${project} · ${who}`;
   return conv.title || project || "pi-box";
@@ -2821,7 +2839,7 @@ function renderSessions() {
     ? "请先选择助理或 Agent"
     : nestedActor
       ? "嵌套 Agent 不能直接新建会话，必须由它的上级派发"
-      : `为${actor.actorType === "assistant" ? "助理" : ` Agent ${actor.actorName}`}新建独立会话`;
+      : `为${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : ` Agent ${actor.actorName}`}新建独立会话`;
   if (!actor) {
     body.replaceChildren(el("div", "session-empty", "请在第一栏选择一个助理或 Agent，这里会显示它的全部会话。"));
     sessionItemNodes.clear();
@@ -2829,7 +2847,7 @@ function renderSessions() {
     return;
   }
   const heading = el("div", "session-context");
-  heading.appendChild(el("strong", "", `${actorIcon(actor.project, actor.actorType, actor.actorName)} ${actor.actorType === "assistant" ? "助理" : actor.actorName}`));
+  heading.appendChild(el("strong", "", `${actorIcon(actor.project, actor.actorType, actor.actorName)} ${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : actor.actorName}`));
   heading.appendChild(el("span", "", actor.project));
   if (nestedActor) heading.appendChild(el("span", "muted", "嵌套 Agent 只能由上级派发，不能直接建会话"));
   body.replaceChildren(heading);
@@ -3324,7 +3342,8 @@ function openScheduleEditor(project, existing = null) {
   agentSelect.className = "schedule-agent-select";
   const assistantOption = document.createElement("option");
   assistantOption.value = "assistant";
-  assistantOption.textContent = "项目助理";
+  // 票 #180 AC-5：助理项显示自定义名，同时保留「项目助理」身份提示（避免与同名 Agent 混淆）。
+  assistantOption.textContent = scheduleAssistantRoleLabel(project);
   agentSelect.appendChild(assistantOption);
   agentSelect.value = existing?.llm?.agent && existing.llm.agent !== "assistant" ? String(existing.llm.agent) : "assistant";
   llmWrap.appendChild(agentSelect);
@@ -5053,12 +5072,21 @@ async function openAssistantEditor(proj) {
   let toolsGroup = null;
   let mcpPicker = null;
   let compactionForm = null;
+  let nameInput = null; // 票 #180：助理名字输入（save 时走只改名入口）
   const sections = [
     {
       id: "basic",
       label: "⚙ 基本信息",
       render(container) {
-        container.appendChild(formRow("名称", el("div", "fixed-field", "助理（系统默认角色，不可修改）")));
+        // 票 #180 AC-4/AC-9：名称从只读固定字段改为可编辑输入；留空 = 回落默认名
+        //（业务「助理」/元项目「元项目助理」）。元项目助理同样可编辑（禁写特例已解禁）。
+        nameInput = document.createElement("input");
+        nameInput.type = "text";
+        nameInput.className = "cfg-agent-name-input";
+        nameInput.value = asst.name ?? "";
+        nameInput.maxLength = 32;
+        nameInput.placeholder = "留空 = 默认名";
+        container.appendChild(formRow("名称", nameInput));
         container.appendChild(formRow("存放位置", el("div", "fixed-field", `项目专属（${proj}，不可移动或删除）`)));
         container.appendChild(formRow("模型", modelSelect));
         container.appendChild(el("div", "muted", "只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
@@ -5177,11 +5205,27 @@ async function openAssistantEditor(proj) {
         instructions: prompt,
       }),
     });
-    save.disabled = false;
     if (!res.ok) {
+      save.disabled = false;
       status.className = "form-status err";
       status.textContent = `❌ ${(await res.json()).error || "保存失败"}`;
       return;
+    }
+    // 票 #180 AC-6：改名走「只改名字」的独立入口，不随整份保存链路写回
+    //（不把旧快照里的模型/工具/提示词重复写一遍）。
+    const nextName = nameInput.value.trim();
+    if (nextName !== (asst.name ?? "").trim()) {
+      const renameRes = await fetch("/api/assistant/rename", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project: proj, name: nextName }),
+      });
+      if (!renameRes.ok) {
+        save.disabled = false;
+        status.className = "form-status err";
+        status.textContent = `❌ ${(await renameRes.json()).error || "改名失败"}`;
+        return;
+      }
     }
     close();
     await refresh();
@@ -8587,7 +8631,7 @@ function applySnapshotDiff(prev, diff) {
   // 否则 agent 一跑起来 SSE 每隔几秒推一次，正在看的文件就被顶掉了。
   if (selected?.type === "files" || selected?.type === "reports") {
     if (diff.status) renderStatus();
-    if (diff.projects || diff.agents) renderTree();
+    if (diff.projects || diff.agents || diff.assistants) renderTree();
     if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
     renderActiveSessionsModal(); // 票 #96：SSE 驱动弹窗实时更新（AC-5）
     renderModelRunsModal(); // 票 #211：SSE 驱动模型运行弹窗实时更新（AC-4）
@@ -8601,13 +8645,13 @@ function applySnapshotDiff(prev, diff) {
     return;
   }
   if (diff.status) renderStatus();
-  if (diff.projects || diff.agents) renderTree();
+  if (diff.projects || diff.agents || diff.assistants) renderTree();
   if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
   renderActiveSessionsModal(); // 票 #96：SSE 驱动弹窗实时更新（AC-5）
   renderModelRunsModal(); // 票 #211：SSE 驱动模型运行弹窗实时更新（AC-4）
   // 报告数据不在快照里，靠 TTL 自己刷新（agent 刚发完报告能很快看到）。
   if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
-  if (diff.conversations.size > 0 || diff.conversationList) renderSessions();
+  if (diff.conversations.size > 0 || diff.conversationList || diff.assistants) renderSessions();
   if (selected?.type !== "conversation") return;
   const key = String(selected.id);
   const conv = state.conversations.find((c) => String(c.id) === key);
@@ -8616,8 +8660,8 @@ function applySnapshotDiff(prev, diff) {
     renderView();
     return;
   }
-  // 标题 / 状态变化需要更新头部（终止按钮可用性等）。
-  if (diff.conversations.has(key) || diff.conversationList) renderView();
+  // 标题 / 状态变化需要更新头部（终止按钮可用性等）；助理改名后老会话也刷新（票 #180 AC-8）。
+  if (diff.conversations.has(key) || diff.conversationList || diff.assistants) renderView();
   maybeRefreshConversationDetail(conv);
 }
 
