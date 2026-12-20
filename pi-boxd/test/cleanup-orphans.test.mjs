@@ -154,8 +154,8 @@ test("AC-2 空列表、缺参、非孤儿标识一律拒绝，且不删除任何
   assert.equal(countRows([mainId, roleId], "conversations"), 2, "拒绝的请求不应删除任何数据");
 });
 
-// ── AC-6：目标仍有未结束任务 → 409 拒绝，数据不动 ─────────────────────────
-test("AC-6 目标会话仍有未结束任务时拒绝清理（409）", async () => {
+// ── #186 AC-4：平台有活任务 → 整个清理入口 409，不执行、不中止 ─────────────
+test("AC-6/#186-AC-4 目标会话仍有未结束任务时拒绝清理（409）", async () => {
   // 给主会话挂一个永不结束的活任务（pending，调度器无法接管未注册定义）。
   await harness.commit((tx) => tx.createTask(BlockingTask, {}, {
     ownership: { kind: "conversation" },
@@ -167,12 +167,37 @@ test("AC-6 目标会话仍有未结束任务时拒绝清理（409）", async () 
   assert.equal(res.status, 409);
   const data = JSON.parse(res.body);
   assert.match(data.error, /未结束的任务/);
-  assert.deepEqual(data.rejected, [{ conversationId: mainId, reason: "仍有未结束的任务" }]);
+  assert.deepEqual(data.rejected, [{ conversationId: mainId, reason: "平台有任务正在运行，等空闲后重试" }]);
   assert.equal(countRows([mainId, roleId], "conversations"), 2, "409 拒绝不应删除任何数据");
 });
 
-// ── AC-3/AC-4 + AC-6：部分目标忙 → 只删可删的，走维护通道，行数归零 ───────
-test("AC-3/AC-4/AC-6 确认后走维护通道删除可删目标；忙目标保留；列表刷新后不再显示已删条目", async () => {
+// ── #186 AC-4：平台任意会话有活任务 → 孤儿清理一律不执行（不连带中止） ───────
+test("#186-AC-4 平台有运行中任务时，孤儿清理整体拒绝：不执行、不中止、数据不动", async () => {
+  // 上一步的 BlockingTask 仍挂在 mainId 上（活任务）；目标是孤儿 roleId。
+  const res = await call("/api/cleanup/orphans", { method: "POST", body: { conversationIds: [roleId] } });
+  assert.equal(res.status, 409, "平台忙时不得执行清理");
+  assert.match(JSON.parse(res.body).error, /稍后再试|等空闲/);
+  assert.equal(countRows([roleId], "conversations"), 1, "数据不应被删除");
+  assert.ok(countRows([roleId], "documents", "owner_id") >= 1, "角色会话元数据文档应在");
+  // 不连带中止：活任务仍在（未被 restartRuntime abort）。
+  const inspection = await getRuntime().harness.inspect(getRuntime().context);
+  assert.ok((inspection?.tasks ?? []).length >= 1, "运行中任务不得被中止");
+});
+
+// ── #186 AC-4 后半：等空闲后同一入口照常执行（行数归零、列表不再显示） ───────
+test("#186-AC-4/AC-3 等空闲后重试成功：走维护通道删除全部孤儿目标，行数归零", async () => {
+  // 模拟「任务结束」：把夹具活任务置 terminal（与调度器同一记账路径，
+  // 内存镜像与库一起变；直接改库行不会反映到调度器镜像）。
+  const live = getRuntime();
+  const inspection0 = await live.harness.inspect(live.context);
+  const record = inspection0.tasks[0].record;
+  await live.harness.commit(
+    (tx) => tx.setTask({ ...record, state: { status: "terminal", outcome: { test: "finished" } } }),
+    live.context,
+  );
+  const inspection = await live.harness.inspect(live.context);
+  assert.equal((inspection?.tasks ?? []).length, 0, "前置：平台应已空闲");
+
   // 删除前先抓角色会话的属主任务 id（删后就查不到了）。
   const dbBefore = new DatabaseSync(join(DATA_DIR, "session.sqlite"), { readOnly: true });
   const anchorTaskId = Number(dbBefore.prepare("SELECT owner_task_id AS id FROM conversations WHERE id = ?").get(roleId).id);
@@ -182,22 +207,20 @@ test("AC-3/AC-4/AC-6 确认后走维护通道删除可删目标；忙目标保�
   const res = await call("/api/cleanup/orphans", { method: "POST", body: { conversationIds: [mainId, roleId] } });
   assert.equal(res.status, 200);
   const data = JSON.parse(res.body);
-  assert.equal(data.deleted, 1, "只应删除非忙的 roleId");
-  assert.deepEqual(data.rejected.map((item) => item.conversationId), [mainId], "忙的 mainId 应被拒绝并给出原因");
-  assert.equal(data.result.conversations, 1);
+  assert.equal(data.deleted, 2, "空闲后两个孤儿目标都应被删除");
+  assert.deepEqual(data.rejected, []);
+  assert.equal(data.result.conversations, 2);
   assert.ok(data.durationMs >= 0);
 
-  // AC-4：被删会话及其 documents / entries / tasks / submissions 行数为 0。
-  assert.equal(countRows([roleId], "conversations"), 0);
-  assert.equal(countRows([roleId], "entries", "conversation_id"), 0);
-  assert.equal(countRows([roleId], "submissions", "conversation_id"), 0);
-  assert.equal(countRows([roleId], "documents", "owner_id"), 0, "角色会话的元数据文档应一并删除");
+  // 被删会话及其 documents / entries / tasks / submissions 行数为 0。
+  for (const id of [mainId, roleId]) {
+    assert.equal(countRows([id], "conversations"), 0);
+    assert.equal(countRows([id], "entries", "conversation_id"), 0);
+    assert.equal(countRows([id], "submissions", "conversation_id"), 0);
+    assert.equal(countRows([id], "documents", "owner_id"), 0, "元数据文档应一并删除");
+  }
   // 属主任务（Anchor）也应删除。
   assert.equal(countRows([anchorTaskId], "tasks"), 0, "角色会话的属主任务应一并删除");
-
-  // 忙目标（mainId）的数据保持不动。
-  assert.ok(countRows([mainId], "conversations") >= 1, "被拒绝的目标不应被删除");
-  assert.ok(countRows([mainId], "entries", "conversation_id") >= 4);
 
   // AC-3：维护结束后服务自动恢复（新 Harness 可用）。
   const fresh = getRuntime();
@@ -205,11 +228,10 @@ test("AC-3/AC-4/AC-6 确认后走维护通道删除可删目标；忙目标保�
   const snap = await boxSnapshot(fresh.harness);
   assert.ok(Array.isArray(snap.conversations));
 
-  // AC-4：刷新列表后不再显示已删条目（只剩被拒绝的 mainId）。
+  // 刷新列表后不再显示已删条目。
   routes = buildExtraRoutes(fresh.harness, fresh.context, null);
   const listRes = await call("/api/cleanup/orphans");
   assert.equal(listRes.status, 200);
   const list = JSON.parse(listRes.body);
-  assert.equal(list.total.conversations, 1);
-  assert.deepEqual(list.orphans[0].conversationIds, [mainId]);
+  assert.equal(list.total.conversations, 0);
 });
