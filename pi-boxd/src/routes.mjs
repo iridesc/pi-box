@@ -886,10 +886,20 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           for (const record of records) {
             if (isDegraded(record.id)) continue; // 降级会话不读它的文档（会把 durable 会话再打 failed）
             const agent = await harness.snapshot(AgentDoc, record.id, context);
-            if (agent?.cwd === oldCwd) affected.push(record.id);
+            const meta = await harness.snapshot(ConversationMeta, record.id, context);
+            // 票 #201：归属数据两处都要跟随改名——AgentDoc.cwd 与 ConversationMeta.project。
+            // 只改 cwd 不改 meta.project 时，exclusionReason 会把 meta.project 命中旧名的
+            // 会话判为孤儿（从快照与主会话查找里消失）；无 AgentDoc 的历史会话只靠 meta 归属。
+            const cwdStale = agent?.cwd === oldCwd;
+            const metaStale = meta?.project === oldName;
+            if (!cwdStale && !metaStale) continue;
+            affected.push({ id: record.id, cwd: cwdStale, meta: metaStale });
           }
           await harness.commit(async (tx) => {
-            for (const id of affected) await configure(tx, id, { cwd: newCwd });
+            for (const item of affected) {
+              if (item.cwd) await configure(tx, item.id, { cwd: newCwd });
+              if (item.meta) await setConversationMeta(tx, item.id, { project: newName });
+            }
           }, context);
           await syncAfterConfigChange(harness, { scope: "project", projectName: newName, agentName: null });
           res.writeHead(200, { "Content-Type": "application/json" });
