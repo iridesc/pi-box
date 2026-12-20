@@ -122,6 +122,7 @@ function makeRuntime() {
     "EventSource", "Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval",
     "updateSseIndicator", "resyncSnapshot", "diffSnapshot",
     "trackUnreadConversations", "notifyConversationFinished", "applySnapshotDiff",
+    "preserveSnapshotUnderMaintenance",
     `
     let sseSource = null;
     let sseWatchdog = null;
@@ -157,6 +158,8 @@ function makeRuntime() {
     () => ({ changed: false, finished: [] }),
     () => {},
     () => {},
+    // 上游 #188 引入的维护态保留纯函数：本沙箱数据无维护标记，透传即可。
+    (prev, next) => next,
   );
   return { ...runtime, clock, instances, resyncCalls, indicatorCalls, diffCalls };
 }
