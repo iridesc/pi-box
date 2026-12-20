@@ -283,3 +283,47 @@ test("#218：补记不抢占——已持有者 + 补记者都保留，超出上�
   assert.equal(result.granted, false, "占用已达上限 → 新会话排队");
   gate.close();
 });
+
+// ── 票 #219：上限键口径统一（配置来源 id ↔ 运行时 provider 实例 id） ──
+
+test("#219 AC-3：配置键用来源 id（minimax-cn）、运行时实例是 minimax → 上限仍生效", async () => {
+  const cfg = { modelLimits: { "minimax-cn/MiniMax-M2.7": { maxConcurrency: 2 } } };
+  const gate = createModelGateExtension({
+    readConfig: async () => cfg,
+    sourceIdsOf: (provider) => (provider === "minimax" ? ["minimax", "minimax-cn"] : [provider]),
+  });
+  const beforeRequest = handlerOf(gate, "pi.generation", "beforeRequest");
+  const mmKey = gateKey("minimax", "MiniMax-M2.7");
+
+  // 前 2 个会话直接放行（上限 2）。
+  await beforeRequest({ messages: [] }, stubApi({ conversationId: 60, agent: { model: { provider: "minimax", modelId: "MiniMax-M2.7" } } }), ctx);
+  await beforeRequest({ messages: [] }, stubApi({ conversationId: 61, agent: { model: { provider: "minimax", modelId: "MiniMax-M2.7" } } }), ctx);
+  assert.equal(gate.gate.snapshot(mmKey).holders.length, 2, "上限 2 内直接放行");
+
+  // 第 3 个会话进入排队（上限真的生效，没有被当成未配置）。
+  const pending = beforeRequest({ messages: [] }, stubApi({ conversationId: 62, agent: { model: { provider: "minimax", modelId: "MiniMax-M2.7" } } }), ctx);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(gate.gate.waitingKeyOf("62"), mmKey, "第 N+1 个会话排队（键口径统一后上限生效）");
+  assert.equal(gate.gate.snapshot(mmKey).limit, 2);
+
+  gate.gate.release(mmKey, "60");
+  await pending;
+  assert.equal(gate.gate.isHolder(mmKey, "62"), true, "额度释放后排队者放行");
+  gate.close();
+});
+
+test("#219 AC-4：候选展开不影响未配置模型（无候选命中 → 不限、不排队）", async () => {
+  const gate = createModelGateExtension({
+    readConfig: async () => ({ modelLimits: { "minimax-cn/MiniMax-M2.7": { maxConcurrency: 1 } } }),
+    sourceIdsOf: (provider) => (provider === "minimax" ? ["minimax", "minimax-cn"] : [provider]),
+  });
+  const beforeRequest = handlerOf(gate, "pi.generation", "beforeRequest");
+  for (let i = 0; i < 10; i++) {
+    await beforeRequest({ messages: [] }, stubApi({
+      conversationId: 70 + i,
+      agent: { model: { provider: "minimax", modelId: "other-model" } },
+    }), ctx);
+  }
+  assert.deepEqual(gate.gate.queuedOwners(), [], "别的模型未配上限 → 不限并发");
+  gate.close();
+});

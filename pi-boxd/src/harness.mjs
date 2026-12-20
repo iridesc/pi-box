@@ -15,7 +15,8 @@ import { initAgentDefStore, migrateAgentDefinitionsFromFileLayer } from "./agent
 
 import { DATA_DIR, META_PROJECT, META_DIR, projectCwd, projectFromCwd } from "./paths.mjs";
 import { acquireDataDirLock } from "./data-dir-lock.mjs";
-import { models, currentModel, getHasKey } from "./model.mjs";
+import { models, currentModel, getHasKey, configSourceIdsFor } from "./model.mjs";
+import { loadConfig } from "./io.mjs";
 import { withProviderRetry } from "./model-retry.mjs";
 import {
   listProjects,
@@ -1035,6 +1036,10 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
   // 排队数据来自闸门账本（#209 的 queuedSnapshot）；定时任务运行记录来自静态块
   // （runsByProject，TTL 缓存 2s）；服务端不算已等待时长（前端用 enqueuedAt 现算，
   // 避免每秒快照都变化把「只推变化」的 SSE 打满）。
+  // 票 #219：分组上限只从 config.json 的 modelLimits 取（与闸门执行同一个数据源），
+  // 候选解析用 configSourceIdsFor（实例 id minimax → 配置来源 minimax-cn 也能命中）。
+  // 读不到配置时按「全部不限」降级，不把快照变成故障源。
+  const limitsCfg = await loadConfig().catch(() => null);
   const modelRuns = buildModelRuns(
     activeConversations.map((c) => {
       const info = infoById.get(c.id) ?? {};
@@ -1055,6 +1060,8 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
     {
       queued: gate?.queuedSnapshot?.() ?? [],
       scheduleRuns: Object.values(staticParts.runsByProject ?? {}).flat(),
+      limits: limitsCfg?.modelLimits ?? {},
+      candidatesOf: configSourceIdsFor,
     },
   );
   const dynamic = {
