@@ -8407,14 +8407,78 @@ let sseStarted = false;
 // 本端已持有的静态块版本（{ 块名: 版本 }），来自 /api/state 或历次 SSE 合并。
 let heldStaticVersions = {};
 
+// 增量推送能力（票 #164，spec #162）：连接时在 URL 上回报 delta=版本号，
+// 服务端只对带此参数的连接推差量帧 { delta, conv, fields, removedFields, static? }；
+// 服务端仍可能发全量帧（首推 / 差量不划算 / 基线超限），两种格式都要会合。
+const SSE_DELTA_VERSION = 2;
+
+/** 会话集合增量合并（票 #164 AC-2）：
+ *  - changed：按 id 原位替换（列表顺序保持稳定）；
+ *  - added：追加到尾部（已存在同 id 则跳过，removed 里的不重新加回）；
+ *  - removed：按 id 移除。
+ * 非法条目（非对象 / 无 id）一律跳过，不污染本地列表。 */
+function mergeConversationDelta(list, conv) {
+  const base = Array.isArray(list) ? list : [];
+  const changedById = new Map();
+  for (const c of Array.isArray(conv?.changed) ? conv.changed : []) {
+    if (c && typeof c === "object" && c.id !== undefined) changedById.set(String(c.id), c);
+  }
+  const removed = new Set();
+  for (const id of Array.isArray(conv?.removed) ? conv.removed : []) removed.add(String(id));
+  const kept = [];
+  const present = new Set();
+  for (const c of base) {
+    const id = c && typeof c === "object" && c.id !== undefined ? String(c.id) : null;
+    if (id !== null && removed.has(id)) continue;
+    const merged = id !== null && changedById.has(id) ? changedById.get(id) : c;
+    kept.push(merged);
+    if (id !== null) present.add(id);
+  }
+  for (const c of Array.isArray(conv?.added) ? conv.added : []) {
+    if (!c || typeof c !== "object" || c.id === undefined) continue;
+    const id = String(c.id);
+    if (present.has(id) || removed.has(id)) continue;
+    present.add(id);
+    kept.push(c);
+  }
+  return kept;
+}
+
 /** 合并一条 SSE 推送。自包含（不读外部状态），便于按函数切出单测。
  *  返回 { state, held }：state 是合并后的完整快照；held 是更新后的已持有版本。
+ *  三种帧（票 #57 / #164）：
+ *  - 全量帧 { dynamic, static? }：dynamic 整包覆盖，静态块按块并入；
+ *  - 差量帧 { delta, conv?, fields?, removedFields?, static? }：会话集合按变更集合并，
+ *    fields 整键覆盖，removedFields 删除本地键（票 #164）；
+ *  - 旧版全量快照（既无 dynamic 也无 static 键）原样透传。
  *  静态块的 data 字段名与快照字段名一致（agentsByProject / metaAgents / …），直接并入；
- *  未变化的块不动，本地副本保留。旧版全量快照（既无 dynamic 也无 static 键）原样透传。 */
+ *  未变化的块不动，本地副本保留。 */
 function mergeSnapshotPayload(prev, payload, held) {
   const heldNext = { ...(held ?? {}) };
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)
-      || (!("dynamic" in payload) && !("static" in payload))) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { state: payload, held: heldNext };
+  }
+  // 差量帧（票 #164）：服务端只推了真正变的部分，合并成本地完整状态。
+  if (typeof payload.delta === "number") {
+    const next = { ...(prev ?? {}) };
+    if (payload.conv && typeof payload.conv === "object") {
+      next.conversations = mergeConversationDelta(next.conversations, payload.conv);
+    }
+    if (payload.fields && typeof payload.fields === "object") Object.assign(next, payload.fields);
+    if (Array.isArray(payload.removedFields)) {
+      for (const key of payload.removedFields) delete next[key];
+    }
+    if (payload.static && typeof payload.static === "object") {
+      for (const [name, entry] of Object.entries(payload.static)) {
+        if (!entry || typeof entry !== "object" || typeof entry.version !== "string") continue;
+        heldNext[name] = entry.version;
+        if (entry.data && typeof entry.data === "object") Object.assign(next, entry.data);
+      }
+    }
+    next.staticVersions = { ...heldNext };
+    return { state: next, held: heldNext };
+  }
+  if (!("dynamic" in payload) && !("static" in payload)) {
     return { state: payload, held: heldNext };
   }
   const next = { ...(prev ?? {}) };
@@ -8492,7 +8556,8 @@ function connectSse() {
   let es;
   try {
     // sv= 回报本端已持有的静态块版本；服务端只补发缺失/变化的块（票 #57）。
-    es = new EventSource(`/api/events?sv=${encodeURIComponent(JSON.stringify(heldStaticVersions))}`);
+    // delta= 回报增量合并能力；服务端才会推差量帧（票 #164，旧服务端忽略此参数）。
+    es = new EventSource(`/api/events?sv=${encodeURIComponent(JSON.stringify(heldStaticVersions))}&delta=${SSE_DELTA_VERSION}`);
   } catch {
     restartSse("创建连接失败");
     return;

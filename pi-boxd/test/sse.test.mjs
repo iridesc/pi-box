@@ -2,7 +2,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { defaultSseTiming, installSseHeartbeat, heartbeatFrame, HEARTBEAT_EVENT } from "../src/sse.mjs";
+import {
+  defaultSseTiming,
+  installSseHeartbeat,
+  heartbeatFrame,
+  HEARTBEAT_EVENT,
+  DELTA_VERSION,
+  MAX_DELTA_BASELINE_BYTES,
+  readDeltaCapability,
+  computeConversationsDelta,
+  computeDynamicDelta,
+} from "../src/sse.mjs";
 
 function listen(server) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
@@ -264,4 +274,172 @@ test("AC-4：降频后心跳仍按原间隔发出（客户端不假死）", asyn
       assert.ok(beats.length >= 3, `默认 1s 快照节奏下心跳帧仍应 >= 3 次，实际 ${beats.length}`);
     },
   );
+});
+
+// ---- 票 #164：会话集合增量推送 ----
+
+test("#164：delta= 能力协商；缺省/非法值一律不启用（AC-6 兼容分支）", () => {
+  assert.equal(readDeltaCapability("/api/events?delta=2"), true);
+  assert.equal(readDeltaCapability("/api/events?sv=%7B%7D&delta=2"), true);
+  assert.equal(readDeltaCapability("/api/events?sv=%7B%7D"), false, "旧客户端不带 delta= → 永远全量");
+  assert.equal(readDeltaCapability("/api/events?delta=abc"), false);
+  assert.equal(readDeltaCapability("/api/events?delta=1"), false);
+  assert.equal(DELTA_VERSION, 2);
+});
+
+test("#164：computeConversationsDelta 按 id 求差量（新增/变化/删除）", () => {
+  const prev = [{ id: "1", status: "idle" }, { id: "2", status: "idle" }];
+  const next = [{ id: "2", status: "running" }, { id: "3", status: "idle" }];
+  const delta = computeConversationsDelta(prev, next);
+  assert.deepEqual(delta.added, [{ id: "3", status: "idle" }]);
+  assert.deepEqual(delta.changed, [{ id: "2", status: "running" }]);
+  assert.deepEqual(delta.removed, ["1"]);
+});
+
+test("#164：computeDynamicDelta 无变化返 null；缺 id 返 null（安全护栏）", () => {
+  const dyn = { conversations: [{ id: "1" }], model: "m" };
+  assert.equal(computeDynamicDelta(dyn, { conversations: [{ id: "1" }], model: "m" }), null);
+  assert.equal(computeDynamicDelta({ conversations: [{ id: "1" }] }, { conversations: [{ noId: 1 }] }), null);
+});
+
+test("#164：服务端差量通道 —— 首推全量，小变化只推变更集；未变化会话不整包出现（AC-1/AC-5）", async () => {
+  const conv = (id, status = "idle") => ({ id, title: `t${id}`, status });
+  let conversations = [conv("1"), conv("2"), conv("3")];
+  await withServer(
+    {
+      tickMs: 20,
+      heartbeatMs: 60_000,
+      getSnapshotParts: async () => ({ dynamic: { conversations }, static: { blocks: {}, versions: {} } }),
+    },
+    async (port) => {
+      const collecting = readFor(port, 400, `/api/events?delta=${DELTA_VERSION}`);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      // 只有会话 2 的 status 变 → 下一帧应只带 changed 里那一条。
+      conversations = conversations.map((c) => (c.id === "2" ? { ...c, status: "running" } : c));
+      const body = await collecting;
+      const events = dataEvents(body);
+      assert.ok(events.length >= 2, `首推 + 变化帧，实际 ${events.length}`);
+      const first = events[0];
+      assert.ok(first.dynamic && !("delta" in first), "首推必须是全量帧（建立基线）");
+      const deltaFrame = events.find((e) => typeof e.delta === "number");
+      assert.ok(deltaFrame, "小变化应推差量帧");
+      assert.deepEqual(deltaFrame.conv.changed, [{ id: "2", title: "t2", status: "running" }]);
+      assert.deepEqual(deltaFrame.conv.added, []);
+      assert.deepEqual(deltaFrame.conv.removed, []);
+      // 未变化的会话不得整包出现在差量帧里（AC-1）。
+      const frameText = JSON.stringify(deltaFrame);
+      assert.ok(!frameText.includes('"t1"'), "未变化的会话 1 不应出现");
+      assert.ok(!frameText.includes('"t3"'), "未变化的会话 3 不应出现");
+    },
+  );
+});
+
+test("#164：安静期无变化不产生 data 帧，只有心跳（AC-5）", async () => {
+  await withServer(
+    {
+      tickMs: 20,
+      heartbeatMs: 100,
+      getSnapshotParts: async () => ({
+        dynamic: { conversations: [{ id: "1", status: "idle" }] },
+        static: { blocks: {}, versions: {} },
+      }),
+    },
+    async (port) => {
+      const body = await readFor(port, 350, `/api/events?delta=${DELTA_VERSION}`);
+      const events = dataEvents(body);
+      assert.equal(events.length, 1, "安静期只应有首推一次全量");
+      assert.ok((body.match(/event: heartbeat/g) ?? []).length >= 2, "心跳照发");
+    },
+  );
+});
+
+test("#164：旧客户端（不带 delta=）永远只收到全量帧（AC-6）", async () => {
+  const conv = (id) => ({ id, title: `t${id}`, status: "idle" });
+  let conversations = [conv("1"), conv("2")];
+  await withServer(
+    {
+      tickMs: 20,
+      heartbeatMs: 60_000,
+      getSnapshotParts: async () => ({ dynamic: { conversations }, static: { blocks: {}, versions: {} } }),
+    },
+    async (port) => {
+      const collecting = readFor(port, 300, "/api/events?sv=%7B%7D");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      conversations = [{ id: "1", title: "t1", status: "running" }];
+      const body = await collecting;
+      const events = dataEvents(body);
+      for (const e of events) {
+        assert.equal(typeof e.delta, "undefined", "旧格式客户端不得收到差量帧");
+        assert.ok(e.dynamic, "应收到全量帧");
+      }
+      assert.deepEqual(events.at(-1).dynamic.conversations, conversations);
+    },
+  );
+});
+
+test("#164 AC-1：同场景下全量包 vs 增量包字节对比（单字段小变化）", async () => {
+  // 模拟 spec #162 的真实规模：~440 会话的 dynamic 快照（437KB 量级）。
+  const buildConversations = (n, changedId = null, newTitle = null) =>
+    Array.from({ length: n }, (_, i) => {
+      const id = String(i + 1);
+      return {
+        id,
+        owner: null,
+        project: i % 3 === 0 ? null : `proj-${i % 7}`,
+        actorType: "assistant",
+        actorName: "助理",
+        agentPath: null,
+        agentDepth: null,
+        source: "main",
+        title: id === changedId ? newTitle : `会话标题-${"长".repeat(20)}-${i}`,
+        parentConversationId: null,
+        parentAgentPath: null,
+        scheduleId: null,
+        createdAt: 1_700_000_000_000 + i,
+        status: "idle",
+      };
+    });
+  const fullConvs = buildConversations(440);
+  const changedConvs = buildConversations(440, "7", "改了个标题");
+  const fullDynamic = { conversations: fullConvs, taskGraph: { nodes: [], edges: [] }, model: "faux/x", hasKey: false, projects: [], agentsStatus: {}, assistantStatus: {}, modelRuns: {}, degradedConversations: [], repair: null };
+
+  // 全量包：旧通道（不带 delta=）下同一变化推的帧。
+  let current = fullDynamic;
+  await withServer(
+    { tickMs: 20, heartbeatMs: 60_000, getSnapshotParts: async () => ({ dynamic: current, static: { blocks: {}, versions: {} } }) },
+    async (port) => {
+      const collecting = readFor(port, 400);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      current = { ...fullDynamic, conversations: changedConvs };
+      const body = await collecting;
+      const events = dataEvents(body);
+      const fullFrame = events.at(-1);
+      const fullBytes = JSON.stringify(fullFrame).length;
+
+      // 增量包：同一场景走差量通道。
+      current = fullDynamic;
+      const collecting2 = readFor(port, 400, `/api/events?delta=${DELTA_VERSION}`);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      current = { ...fullDynamic, conversations: changedConvs };
+      const body2 = await collecting2;
+      const deltaFrame = dataEvents(body2).find((e) => typeof e.delta === "number");
+      assert.ok(deltaFrame, "应产生差量帧（差量远小于全量一半）");
+      const deltaBytes = JSON.stringify(deltaFrame).length;
+
+      console.log(`#164 AC-1 字节对比：全量帧 ${fullBytes} B vs 增量帧 ${deltaBytes} B（约 ${(fullBytes / Math.max(deltaBytes, 1)).toFixed(0)}×）`);
+      assert.ok(fullBytes > 100_000, `全量包应为 100KB 量级，实际 ${fullBytes}`);
+      assert.ok(deltaBytes < 4096, `增量包应进入 KB 量级（<4KB），实际 ${deltaBytes}`);
+      // 等价性：差量帧叠加基线会话列表 == 全量会话列表。
+      const base = new Map(events[0].dynamic.conversations.map((c) => [c.id, c]));
+      for (const c of deltaFrame.conv.changed) base.set(c.id, c);
+      for (const id of deltaFrame.conv.removed) base.delete(id);
+      for (const c of deltaFrame.conv.added) base.set(c.id, c);
+      assert.deepEqual([...base.values()], changedConvs);
+    },
+  );
+});
+
+test("#164 AC-4：差量基线内存上限常量存在且口径合理（8MB ≥ 现网整包 ~18×）", () => {
+  assert.equal(MAX_DELTA_BASELINE_BYTES, 8 * 1024 * 1024);
+  // 口径：每连接最多 1 份基线；超限丢基线退回全量（见 sse.mjs MAX_DELTA_BASELINE_BYTES 注释）。
 });
