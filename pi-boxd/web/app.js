@@ -423,6 +423,19 @@ async function deleteConversation(conversation, button) {
     }
     forgetDeletedConversation(id);
     await refresh();
+    // 票 #187 AC-2/AC-4：回传的定时任务停用清单 / 停用失败项如实提示。
+    const disabledSchedules = Array.isArray(data.disabledSchedules) ? data.disabledSchedules : [];
+    const disableFailures = Array.isArray(data.scheduleDisableFailures) ? data.scheduleDisableFailures : [];
+    if (disabledSchedules.length > 0 || disableFailures.length > 0) {
+      const parts = [];
+      if (disabledSchedules.length > 0) {
+        parts.push(`已停用 ${disabledSchedules.length} 个定时任务：${disabledSchedules.map((s) => s.name).join("、")}`);
+      }
+      if (disableFailures.length > 0) {
+        parts.push(`${disableFailures.length} 个定时任务停用失败（仍可能在报错）：${disableFailures.map((s) => s.name).join("、")}`);
+      }
+      alert(parts.join("；"));
+    }
   } catch (error) {
     alert(error?.message ?? String(error));
   } finally {
@@ -3068,6 +3081,8 @@ function fillScheduleList(body, project, schedules) {
     if (latestRun) {
       const line = el("div", "muted schedule-last-run", `最近运行：${runStatusLabel(latestRun) ?? latestRun.status}`);
       if (latestRun.finishedAt) line.textContent += `　${formatDateTime(latestRun.finishedAt)}`;
+      // 票 #187 AC-5：重新启用后若目标会话已不存在，失败原因要看得见。
+      if (latestRun.status === "failed" && latestRun.error) line.textContent += `（${latestRun.error}）`;
       card.appendChild(line);
     }
     if (latestRun?.llmConversationId) {
