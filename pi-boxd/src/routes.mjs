@@ -21,7 +21,7 @@ import { harness as runtimeHarness, context as runtimeContext, mcpBridge as runt
 import { clearDegraded, getDegraded, isDegraded, listDegraded, markDegraded, repairGuidance, requestRecovery } from "./resilience.mjs";
 import { backupDatabase, listBackups, loadBackupConfig, normalizeBackupConfig, openBackup, saveBackupConfig } from "./backup.mjs";
 import { cleanupStatus, pruneAllLogs, saveCleanupConfig } from "./cleanup.mjs";
-import { collectOrphanConversations, collectProjectConversationIds, dirFootprintBytes, findBusyConversationIds, markProjectDestroyed, statOrphanConversations } from "./project-destroy.mjs";
+import { collectOrphanConversations, collectProjectConversationIds, dirFootprintBytes, findBusyConversationIds, isConversationPendingDestroy, markConversationDestroyed, markProjectDestroyed, statOrphanConversations } from "./project-destroy.mjs";
 import { createProjectDir, deleteProjectPath, listDirectory, readFilePreview, renameProjectPath, resolveProjectPath, sendProjectFile, uploadProjectFile } from "./files.mjs";
 import { buildAttachmentContent, deleteAttachment, readAttachment, saveAttachment } from "./attachments.mjs";
 import { DEFAULT_IMAGE_LIMITS, detectImageMime, prepareImageBlocks } from "./image-slices.mjs";
@@ -297,7 +297,10 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         const url = new URL(req.url, `http://${req.headers.host}`);
         const id = url.searchParams.get("id");
         const conversation = id ? await harness.conversation(id, context) : undefined;
-        if (!conversation) {
+        // ADR 0016（票 #184 AC-3）：已记账待销毁的会话对用户侧即「不存在」（无恢复入口）；
+        // 物理销毁延后到下一个空闲维护窗口，但详情接口立即拒绝。
+        const pendingDestroy = id != null && (await isConversationPendingDestroy(Number(id)));
+        if (!conversation || pendingDestroy) {
           res.writeHead(404, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "会话不存在" }));
         }
@@ -546,7 +549,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           return res.end(JSON.stringify({ error: "conversationId 无效" }));
         }
         const conversation = await harness.conversation(numericId, context);
-        if (!conversation) {
+        // ADR 0016（票 #184 AC-3）：待销毁会话不提供任何写入口（无恢复/复活路径）。
+        if (!conversation || (await isConversationPendingDestroy(numericId))) {
           res.writeHead(404, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "会话不存在" }));
         }
@@ -2187,30 +2191,34 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         }
       },
     },
-    // 单会话物理删除（票 #122）：删掉指定会话及其全部历史（entries / submissions /
-    // documents 含 revisions / 属主 tasks），走既有维护窗口通道（restartRuntime）复用 #42 的
-    // 离线 SQL 清理器（cleanOrphanConversations → deleteConversationsFromDb，不新写删除 SQL）。
-    // 主会话不做特殊处理（ownerless 主会话同样可删）；忙碌会话拒绝删除（不自动 abort）。
-    // 注：清理器按属主任务级联删除同属主任务下的兄弟会话（既有 #42 语义），故删 1 条会话时
-    // 底层可能连带删掉同任务下的兄弟会话；对外仍以请求的会话为删除目标（deleted: 1）。
+    // 单会话删除（ADR 0016 / 票 #184，修订票 #122 的执行通道）：
+    // 「在线记账 + 立刻隐藏」——只写一条持久化、幂等、可追溯的待销毁记录，成功后该会话
+    // 立刻从状态快照 / 会话详情 / 会话列表消失（无恢复入口）。不进入维护窗口、不中止任何
+    // 任务、不触发全局保留期清理与 VACUUM；物理销毁由下一个空闲维护窗口的离线清理器
+    // 执行（零连带：不删同属主任务的兄弟会话）。
+    // 主会话不做特殊处理（ownerless 主会话同样可删）；忙碌拒绝只看目标会话自身（不自动 abort）。
     "/api/conversation/delete": {
       method: "POST",
       async handler(req, res) {
         const input = await readBody(req);
-        // AC-2：只接受正整数的会话标识（JSON 里可能出现字符串/负数/NaN/缺参）。
+        // 只接受正整数的会话标识（JSON 里可能出现字符串/负数/NaN/缺参）。
         const rawId = input?.conversationId;
         const numericId = typeof rawId === "string" && rawId.trim() !== "" ? Number(rawId) : rawId;
         if (typeof numericId !== "number" || !Number.isSafeInteger(numericId) || numericId <= 0) {
           return sendJson(res, 400, { error: "conversationId 无效：必须为正整数" });
         }
         try {
-          // AC-2：库里不存在该会话 → 404（沿用 /api/conversation 与 /api/conversation/rename 的
-          // harness.conversation 存在性口径；不依赖 scanConversations 的分页上限，主会话/角色会话一视同仁）。
+          // 已记账待销毁的会话对用户侧即「不存在」（AC-3：不提供恢复入口；重复删除也不报错）。
+          if (await isConversationPendingDestroy(numericId)) {
+            return sendJson(res, 404, { error: `会话不存在：${numericId}` });
+          }
+          // 库里不存在该会话 → 404（沿用 harness.conversation 存在性口径；主会话/角色会话一视同仁）。
           const conversation = await harness.conversation(numericId, context);
           if (!conversation) {
             return sendJson(res, 404, { error: `会话不存在：${numericId}` });
           }
-          // AC-3：忙碌拒绝（沿用 findBusyConversationIds 口径）——不自动 abort，历史一条不少。
+          // AC-7：忙碌拒绝只看目标会话自身（沿用 findBusyConversationIds 口径）——
+          // 不自动 abort，不检查也不影响其它会话的运行状态。
           const busy = await findBusyConversationIds(harness, context, [numericId]);
           if (busy.includes(numericId)) {
             return sendJson(res, 409, {
@@ -2218,15 +2226,11 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
               rejected: [{ conversationId: numericId, reason: "仍有未结束的任务" }],
             });
           }
-          // AC-5：走既有维护通道（停调度 → 中止任务 → 关 Harness → 离线 SQL 删除 → 重建）；
-          // 清理失败时 restartRuntime 的 finally 仍会重新拉起服务。
-          const outcome = await restartRuntime({ reason: "conversation-delete", orphanConversationIds: [numericId] });
-          sendJson(res, 200, {
-            ok: true,
-            deleted: 1,
-            result: outcome.orphanConversations,
-            durationMs: outcome.durationMs,
-          });
+          // AC-4：先记账后隐藏——记账写入失败时抛出（→ 500），会话保持可见，
+          // 不产生「界面已删、库里无账」的中间态。记账成功后会话即被快照/详情/列表过滤。
+          const record = await markConversationDestroyed({ conversationId: numericId });
+          // AC-9：回传被记入账本的会话 id 与记账时间，便于界面提示与人工核对。
+          sendJson(res, 200, { ok: true, deleted: 1, conversationId: record.conversationId, recordedAt: record.recordedAt });
         } catch (error) {
           sendJson(res, error?.status ?? 500, { error: error?.message ?? String(error) });
         }

@@ -422,7 +422,7 @@ export function startCleanupScheduler({ intervalMs = 60_000 } = {}) {
         }
       }
 
-      // 已删项目的待销毁记录（ADR 0004 不变式：目录被删 ⇒ 最终会被执行的待清理记录）：
+      // 待销毁记录的物理销毁（ADR 0004 项目删除 + ADR 0016 会话删除共用同一账本）：
       // 只要空闲就尽快走一次维护窗口清理，不等每日到点。
       try {
         if ((await loadPendingDestroy()).length > 0) {
