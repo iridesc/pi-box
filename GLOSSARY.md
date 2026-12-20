@@ -162,6 +162,14 @@ _Avoid_: 步骤框、执行过程框、日志框
 **处理过程框**内唯一的滚动容器（`div.agent-process-list`）：自持高度上限与内滚（CSS 变量 `--agent-process-list-max-height`，量级 `min(60vh, 560px)`），展开的步骤内容随它一起滚、不带动外层页面；运行中默认贴底跟随最新步骤，用户手动上翻后不再被拽回。滚动能力不依赖 `<details>` 的布局假设（见 ADR 0018）。
 _Avoid_: 框内滚动、details 内容区
 
+**步骤展开状态记忆**:
+处理过程框及其步骤的展开/折叠状态用**稳定键**（会话 id + entry id + 步骤序号或工具调用 id）记忆：状态存在模块级 Map/Set 里、不依赖 DOM 引用，因此运行中轮询触发的增量重绘（`renderConversationTurn` 整轮重建节点）之后仍能按键恢复，用户点开的步骤不会被下一轮刷新合上。本轮决策与约束见 ADR 0025（`docs/adr/0025-process-step-items-not-flex-compressed.md`）与 ADR 0018；实现位置 `pi-boxd/web/app.js` 的 `renderConversationTurn`。
+_Avoid_: DOM 状态记忆、节点引用展开态
+
+**token 速率（估算）**:
+运行中回复区展示的每秒 token 生成速度**估算值**：pi-box 的会话详情是轮询快照（约 500ms 一次）而非 token 级流，速率按「估算 token 增量 / 两次快照时间差」算出并标注为估算。估算口径：CJK 约 1 token/字，其余字符约 4 chars/token；无数据（首轮快照、无增量）时不显示。实现位置 `pi-boxd/web/app.js`（运行中回复区统计展示）。
+_Avoid_: 实测速率、真实 token/s
+
 ### 活跃 Agent 条与活跃会话弹窗
 
 **活跃 Agent**:
