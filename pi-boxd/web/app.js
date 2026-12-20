@@ -380,6 +380,11 @@ function conversationDisplayTitle(conversation) {
     || `会话 #${conversation.id}`;
 }
 
+/** 票 #180 AC-5：定时任务角色下拉里的助理项标签——自定义名 + 「项目助理」身份提示。 */
+function scheduleAssistantRoleLabel(project) {
+  return `${assistantDisplayNameFor(project)}（项目助理）`;
+}
+
 /** 重命名会话：只改显示名。 */
 async function renameConversation(conversation) {
   const current = conversationDisplayTitle(conversation);
@@ -3338,7 +3343,7 @@ function openScheduleEditor(project, existing = null) {
   const assistantOption = document.createElement("option");
   assistantOption.value = "assistant";
   // 票 #180 AC-5：助理项显示自定义名，同时保留「项目助理」身份提示（避免与同名 Agent 混淆）。
-  assistantOption.textContent = `${assistantDisplayNameFor(project)}（项目助理）`;
+  assistantOption.textContent = scheduleAssistantRoleLabel(project);
   agentSelect.appendChild(assistantOption);
   agentSelect.value = existing?.llm?.agent && existing.llm.agent !== "assistant" ? String(existing.llm.agent) : "assistant";
   llmWrap.appendChild(agentSelect);
