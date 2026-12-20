@@ -358,9 +358,12 @@ body:not(.mode-files) #panel-view { border-right: none; }
   color: #e6edf3; background: #16345b; border: 1px solid #1f6feb; border-radius: 12px 12px 3px 12px;
 }
 .agent-response-wrap { margin: 0 8% 18px 0; }
+/* #271：回复区不再用 overflow: hidden 兜底裁剪——处理过程的高度上限与内滚
+   自持在 .agent-process-list（ADR 0018），内容不会越出回复区、不会压住 .agent-final；
+   圆角观感由 .agent-response-title 自己的 border-radius 保证。 */
 .agent-response {
   margin: 0; border: 1px solid #30363d; border-radius: 10px;
-  background: #0d1117; overflow: hidden; box-shadow: 0 3px 12px rgba(0, 0, 0, .16);
+  background: #0d1117; box-shadow: 0 3px 12px rgba(0, 0, 0, .16);
 }
 .conversation-message-time { margin-top: 3px; color: #6e7681; font-size: 9px; line-height: 1.2; }
 .conversation-message-time-user { margin-right: 4px; text-align: right; }
@@ -369,12 +372,16 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .agent-response-title {
   padding: 8px 12px; color: #8b949e; font-size: 11px; font-weight: 600;
   background: #161b22; border-bottom: 1px solid #21262d;
+  /* 回复区不再 overflow: hidden（#271），标题栏自己收圆角（10px 外框 - 1px 边框）。 */
+  border-radius: 9px 9px 0 0;
 }
 .agent-response-running .agent-response-title { color: var(--warn-fg); }
 .agent-process { margin: 8px 10px; border: 1px solid #30363d; border-radius: 7px; background: #161b22; }
-.agent-process-summary, .agent-step-summary { cursor: pointer; user-select: none; list-style: none; }
+.agent-process-summary, .agent-step-summary { cursor: pointer; user-select: none; list-style: none; flex-shrink: 0; }
 .agent-process-summary::-webkit-details-marker, .agent-step-summary::-webkit-details-marker { display: none; }
-.agent-process-summary { padding: 8px 10px; color: #8b949e; font-size: 12px; background: #161b22; border-radius: 6px 6px 0 0; }
+/* 折叠态至少保留一行标题（#271）：min-height = 上下 padding(8px*2) + 一行行高(1.5em)，
+   全局 box-sizing: border-box，所以把 padding 算进去才是「一行标题」而不是被 padding 吃光。 */
+.agent-process-summary { padding: 8px 10px; color: #8b949e; font-size: 12px; background: #161b22; border-radius: 6px 6px 0 0; min-height: calc(16px + 1.5em); }
 .agent-process-summary::before, .agent-step-summary::before { content: "▶"; display: inline-block; width: 16px; font-size: 9px; transition: transform .15s; }
 .agent-process[open] > .agent-process-summary::before, .agent-step[open] > .agent-step-summary::before { transform: rotate(90deg); }
 /* 步骤多时框内滚动（#171）：高度上限与内滚自持在滚动容器（步骤列表）自己身上，
@@ -387,8 +394,13 @@ body:not(.mode-files) #panel-view { border-right: none; }
   overscroll-behavior: contain; scrollbar-gutter: stable;
   border-radius: 0 0 6px 6px;
 }
-.agent-step { border: 1px solid #30363d; border-radius: 5px; background: #0d1117; overflow: hidden; }
-.agent-step-summary { padding: 6px 8px; color: #79c0ff; font-size: 11px; }
+/* #271 根因修复：列表是带 max-height 的 flex 列容器，子项默认 flex-shrink: 1 会被压扁
+   到恰好填满容器——压扁不产生溢出、overflow-y: auto 无从滚动，步骤被压成细条后又被
+   自身的 overflow: hidden 裁掉正文。flex-shrink: 0 断开这条链路：步骤保持完整高度，
+   内容真正溢出列表时产生可用滚动（见 docs/adr/0018 与 test/agent-process-flex.test.mjs）。 */
+.agent-step { border: 1px solid #30363d; border-radius: 5px; background: #0d1117; overflow: hidden; flex-shrink: 0; }
+/* 折叠态每个步骤同样至少一行标题（#271）：min-height = 上下 padding(6px*2) + 一行行高(1.5em)。 */
+.agent-step-summary { padding: 6px 8px; color: #79c0ff; font-size: 11px; min-height: calc(12px + 1.5em); }
 .agent-step-toolResult > .agent-step-summary { color: #7ee787; }
 /* 步骤内容不自带内滚（#171）：展开后随步骤列表一起滚，避免出现嵌套滚动条。 */
 .agent-step-content { padding: 8px 10px; border-top: 1px solid #21262d; }
