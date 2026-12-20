@@ -328,6 +328,23 @@ body:not(.mode-files) #panel-view { border-right: none; }
   padding: 4px 12px; font-size: 11px; color: #8b949e;
   background: #161b22; border: 1px solid #30363d; border-radius: 999px; cursor: pointer;
 }
+
+/* 提示词查看（票 #176）：标题栏小按钮紧邻「终止会话」左侧；弹窗只读文本区域可滚动且限高。 */
+.view-prompt-btn { margin-left: auto; flex-shrink: 0; }
+.view-prompt-btn + .view-stop { margin-left: 0; }
+.prompt-modal { width: 720px; max-width: min(94vw, 720px); }
+.prompt-source { font-size: 11px; margin-bottom: 8px; }
+.prompt-area {
+  display: block; width: 100%; box-sizing: border-box;
+  min-height: 200px; max-height: 50vh; overflow-y: auto; resize: vertical;
+  background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 4px;
+  padding: 8px 10px; font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.5;
+}
+.prompt-status { min-height: 16px; margin-top: 6px; font-size: 11px; color: #3fb950; }
+@media (max-width: 760px) {
+  .prompt-modal { width: 100%; max-width: 100%; padding: 14px; }
+  .prompt-area { max-height: 44dvh; min-height: 120px; }
+}
 .conversation-older-btn:hover:not(:disabled) { color: #58a6ff; border-color: #58a6ff; }
 .conversation-older-btn:disabled { opacity: .6; cursor: default; }
 .conversation-older-done { font-size: 11px; color: #6e7681; }
@@ -1122,6 +1139,9 @@ body.density-compact .tree-item { padding-top: 3px; padding-bottom: 3px; font-si
 #tab-cleanup .checkbox-item { margin: 8px 0; }
 #tab-cleanup .form-status { margin-top: 8px; min-height: 18px; }
 .cleanup-busy { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: var(--warn-bg); color: var(--warn-fg); font-size: 12px; }
+/* 维护横幅（票 #188）：顶部通栏，警告色系 */
+.maintenance-banner { padding: 8px 14px; background: var(--warn-bg); color: var(--warn-fg-strong); font-size: 13px; border-bottom: 1px solid #21262d; }
+.maintenance-banner.hidden { display: none; }
 #tab-cleanup .form-row > label { width: 108px; }
 #tab-cleanup .form-row { flex-wrap: nowrap; }
 .cleanup-flash { margin-bottom: 16px; padding: 10px 12px; border-radius: 6px; background: rgba(46, 160, 67, .15); color: #7ee787; font-size: 13px; }

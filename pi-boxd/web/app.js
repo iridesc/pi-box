@@ -493,9 +493,36 @@ function updateSseIndicator(state, reason) {
   }
 }
 
+/** 维护态下的本地数据保留（票 #188 AC-1）。收到带维护标记的快照时，若服务端的
+ *  列表字段是空占位形状（无上一份好快照的兜底），不用它覆盖本地已有的项目/会话/详情数据；
+ *  非空数据照常采纳。没有维护标记的快照原样透传（AC-3：维护结束后实时快照直接驱动界面）。
+ *  纯函数，便于按函数切出单测。 */
+function preserveSnapshotUnderMaintenance(prev, next) {
+  if (!next || typeof next !== "object" || !next.maintenance) return next;
+  if (!prev || typeof prev !== "object") return next;
+  const isEmptyShape = (v) => v === undefined
+    || (Array.isArray(v) && v.length === 0)
+    || (v && typeof v === "object" && Object.keys(v).length === 0);
+  const hasLocal = (v) => !isEmptyShape(v);
+  const merged = { ...next };
+  for (const key of [
+    "projects", "conversations",
+    "agentsByProject", "metaAgents", "globalAgents",
+    "assistantByProject", "projectIcons", "schedulesByProject", "availableTools",
+  ]) {
+    if (isEmptyShape(next[key]) && hasLocal(prev[key])) merged[key] = prev[key];
+  }
+  return merged;
+}
+
 async function refresh() {
   const res = await fetch("/api/state");
-  state = rememberStaticVersions(await res.json());
+  // 票 #188 AC-4：先判 HTTP 状态码。非 2xx 的响应体（错误文案 / 503 维护提示）
+  // 不是状态，不得覆盖本地已有状态；保持现状等下一次推送。
+  if (!res.ok) return;
+  const incoming = preserveSnapshotUnderMaintenance(state, await res.json());
+  if (!incoming) return;
+  state = rememberStaticVersions(incoming);
   agentsCache = state.agentsByProject ?? {};
   schedulesCache = state.schedulesByProject ?? {};
   // 清掉已经删除或重命名的旧项目记录，避免本地状态无限累积。
@@ -540,7 +567,9 @@ function render() {
 
 function renderStatus() {
   const m = state?.model ?? {};
-  const noKey = !state?.hasKey;
+  // 票 #188 AC-2：只有明确拿到 hasKey === false 才提示「未配置 API Key」。
+  // 维护态兜底快照 / 加载中 hasKey 可能是 undefined，不能把「不知道」当成「没配」。
+  const noKey = state?.hasKey === false;
   const bar = document.getElementById("status-bar");
   // 内容没变就不动 DOM：SSE 推送频率高，避免每次重建状态栏节点。
   const signature = `${m.provider}/${m.modelId}|${state?.projects?.length ?? 0}|${noKey}`;
@@ -551,6 +580,26 @@ function renderStatus() {
       (noKey ? ' · <span style="color:#d29922">⚠ 未配置 API Key</span>' : "");
   }
   document.getElementById("new-project").disabled = noKey;
+  renderMaintenanceBanner();
+}
+
+/** 维护横幅（票 #188 AC-1/AC-3）：按快照里的 maintenance 标记显隐，步骤文案与清理抽屉共用
+ *  cleanupStepLabel。标记消失（维护结束）后下一次快照渲染时横幅自动移除。 */
+function renderMaintenanceBanner() {
+  const banner = document.getElementById("maintenance-banner");
+  if (!banner) return;
+  const m = state?.maintenance;
+  if (!m || typeof m !== "object") {
+    if (!banner.classList.contains("hidden")) {
+      banner.classList.add("hidden");
+      banner.textContent = "";
+    }
+    return;
+  }
+  const step = m.step ? cleanupStepLabel(m.step) : "准备中";
+  const recovering = m.recovering ? "，故障恢复中" : "";
+  banner.textContent = `🔧 维护中（${step}）：界面显示的是最近一次可用数据${recovering}，维护结束后自动恢复。`;
+  banner.classList.remove("hidden");
 }
 
 // ─── 快照差异比对（P0-1）──────────────────────────────────────────────────────
@@ -588,6 +637,8 @@ function diffSnapshot(prev, next) {
   if (!sameJson(prev.agentsStatus, next.agentsStatus)) diff.agents = true;
   if (!sameJson(prev.assistantStatus, next.assistantStatus)) diff.agents = true;
   if (!sameJson(prev.model, next.model) || prev.hasKey !== next.hasKey) diff.status = true;
+  // 票 #188：维护标记出现/消失/换步骤都要重走状态栏 + 横幅渲染（AC-1/AC-3）。
+  if (!sameJson(prev.maintenance ?? null, next.maintenance ?? null)) diff.status = true;
 
   const prevMap = new Map((prev.conversations ?? []).map((c) => [String(c.id), c]));
   const nextMap = new Map((next.conversations ?? []).map((c) => [String(c.id), c]));
@@ -4428,6 +4479,110 @@ function pruneConversationRenderCache(currentKey) {
   }
 }
 
+/** 票 #176：标题栏「查看提示词」小按钮——所有会话（助理主会话 / 定时任务 / 派生子 Agent / 手动）
+ *  都显示，点击打开只读提示词弹窗（全程只读，不触发生成）。 */
+function createPromptViewButton(conv) {
+  const btn = el("button", "view-context-compact view-prompt-btn", "查看提示词");
+  btn.type = "button";
+  btn.title = "查看该会话当前生效的提示词";
+  btn.onclick = () => openPromptModal(conv);
+  return btn;
+}
+
+/** 票 #176：提示词弹窗文本区域内容——提示词全文（按模型实际收到的顺序拼接），
+ *  后接分隔行与当前生效工具清单（每工具一行：名称 + 描述首行）；
+ *  尚无请求时展示降级文案并附会话创建时快照的角色提示词（AC-7）。 */
+function derivePromptAreaText(data) {
+  const blocks = [];
+  const prompt = String(data?.prompt ?? "");
+  if (prompt.length > 0) {
+    blocks.push(prompt);
+  } else {
+    blocks.push("本会话尚未产生请求，没有生效中的提示词");
+    const instructions = String(data?.instructions ?? "").trim();
+    if (instructions) blocks.push(instructions);
+  }
+  const tools = Array.isArray(data?.tools) ? data.tools : [];
+  if (tools.length > 0) {
+    const lines = ["── 当前生效的工具 ──"];
+    for (const tool of tools) {
+      const name = String(tool?.name ?? "");
+      const firstLine = String(tool?.description ?? "").split("\n")[0].trim();
+      lines.push(firstLine ? `${name} — ${firstLine}` : name);
+    }
+    blocks.push(lines.join("\n"));
+  }
+  return blocks.join("\n\n");
+}
+
+/** 票 #176：提示词查看弹窗——只读文本区域 + 复制按钮；关闭按钮 / 点遮罩 / Esc 均可关闭。
+ *  接口失败或会话不存在都只在弹窗内提示，不打断会话页其它部分（AC-8/AC-9）。 */
+async function openPromptModal(conv) {
+  const overlay = el("div", "drawer-submodal-backdrop");
+  const modal = el("div", "drawer-submodal prompt-modal");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.tabIndex = -1;
+  modal.appendChild(el("h3", "", `查看提示词 · 会话 #${conv.id}`));
+
+  const source = el("div", "muted prompt-source", "加载中…");
+  const area = document.createElement("textarea");
+  area.className = "prompt-area";
+  area.readOnly = true;
+  area.rows = 16;
+  area.value = "加载中…";
+  const status = el("div", "muted prompt-status", "");
+  modal.append(source, area, status);
+
+  const actions = el("div", "form-actions");
+  const copyBtn = el("button", "btn-secondary", "复制");
+  copyBtn.type = "button";
+  const closeBtn = el("button", "btn-primary", "关闭");
+  closeBtn.type = "button";
+  actions.append(copyBtn, closeBtn);
+  modal.appendChild(actions);
+
+  const onKeydown = (event) => {
+    if (event.key !== "Escape") return;
+    close();
+  };
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener("keydown", onKeydown);
+  };
+  copyBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(area.value);
+      status.textContent = "已复制";
+    } catch (error) {
+      status.textContent = `复制失败：${error.message}`;
+    }
+  };
+  closeBtn.onclick = close;
+  overlay.onclick = (event) => { if (event.target === overlay) close(); };
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+  document.addEventListener("keydown", onKeydown);
+
+  try {
+    const res = await fetch(`/api/prompt?id=${encodeURIComponent(conv.id)}`);
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 404) {
+      source.textContent = `来源：会话 #${conv.id}`;
+      area.value = "会话不存在";
+    } else if (!res.ok) {
+      source.textContent = `来源：会话 #${conv.id}`;
+      area.value = `提示词读取失败：${data.error || res.status}`;
+    } else {
+      source.textContent = `来源：会话 #${conv.id} 最近一次实际发送 · 模型 ${data.model ?? "未知"}`;
+      area.value = derivePromptAreaText(data);
+    }
+  } catch (error) {
+    source.textContent = `来源：会话 #${conv.id}`;
+    area.value = `提示词读取失败：${error.message}`;
+  }
+}
+
 function renderConversation(view) {
   const conv = state.conversations.find((c) => c.id === selected.id);
   if (!conv) {
@@ -4465,6 +4620,7 @@ function renderConversation(view) {
   head.appendChild(titleSpan);
   head.appendChild(el("span", "view-sub", sub));
   head.appendChild(renderContextBar(conv));
+  head.appendChild(createPromptViewButton(conv));
   const stopBtn = el("button", "btn-danger view-stop", "终止会话");
   stopBtn.type = "button";
   stopBtn.title = "终止当前会话正在进行的任务";
@@ -6237,7 +6393,8 @@ async function renderDrawerAgents(panel) {
   panel.innerHTML = `<div class="drawer-loading">加载中…</div>`;
   const [{ agents }, stateRes] = await Promise.all([
     fetch("/api/global-agents").then((r) => r.json()),
-    fetch("/api/state").then((r) => r.json()),
+    // 票 #188 AC-4：状态请求先判状态码，非 2xx 不把响应体当状态。
+    fetch("/api/state").then((r) => (r.ok ? r.json() : {})),
   ]);
   const metaAgents = stateRes.metaAgents ?? [];
   const metaName = stateRes.metaProject ?? "meta";
@@ -8691,13 +8848,15 @@ function closeSse() {
 /** 重建连接前先补一次快照：即使事件流恢复不了，界面也不至于停在旧状态。 */
 function resyncSnapshot() {
   fetch("/api/state")
-    .then((r) => r.json())
+    .then((r) => (r.ok ? r.json() : null)) // 票 #188 AC-4：非 2xx 不当状态用
     .then((next) => {
       if (!next || !Array.isArray(next.conversations)) return;
-      rememberStaticVersions(next);
+      const merged = preserveSnapshotUnderMaintenance(state, next);
+      if (!merged) return;
+      rememberStaticVersions(merged);
       const prev = state;
-      const diff = diffSnapshot(prev, next);
-      state = next;
+      const diff = diffSnapshot(prev, merged);
+      state = merged;
       agentsCache = state.agentsByProject ?? {};
       schedulesCache = state.schedulesByProject ?? {};
       applySnapshotDiff(prev, diff);
@@ -8753,7 +8912,8 @@ function connectSse() {
     // 旧版全量快照原样透传。
     const merged = mergeSnapshotPayload(prev, next, heldStaticVersions);
     heldStaticVersions = merged.held;
-    next = merged.state;
+    // 票 #188 AC-1：维护标记快照的空占位不覆盖本地已有数据。
+    next = preserveSnapshotUnderMaintenance(prev, merged.state);
     const diff = diffSnapshot(prev, next);
     state = next;
     agentsCache = state.agentsByProject ?? {};

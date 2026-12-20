@@ -3,11 +3,15 @@ import { mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { AgentDoc, configure } from "@earendil-works/pi-durable";
+// 票 #176：提示词只读接口用平台自己的回放口径（pi-ai transcript replay），不另造拼接规则。
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, loadMcpConfigCached, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_EXTS, APP_ICON_MIME, mergeSourceModelLimits, dropSourceModelLimits } from "./io.mjs";
 import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, resolveSkills, projectSkillsDir, USER_SKILLS_DIR, BUILTIN_SKILLS_DIR } from "./skills.mjs";
 import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR, projectCwd } from "./paths.mjs";
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
+// 票 #205：/api/settings 的 retry 读写校验复用票 #203 的单一事实源。
+import { parseMaxRetries, maxRetriesFromConfig } from "./retry-backoff.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig, modelGateOf } from "./harness.mjs";
@@ -340,6 +344,39 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         const summary = await conversationContextSummary(harness, conversation);
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(JSON.stringify(summary));
+      },
+    },
+    // 会话提示词查看（票 #176）：按会话 id 回放当前上下文的系统消息，返回当前生效的
+    // 提示词全文与工具清单。全程只读：不写任何会话数据、不触发生成。
+    // 回放口径直接用 pi-ai 的 transcript replay（首个全量基线 + 增量补丁，含 null 删除），
+    // 与平台发送路径同一套函数，保证接口返回与平台回放结果逐字相同。
+    "/api/prompt": {
+      method: "GET",
+      async handler(req, res) {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const id = url.searchParams.get("id");
+        const conversation = id ? await harness.conversation(id, context) : undefined;
+        if (!conversation) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "会话不存在" }));
+        }
+        const view = await conversation.context(context);
+        const messages = view.messages ?? [];
+        const prompt = getCurrentSystemPrompt(messages);
+        const tools = getCurrentTools(messages).map((tool) => ({
+          name: tool.name,
+          description: String(tool.description ?? ""),
+        }));
+        // 会话创建时快照的角色提示词（AgentDoc.instructions）：尚无请求时前端拿它做降级展示（AC-7）。
+        const agent = await harness.snapshot(AgentDoc, Number(conversation.id), context).catch(() => undefined);
+        const ref = agent?.model;
+        sendJson(res, 200, {
+          conversationId: String(conversation.id),
+          model: ref ? `${ref.provider}/${ref.modelId}` : null,
+          prompt,
+          tools,
+          instructions: agent?.instructions ?? null,
+        });
       },
     },
     // 手动压缩：唯一的压缩入口（自动压缩已关）。忙碌时 durable 会排到下一个边界落摘要。
@@ -1125,6 +1162,9 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
               input: m.input ?? ["text"], contextWindow: m.contextWindow, maxTokens: m.maxTokens,
             })),
             enabledModels: enabledModelIds(cfg, id),
+            // retry（票 #205 AC-2/AC-4）：读回当前生效的额外重试次数；
+            // 未配置/非法值按缺省 8（maxRetriesFromConfig 口径，0 按 0）。
+            retry: { maxRetries: maxRetriesFromConfig(cfg, id) },
           }));
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({
@@ -1147,6 +1187,24 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         const id = String(input.id ?? input.provider ?? "").trim();
         const old = await loadConfig();
         const existing = old.providers?.[id] ?? null;
+        // retry（票 #205 AC-1/AC-3）：严格校验——非法（负数/小数/非数字/>100）
+        // 返回 400 并说明原因；未传 retry（旧客户端）保留已有配置不抹掉。
+        let retryInput;
+        if (input.retry !== undefined && input.retry !== null) {
+          if (typeof input.retry !== "object" || Array.isArray(input.retry)) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ error: `providers.${id}.retry 非法：期望对象，收到 ${typeof input.retry}` }));
+          }
+          retryInput = { ...input.retry };
+          if (retryInput.maxRetries !== undefined) {
+            try {
+              retryInput.maxRetries = parseMaxRetries(retryInput.maxRetries, id);
+            } catch (error) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              return res.end(JSON.stringify({ error: error.message }));
+            }
+          }
+        }
         let entry;
         try {
           entry = validateSourceEntry(id, input, { existing: existing ? { ...existing, id } : null });
@@ -1157,6 +1215,11 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         // 掩码星号 / 空值 = 保留已存 key（前端不回显明文）。
         if (input.apiKey === undefined || input.apiKey === null || input.apiKey === "" || /^\*+$/.test(input.apiKey)) {
           entry.apiKey = existing?.apiKey ?? "";
+        }
+        // retry（票 #205）：传了就合并写入（合法值已校验），没传保留已有配置。
+        if (retryInput !== undefined) {
+          entry.retry = { ...(existing?.retry ?? {}), ...retryInput };
+          if (Object.keys(entry.retry).length === 0) delete entry.retry;
         }
         const next = {
           version: 4,

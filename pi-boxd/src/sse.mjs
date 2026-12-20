@@ -1,4 +1,6 @@
-// SSE 长连接加固：心跳 / 错误降级 / 失败自断。
+// SSE 长连接加固：心跳 / 错误降级 / 失败自断 / 按协商压缩。
+import { createGzip, constants as zlibConstants } from "node:zlib";
+import { acceptsGzip } from "./compress.mjs";
 //
 // 背景：pi-durable-web 内建的 /api/events 只在快照变化时写数据，没有心跳，
 // 快照抛错时写 `event: error`。这三种情况都会让连接「看起来还活着、其实已经死了」：
@@ -187,13 +189,30 @@ export function installSseHeartbeat(server, { getSnapshot, getSnapshotParts, ...
   return server;
 
   function openEventStream(req, res) {
+    // 事件流压缩协商（票 #166）：compress.mjs 的通用压缩层刻意排除 SSE（整响应缓冲
+    // 会毁掉实时性），所以压缩在这里做：zlib 流式压缩 + 每帧 Z_SYNC_FLUSH，
+    // 数据帧到达即刷出字节、客户端立即可解码（AC-2），不整段缓冲。
+    // 协商不成立（客户端未声明 gzip）→ 原样明文，行为与从前完全一致。
+    const gz = acceptsGzip(req.headers?.["accept-encoding"]) ? createGzip() : null;
+    if (gz) {
+      gz.on("data", (chunk) => {
+        try {
+          res.write(chunk);
+        } catch {
+          stop();
+        }
+      });
+      gz.on("error", () => stop());
+    }
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
-      // no-transform：别让中间层改编码，SSE 一旦被 gzip 缓冲就失去实时性
+      // no-transform：别让中间层再改编码（源站已按协商压好，代理不该动）
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
       // nginx（DSM 反向代理）见到这个头就不做响应缓冲
       "X-Accel-Buffering": "no",
+      // 压缩成立时才补的两个头（AC-1/AC-4）：编码声明 + 按 Accept-Encoding 分桶。
+      ...(gz ? { "Content-Encoding": "gzip", Vary: "Accept-Encoding" } : {}),
     });
     let closed = false;
     let lastJson = "";
@@ -213,6 +232,13 @@ export function installSseHeartbeat(server, { getSnapshot, getSnapshotParts, ...
       closed = true;
       clearInterval(tick);
       clearInterval(beat);
+      // 收尾 best-effort：把 deflate 尾部刷完再关连接；连接已在关，丢尾字节无妨——
+      // 客户端（EventSource）会重连并重新走一次协商。
+      try {
+        gz?.end();
+      } catch {
+        // 忽略
+      }
       try {
         res.end();
       } catch {
@@ -222,7 +248,13 @@ export function installSseHeartbeat(server, { getSnapshot, getSnapshotParts, ...
     const write = (chunk) => {
       if (closed) return false;
       try {
-        res.write(chunk);
+        if (gz) {
+          gz.write(chunk);
+          // Z_SYNC_FLUSH（非终止刷新）：本帧字节立刻过网，不等 deflate 窗口攒满（AC-2）。
+          gz.flush(zlibConstants.Z_SYNC_FLUSH);
+        } else {
+          res.write(chunk);
+        }
         return true;
       } catch {
         stop();
