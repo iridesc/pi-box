@@ -1555,16 +1555,24 @@ export function renderSessions() {
       ? "嵌套 Agent 不能直接新建会话，必须由它的上级派发"
       : `为${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : ` Agent ${actor.actorName}`}新建独立会话`;
   if (!actor) {
+    // 票 #264：未选中 actor → 身份条隐藏（不删节点）；列表仍显示空提示。
+    const contextBar = document.getElementById("session-context");
+    if (contextBar) contextBar.hidden = true;
     body.replaceChildren(el("div", "session-empty", "请在第一栏选择一个助理或 Agent，这里会显示它的全部会话。"));
     sessionItemNodes.clear();
     sessionBucketNodes.clear();
     return;
   }
-  const heading = el("div", "session-context");
-  heading.appendChild(el("strong", "", `${actorIcon(actor.project, actor.actorType, actor.actorName)} ${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : actor.actorName}`));
-  heading.appendChild(el("span", "", actor.project));
-  if (nestedActor) heading.appendChild(el("span", "muted", "嵌套 Agent 只能由上级派发，不能直接建会话"));
-  body.replaceChildren(heading);
+  // 票 #264：身份条在 panel-head 里，只 patch 内容/显隐，不重建栏头。
+  const contextBar = document.getElementById("session-context");
+  if (contextBar) {
+    contextBar.hidden = false;
+    contextBar.replaceChildren(
+      el("strong", "", `${actorIcon(actor.project, actor.actorType, actor.actorName)} ${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : actor.actorName}`),
+      el("span", "", actor.project),
+    );
+    if (nestedActor) contextBar.appendChild(el("span", "muted", "嵌套 Agent 只能由上级派发，不能直接建会话"));
+  }
   const conversations = actorConversationList(actor);
   // 票 #385 AC-3：消费 convCoverage——快照标记为不完整子集（included < total）
   // 时才异步补拉该 actor 的历史会话，拉到后重绘（#167 AC-2）；

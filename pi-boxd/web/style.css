@@ -103,6 +103,16 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .session-empty { padding: 24px 12px; color: #6e7681; line-height: 1.7; text-align: center; }
 .session-context { padding: 8px 10px; margin-bottom: 6px; color: #8b949e; border-bottom: 1px solid #21262d; }
 .session-context strong { display: block; margin-bottom: 3px; color: #e6edf3; }
+/* 票 #264：身份条挪进 panel-head（标题行下方的第二行），不随会话列表滚动。
+   栏头双行排布；隐藏用 hidden 属性/模式 class 驱动，不删节点。 */
+.panel-head-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.panel-head .session-context {
+  display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+  padding: 0; margin: 0; border-bottom: none; font-size: 11px; line-height: 1.4;
+}
+.panel-head .session-context strong { display: inline; margin: 0; }
+.session-context[hidden] { display: none; }
+body.mode-files #session-context, body.mode-reports #session-context { display: none; }
 /* 票 #150 AC-1：行首不再有独立圆点列，标题从左侧对齐。 */
 .session-item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px 6px; padding: 9px 8px; margin-bottom: 4px; border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
 .session-rename, .session-delete {

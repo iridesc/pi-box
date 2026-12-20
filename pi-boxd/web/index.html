@@ -156,7 +156,11 @@
 
     <section id="panel-sessions">
       <div class="panel-head">
-        <h2 id="sessions-title">会话</h2>
+        <div class="panel-head-main">
+          <h2 id="sessions-title">会话</h2>
+          <!-- 票 #264：actor 身份条固定在栏头（不随会话列表滚动）；内容由 renderSessions patch。 -->
+          <div id="session-context" class="session-context" hidden></div>
+        </div>
         <div class="panel-head-actions">
           <button id="new-conversation" type="button" disabled>＋ 新建会话</button>
         </div>
