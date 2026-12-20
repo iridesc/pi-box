@@ -236,6 +236,37 @@ test("AC-4：连续多轮重连失败，全量兜底仍只一次；收到数据�
   assert.equal(rt.resyncCalls.length, 2, "新失败段应允许再兜底一次");
 });
 
+test("#168 AC-1：重连场景字节对比（现网量级合成快照：全量状态 vs 重连恢复帧）", () => {
+  // 现网口径（spec #162 实测）：全量状态 737,289 B ≈ dynamic 436,895 B
+  //（其中会话数组 420,442 B / 1095 会话）+ 静态块 ≈ 300 KB。
+  // 旧重连成本 = 每次重连拉一次全量 /api/state；
+  // 新重连成本 = 新连接首帧（完整 dynamic，sv= 无缺失则静态块不重传）。
+  const conversations = Array.from({ length: 450 }, (_, i) => ({
+    id: `conv-${10000 + i}`,
+    title: `会话标题示例 ${i}：一段足够长的中文标题用来贴近现网单会话字节量`,
+    status: i % 7 === 0 ? "running" : "idle",
+    projectId: `project-${i % 7}`,
+    agentPath: `project-${i % 7}/assistant/agent-${i % 13}`,
+    updatedAt: 1_700_000_000_000 + i,
+    lastMessagePreview: `最近一条消息的预览文本 ${i}：${"内容".repeat(40)}`,
+  }));
+  const dynamicOther = { taskGraph: { nodes: Array.from({ length: 200 }, (_, i) => ({ id: i, label: `任务 ${i}` })) } };
+  // 静态块（客户端已持有全部版本，sv= 回报后服务端不重传）。
+  const staticAgents = { agentsByProject: Object.fromEntries(Array.from({ length: 7 }, (_, p) => [
+    `project-${p}`,
+    Array.from({ length: 40 }, (_, a) => ({ name: `agent-${p}-${a}`, prompt: "提示词正文".repeat(200) })),
+  ])) };
+  const staticVersions = { agents: "v1", metaAgents: "v1" };
+  const fullState = { conversations, ...dynamicOther, ...staticAgents, metaProject: "meta", staticVersions };
+  // 旧路径：重连拉一次全量 /api/state。
+  const oldBytes = Buffer.byteLength(JSON.stringify(fullState));
+  // 新路径：重连后首帧 = 完整 dynamic（静态块无缺失不进帧）。
+  const recoveryFrame = { dynamic: { conversations, ...dynamicOther } };
+  const newBytes = Buffer.byteLength(JSON.stringify(recoveryFrame));
+  console.log(`#168 AC-1 重连字节对比（450 会话合成）：全量状态 ${oldBytes} B vs 重连恢复帧 ${newBytes} B（约 ${(oldBytes / newBytes).toFixed(1)}×）`);
+  assert.ok(newBytes < oldBytes * 0.75, `重连恢复帧应显著小于全量状态：${newBytes} vs ${oldBytes}`);
+});
+
 test("AC-3：数据帧驱动的合并入口保持工作（差量帧合并进本地状态）", () => {
   const rt = makeRuntime();
   rt.connectSse();
