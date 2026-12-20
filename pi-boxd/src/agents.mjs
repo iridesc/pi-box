@@ -5,12 +5,12 @@
 //   元项目（meta）与业务项目同一套规则，不再有「API 禁写」特例；
 //   全局 Agent 库已废除（spec #153）。
 //   层级语义不变：路径层级决定父子关系（ADR-0001，介质从目录变为 family key）。
-import { readdir, readFile, writeFile, mkdir, unlink, rename, rm, stat, realpath } from "node:fs/promises";
-import { join, dirname, resolve, sep } from "node:path";
-import { PROJECTS_DIR, GLOBAL_AGENTS_DIR, META_PROJECT, META_DIR, META_AGENTS_DIR } from "./paths.mjs";
+import { readdir, readFile, writeFile, mkdir, unlink, stat } from "node:fs/promises";
+import { join, dirname } from "node:path";
+import { PROJECTS_DIR, META_PROJECT, META_DIR } from "./paths.mjs";
 import { currentModel, models, resolveModelRef } from "./model.mjs";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import { AgentPathError, assertDirectChild, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
+import { assertDirectChild, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 import { buildHeredityChain, renderAgentHeredityPrompt } from "./heredity.mjs";
 import {
   agentDefKey,
@@ -980,73 +980,6 @@ export async function listProjects() {
   });
 }
 
-/** agent 根目录（某个 scope 下所有 Agent 定义所在目录）。 */
-export function agentRootDir(projectName, scope) {
-  if (scope === "meta") return META_AGENTS_DIR;
-  if (scope === "global") return GLOBAL_AGENTS_DIR;
-  return join(PROJECTS_DIR, projectName, ".pi", "agents");
-}
-
-/**
- * agent 定义文件路径（按 scope）—— **路径解析的唯一实现**。
- *
- * 身份 = 路径：项目内用相对路径（如 "research/web"），落在
- * <project>/.pi/agents/research/web.md。全局库与元项目同规则。
- *
- * 路径规范化统一走 agent-paths.mjs：拒绝 ..、绝对路径、空段、非法字符。
- * 读定义、写定义、派发查找三条路径都调这里 → 答案必然一致。
- */
-export function agentFilePath(projectName, agentPath, scope) {
-  const segments = normalizeAgentPath(agentPath);
-  // 全局 Agent 库保持扁平（ADR-0002）：不参与嵌套。
-  if (scope === "global" && segments.length > 1) {
-    throw new AgentPathError(`全局 Agent 库保持扁平，不支持嵌套路径：${segments.join("/")}`);
-  }
-  const file = `${segments.pop()}.md`;
-  return join(agentRootDir(projectName, scope), ...segments, file);
-}
-
-/**
- * 解析后的真实路径必须落在 agent 根目录内（防符号链接逃逸）。
- *
- * 为什么需要：目录树是层级边界；一个指向外部的符号链接会让"层级"变成谎言
- * —— 模型能通过派发读到根目录之外的文件。检查的是 realpath（解引用后），
- * 不是字面路径。
- *
- * 文件不存在时 realpath 会失败 → 退回到字面路径的规范化检查
- * （新建文件走这条路）。
- */
-export async function assertWithinAgentRoot(rootDir, filePath) {
-  const root = await realpath(rootDir).catch(() => resolve(rootDir));
-  let target;
-  try {
-    target = await realpath(filePath);
-  } catch {
-    // 还不存在：检查将要创建的父目录（最近的已存在祖先）。
-    let dir = dirname(filePath);
-    for (;;) {
-      try {
-        target = await realpath(dir);
-        break;
-      } catch {
-        const parent = dirname(dir);
-        if (parent === dir) {
-          target = resolve(dir);
-          break;
-        }
-        dir = parent;
-      }
-    }
-  }
-  const normalizedRoot = root.endsWith(sep) ? root : root + sep;
-  if (target !== root && !target.startsWith(normalizedRoot)) {
-    throw new AgentPathError(
-      `Agent 路径越出了 Agent 根目录（可能是符号链接指向外部）：${filePath}`,
-    );
-  }
-  return target;
-}
-
 /** 保存 agent 定义（数据库）。agentPath 是相对路径（如 "research/web"）；未传时用 name。
  *  未传 icon / reports / mcpTools / spawnSession / heredity / compaction 时保留已有值，
  *  避免在编辑器里改配置时把它们冲掉（合并语义由 agent-def-store 统一实现，
@@ -1124,81 +1057,6 @@ export async function saveAgentWithRollback(projectName, {
     }
     throw error;
   }
-}
-
-/** 路径是否存在（文件或目录）。 */
-async function pathExists(target) {
-  try {
-    await stat(target);
-    return true;
-  } catch (error) {
-    if (error?.code === "ENOENT") return false;
-    throw error;
-  }
-}
-
-/** 全局 Agent 改名后，迁移各项目助理里的授权引用。 */
-async function migrateGlobalAgentReferences(oldName, newName) {
-  for (const project of await listProjects()) {
-    if (project === META_PROJECT) continue;
-    const assistant = await loadAssistant(project);
-    if (!(assistant.agents ?? []).includes(oldName)) continue;
-    const agents = assistant.agents.map((name) => name === oldName ? newName : name);
-    await saveAssistantFile(project, { ...assistant, agents: [...new Set(agents)] });
-  }
-}
-
-/** 重命名 / 移动一个 Agent：定义文件与整个下级目录一起搬家（层级关系不变，票 #11）。
- *  目标位置已存在（文件或下级目录）→ 拒绝，不覆盖别人的配置。
- *  不能移到自己或自己的后代之下（会造环）。全局库保持扁平，同时迁移各项目助理引用。 */
-export async function renameAgentSubtree(projectName, oldPath, newPath, scope, { rename: renameFn = rename } = {}) {
-  const oldCanonical = canonicalAgentPath(oldPath);
-  const newCanonical = canonicalAgentPath(newPath);
-  if (oldCanonical === newCanonical) return agentFilePath(projectName, newCanonical, scope);
-  if (newCanonical.startsWith(`${oldCanonical}/`)) {
-    throw new Error(`不能把 Agent 移到自己或自己的后代之下：${oldCanonical} → ${newCanonical}`);
-  }
-  const rootDir = agentRootDir(projectName, scope);
-  const oldFile = agentFilePath(projectName, oldCanonical, scope);
-  const newFile = agentFilePath(projectName, newCanonical, scope);
-  await assertWithinAgentRoot(rootDir, oldFile);
-  await assertWithinAgentRoot(rootDir, newFile);
-  if (await pathExists(newFile)) throw new Error(`目标位置已存在 Agent “${newCanonical}”`);
-  const newChildDir = newFile.replace(/\.md$/, "");
-  if (await pathExists(newChildDir)) throw new Error(`目标位置已存在 Agent 目录 “${newCanonical}”`);
-  const oldChildDir = oldFile.replace(/\.md$/, "");
-  let hasChildDir = false;
-  try {
-    hasChildDir = (await stat(oldChildDir)).isDirectory();
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  if (hasChildDir) await assertWithinAgentRoot(rootDir, newChildDir);
-  await mkdir(dirname(newFile), { recursive: true });
-  let fileMoved = false;
-  let dirMoved = false;
-  try {
-    await renameFn(oldFile, newFile);
-    fileMoved = true;
-    if (hasChildDir) {
-      await renameFn(oldChildDir, newChildDir);
-      dirMoved = true;
-    }
-    if (scope === "global") await migrateGlobalAgentReferences(oldCanonical, newCanonical);
-  } catch (error) {
-    // 迁移自身分多步（定义文件 → 下级目录 → 全局授权引用）；任一步失败立即逆序回滚，
-    // 避免留下「文件已搬、目录还在原地」的半提交状态。
-    try {
-      if (scope === "global") await migrateGlobalAgentReferences(newCanonical, oldCanonical);
-      if (dirMoved) await renameFn(newChildDir, oldChildDir);
-      if (fileMoved) await renameFn(newFile, oldFile);
-    } catch (rollbackError) {
-      console.error(`[agents] Agent 迁移失败且回滚未完成 ${projectName || scope}/${oldCanonical} → ${newCanonical}: ${rollbackError.message}`);
-      throw new Error(`Agent 迁移失败且回滚未完成：${error.message}（回滚错误：${rollbackError.message}）`, { cause: error });
-    }
-    throw error;
-  }
-  return newFile;
 }
 
 /** 删除前的只读影响面：目标本体 + 它的整棵子树（不修改任何定义）。

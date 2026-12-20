@@ -10,8 +10,6 @@ const _piBoxdDir = basename(_srcDir) === "src" ? dirname(_srcDir) : _srcDir;
 export const WORKSPACE = process.env.PI_BOX_WORKSPACE ?? "/workspace";
 // 默认 = WORKSPACE（每个子目录 = 一个项目）；可通过 PI_BOX_PROJECTS_DIR 覆盖
 export const PROJECTS_DIR = process.env.PI_BOX_PROJECTS_DIR ?? WORKSPACE;
-// 全局 agent 库（所有项目共享），位于工作区的 .pi-box/agents/
-export const GLOBAL_AGENTS_DIR = join(WORKSPACE, ".pi-box", "agents");
 // 元项目（pi-box-expert）：身份特殊的"管理员项目"，不存于 PROJECTS_DIR。
 // 助理与Agent 都在用户 HOME 下；与业务项目物理隔离，业务项目助理看不到这里的直属 Agent。
 // 可用 PI_BOX_META_DIR 覆盖。
