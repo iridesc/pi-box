@@ -14,7 +14,7 @@ import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProv
 // 票 #205：/api/settings 的 retry 读写校验复用票 #203 的单一事实源。
 import { parseMaxRetries, maxRetriesFromConfig } from "./retry-backoff.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig, modelGateOf } from "./harness.mjs";
 import { ConversationMeta, setConversationMeta } from "./extension.mjs";
 import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
@@ -1643,6 +1643,29 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           await syncAfterConfigChange(harness, { scope: "project", projectName: project, agentName: null });
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, file }));
+        } catch (error) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error.message }));
+        }
+      },
+    },
+    // 票 #179：只改助理名字的独立写入入口——不经整份助理保存链路，
+    // 只改 name 字段（模型/工具/Skills/直属 Agent/报告组/提示词不动）。
+    // 名字：空字符串 = 清空（回落默认名）；非法值 400 + 可读错误。
+    "/api/assistant/rename": {
+      methods: ["POST"],
+      async handler(req, res) {
+        try {
+          const { project, name } = await readBody(req);
+          if (!project) {
+            res.writeHead(400);
+            res.end(JSON.stringify({ error: "缺少 project" }));
+            return;
+          }
+          const renamed = await renameAssistant(project, name ?? "");
+          await syncAfterConfigChange(harness, { scope: "project", projectName: project, agentName: null });
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, name: renamed }));
         } catch (error) {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: error.message }));

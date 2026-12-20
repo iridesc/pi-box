@@ -5,6 +5,7 @@ import {
   answerText,
   listAgents,
   loadAssistant,
+  assistantDisplayName,
   loadEnabledAgentDef,
   resolveAgentModel,
   resolveAgentTools,
@@ -149,7 +150,8 @@ export async function resolveScheduleRole(project, agentRef) {
     const assistantCompaction = compactionForModel(assistant, assistantModel);
     return {
       actorType: "assistant",
-      actorName: "助理",
+      // 票 #179 AC-7：定时任务助理会话的 actorName 取助理当前名字。
+      actorName: assistantDisplayName(project, assistant),
       agentPath: null,
       agentDepth: 0,
       config: {

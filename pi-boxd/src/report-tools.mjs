@@ -12,7 +12,7 @@ import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import { projectFromCwd, publicUrl } from "./paths.mjs";
-import { loadActorAgentDef, loadAssistant } from "./agents.mjs";
+import { loadActorAgentDef, loadAssistant, assistantDisplayName } from "./agents.mjs";
 import { ConversationMeta } from "./extension.mjs";
 import { projectRoot } from "./files.mjs";
 import {
@@ -28,8 +28,10 @@ import {
 /** 工具返回给模型的正文上限，避免一份大报告把上下文挤爆。 */
 const READ_CLAMP = 20_000;
 
-/** 当前会话的「项目 + 角色 + 绑定的报告组白名单」。 */
-async function actorOf(api, ctx) {
+/** 当前会话的「项目 + 角色 + 绑定的报告组白名单」。
+ * 导出说明：仅导出给 assistant-name.test.mjs 直接断言报告 actor 取助理名
+ *（票 #179 AC-8）；生产调用都在本模块内部。 */
+export async function actorOf(api, ctx) {
   const meta = await api.snapshot(ConversationMeta, api.conversationId, ctx);
   const project = meta?.project ?? projectFromCwd(api.env?.cwd);
   if (!project) throw new Error("无法确定当前项目，报告功能不可用");
@@ -44,7 +46,8 @@ async function actorOf(api, ctx) {
   // 助理（含 actorType 为空的历史主会话）
   const assistant = await loadAssistant(project);
   const reports = (assistant.reports ?? []).filter(Boolean);
-  return { project, actor: actorName || "助理", reports };
+  // 票 #179 AC-8：报告的 actor 取助理当前名字（不再是字面量「助理」）。
+  return { project, actor: assistantDisplayName(project, assistant), reports };
 }
 
 /** 决定这次操作落到哪个报告组：显式传的必须在白名单内；只绑一个就自动用它。 */

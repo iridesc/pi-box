@@ -652,12 +652,80 @@ export async function loadAgentDef(projectName, agentPath) {
   if (!isAgentDefStoreBound()) return null; // 纯逻辑场景：存储层未绑定 = 没有定义
   const def = await getAgentDef(projectName, canonical);
   if (def === null) return null;
+  // 票 #179：存储层 def 新增了 name 字段（助理专用）；Agent 的名字恒由
+  // 路径末段派生，展开顺序保证它覆盖存储层的 name（Agent 身份 = 路径）。
   return {
+    ...def,
     name: canonical.split("/").pop(),
     path: canonical,
     scope: projectName === META_PROJECT ? "meta" : "project",
-    ...def,
   };
+}
+
+/** 助理默认名（票 #179）：未写入名字时的回落值。 */
+export function assistantDefaultName(projectName) {
+  return projectName === META_PROJECT ? "元项目助理" : "助理";
+}
+
+/** 助理当前生效的显示名（票 #179）：定义里写了用写的，否则回落默认名。 */
+export function assistantDisplayName(projectName, assistant) {
+  const name = typeof assistant?.name === "string" ? assistant.name.trim() : "";
+  return name || assistantDefaultName(projectName);
+}
+
+/** 助理名字长度上限（票 #179 AC-4）。 */
+export const ASSISTANT_NAME_MAX_LENGTH = 32;
+
+/**
+ * 校验并规范化助理名字（票 #179 AC-4/AC-5）：
+ * - null / undefined / 空字符串 → null（清空，回落默认名）；
+ * - 纯空白、含控制字符、超过 32 字符 → 报错（可读错误）；
+ * - 合法（中日韩文字、数字、空格与常见标点）→ 去掉首尾空白后的字符串。
+ */
+export function normalizeAssistantName(raw) {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const value = String(raw);
+  if (/[\u0000-\u001F\u007F]/.test(value)) {
+    throw new Error("助理名字不能包含控制字符");
+  }
+  const trimmed = value.trim();
+  if (!trimmed) throw new Error("助理名字不能是纯空白");
+  if (Array.from(trimmed).length > ASSISTANT_NAME_MAX_LENGTH) {
+    throw new Error(`助理名字不能超过 ${ASSISTANT_NAME_MAX_LENGTH} 字符`);
+  }
+  return trimmed;
+}
+
+/**
+ * 助理名字唯一性（票 #179 AC-6）：与项目内 Agent 重名报错并说明与谁冲突。
+ * 覆盖根层 Agent（name 即路径）与嵌套 Agent（路径末段同名也算冲突）。
+ */
+export async function assertAssistantNameUnique(projectName, name) {
+  if (!name) return;
+  const tree = await listAgentTree(projectName);
+  const clash = tree.find((node) => node.name === name || node.path.split("/").pop() === name);
+  if (clash) {
+    throw new Error(`助理名字与项目 Agent「${clash.path}」重名，请换一个名字`);
+  }
+}
+
+/**
+ * 只改助理名字的独立写入入口（票 #179 AC-3）：不经过整份助理保存链路，
+ * 只改 name 字段，模型/工具/Skills/直属 Agent/报告组/提示词等其它字段不动。
+ * 改名后新建/下次派发的会话生效，运行中的会话不热更新（AC-9：会话配置在创建时快照）。
+ */
+export async function renameAssistant(projectName, rawName) {
+  const name = normalizeAssistantName(rawName);
+  await assertAssistantNameUnique(projectName, name);
+  const existing = await getAgentDef(projectName, null);
+  if (existing === null) {
+    // 从未配置过的助理：名字本来就是默认值。清空 = 无事发生；
+    // 要起名先保存一次助理配置（避免创建出只有名字、工具为 null 的半定义）。
+    if (name === null) return assistantDefaultName(projectName);
+    throw new Error("助理定义尚不存在；请先保存一次助理配置再改名");
+  }
+  await updateAgentDef(projectName, null, { name });
+  return name ?? assistantDefaultName(projectName);
 }
 
 // ── 层级树（路径层级 = 层级的唯一事实来源，ADR-0001 语义不变，票 #156 起介质是 family key） ──
@@ -841,6 +909,7 @@ export async function loadAssistant(projectName) {
   const def = isAgentDefStoreBound() ? await getAgentDef(projectName, null) : null;
   if (def === null) {
     return {
+      name: null,
       model: null,
       tools: projectName === META_PROJECT
         ? [...new Set([...META_ASSISTANT_REQUIRED_TOOLS, ...DEFAULT_ASSISTANT_TOOLS])]
@@ -858,6 +927,7 @@ export async function loadAssistant(projectName) {
     };
   }
   return {
+    name: def.name ?? null,
     model: def.model,
     // 元项目助理：强制工具不可关闭（见 META_ASSISTANT_REQUIRED_TOOLS）。
     tools: projectName === META_PROJECT
@@ -889,11 +959,16 @@ export function describeForcedSpawnSession(mode) {
  *  + 强制子会话模式行（票 #85 AC-6）+ 遗传提示词链（系统 → 助理自己，票 #89 AC-5）。 */
 export async function assistantInstructions(projectName, assistant, agents) {
   const isMeta = projectName === META_PROJECT;
+  // 票 #179 AC-9：助理的系统提示词里带上它当前生效的名字（定义里的名字或默认名）；
+  // 自定义 instructions 时前置名字行，默认文案直接嵌进首句。
+  const displayName = assistantDisplayName(projectName, assistant);
+  const custom = assistant.instructions?.trim();
   const parts = [
-    assistant.instructions?.trim() ||
-      (isMeta
-        ? `你是 pi-box 元项目助理。管理所有业务项目、Agent、调度与配置；不允许修改业务项目会话，只能读写它们的文件。`
-        : `你是项目「${projectName}」的助理。理解客户意图，必要时用 subagent 工具把任务派发给合适的直属 Agent，并汇总结果。`),
+    custom
+      ? `你是助理「${displayName}」。${custom}`
+      : (isMeta
+        ? `你是 pi-box 元项目助理「${displayName}」。管理所有业务项目、Agent、调度与配置；不允许修改业务项目会话，只能读写它们的文件。`
+        : `你是项目「${projectName}」的助理「${displayName}」。理解客户意图，必要时用 subagent 工具把任务派发给合适的直属 Agent，并汇总结果。`),
   ];
   // agents 传的是直属 Agent 集合（listDirectAgents）；名字即派发时的目标名。
   const available = agents.map((a) => a.name);
