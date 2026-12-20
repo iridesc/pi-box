@@ -235,7 +235,6 @@ function buildEditorRuntime() {
       };
     }
     if (String(url).startsWith("/api/skills")) return { skills: [] };
-    if (String(url).startsWith("/api/global-agents")) return { agents: [] };
     if (String(url).startsWith("/api/reports")) return { groups: [] };
     return {};
   };
@@ -476,7 +475,7 @@ test("AC-2 回归：openAssistantEditor 真实渲染路径能打开（fetchMcpCo
 
 test("AC-2 回归：openAgentEditor 真实渲染路径能打开（fetchMcpConfig 返回对象，不得当数组 filter）", async () => {
   const { api, calls, dom } = buildEditorRuntime();
-  await api.openAgentEditor({ scope: "global", existing: null });
+  await api.openAgentEditor({ scope: "project", project: "demo", existing: null });
   const modal = dom.document.body.children.at(-1);
   assert.ok(modal, "编辑器弹窗应挂到 body");
   for (const item of modal.querySelectorAll(".drawer-nav-item")) item.onclick?.();
@@ -484,7 +483,7 @@ test("AC-2 回归：openAgentEditor 真实渲染路径能打开（fetchMcpConfig
 
   const dump = stripParents(modal);
   assert.doesNotMatch(dump, /TypeError|filter is not a function/, "编辑器渲染过程不得抛 TypeError");
-  assert.match(dump, /编辑全局 Agent|新建全局 Agent|全局 Agent/, "弹窗标题正常渲染");
+  assert.match(dump, /新建项目 Agent|编辑项目 Agent/, "弹窗标题正常渲染");
   assert.match(dump, /alpha（整组）/, "MCP 模块列出已连接 server");
   assert.match(dump, /off（整组）/, "MCP 模块列出已停用 server");
 
