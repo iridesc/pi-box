@@ -101,6 +101,10 @@
                       <option value="anthropic-messages">Anthropic 兼容（/v1/messages）</option>
                     </select>
                   </div>
+                  <div class="form-row">
+                    <label for="source-retry" title="模型请求失败（服务端过载 / 限流 / 网络中断等）后的自动重试次数。间隔从 1 秒开始指数递增、上限 60 秒，带 30% 抖动；不可重试的错误（配额/鉴权）不会重试。0 = 不重试。">重试次数</label>
+                    <input id="source-retry" type="number" min="0" max="100" step="1" placeholder="默认 8；0 = 不重试" title="模型请求失败（服务端过载 / 限流 / 网络中断等）后的自动重试次数。间隔从 1 秒开始指数递增、上限 60 秒，带 30% 抖动；不可重试的错误（配额/鉴权）不会重试。0 = 不重试。">
+                  </div>
                   <div class="form-row"><label for="source-key">API Key</label><input id="source-key" type="password" placeholder="未改动时留空保留原 key"></div>
                   <div id="source-key-hint" class="muted form-hint hidden"></div>
                   <div class="form-row cfg-models-row">

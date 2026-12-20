@@ -5507,6 +5507,23 @@ function renderDefaultModelSelect() {
   hint.textContent = current ? `当前：${current.provider}/${current.modelId}` : "未设置（新会话将使用第一个可用来源）";
 }
 
+/** 未配置 retry 时的默认额外重试次数（与 src/retry-backoff.mjs 的
+ *  DEFAULT_MAX_RETRIES 同值；界面只读展示用，后端是唯一事实源）。 */
+const SOURCE_MAX_RETRIES_DEFAULT = 8;
+
+/** 解析来源表单的重试次数输入（票 #206 AC-4）：
+ *  合法（0~100 的整数，0 = 不重试）返回 { value }；
+ *  非法（负数/非整数/超上限/空）返回 { error }，由界面展示，不静默吞掉。 */
+function parseSourceRetryInput(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return { error: "重试次数不能为空（默认 8；0 = 不重试）" };
+  const n = Number(text);
+  if (!Number.isInteger(n) || n < 0 || n > 100) {
+    return { error: "重试次数需为 0~100 的整数（0 = 不重试）" };
+  }
+  return { value: n };
+}
+
 /** 右侧：来源详情表单。 */
 function renderSourceForm() {
   const form = document.getElementById("source-form");
@@ -5537,6 +5554,10 @@ function renderSourceForm() {
     : (source.baseUrl || cfgCatalog.find((p) => p.id === source?.id)?.defaultBaseUrl || "");
   document.getElementById("source-api-row").classList.toggle("hidden", builtin);
   document.getElementById("source-api").value = draft ? (draft.api ?? "openai-completions") : (source.api ?? "openai-completions");
+
+  // 票 #206 AC-1：重试次数回填当前值（未配置时显示默认 8）。
+  const currentRetry = draft ? draft.retry?.maxRetries : source.retry?.maxRetries;
+  document.getElementById("source-retry").value = String(currentRetry ?? SOURCE_MAX_RETRIES_DEFAULT);
 
   const key = document.getElementById("source-key");
   const hasKey = !!(draft ? draft.hasKey : source.hasKey);
@@ -5781,6 +5802,11 @@ function sourceFormPayload() {
   const collected = collectModelLimits(visibleIds);
   payload.modelLimits = collected.limits ?? {};
   payload.modelLimitsError = collected.error ?? null;
+  // 票 #206：重试次数——0 是合法值（不重试），必须原样提交；
+  // 非法输入不发起保存，由界面展示错误（AC-4）。
+  const retry = parseSourceRetryInput(document.getElementById("source-retry").value);
+  payload.retryError = retry.error ?? null;
+  if (retry.value !== undefined) payload.retry = { maxRetries: retry.value };
   return payload;
 }
 
@@ -8611,6 +8637,12 @@ document.getElementById("source-save").onclick = async () => {
   if (payload.modelLimitsError) {
     status.className = "form-status err";
     status.textContent = `❌ ${payload.modelLimitsError}`;
+    return;
+  }
+  // 票 #206 AC-4：非法重试次数在界面上拒绝；后端 400 文案由下方通用分支展示。
+  if (payload.retryError) {
+    status.className = "form-status err";
+    status.textContent = `❌ ${payload.retryError}`;
     return;
   }
   const isBuiltin = !!(cfgSources.find((s) => s.id === payload.id)?.builtin
