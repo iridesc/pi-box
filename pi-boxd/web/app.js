@@ -8780,6 +8780,22 @@ let sseStarted = false;
 // 本端已持有的静态块版本（{ 块名: 版本 }），来自 /api/state 或历次 SSE 合并。
 let heldStaticVersions = {};
 
+// ── 重连恢复（票 #168，spec #162）──
+// 事件流的增量通道自身就能恢复断线期间的状态，重连不再无条件拉全量：
+//   - 新连接的首个 tick（1s）必推一帧完整 dynamic（服务端按连接维护基线，
+//     首推无基线走全量帧），断线期间漏掉的会话新增/删除/字段变化全部补齐；
+//   - sv= 回报已持有静态块版本，服务端只补缺失/变化的块。
+// 全量 /api/state 只保留为兜底（票 #168 AC-2）：
+//   1. 首屏加载：页面初始加载走 /api/state（refresh()，行为不变）；
+//   2. 协议版本不兼容 / 增量缺失：连接建立后超过 SSE_RECOVERY_FALLBACK_MS
+//      一帧数据帧都没收到（支持本协议的服务端必在首个 tick 推完整 dynamic 帧）
+//      → 拉一次 /api/state 重建本地状态；
+//   3. 连续失败上限（AC-4）：全量兜底在「一段连续没收到数据帧」内至多触发一次，
+//      收到数据帧（增量通道恢复工作）才清除上限，连续重连失败不会反复拉全量。
+const SSE_RECOVERY_FALLBACK_MS = 6000;
+let sseRecoveryTimer = null;
+let sseFullFallbackDone = false;
+
 // 增量推送能力（票 #164，spec #162）：连接时在 URL 上回报 delta=版本号，
 // 服务端只对带此参数的连接推差量帧 { delta, conv, fields, removedFields, static? }；
 // 服务端仍可能发全量帧（首推 / 差量不划算 / 基线超限），两种格式都要会合。
@@ -8879,6 +8895,10 @@ function closeSse() {
     clearTimeout(sseRetryTimer);
     sseRetryTimer = null;
   }
+  if (sseRecoveryTimer) {
+    clearTimeout(sseRecoveryTimer);
+    sseRecoveryTimer = null;
+  }
   if (sseSource) {
     sseSource.onmessage = null;
     sseSource.onerror = null;
@@ -8892,7 +8912,15 @@ function closeSse() {
   }
 }
 
-/** 重建连接前先补一次快照：即使事件流恢复不了，界面也不至于停在旧状态。 */
+/** 全量快照兜底（票 #168）：一段连续没收到数据帧的失败至多拉一次全量；
+ *  收到数据帧（增量通道恢复工作）后由 connectSse 清除上限。 */
+function fullSnapshotFallback(reason) {
+  if (sseFullFallbackDone) return;
+  sseFullFallbackDone = true;
+  resyncSnapshot();
+}
+
+/** 拉一次全量快照并整包接管本地状态（首屏加载 / 兜底路径用，票 #168 AC-2）。 */
 function resyncSnapshot() {
   fetch("/api/state")
     .then((r) => (r.ok ? r.json() : null)) // 票 #188 AC-4：非 2xx 不当状态用
@@ -8911,6 +8939,9 @@ function resyncSnapshot() {
     .catch(() => {});
 }
 
+/** 重建连接（票 #168：不再先拉全量快照）。断线期间的变化由新连接自身补齐：
+ *  首个 tick 推完整 dynamic 帧、sv= 只补缺失静态块；连数据帧都收不到时
+ *  由 SSE_RECOVERY_FALLBACK_MS 超时兜底拉一次全量（一段失败内至多一次）。 */
 function restartSse(reason) {
   closeSse();
   if (!sseStarted) return;
@@ -8919,12 +8950,14 @@ function restartSse(reason) {
   updateSseIndicator("reconnecting", reason);
   sseRetryTimer = setTimeout(() => {
     sseRetryTimer = null;
-    resyncSnapshot();
-    connectSse();
+    connectSse(true);
   }, delay);
 }
 
-function connectSse() {
+/** 建立 SSE 连接。isReconnect=true（重连路径）时启动重连恢复兜底计时（票 #168）；
+ *  首屏连接不启动：首屏加载本就拉过一次全量，安静期由看门狗判死后
+ *  走重连路径再兜底。 */
+function connectSse(isReconnect = false) {
   if (!sseStarted) return;
   closeSse();
   sseLastRxAt = Date.now();
@@ -8938,6 +8971,16 @@ function connectSse() {
     return;
   }
   sseSource = es;
+  // 重连恢复兜底（票 #168）：支持本协议的服务端必在首个 tick（1s）推完整
+  // dynamic 帧；重连后超时一帧数据都没有 → 协议不兼容 / 增量缺失，
+  // 全量兜底一次（一段连续失败内至多一次，AC-4）。
+  if (isReconnect) {
+    sseRecoveryTimer = setTimeout(() => {
+      sseRecoveryTimer = null;
+      if (!sseSource || sseSource.readyState === EventSource.CLOSED) return;
+      fullSnapshotFallback("重连后未收到任何数据帧");
+    }, SSE_RECOVERY_FALLBACK_MS);
+  }
   es.onopen = () => {
     sseRetry = 0;
     sseLastRxAt = Date.now();
@@ -8946,14 +8989,22 @@ function connectSse() {
   es.onmessage = (ev) => {
     sseLastRxAt = Date.now();
     sseRetry = 0;
+    // 收到数据帧：增量通道在正常工作，撤掉全量兜底计时（票 #168）。
+    if (sseRecoveryTimer) {
+      clearTimeout(sseRecoveryTimer);
+      sseRecoveryTimer = null;
+    }
     let next;
     try {
       next = JSON.parse(ev.data);
     } catch {
-      // 半截包：直接重连，别再拿坏数据去 diff
+      // 半截包：直接重连，别再拿坏数据去 diff（新连接首推的完整
+      // dynamic 帧会补回坏帧覆盖的状态，票 #168）。
       restartSse("收到无法解析的数据");
       return;
     }
+    // 增量通道恢复工作：清除「连续失败内全量兜底至多一次」的上限（票 #168 AC-4）。
+    sseFullFallbackDone = false;
     const prev = state;
     // 动静分离推送：合并到本地完整快照（未变化的静态块保留本地副本）；
     // 旧版全量快照原样透传。
