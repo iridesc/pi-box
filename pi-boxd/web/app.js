@@ -520,7 +520,7 @@ function preserveSnapshotUnderMaintenance(prev, next) {
   const merged = { ...next };
   for (const key of [
     "projects", "conversations",
-    "agentsByProject", "metaAgents", "globalAgents",
+    "agentsByProject", "metaAgents",
     "assistantByProject", "projectIcons", "schedulesByProject", "availableTools",
   ]) {
     if (isEmptyShape(next[key]) && hasLocal(prev[key])) merged[key] = prev[key];
@@ -900,14 +900,13 @@ function renderTree() {
       || (selectedConversation?.project === proj && selectedConversation.actorType === "assistant");
     if (aSel) aNode.classList.add("selected");
     aNode.appendChild(el("span", "tree-arrow", ""));
-    const asstIcon = iconButton(iconOf("assistant", proj), isMeta ? "元项目助理图标固定" : "点击修改图标", () => {
-      if (isMeta) return;
+    const asstIcon = iconButton(iconOf("assistant", proj), "点击修改图标", () => {
       openIconPicker({
         title: `助理图标 · ${proj}`,
         current: state?.assistantByProject?.[proj]?.icon ?? null,
         onPick: (icon) => saveEntityIcon({ kind: "assistant", project: proj, icon }),
       });
-    }, isMeta ? "entity-icon-fixed" : "entity-icon-assistant");
+    }, "entity-icon-assistant");
     aNode.appendChild(asstIcon);
     aNode.appendChild(el("span", "tree-label", "助理"));
     const assistantSettings = el("button", "tree-settings", "⚙");
@@ -930,12 +929,6 @@ function renderTree() {
         assistantSettings.classList.add("tree-settings-unread");
         assistantSettings.title = "有新结果未查看，点开对应会话后消失";
       }
-    }
-    if (isMeta) {
-      assistantSettings.disabled = true;
-      assistantSettings.title = "元项目助理文件受保护，不可编辑";
-      assistantSettings.style.opacity = "0.4";
-      assistantSettings.style.cursor = "not-allowed";
     }
     aNode.appendChild(assistantSettings);
     aNode.onclick = () => {
@@ -973,17 +966,13 @@ function renderTree() {
     const agents = agentsCache[proj] ?? [];
     root.appendChild(el("div", "tree-divider"));
     if (agents.length === 0) {
-      const hint = el("div", "tree-agent-empty tree-level-1", "暂无直属 Agent");
-      hint.title = isMeta
-        ? "元项目 Agent 请在宿主机编辑 /home/agent/.pi/agent/meta/agents/"
-        : "在助理的配置弹窗里新建直属 Agent";
-      if (!isMeta) {
-        hint.style.cursor = "pointer";
-        hint.onclick = (event) => {
-          event.stopPropagation();
-          openAssistantEditor(proj);
-        };
-      }
+      // 票 #158：元项目与业务项目同一套管理入口，都在助理配置弹窗里新建直属 Agent。
+      const hint = el("div", "tree-agent-empty tree-level-1", "在助理的配置弹窗里新建直属 Agent");
+      hint.style.cursor = "pointer";
+      hint.onclick = (event) => {
+        event.stopPropagation();
+        openAssistantEditor(proj);
+      };
       root.appendChild(hint);
     }
     const agentsByPath = new Map(agents.map((a) => [a.path, a]));
@@ -997,37 +986,27 @@ function renderTree() {
       if (isSel) n.classList.add("selected");
       n.appendChild(el("span", "tree-arrow", ""));
       const avatarText = a.icon || DEFAULT_ICONS.agent;
-      const scopeLabel = a.scope === "global" ? "全局 Agent" : a.scope === "meta" ? "元项目 Agent" : "项目 Agent";
+      // 票 #158：全局 Agent 库已废除，只剩「元项目 / 项目」两种 scope；图标都可改。
+      const scopeLabel = a.scope === "meta" ? "元项目 Agent" : "项目 Agent";
       const pathHint = a.parentPath
         ? (a.parentMissing ? `上级：${a.parentPath}（已失效）` : `上级：${a.parentPath}`)
         : "直属项目助理";
-      const avatar = a.scope === "meta"
-        ? (() => {
-            const s = el("span", `agent-avatar agent-avatar-${a.scope}`, avatarText);
-            s.title = `${scopeLabel}（图标固定）`;
-            return s;
-          })()
-        : iconButton(avatarText, `${scopeLabel} · 点击修改图标`, () => {
-            openIconPicker({
-              title: `Agent 图标 · ${a.path}`,
-              current: a.icon ?? null,
-              onPick: (icon) => saveEntityIcon({ kind: "agent", project: proj, name: a.path, scope: a.scope, icon }),
-            });
-          }, `agent-avatar agent-avatar-${a.scope} entity-icon-avatar`);
+      const avatar = iconButton(avatarText, `${scopeLabel} · 点击修改图标`, () => {
+        openIconPicker({
+          title: `Agent 图标 · ${a.path}`,
+          current: a.icon ?? null,
+          onPick: (icon) => saveEntityIcon({ kind: "agent", project: proj, name: a.path, scope: a.scope, icon }),
+        });
+      }, `agent-avatar agent-avatar-${a.scope} entity-icon-avatar`);
       n.appendChild(avatar);
       const label = el("span", "tree-label", a.name);
       label.title = `${a.path}（${pathHint}）`;
       n.appendChild(label);
       if (a.parentMissing) {
-        // 上级定义文件不在了 —— 明确提示，不静默当作项目根。
+        // 上级定义不在了 —— 明确提示，不静默当作项目根。
         const orphan = el("span", "tree-tag tree-tag-warn", "上级失效");
-        orphan.title = `上级 Agent “${a.parentPath}” 的定义文件已不存在；请在宿主机恢复上级定义文件或调整目录`;
+        orphan.title = `上级 Agent “${a.parentPath}” 的定义已不存在；请先恢复上级定义或删除它`;
         n.appendChild(orphan);
-      }
-      if (a.shadowsGlobal) {
-        const shadow = el("span", "tree-tag tree-tag-warn", "遮蔽全局同名");
-        shadow.title = "项目内已有同名 Agent，已启用的全局同名 Agent 按项目定义优先被遮蔽；派发按名字只会到达项目内定义";
-        n.appendChild(shadow);
       }
 
       // 配置入口：name 后的 ⚙ 小按钮
@@ -1035,9 +1014,7 @@ function renderTree() {
       agentSettings.type = "button";
       agentSettings.title = a.locked
         ? "Agent 已锁定（locked=true），不可删除，可通过 tools:[] 软停用"
-        : a.scope === "meta"
-          ? "查看元项目 Agent（定义只能在宿主机编辑）"
-          : "Agent 配置";
+        : "Agent 配置";
       agentSettings.setAttribute("aria-label", `配置 Agent ${a.path}`);
       // 状态用这个 ⚙ 表达，不再额外插入元素：
       //   在跑 → 转起来；跑完且结果会回到助理/用户 → 蓝色闪烁；纯后台任务跑完 → 静止。
@@ -1055,7 +1032,7 @@ function renderTree() {
       if (!a.locked) {
         agentSettings.onclick = (ev) => {
           ev.stopPropagation();
-          openAgentEditor({ scope: a.scope, project: a.scope === "project" ? proj : null, existing: a });
+          openAgentEditor({ scope: a.scope, project: proj, existing: a });
         };
       } else {
         agentSettings.disabled = true;
@@ -1063,7 +1040,7 @@ function renderTree() {
         agentSettings.style.cursor = "not-allowed";
       }
       n.appendChild(agentSettings);
-      const tag = a.scope === "meta" ? "元" : a.scope === "project" ? "项目" : "全局";
+      const tag = a.scope === "meta" ? "元" : "项目";
       n.appendChild(el("span", "tree-tag", tag));
 
       // 单击角色：第二栏展示该 Agent 的全部会话。
@@ -5046,8 +5023,7 @@ function appendCompactionSection(container, { compaction, readOnly = false } = {
  */
 async function openAssistantEditor(proj) {
   const asst = state.assistantByProject?.[proj] ?? { agents: [], instructions: "", model: null };
-  // 元项目助理由平台维护：工具是强制项（read/write/edit/bash），提示词与技能列表不可在界面改。
-  const isMeta = proj === state.metaProject;
+  // 票 #158：元项目助理与业务项目同一套编辑流程（工具强制项由后端按 project=meta 锁定）。
   // 票 #130 AC-2：MCP 配置只在本流程顶部取一次，启用判定与 MCP 模块共用同一份结果。
   const mcpServers = await fetchMcpConfig();
 
@@ -5086,12 +5062,8 @@ async function openAssistantEditor(proj) {
         container.appendChild(formRow("存放位置", el("div", "fixed-field", `项目专属（${proj}，不可移动或删除）`)));
         container.appendChild(formRow("模型", modelSelect));
         container.appendChild(el("div", "muted", "只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
-        if (isMeta) {
-          // 元项目助理的维护说明放模块里（底部条只留按钮，长文本会挤掉按钮）。
-          container.appendChild(el("div", "form-status", "元项目助理由平台维护：工具固定为 read / write / edit / bash，提示词与技能不可修改。如需调整，请在宿主机编辑 /home/agent/.pi/agent/meta/assistant.md。"));
-        }
         // 票 #114 AC-1：自动压缩开关 + 三个百分比（默认 90/80/30）。
-        compactionForm = appendCompactionSection(container, { compaction: asst.compaction, readOnly: isMeta });
+        compactionForm = appendCompactionSection(container, { compaction: asst.compaction });
       },
     },
     {
@@ -5107,12 +5079,9 @@ async function openAssistantEditor(proj) {
       render(container) {
         appendAgentCheckboxGroup(container, {
           title: "Skills",
-          description: isMeta
-            ? "元项目助理由平台维护：技能清单不可在界面修改（需在宿主机编辑 meta/assistant.md）。"
-            : "从全局技能库启用；勾选后自动附带 read（Skill 正文由模型读取）。未勾选则不注入任何 skill。",
+          description: "从全局技能库启用；勾选后自动附带 read（Skill 正文由模型读取）。未勾选则不注入任何 skill。",
           choices: skillChoicesFor(skillLibrary, asst.skills ?? []),
           selectedValues: selectedSkills,
-          disabledWhen: () => isMeta,
           onChange: () => { linkage.sync(); toolsGroup.refresh(); },
         });
       },
@@ -5134,14 +5103,11 @@ async function openAssistantEditor(proj) {
       id: "direct",
       label: "👥 直属 Agent",
       async render(container) {
-        // 直属 Agent 的入口在角色自己的配置页里（票 #35）：
-        // 项目根层 Agent 恒定启用，全局 Agent 按需勾选授权。
-        // 元项目只读展示（定义只能在宿主机维护）。
+        // 直属 Agent 的入口在角色自己的配置页里（票 #35）：项目根层 Agent 恒定启用。
         await appendDirectAgentsSection(container, {
           project: proj,
           level: "assistant",
           selectedGlobals,
-          readOnly: isMeta,
         });
       },
     },
@@ -5177,11 +5143,6 @@ async function openAssistantEditor(proj) {
   cancel.onclick = close;
   const save = el("button", "btn-primary", "保存");
   save.type = "button";
-  if (isMeta) {
-    // 元项目助理文件受保护（chmod 444 + 后端拒绝改写），界面直接锁死保存。
-    save.disabled = true;
-    save.title = "元项目助理由平台维护，不可编辑";
-  }
   foot.appendChild(status);
   foot.appendChild(cancel);
   foot.appendChild(save);
@@ -6429,107 +6390,83 @@ function createPromptEditor({ value }) {
   return { wrapper, count, textarea };
 }
 
-// ── 全局 Agents Tab ──
+// ── 元项目 Agents Tab ──
+// 票 #158：全局 Agent 库已废除（spec #153），这里是元项目直属 Agent 的管理入口；
+// 元项目助理本身在左栏元项目的助理 ⚙ 里编辑。
 async function renderDrawerAgents(panel) {
   panel.innerHTML = `<div class="drawer-loading">加载中…</div>`;
-  const [{ agents }, stateRes] = await Promise.all([
-    fetch("/api/global-agents").then((r) => r.json()),
-    // 票 #188 AC-4：状态请求先判状态码，非 2xx 不把响应体当状态。
-    fetch("/api/state").then((r) => (r.ok ? r.json() : {})),
-  ]);
+  // 票 #188 AC-4：状态请求先判状态码，非 2xx 不把响应体当状态。
+  const stateRes = await fetch("/api/state").then((r) => (r.ok ? r.json() : {}));
   const metaAgents = stateRes.metaAgents ?? [];
   const metaName = stateRes.metaProject ?? "meta";
+  const rerender = () => renderDrawerAgents(panel);
   panel.innerHTML = "";
   const head = el("div", "drawer-section-head");
   const titleBox = el("div");
-  titleBox.appendChild(el("h3", "", "🌐 全局 Agents"));
-  titleBox.appendChild(el("div", "muted", "全局 Agent 是可复用模板，只有被项目助理勾选后才会启用。"));
+  titleBox.appendChild(el("h3", "", "🔧 元项目 Agents"));
+  titleBox.appendChild(el("div", "muted", `属于元项目「${metaName}」，业务项目助理看不到这里的直属 Agent；助理本身在左栏元项目助理的 ⚙ 里编辑。`));
   head.appendChild(titleBox);
-  const add = el("button", "btn-secondary", "＋ 新建全局 Agent");
+  const add = el("button", "btn-secondary", "＋ 新建元项目 Agent");
   add.type = "button";
-  add.onclick = () => openAgentEditor({ scope: "global", onSaved: () => renderDrawerAgents(panel) });
+  add.onclick = () => openAgentEditor({ scope: "meta", onSaved: rerender });
   head.appendChild(add);
   panel.appendChild(head);
-  if (agents.length === 0) {
-    panel.appendChild(el("div", "muted drawer-empty", "（还没有全局 Agent）"));
+  if (metaAgents.length === 0) {
+    panel.appendChild(el("div", "muted drawer-empty", "（还没有元项目 Agent）"));
     return;
   }
-  for (const agent of agents) {
+  const metaByPath = new Map(metaAgents.map((agent) => [agent.path, agent]));
+  const renderedMeta = new Set();
+  const renderMetaAgent = (agent, depth) => {
+    renderedMeta.add(agent.path);
     const row = el("div", "drawer-row");
     const left = el("div", "drawer-row-main");
+    if (depth > 1) left.style.paddingLeft = `${(depth - 1) * 16}px`;
     const rowTitle = el("div", "drawer-row-title");
-    // 全局 Agent 被多个项目共享，改一次所有项目都跟着变，标题里已标注「全局」。
-    rowTitle.appendChild(iconButton(agent.icon || DEFAULT_ICONS.agent, "全局 Agent · 点击修改图标", () => {
+    rowTitle.appendChild(iconButton(agent.icon || DEFAULT_ICONS.agent, "元项目 Agent · 点击修改图标", () => {
       openIconPicker({
-        title: `全局 Agent 图标 · ${agent.name}`,
+        title: `元项目 Agent 图标 · ${agent.name}`,
         current: agent.icon ?? null,
         onPick: async (icon) => {
-          await saveEntityIcon({ kind: "agent", name: agent.name, scope: "global", icon });
-          await renderDrawerAgents(panel);
+          await saveEntityIcon({ kind: "agent", project: metaName, name: agent.path, scope: "meta", icon });
+          await rerender();
         },
       });
-    }, "agent-avatar agent-avatar-global entity-icon-avatar"));
-    rowTitle.appendChild(el("span", "", agent.name));
+    }, "agent-avatar agent-avatar-meta entity-icon-avatar"));
+    rowTitle.appendChild(el("span", "", agent.path ?? agent.name));
+    if (agent.locked) rowTitle.appendChild(el("span", "tree-tag", "🔒锁"));
     left.appendChild(rowTitle);
     left.appendChild(el("div", "muted drawer-row-desc", agent.instructions || "（无描述）"));
     row.appendChild(left);
     const actions = el("div", "drawer-row-actions");
     const edit = el("button", "tree-settings", "✎");
     edit.type = "button";
-    edit.title = `编辑全局 Agent ${agent.name}`;
-    edit.onclick = () => openAgentEditor({ scope: "global", existing: agent, onSaved: () => renderDrawerAgents(panel) });
+    edit.title = `编辑元项目 Agent ${agent.path ?? agent.name}`;
+    edit.onclick = () => openAgentEditor({ scope: "meta", project: metaName, existing: agent, onSaved: rerender });
     actions.appendChild(edit);
     const del = el("button", "tree-settings drawer-danger", "🗑");
     del.type = "button";
-    del.title = `删除全局 Agent ${agent.name}`;
+    del.disabled = Boolean(agent.locked);
+    del.title = agent.locked ? "已锁定（locked=true），不可删除" : `删除元项目 Agent ${agent.path ?? agent.name}`;
     del.onclick = async () => {
-      if (!confirm(`确认删除全局 Agent "${agent.name}"？`)) return;
-      const result = await deleteAgentWithSubtreeConfirm({ name: agent.name, scope: "global" });
+      if (!confirm(`确认删除元项目 Agent「${agent.path ?? agent.name}」？`)) return;
+      const result = await deleteAgentWithSubtreeConfirm({ project: metaName, name: agent.name, path: agent.path, scope: "meta" });
       if (result.error) return alert(result.error);
       if (result.cancelled) return;
       await refresh();
-      await renderDrawerAgents(panel);
+      await rerender();
     };
     actions.appendChild(del);
     row.appendChild(actions);
     panel.appendChild(row);
-  }
-  // 元项目 Agent（只读，由宿主机直接管理 .md 文件）
-  if (metaAgents.length > 0) {
-    const metaHead = el("div", "drawer-section-head");
-    const metaTitle = el("div");
-    metaTitle.appendChild(el("h3", "", "🔧 元项目 Agents"));
-    metaTitle.appendChild(el("div", "muted", `属于元项目「${metaName}」，业务项目助理看不到这里的直属 Agent。文件受保护，仅在宿主机管理。`));
-    metaHead.appendChild(metaTitle);
-    panel.appendChild(metaHead);
-    const metaByPath = new Map(metaAgents.map((agent) => [agent.path, agent]));
-    const renderedMeta = new Set();
-    const renderMetaAgent = (agent, depth) => {
-      renderedMeta.add(agent.path);
-      const row = el("div", "drawer-row");
-      const left = el("div", "drawer-row-main");
-      if (depth > 1) left.style.paddingLeft = `${(depth - 1) * 16}px`;
-      const rowTitle = el("div", "drawer-row-title");
-      rowTitle.appendChild(el("span", "agent-avatar agent-avatar-meta", "🤖"));
-      rowTitle.appendChild(el("span", "", agent.path ?? agent.name));
-      if (agent.locked) rowTitle.appendChild(el("span", "tree-tag", "🔒锁"));
-      left.appendChild(rowTitle);
-      left.appendChild(el("div", "muted drawer-row-desc", agent.instructions || "（无描述）"));
-      row.appendChild(left);
-      const actions = el("div", "drawer-row-actions");
-      const lock = el("span", "muted", agent.locked ? "locked" : "");
-      actions.appendChild(lock);
-      row.appendChild(actions);
-      panel.appendChild(row);
-      for (const childPath of agent.children ?? []) {
-        const child = metaByPath.get(childPath);
-        if (child) renderMetaAgent(child, depth + 1);
-      }
-    };
-    for (const agent of metaAgents.filter((item) => item.parentPath === null)) renderMetaAgent(agent, 1);
-    for (const agent of metaAgents.filter((item) => !renderedMeta.has(item.path))) {
-      renderMetaAgent(agent, Math.max(1, String(agent.path ?? "").split("/").length));
+    for (const childPath of agent.children ?? []) {
+      const child = metaByPath.get(childPath);
+      if (child) renderMetaAgent(child, depth + 1);
     }
+  };
+  for (const agent of metaAgents.filter((item) => item.parentPath === null)) renderMetaAgent(agent, 1);
+  for (const agent of metaAgents.filter((item) => !renderedMeta.has(item.path))) {
+    renderMetaAgent(agent, Math.max(1, String(agent.path ?? "").split("/").length));
   }
 }
 
@@ -6878,8 +6815,8 @@ function skillChoicesFor(library, referenced) {
  * 「直属 Agent」列表：助理与 Agent 的配置弹窗共用同一套行交互（票 #35）。
  *
  * level = "assistant"：助理的直属层 —— 项目根层 Agent（恒定启用，可编辑 / 删除）
- *                       + 全局 Agent（勾选启用，同名遮蔽时给出提示）
  *                       + 上级失效的孤儿 Agent（仍可从这里删除，避免界面死角）。
+ *                       票 #158：全局 Agent 库已废除，不再有勾选启用分支。
  * level = "agent"    ：某个 Agent 的直属层 —— 只列它的直属 Agent 一层。
  *
  * 删除只从这里发起（上级列表）；角色自己的配置弹窗底部不再有删除按钮。
@@ -6902,7 +6839,7 @@ async function appendDirectAgentsSection(container, {
 
   const byName = (a, b) => a.name.localeCompare(b.name);
 
-  /** 项目 / 元项目 Agent 行的统一组装：tag、摘要（含遮蔽提示）、编辑 / 删除。 */
+  /** 项目 / 元项目 Agent 行的统一组装：tag、摘要、编辑 / 删除。 */
   const projectAgentRow = (agent, reload) => directAgentRow({
     agent,
     tag: agent.scope === "meta" ? "元项目" : "项目",
@@ -6911,7 +6848,6 @@ async function appendDirectAgentsSection(container, {
       (agent.reports ?? []).length ? `报告组 ${agent.reports.join("、")}` : null,
       agent.locked ? "已锁定" : null,
       agent.parentMissing ? "上级失效" : null,
-      agent.shadowsGlobal ? "遮蔽全局同名" : null,
     ],
     readOnly,
     onEdit: readOnly ? null : () => openAgentEditor({
@@ -6922,7 +6858,7 @@ async function appendDirectAgentsSection(container, {
     }),
     onDelete: readOnly ? null : async () => {
       const result = await deleteAgentWithSubtreeConfirm({
-        project, name: agent.name, path: agent.path, scope: "project",
+        project, name: agent.name, path: agent.path, scope: agent.scope ?? "project",
       });
       if (result.error) { alert(result.error); return; }
       if (result.cancelled) return;
@@ -6941,24 +6877,23 @@ async function appendDirectAgentsSection(container, {
 
   const reload = async () => {
     list.replaceChildren();
+    // 票 #158：元项目与业务项目同一套管理入口；后端按 scope 落库，元项目固定 scope=meta。
+    const rowScope = project === state?.metaProject ? "meta" : "project";
     if (level === "assistant") {
-      desc.textContent = "项目内的直属 Agent 恒定启用；全局 Agent 来自全局库，勾选后才会被本助理派发。";
-      let catalog = { project: [], global: [] };
+      desc.textContent = "直属 Agent 恒定启用，保存即生效。";
+      let projectNodes = [];
       try {
         const res = await fetch(`/api/agents/catalog?project=${encodeURIComponent(project)}`);
-        if (res.ok) catalog = await res.json();
+        if (res.ok) projectNodes = (await res.json()).project ?? [];
       } catch {
         /* 目录拉不到时保持空列表 */
       }
-      const projectNodes = catalog.project ?? [];
       const projectRoots = projectNodes.filter((agent) => agent.parentPath === null).sort(byName);
       const orphans = projectNodes.filter((agent) => agent.parentMissing).sort(byName);
-      const globals = [...(catalog.global ?? [])].sort(byName);
-      const rootNames = new Set(projectRoots.map((agent) => agent.name));
 
       if (!readOnly) {
         list.appendChild(addButton("＋ 新建直属 Agent", "在项目根层新建直属 Agent", () => openAgentEditor({
-          scope: "project",
+          scope: rowScope,
           project,
           parentPath: null,
           onSaved: async () => { await reload(); },
@@ -6967,33 +6902,12 @@ async function appendDirectAgentsSection(container, {
 
       for (const agent of projectRoots) list.appendChild(projectAgentRow(agent, reload));
 
-      for (const agent of globals) {
-        const enabled = selectedGlobals ? selectedGlobals.has(agent.name) : false;
-        list.appendChild(directAgentRow({
-          agent,
-          tag: "全局",
-          meta: [
-            rootNames.has(agent.name) ? "项目内有同名定义，派发按项目定义优先" : null,
-            readOnly ? (enabled ? "已启用" : "未启用") : null,
-          ],
-          readOnly,
-          // 只读（元项目）时不给勾选框，只用文字说明启用状态。
-          checkbox: selectedGlobals && !readOnly ? {
-            checked: enabled,
-            onChange: (checked) => {
-              if (checked) selectedGlobals.add(agent.name);
-              else selectedGlobals.delete(agent.name);
-            },
-          } : null,
-        }));
-      }
-
       if (orphans.length > 0) {
-        list.appendChild(el("div", "muted direct-agents-orphan-title", "上级失效的 Agent（上级定义文件不在，可在宿主机恢复或在这里删除）"));
+        list.appendChild(el("div", "muted direct-agents-orphan-title", "上级失效的 Agent（上级定义不在，可在这里删除）"));
         for (const agent of orphans) list.appendChild(projectAgentRow(agent, reload));
       }
 
-      if (projectRoots.length === 0 && globals.length === 0 && orphans.length === 0) {
+      if (projectRoots.length === 0 && orphans.length === 0) {
         list.appendChild(el("div", "muted", "（还没有直属 Agent）"));
       }
       return;
@@ -7011,12 +6925,12 @@ async function appendDirectAgentsSection(container, {
       }
     }
     const children = tree
-      .filter((agent) => agent.parentPath === parentPath && agent.scope !== "global")
+      .filter((agent) => agent.parentPath === parentPath)
       .sort(byName);
 
     if (!readOnly) {
       list.appendChild(addButton("＋ 新建直属 Agent", "在这个 Agent 下面新建直属 Agent", () => openAgentEditor({
-        scope: "project",
+        scope: rowScope,
         project,
         parentPath,
         onSaved: async () => { await reload(); },
@@ -7085,64 +6999,22 @@ function skillReadLinkage(selectedSkills, selectedTools) {
 }
 
 /**
- * 元项目 Agent 只读视图：不可编辑，只展示身份与直属 Agent 列表（票 #35）。
- * 元项目的定义只能在宿主机维护，界面上不提供任何写操作入口。
- */
-async function openMetaAgentViewer(existing) {
-  if (!existing) return;
-  const shell = openSectionedModal({
-    title: `查看元项目 Agent · ${existing.name}`,
-    sections: [
-      {
-        id: "basic",
-        label: "⚙ 基本信息",
-        render(container) {
-          container.appendChild(formRow("名称", el("div", "fixed-field", existing.name)));
-          container.appendChild(formRow("路径", el("div", "fixed-field", existing.path)));
-          container.appendChild(formRow("上级", el("div", "fixed-field", existing.parentPath || "元项目助理（根层）")));
-          container.appendChild(formRow("模型", el("div", "fixed-field", existing.model || "跟随全局默认模型")));
-          container.appendChild(el("div", "muted", "元项目定义受保护，只能在宿主机编辑 /home/agent/.pi/agent/meta/agents/ 下的 .md 文件。"));
-        },
-      },
-      {
-        id: "direct",
-        label: "👥 直属 Agent",
-        async render(container) {
-          await appendDirectAgentsSection(container, {
-            project: state.metaProject,
-            level: "agent",
-            parentPath: existing.path,
-            readOnly: true,
-          });
-        },
-      },
-    ],
-  });
-  const close = shell.close;
-  const cancel = el("button", "btn-secondary", "关闭");
-  cancel.type = "button";
-  cancel.onclick = close;
-  shell.foot.appendChild(cancel);
-}
-
-/**
  * Agent 编辑器：两栏弹窗（左侧模块导航 + 右侧内容），骨架复用系统设置。
  * 模块：基本信息 / 工具 / Skills / MCP / 报告组 / 提示词。
  * 提示词单独占一个模块并铺满右侧，编辑长提示词时不用在小弹窗里挤。
+ * 票 #158：scope=meta（元项目 Agent）与业务项目走同一编辑器，后端固定落元项目。
  */
 async function openAgentEditor({ scope, project = null, existing = null, parentPath = null, onSaved = null }) {
-  if (scope === "meta") {
-    // 元项目定义只能在宿主机维护：这里给一个只读视图（票 #35）。
-    await openMetaAgentViewer(existing);
-    return;
-  }
   if (existing?.locked) {
     alert("该 Agent 已锁定（locked=true），不可编辑。可通过 tools:[] 软停用。");
     return;
   }
   const isNew = !existing;
-  const isProject = scope === "project";
-  const kind = isProject ? "项目 Agent" : "全局 Agent";
+  const isMeta = scope === "meta";
+  // 元项目 Agent 的定义不依赖调用方传项目名：统一落到当前元项目。
+  if (isMeta && !project) project = state?.metaProject ?? null;
+  const isProject = scope === "project" || isMeta;
+  const kind = isMeta ? "元项目 Agent" : "项目 Agent";
   // 票 #130 AC-2：MCP 配置只在本流程顶部取一次，启用判定与 MCP 模块共用同一份结果。
   const mcpServers = await fetchMcpConfig();
 
@@ -7174,7 +7046,6 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
   const linkage = skillReadLinkage(selectedSkills, selectedTools);
   linkage.sync(); // 已有 skill 引用时，把 read 补进将要提交的工具集，与界面展示保持一致
   // 报告组绑定：勾选后 agent 才拿到 report_* 工具（对应 frontmatter 的 reports）。
-  // 全局 Agent 不绑定（它被复制进各项目使用，而报告组是项目级的）。
   const selectedReports = new Set(existing?.reports ?? []);
 
   const promptEditor = createPromptEditor({
@@ -7198,18 +7069,16 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
           const parentWrap = el("div", "agent-parent-wrap");
           parentWrap.appendChild(el("div", "fixed-field", currentParent || "项目助理（根层）"));
           if (parentMissing) {
-            parentWrap.appendChild(el("div", "muted agent-parent-hint", "⚠ 上级定义已失效（上级定义文件不在了）。请在宿主机恢复上级文件或调整目录后再保存。"));
+            parentWrap.appendChild(el("div", "muted agent-parent-hint", "⚠ 上级定义已失效（上级定义不在了）。请先恢复上级定义后再保存。"));
           } else {
-            parentWrap.appendChild(el("div", "muted", "上级由创建入口决定；本期不支持在界面里移动 Agent。层级由磁盘目录结构决定（ADR-0001）。"));
+            parentWrap.appendChild(el("div", "muted", "上级由创建入口决定；本期不支持在界面里移动 Agent。"));
           }
           container.appendChild(formRow("上级", parentWrap));
         }
         container.appendChild(formRow("存放位置", el(
           "div",
           "fixed-field",
-          isProject
-            ? `项目专属（${project}${currentParent ? `，上级 ${currentParent}` : "，直属项目助理"}）`
-            : "全局库（由项目助理选择启用）",
+          `${isMeta ? "元项目" : "项目"}专属（${project}${currentParent ? `，上级 ${currentParent}` : "，直属助理"}）`,
         )));
         container.appendChild(formRow("模型", modelSelect));
         container.appendChild(el("div", "muted", "只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
@@ -7302,7 +7171,7 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
   if (parentMissing) {
     // 上级定义失效：保存会把异常状态固化，界面直接禁用并说明原因。
     save.disabled = true;
-    save.title = "上级定义已失效：请先在宿主机恢复上级定义文件或调整目录";
+    save.title = "上级定义已失效：请先恢复上级定义";
   }
   // 删除入口只保留在上级的「直属 Agent」列表里（谁管谁，删除也由上级发起）。
   foot.appendChild(status);
