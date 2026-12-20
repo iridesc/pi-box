@@ -102,7 +102,8 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .session-empty { padding: 24px 12px; color: #6e7681; line-height: 1.7; text-align: center; }
 .session-context { padding: 8px 10px; margin-bottom: 6px; color: #8b949e; border-bottom: 1px solid #21262d; }
 .session-context strong { display: block; margin-bottom: 3px; color: #e6edf3; }
-.session-item { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 3px 6px; padding: 9px 8px; margin-bottom: 4px; border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
+/* 票 #150 AC-1：行首不再有独立圆点列，标题从左侧对齐。 */
+.session-item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px 6px; padding: 9px 8px; margin-bottom: 4px; border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
 .session-rename, .session-delete {
   flex-shrink: 0;
   background: transparent; border: none; color: #8b949e; cursor: pointer;
@@ -138,12 +139,15 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .tree-item .tree-settings.tree-settings-busy:disabled,
 .tree-item .tree-settings.tree-settings-unread:disabled { opacity: .85; }
 @keyframes gear-spin { to { transform: rotate(360deg); } }
-.session-dot { grid-row: 1 / span 2; align-self: center; width: 8px; height: 8px; border-radius: 50%; background: #58a6ff; }
-.session-dot-running { background: #3fb950; animation: agent-pulse 1s ease-in-out infinite; }
-.session-dot-waiting-tool { background: var(--warn-fg); animation: agent-pulse 1.3s ease-in-out infinite; }
-/* 票 #211 AC-5：排队中等额度是独立一档徽标（黄色慢闪，区别于 running / waiting-tool）。 */
-.session-dot-queued { background: var(--warn-fg); animation: agent-pulse 1.8s ease-in-out infinite; }
-.session-dot-error { background: #f85149; }
+/* 票 #150：会话行三色状态点（绿闪＝在动、蓝静＝待读、红静＝出错；无点＝静默，不渲染元素）。
+   位置在标题行末尾的操作按钮位，常驻可见（不参与 ✎/🗑 的悬停显隐）。 */
+.session-status-dot {
+  flex-shrink: 0; align-self: center;
+  width: 8px; height: 8px; border-radius: 50%;
+}
+.session-status-dot-running { background: #3fb950; animation: agent-pulse 1s ease-in-out infinite; }
+.session-status-dot-error { background: #f85149; }
+.session-status-dot-unread { background: #58a6ff; }
 .session-title { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; color: #c9d1d9; font-weight: 600; }
 .session-title-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
 .session-meta { overflow: hidden; color: #6e7681; font-size: 9px; line-height: 1.35; white-space: nowrap; text-overflow: ellipsis; }

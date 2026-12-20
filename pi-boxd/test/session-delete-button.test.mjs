@@ -98,6 +98,21 @@ function makeFakeDom() {
         this.children.push(child);
         return child;
       },
+      // 票 #150：状态点用 insertBefore 插到重命名按钮之前 + role/aria 属性。
+      insertBefore(child, ref) {
+        child.parentElement = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      setAttribute(k, v) {
+        this.attrs ??= {};
+        this.attrs[k] = String(v);
+      },
+      getAttribute(k) {
+        return this.attrs?.[k] ?? null;
+      },
       remove() {
         if (!this.parentElement) return;
         this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
@@ -152,6 +167,8 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
     ${sliceFunction("conversationDisplayTitle")}
     ${sliceFunction("sessionSourceLabel")}
     ${sliceFunction("agentStatusLabel")}
+    ${sliceFunction("isHumanFacingConversation")}
+    ${sliceFunction("conversationStatusDotPresentation")}
     ${sliceFunction("formatDateTime")}
     ${sliceFunction("el")}
     ${sliceFunction("updateTitleBadge")}
