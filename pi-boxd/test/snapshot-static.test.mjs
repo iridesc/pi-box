@@ -107,12 +107,23 @@ test("静态块带版本号；内容不变版本稳定，内容变化版本变�
   assert.equal(changed.versions.agents, first.versions.agents, "无关块版本不受影响");
 });
 
-test("会话扫描分页取完：超过 1000 条不截断（AC-4）", async () => {
+test("会话扫描分页取完：超过 1000 条不截断（AC-4；票 #167 后完整性由游标接口承载）", async () => {
   const harness = fakeHarness({ count: 1205 });
   const parts = await boxSnapshotParts(harness);
-  assert.equal(parts.dynamic.conversations.length, 1205, "1205 条会话应全部出现在快照里");
-  const ids = new Set(parts.dynamic.conversations.map((item) => item.id));
-  assert.equal(ids.size, 1205, "id 不应重复");
+  // 票 #167：快照只带「活跃 + 最近 60 条」，总量由 convCoverage 如实上报；
+  // 扫描不截断的原意（#57 AC-4）改由游标接口翻页拉全验证。
+  assert.ok(parts.dynamic.conversations.length <= 60, `快照应瘦身，实际 ${parts.dynamic.conversations.length}`);
+  assert.equal(parts.dynamic.convCoverage.total, 1205, "coverage 应报全量总数");
+  const { queryConversationSummaries } = await import("../src/harness.mjs");
+  const seen = [];
+  let cursor = null;
+  for (;;) {
+    const page = await queryConversationSummaries(harness, { limit: 500, cursor });
+    seen.push(...page.conversations.map((item) => item.id));
+    if (page.nextCursor === null) break;
+    cursor = page.nextCursor;
+  }
+  assert.equal(new Set(seen).size, 1205, "游标翻页应拉全 1205 条（扫描不截断）");
 });
 
 test("dynamic 状态随 LiveDoc 跃迁及时反映，静态裁剪不影响（AC-5）", async () => {
