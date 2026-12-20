@@ -10,6 +10,7 @@ import {
   normalizeModelLimits,
   DEFAULT_LEASE_MS,
   WAIT_ABORTED,
+  limitGainedKeys,
 } from "../src/model-gate.mjs";
 
 const KEY = gateKey("local-qwen", "qwen3-35b-a3b");
@@ -328,4 +329,27 @@ test("票 #211：排队条目记录入队时刻，queuedSnapshot 拍平全部等
   gate.release(KEY, "c1");
   assert.equal(gate.queuedSnapshot().some((item) => item.owner === "c3"), false, "c3 已被放行");
   assert.deepEqual(gate.queuedSnapshot().filter((item) => item.key === KEY), [], "该组队列空了");
+});
+
+// ── 票 #218：运行期新增上限时「从不限变为有上限」的 key 判定（纯函数口径） ──────────
+
+test("#218：limitGainedKeys 只返回从无上限变为有上限的 key", () => {
+  const gained = limitGainedKeys(
+    {
+      "a/m": { maxConcurrency: 2 },   // 一直有上限 → 不算新增
+      "b/m": { maxConcurrency: 0 },   // 旧值非法 = 不限 → 新增算
+      "c/m": {},                      // 旧无上限，新值仍非法 → 不算
+      "d/m": { maxConcurrency: "" },  // 新值非法 = 不限 → 不算
+    },
+    {
+      "a/m": { maxConcurrency: 2 },
+      "b/m": { maxConcurrency: 1 },
+      "c/m": {},
+      "d/m": { maxConcurrency: "" },
+      "e/m": { maxConcurrency: 3 },   // 旧表里没有 → 新增算
+    },
+  );
+  assert.deepEqual([...gained].sort(), ["b/m", "e/m"]);
+  assert.deepEqual(limitGainedKeys(undefined, { "a/m": { maxConcurrency: 1 } }), ["a/m"], "旧表缺失也能判定");
+  assert.deepEqual(limitGainedKeys({ "a/m": { maxConcurrency: 1 } }, undefined), [], "旧有新无 = 删除上限，不是新增");
 });

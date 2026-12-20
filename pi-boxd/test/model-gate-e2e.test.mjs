@@ -423,3 +423,46 @@ test("F-1（e2e）：空闲会话压缩期间额度不释放，压缩结束后�
   assert.equal(settledHolder.status, "done");
   models.completeSimple = originalCompleteSimple;
 });
+
+test("#218：运行期新增并发上限 → 已开跑的会话补记入账本（不抢占、只记账；新会话按新上限排队）", async () => {
+  // 复现 issue #218：无上限时两个会话开跑（都持有模型请求），
+  // 然后运行期把该模型上限保存为 1（不重启）。
+  await setLimits({});
+  const conv1 = await newConversation();
+  const conv2 = await newConversation();
+  const hold1 = holdNext();
+  const hold2 = holdNext();
+  faux.setResponses([
+    fauxAssistantMessage("c1 完"),
+    fauxAssistantMessage("c2 完"),
+    fauxAssistantMessage("c3 完"),
+  ]);
+  const sub1 = await startRun(conv1);
+  await waitFor(async () => Boolean((await harness.snapshot(LiveDoc, Number(conv1), context))?.run?.taskId), "conv1 有活跃运行");
+  const sub2 = await startRun(conv2);
+  await waitFor(async () => Boolean((await harness.snapshot(LiveDoc, Number(conv2), context))?.run?.taskId), "conv2 有活跃运行");
+
+  // 运行期保存上限 1（不重启）+ 补记入账本（与 /api/settings 保存路径同一动作）。
+  await setLimits({ "faux/faux-1": { maxConcurrency: 1 } });
+  const adopted = await modelGate.adoptActiveRuns(harness, context, ["faux/faux-1"]);
+  assert.equal(adopted.length, 2, "两个已开跑的会话都补记入账本（不抢占）");
+  assert.equal(modelGate.gate.snapshot("faux/faux-1").limit, 1, "上限落回配置值");
+  assert.equal(modelGate.gate.isHolder("faux/faux-1", conv1), true, "conv1 计入占用");
+  assert.equal(modelGate.gate.isHolder("faux/faux-1", conv2), true, "conv2 计入占用");
+
+  // 第三个会话不再被放行：占用 2 已达上限 1 → 排队（修复前它会被放行到模型端）。
+  const conv3 = await newConversation();
+  const sub3 = await startRun(conv3);
+  await waitFor(() => modelGate.isQueued(conv3), "第 3 个会话按新上限排队");
+
+  // 放行两个旧持有者 → 排队者自动开跑并完成（不抢占的旧运行自然退场）。
+  hold1.release();
+  hold2.release();
+  const settled1 = await sub1.wait(context);
+  const settled2 = await sub2.wait(context);
+  assert.equal(settled1.status, "done");
+  assert.equal(settled2.status, "done");
+  await waitFor(() => !modelGate.isQueued(conv3), "占用降下来后 conv3 离队开跑");
+  const settled3 = await sub3.wait(context);
+  assert.equal(settled3.status, "done", "conv3 排队后正常完成");
+});
