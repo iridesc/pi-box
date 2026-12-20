@@ -126,6 +126,10 @@ _Avoid_: 刷新、重新拉全量
 管理台快照中不随运行状态变化的部分（Agent 定义树、助理提示词、项目图标、定时任务配置）。
 _Avoid_: 静态资源、缓存
 
+**会话提示词（Conversation Prompt）**:
+一个会话当前生效的系统提示词 = 角色提示词 + 平台注入的各段；展示以会话库中**实际发送过的那份**为准（transcript 回放），不按当前配置现算。只读接口 `GET /api/prompt` 返回该回放结果；尚无请求时降级展示占位文案并附角色提示词快照。决策见 `docs/adr/0021-conversation-prompt-replay-not-recomputed.md`。
+_Avoid_: 提示词原文、原始提示词
+
 ### 回复区与处理过程框
 
 **回复区（Agent Response）**:
