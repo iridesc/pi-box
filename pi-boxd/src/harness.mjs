@@ -12,6 +12,8 @@ import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { initAgentDefStore, migrateAgentDefinitionsFromFileLayer } from "./agent-def-store.mjs";
+import { scanAllConversations } from "./conversation-scan.mjs";
+import { createProjectConversation } from "./project-conversation.mjs";
 
 import { DATA_DIR, META_PROJECT, META_DIR, projectCwd, projectFromCwd } from "./paths.mjs";
 import { acquireDataDirLock } from "./data-dir-lock.mjs";
@@ -221,14 +223,15 @@ export function modelGateOf(harness) {
   }
 }
 
-/** 给定 harness，为项目目录里的每个项目确保有一个主会话（项目助理）。
- *  归属判定收口（AC-10）：已标记待销毁与孤儿会话不计入，重建同名项目不会把历史残留当主会话。 */
-export async function ensureProjectConversations(harness) {
+/** 启动对账：扫一遍 ownerless 会话的文档（撞到坏会话就标降级并让 boot 重建 harness 重试），
+ *  最后同步一次定义到会话配置。
+ *  不补建缺失的项目主会话（user 裁决）：主会话被人工删掉就是没有，重启也不补；
+ *  需要时按需新建（定时任务触发 / 角色会话 / 新建项目）。 */
+export async function reconcileOnBoot(harness) {
   const projects = await listProjects();
   const existing = new Set(projects);
   const state = await pendingDestroyState();
-  const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
-  const cwdToId = new Map();
+  const records = await scanAllConversations(harness, context);
   // 已降级的会话不再读它的文档（一去读就 again failed）：启动对账时直接跳过。
   const degradedIds = new Set(listDegraded().map((item) => String(item.id)));
   for (const rec of records) {
@@ -237,8 +240,7 @@ export async function ensureProjectConversations(harness) {
     try {
       const meta = await harness.snapshot(ConversationMeta, rec.id, context);
       if (exclusionReason(rec.id, meta, existing, state)) continue;
-      const agent = await harness.snapshot(AgentDoc, rec.id, context);
-      if (agent?.cwd) cwdToId.set(agent.cwd, rec.id);
+      await harness.snapshot(AgentDoc, rec.id, context);
     } catch (error) {
       // 会话级故障隔离（票 #75）：这个会话的文档读不出来 → 标成降级；但 durable 会话已被这一下
       // 打 failed，后续读取都会失败 —— 抛一个带 code 的错误，让 runtime.boot() 重建 harness 后重试。
@@ -251,37 +253,6 @@ export async function ensureProjectConversations(harness) {
       throw failure;
     }
   }
-  for (const name of projects) {
-    const cwd = projectCwd(name);
-    if (cwdToId.has(cwd)) continue;
-    if (name !== META_PROJECT) await mkdir(cwd, { recursive: true });
-    const assistant = await loadAssistant(name);
-    const agents = await listAgents(name);
-    const mainModel = resolveAgentModel(assistant.model);
-    const mainCompaction = compactionFor(assistant, mainModel);
-    const conv = await harness.createConversation(
-      {
-        ownership: { kind: "ownerless" },
-        agent: {
-          model: mainModel,
-          instructions: await assistantInstructions(name, assistant, agents),
-          tools: resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools),
-          cwd,
-          // 票 #112 AC-1：新建项目主会话按该模型的窗口换算压缩配置写入（未启用时 null = 不写）。
-          ...(mainCompaction ? { compaction: mainCompaction } : {}),
-        },
-        init: (tx, conversationId) => setConversationMeta(tx, conversationId, {
-          // 票 #179 AC-7：actorName 写助理当前生效的名字（不再是字面量「助理」）。
-          project: name, actorType: "assistant", actorName: assistantDisplayName(name, assistant), agentPath: null, agentDepth: 0,
-          source: "main", title: "项目主会话", createdAt: new Date().toISOString(),
-        }),
-      },
-      context,
-    );
-    cwdToId.set(cwd, conv.id);
-    const tag = name === META_PROJECT ? "元项目" : "项目";
-    console.log(`[project] 新建${tag}会话 #${conv.id} → ${name}`);
-  }
   // 定义以数据库为配置源（票 #156）；每次启动都对账，修复上次保存后、configure 前崩溃造成的漂移。
   await syncAllConfig(harness);
 }
@@ -292,7 +263,7 @@ export async function createRoleConversation(harness, projectName, actorType, ac
   const cwd = projectCwd(projectName);
   const existing = new Set(await listProjects());
   const state = await pendingDestroyState();
-  const { items: records } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+  const records = await scanAllConversations(harness, context);
   let mainId = null;
   for (const record of records) {
     if (record.owner != null) continue;
@@ -305,7 +276,10 @@ export async function createRoleConversation(harness, projectName, actorType, ac
       break;
     }
   }
-  if (mainId == null) throw new Error(`找不到项目“${projectName}”的主会话`);
+  if (mainId == null) {
+    // 主会话可能被人工删掉（ADR 0013）：按需就地新建一个同 cwd 的主会话，不让整条链路抛错卡住。
+    mainId = (await createProjectConversation(harness, projectName, context)).id;
+  }
 
   let config;
   let resolvedActorName;
@@ -394,8 +368,7 @@ class ConfigSyncScope {
   /** 候选会话列表：只读一次 scan 记录（durable 不提供 cwd / project 过滤，见 #131 范围说明）。 */
   async candidates() {
     if (this.records === null) {
-      const { items } = await this.harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
-      this.records = items;
+      this.records = await scanAllConversations(this.harness, context);
     }
     return this.records;
   }
@@ -862,26 +835,6 @@ export async function backfillLegacySpawnedSessions(conversations, project, load
   return conversations;
 }
 
-/** 会话扫描：分页取完全部会话（票 #57 AC-4）。
- *  旧实现写死 limit=1000，超出后静默截断（快照少显示会话）；
- *  这里按游标继续翻页直到没有下一页。其它调用点（项目删除 / 定时任务列表）
- *  不在本票范围内，保持原样。 */
-const CONVERSATION_SCAN_PAGE = 1000;
-
-async function scanAllConversations(harness) {
-  return harness.commit(async (tx) => {
-    const records = [];
-    let cursor;
-    for (;;) {
-      const page = await tx.scanConversations({}, CONVERSATION_SCAN_PAGE, cursor);
-      records.push(...page.items);
-      if (page.next === undefined) break;
-      cursor = page.next;
-    }
-    return records;
-  }, context);
-}
-
 /** 读一个文档快照，失败就返回 undefined（容错路径上用来补项目归属，失败不影响主流程）。 */
 async function safeSnapshot(harness, token, id) {
   try {
@@ -907,7 +860,7 @@ function metaProjectOf(meta) {
 async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
   // AC-10：排队等额度的会话要有可判定的独立状态值（queued）。
   const gate = modelGateOf(harness);
-  const scanned = await scanAllConversations(harness);
+  const scanned = await scanAllConversations(harness, context);
 
   // 1.5.0 移除了 harness.taskGraph()：改成取一次 watch 的当前值就停掉（旧代码从不 stop，本身就是泄漏）。
   const graphWatch = await harness.watchTaskGraph(context);

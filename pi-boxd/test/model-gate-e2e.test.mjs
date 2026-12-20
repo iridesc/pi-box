@@ -38,7 +38,7 @@ if (process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd")) {
 }
 
 const { initProvider, getFaux, models } = await import("../src/model.mjs");
-const { createHarness, ensureProjectConversations, syncAllConfig } = await import("../src/harness.mjs");
+const { createHarness, syncAllConfig } = await import("../src/harness.mjs");
 const { saveConfig } = await import("../src/io.mjs");
 const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
 const { LiveDoc } = await import("@earendil-works/pi-durable");
@@ -99,7 +99,6 @@ function holdNext() {
 
 const runtime = await createHarness();
 const { harness, context, mcpBridge, modelGate } = runtime;
-await ensureProjectConversations(harness);
 await syncAllConfig(harness);
 harness.resume();
 

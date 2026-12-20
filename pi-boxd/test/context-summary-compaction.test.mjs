@@ -34,7 +34,9 @@ if (process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd")) {
 
 const { initProvider } = await import("../src/model.mjs");
 const { saveAssistantFile, resolveCompactionSettings } = await import("../src/agents.mjs");
-const { createHarness, conversationContextSummary, ensureProjectConversations } = await import("../src/harness.mjs");
+const { createHarness, conversationContextSummary } = await import("../src/harness.mjs");
+const { createProjectConversation, ensureProjectConversation } = await import("../src/project-conversation.mjs");
+
 const { AgentDoc } = await import("@earendil-works/pi-durable");
 
 // 初始化：空 config 下 initProvider 会装 faux provider（faux-1 窗口 128000）。
@@ -69,7 +71,7 @@ test("AC-3：会话启用了自动压缩 → /api/context 摘要透出该会话�
     compaction,
     instructions: "助理PROMPT",
   });
-  await ensureProjectConversations(harness);
+  await createProjectConversation(harness, PROJECT, context);
   const [mainId] = await conversationsOf((meta) => meta.project === PROJECT && meta.actorType === "assistant" && meta.source === "main");
   assert.ok(mainId, "应有项目主会话");
 
@@ -97,7 +99,7 @@ test("AC-2：未配置压缩的会话 → compaction.enabled=false（前端回�
     tools: ["read"], mcps: [], agents: [],
     instructions: "未配置压缩的助理",
   });
-  await ensureProjectConversations(harness);
+  await createProjectConversation(harness, PLAIN, context);
   const [mainId] = await conversationsOf((meta) => meta.project === PLAIN && meta.actorType === "assistant" && meta.source === "main");
   assert.ok(mainId, "应有项目主会话");
   const agentState = await harness.snapshot(AgentDoc, mainId, context);

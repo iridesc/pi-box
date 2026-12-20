@@ -14,6 +14,7 @@ import { releaseConversationSandboxes } from "./runtime-guard.mjs";
 import { isDegraded } from "./resilience.mjs";
 import { listProjects } from "./agents.mjs";
 import { ConversationMeta } from "./conversation-meta.mjs";
+import { scanAllConversations } from "./conversation-scan.mjs";
 
 // 待销毁清单：与 cleanup.json 同风格的持久化文件（0600，tmp+rename 原子写）。
 const LEDGER_PATH = join(DATA_DIR, "pending-destroy.json");
@@ -108,7 +109,7 @@ export async function collectProjectConversationIds(harness, context, projectNam
   const cwd = projectCwd(projectName);
   const [state, projects] = [await pendingDestroyState(), await listProjects()];
   const existing = new Set(projects);
-  const { items } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+  const items = await scanAllConversations(harness, context);
   const ids = [];
   for (const record of items) {
     if (exclusionReason(record.id, null, existing, state)) continue;
@@ -337,7 +338,7 @@ function deleteConversationsFromDb(db, ledgerIds) {
 export async function collectOrphanConversations(harness, context) {
   const existing = new Set(await listProjects());
   const state = await pendingDestroyState();
-  const { items } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+  const items = await scanAllConversations(harness, context);
   const orphans = [];
   for (const record of items) {
     const meta = await harness.snapshot(ConversationMeta, record.id, context);
@@ -401,7 +402,7 @@ export async function findBusyConversationIds(harness, context, targetIds) {
     if (record?.id != null) liveTaskIds.add(Number(record.id));
   }
   const busy = [];
-  const { items } = await harness.commit((tx) => tx.scanConversations({}, 1000, undefined), context);
+  const items = await scanAllConversations(harness, context);
   for (const record of items) {
     const id = Number(record.id);
     if (!targets.has(id)) continue;

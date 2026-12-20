@@ -76,10 +76,11 @@ test("抢锁失败的 run 终态回写为 skipped-running；triggerSchedule 返�
   await initProvider();
 
   // 票 #156：createHarness 内部绑定定义存储层；先建 harness 再写种子。
-  const { createHarness, ensureProjectConversations } = await import("../src/harness.mjs");
+  const { createHarness } = await import("../src/harness.mjs");
+  const { createProjectConversation } = await import("../src/project-conversation.mjs");
   const { harness, context, mcpBridge } = await createHarness();
   await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
-  await ensureProjectConversations(harness);
+  await createProjectConversation(harness, project, context);
   harness.resume();
   try {
     const schedule = await upsertSchedule(project, {

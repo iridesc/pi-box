@@ -21,7 +21,7 @@ await writeFile(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
 
 const { initProvider, getFaux } = await import("../src/model.mjs");
 const { saveAgentFile, saveAssistantFile } = await import("../src/agents.mjs");
-const { createHarness, ensureProjectConversations, boxSnapshot } = await import("../src/harness.mjs");
+const { createHarness, boxSnapshot } = await import("../src/harness.mjs");
 const { loadAllDetailEntries } = await import("../src/routes.mjs");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai/providers/faux");
@@ -31,6 +31,8 @@ await mkdir(join(root, "workspace", project), { recursive: true });
 // 票 #156：定义存储在数据库；种子写入之前先绑定存储层（createHarness 内部接线）。
 await initProvider();
 const { harness, context, mcpBridge } = await createHarness();
+const { createProjectConversation, ensureProjectConversation } = await import("../src/project-conversation.mjs");
+
 
 await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
 await saveAgentFile(project, "lead", "project", { tools: ["read"], instructions: "第一层LEAD" });
@@ -76,7 +78,7 @@ faux.appendResponses(
 
 test("两级派发与答案逐级回流（worker 原始答案不进入助理历史）", async () => {
   {
-    await ensureProjectConversations(harness);
+    await createProjectConversation(harness, project, context);
     harness.resume();
     const snap = await boxSnapshot(harness);
     const main = snap.conversations.find((c) => c.project === project && !c.owner);

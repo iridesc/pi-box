@@ -35,7 +35,7 @@ if (!process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())
 const { initProvider, getFaux } = await import("../src/model.mjs");
 const { saveAgentFile, saveAssistantFile } = await import("../src/agents.mjs");
 const { saveSystemHeredity } = await import("../src/heredity.mjs");
-const { createHarness, ensureProjectConversations, boxSnapshot } = await import("../src/harness.mjs");
+const { createHarness, boxSnapshot } = await import("../src/harness.mjs");
 const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai/providers/faux");
 
 const project = "hered-e2e";
@@ -44,6 +44,8 @@ await mkdir(join(root, "workspace", project), { recursive: true });
 // 票 #156：定义存储在数据库；种子写入之前先绑定存储层（createHarness 内部接线）。
 await initProvider();
 const { harness, context, mcpBridge } = await createHarness();
+const { createProjectConversation, ensureProjectConversation } = await import("../src/project-conversation.mjs");
+
 
 await saveSystemHeredity(["系统约定-外"]);
 await saveAssistantFile(project, {
@@ -127,7 +129,7 @@ test.after(async () => {
 
 test("AC-1：真实 durable 会话按系统→助理→祖先→自己注入 heredity 链（外→内），兄弟/祖先不可见", async () => {
   {
-    await ensureProjectConversations(harness);
+    await createProjectConversation(harness, project, context);
     harness.resume();
     const snap = await boxSnapshot(harness);
     const main = snap.conversations.find((c) => c.project === project && !c.owner);

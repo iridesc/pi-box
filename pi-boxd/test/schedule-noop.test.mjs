@@ -25,7 +25,9 @@ await writeFile(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
 
 const { initProvider, getFaux } = await import("../src/model.mjs");
 const { saveAssistantFile } = await import("../src/agents.mjs");
-const { createHarness, ensureProjectConversations } = await import("../src/harness.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+const { createProjectConversation, ensureProjectConversation } = await import("../src/project-conversation.mjs");
+
 const { loadScheduleStore, triggerSchedule, upsertSchedule } = await import("../src/schedules.mjs");
 const { scheduleLogDir } = await import("../src/schedule-log.mjs");
 const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
@@ -40,7 +42,7 @@ for (const project of projects) {
   await saveAssistantFile(project, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
 }
 
-await ensureProjectConversations(harness);
+for (const project of projects) await createProjectConversation(harness, project, context);
 harness.resume();
 
 test.after(async () => {
