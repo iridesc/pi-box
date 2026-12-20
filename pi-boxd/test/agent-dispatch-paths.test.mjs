@@ -97,7 +97,7 @@ test("派发直属 Agent 仍然可用（未被路径规则误伤）", async () =
   const state = { agents: { research: { conversationId: 58, reported: [] } }, reporters: {} };
   const tool = makeSubagentTool(() => ({}));
   const result = await tool.execute(
-    { action: "spawn", name: "research", message: "做研究" },
+    { action: "spawn", name: "research", message: "做研究", session: "reuse" },
     fakeApi(cwd, state),
     {},
   );

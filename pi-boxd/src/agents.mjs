@@ -277,24 +277,48 @@ export function ensureSkillReadTool(resolvedTools, skillCount) {
   throw new Error("启用 Skill 必须同时启用 read 工具：Skill 正文由模型用 read 读取 SKILL.md。");
 }
 
-/** 强制子会话模式（票 #61 / ADR 0008）：写在发起派发一方（项目助理或上级 Agent）的定义上。
- *  取值只有两个：reuse（沿用当前会话）/ new（每次新建独立子会话）。 */
-export const SPAWN_SESSIONS = ["reuse", "new"];
+/** 会话模式声明（票 #284 / 父 spec #283）：写在**被派发方**（Agent 定义）上，
+ *  声明「派给我时该用新会话还是旧会话」。取值：
+ *   new / reuse = 倾向（上级违背放行）；new! / reuse! = 强制（`!` 后缀，违背报错）；
+ *   缺省 / 空 = 未指定。 */
+export const SESSION_MODES = ["new", "reuse", "new!", "reuse!"];
 
-/** 规范化 spawnSession 取值：
- *  - undefined = 未传（调用方据此保留旧值，见 saveAgentFile / saveAssistantFile）；
- *  - null / 空串 = 清空（不强制）；
+/** 规范化 sessionMode 取值：
+ *  - undefined = 未传（调用方据此保留旧值，见 saveAgentFile）；
+ *  - null / 空串 = 清空（未指定）；
  *  - 合法取值 = 归一化后原样返回；
  *  - 其它 = 报错并说明合法取值。 */
-export function normalizeSpawnSession(value) {
+export function normalizeSessionMode(value) {
   if (value === undefined) return undefined;
   if (value === null) return null;
   const raw = String(value).trim();
   if (!raw) return null;
-  if (!SPAWN_SESSIONS.includes(raw)) {
-    throw new Error(`spawnSession 取值非法：“${raw}”。合法取值：reuse、new（或留空表示不强制）`);
+  if (!SESSION_MODES.includes(raw)) {
+    throw new Error(`sessionMode 取值非法：“${raw}”。合法取值：new、reuse、new!、reuse!（或留空表示未指定）`);
   }
   return raw;
+}
+
+/** 是否强制声明（`!` 后缀）。非法值 / 未指定 → false。 */
+export function isForcedSessionMode(mode) {
+  return mode === "new!" || mode === "reuse!";
+}
+
+/** 强制声明对应的基础会话模式（new! → new，reuse! → reuse）；非强制 → null。 */
+export function forcedSessionModeBase(mode) {
+  return isForcedSessionMode(mode) ? mode.slice(0, -1) : null;
+}
+
+/** 会话模式声明的摘要（层级段 / 助理名单注入用，AC-6）：
+ *  强制/倾向新会话、强制/倾向复用；未指定或非法值一律「未指定」。 */
+export function sessionModeSummary(mode) {
+  switch (mode) {
+    case "new!": return "强制新会话";
+    case "reuse!": return "强制复用";
+    case "new": return "倾向新会话";
+    case "reuse": return "倾向复用";
+    default: return "未指定";
+  }
 }
 
 /** 解析 frontmatter 里的 heredity 字段（遗传提示词，票 #89）。
@@ -599,10 +623,11 @@ export function compactionForModel(def, modelRef) {
   return resolveCompactionSettings(def, contextWindow);
 }
 
-/** 解析 .md 的 frontmatter + 正文。frontmatter：model / tools / mcps / skills / agents / locked / spawnSession / heredity / 自动压缩四字段 */
+/** 解析 .md 的 frontmatter + 正文。frontmatter：model / tools / mcps / skills / agents / locked / sessionMode / heredity / 自动压缩四字段。
+ *  旧配置里残留的 spawnSession 键（票 #284 已删除该字段）不在解析范围内，静默忽略。 */
 export function parseAgentDef(md) {
   const m = md.match(/^---\r?\n([\s\S]*?)(?:\r?\n)?---(?:\r?\n)?([\s\S]*)$/);
-  if (!m) return { model: null, tools: null, mcps: null, mcpTools: null, skills: null, agents: null, reports: null, spawnSession: null, heredity: null, icon: null, compaction: {}, instructions: md.trim() };
+  if (!m) return { model: null, tools: null, mcps: null, mcpTools: null, skills: null, agents: null, reports: null, sessionMode: null, heredity: null, icon: null, compaction: {}, instructions: md.trim() };
   const fm = {};
   for (const line of m[1].split("\n")) {
     const kv = line.match(/^(\w+):\s*(.+)$/);
@@ -612,12 +637,12 @@ export function parseAgentDef(md) {
     const a = s?.match(/\[([^\]]*)\]/);
     return a ? a[1].split(",").map((x) => x.trim()).filter(Boolean) : null;
   };
-  return { model: fm.model || null, tools: arr(fm.tools), mcps: arr(fm.mcps), mcpTools: arr(fm.mcpTools), skills: arr(fm.skills), agents: arr(fm.agents), reports: arr(fm.reports), spawnSession: fm.spawnSession || null, heredity: parseHeredityField(fm.heredity), locked: /^true$/i.test(fm.locked ?? ""), icon: fm.icon || null, compaction: parseCompactionFields(fm), instructions: m[2].trim() };
+  return { model: fm.model || null, tools: arr(fm.tools), mcps: arr(fm.mcps), mcpTools: arr(fm.mcpTools), skills: arr(fm.skills), agents: arr(fm.agents), reports: arr(fm.reports), sessionMode: fm.sessionMode || null, heredity: parseHeredityField(fm.heredity), locked: /^true$/i.test(fm.locked ?? ""), icon: fm.icon || null, compaction: parseCompactionFields(fm), instructions: m[2].trim() };
 }
 
 /** 序列化回 .md（保存到文件）
  * icon 是纯展示用的 emoji，放在 frontmatter 首行便于人工阅读与修改。 */
-export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, agents, reports, locked, icon, spawnSession, heredity, compaction, instructions }) {
+export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, agents, reports, locked, icon, sessionMode, heredity, compaction, instructions }) {
   const fm = [];
   if (icon) fm.push(`icon: ${icon}`);
   if (m) fm.push(`model: ${m}`);
@@ -638,8 +663,8 @@ export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, age
   // 遗传提示词（票 #89）：空 / 未设置不落盘。条目是自由短句，可能含逗号引号，
   // 用 JSON 数组落盘保证解析往返一致（parseHeredityField 优先按 JSON 解）。
   if (heredity?.length) fm.push(`heredity: ${JSON.stringify(heredity)}`);
-  // 强制子会话模式（票 #61）：未设置不落盘（= 不强制）。
-  if (spawnSession) fm.push(`spawnSession: ${spawnSession}`);
+  // 会话模式声明（票 #284）：未设置不落盘（= 未指定）。
+  if (sessionMode) fm.push(`sessionMode: ${sessionMode}`);
   if (locked) fm.push(`locked: true`);
   const body = (instructions ?? "").trim();
   return fm.length ? `---\n${fm.join("\n")}\n---\n\n${body}\n` : `${body}\n`;
@@ -775,7 +800,7 @@ export async function listAgentTree(projectName) {
       mcpTools: def.mcpTools ?? null,
       skills: def.skills ?? null,
       reports: def.reports ?? null,
-      spawnSession: def.spawnSession ?? null,
+      sessionMode: def.sessionMode ?? null,
       heredity: def.heredity ?? null,
       compaction: def.compaction ?? {},
       locked: !!def.locked,
@@ -919,7 +944,6 @@ export async function loadAssistant(projectName) {
       skills: null,
       agents: [],
       reports: null,
-      spawnSession: null,
       heredity: null,
       compaction: {},
       icon: null,
@@ -938,7 +962,6 @@ export async function loadAssistant(projectName) {
     skills: def.skills ?? null,
     agents: def.agents ?? [],
     reports: def.reports ?? null,
-    spawnSession: def.spawnSession ?? null,
     heredity: def.heredity ?? null,
     compaction: def.compaction ?? {},
     icon: def.icon ?? null,
@@ -946,17 +969,8 @@ export async function loadAssistant(projectName) {
   };
 }
 
-/** 票 #85（AC-6/AC-7）：强制子会话模式的注入行文案（助理 instructions 与 agent-hierarchy 注入段共用）。
- *  只认 reuse / new；其它值（手写文件的非法值等）视为未配置，返回 null（该行不出现）。 */
-export function describeForcedSpawnSession(mode) {
-  if (mode !== "reuse" && mode !== "new") return null;
-  return mode === "reuse"
-    ? "强制子会话模式（spawnSession=reuse）：只约束 subagent 工具的 spawn——每次 spawn 都必须带 conversation=<id> 指明复用哪一场会话（须为该 Agent 名下的既有会话）；不约束 send / stop / status。"
-    : "强制子会话模式（spawnSession=new）：只约束 subagent 工具的 spawn——每次 spawn 都新建独立会话；不约束 send / stop / status。";
-}
-
-/** 拼出主会话（助理）的 instructions：用户 prompt + 可派发直属 Agent 清单（用真实定义）
- *  + 强制子会话模式行（票 #85 AC-6）+ 遗传提示词链（系统 → 助理自己，票 #89 AC-5）。 */
+/** 拼出主会话（助理）的 instructions：用户 prompt + 可派发直属 Agent 清单（用真实定义，
+ *  每条带该 Agent 的会话模式声明摘要，票 #284 AC-6）+ 遗传提示词链（系统 → 助理自己，票 #89 AC-5）。 */
 export async function assistantInstructions(projectName, assistant, agents) {
   const isMeta = projectName === META_PROJECT;
   // 票 #179 AC-9：助理的系统提示词里带上它当前生效的名字（定义里的名字或默认名）；
@@ -971,12 +985,13 @@ export async function assistantInstructions(projectName, assistant, agents) {
         : `你是项目「${projectName}」的助理「${displayName}」。理解客户意图，必要时用 subagent 工具把任务派发给合适的直属 Agent，并汇总结果。`),
   ];
   // agents 传的是直属 Agent 集合（listDirectAgents）；名字即派发时的目标名。
+  // 票 #284（AC-6）：每条带该 Agent 的会话模式声明摘要——助理派发前就知道该怎么传 session。
   const available = agents.map((a) => a.name);
   if (available.length > 0) {
     const lines = available.map((n) => {
       const a = agents.find((x) => x.name === n);
       const lock = a?.locked ? " 🔒(不可删)" : "";
-      return `- ${n}${lock}：${(a?.instructions || "（无描述）").replace(/\n/g, " ").slice(0, 80)}`;
+      return `- ${n}${lock}（会话模式：${sessionModeSummary(a?.sessionMode)}）：${(a?.instructions || "（无描述）").replace(/\n/g, " ").slice(0, 80)}`;
     });
     parts.push(`\n你可派发的直属 Agent：\n${lines.join("\n")}\n用 subagent 工具（spawn/send/stop/status）管理它们。`);
   } else if (isMeta) {
@@ -984,9 +999,6 @@ export async function assistantInstructions(projectName, assistant, agents) {
   } else {
     parts.push(`\n当前项目还没有可派发的直属 Agent。可在 .pi/agents/ 下添加定义。`);
   }
-  // 票 #85（AC-6）：助理自己的强制子会话模式也注入上下文（未配置时该行不出现）。
-  const forcedLine = describeForcedSpawnSession(assistant?.spawnSession);
-  if (forcedLine) parts.push(`\n${forcedLine}`);
   // 遗传提示词（票 #89）：助理会话的链 = 系统 → 助理自己；全空时不渲染该段。
   const heredityText = renderAgentHeredityPrompt(
     await buildHeredityChain({ projectName, agentPath: null, assistant }),
@@ -1056,7 +1068,7 @@ export async function listProjects() {
 }
 
 /** 保存 agent 定义（数据库）。agentPath 是相对路径（如 "research/web"）；未传时用 name。
- *  未传 icon / reports / mcpTools / spawnSession / heredity / compaction 时保留已有值，
+ *  未传 icon / reports / mcpTools / sessionMode / heredity / compaction 时保留已有值，
  *  避免在编辑器里改配置时把它们冲掉（合并语义由 agent-def-store 统一实现，
  *  与文件时代 saveAgentFile 的部分更新语义一致）。
  *  返回定义的规范路径（文件时代返回落盘文件路径）。 */

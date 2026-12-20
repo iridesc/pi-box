@@ -69,7 +69,7 @@ test("元项目路径自定义后，元项目 Agent 仍能正确解析项目并�
   };
 
   const tool = makeSubagentTool(() => ({ name: "pi-box" }));
-  const result = await tool.execute({ action: "spawn", name: "child", message: "干活" }, api, {});
+  const result = await tool.execute({ action: "spawn", name: "child", message: "干活", session: "new" }, api, {});
   assert.equal(result.output[0].text, "已启动 child（新会话 #77）");
   assert.equal(state.agents.child.path, "lead/child");
 });

@@ -187,7 +187,7 @@ test("spawn reuses a renamed persistent subagent and returns visible durable out
     }),
   };
   const tool = makeSubagentTool(() => ({}));
-  const result = await tool.execute({ action: "spawn", name, message: "执行今天的生产计划" }, api, {});
+  const result = await tool.execute({ action: "spawn", name, message: "执行今天的生产计划", session: "reuse" }, api, {});
   assert.deepEqual(result.output, [{ type: "text", text: `已复用 ${name} 的会话 #58 并发送任务` }]);
   assert.deepEqual(result.details, { name, conversationId: 58 });
   assert.deepEqual(created, [{

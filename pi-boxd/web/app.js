@@ -5227,6 +5227,17 @@ function formRow(label, control) {
   return row;
 }
 
+// ── 会话模式声明（票 #284 / AC-8）：Agent 编辑弹窗的五选一下拉 ────────────────
+// 值是 Agent 定义 frontmatter 的 sessionMode；未指定 = 空串，保存时落 null。
+// 与后端 SESSION_MODES（pi-boxd/src/agents.mjs）同一口径；强制声明带 `!` 后缀。
+const SESSION_MODE_OPTIONS = [
+  { value: "", label: "未指定" },
+  { value: "new", label: "倾向新会话" },
+  { value: "new!", label: "强制新会话" },
+  { value: "reuse", label: "倾向复用" },
+  { value: "reuse!", label: "强制复用" },
+];
+
 // ── 自动压缩配置表单（票 #114）───────────────────────────────────────────────
 // Agent 配置弹窗与项目助理配置弹窗共用同一套字段：开关 + 三个百分比（默认 90/80/30）。
 // 百分比区间的唯一口径：后端 COMPACTION_PERCENT_RANGE（1~99 的整数），保存端也再校验一次。
@@ -7208,6 +7219,16 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
   const modelSelect = document.createElement("select");
   populateAgentModelSelect(modelSelect, existing?.model ?? "");
 
+  // 会话模式声明（票 #284 AC-8）：五选一下拉；未指定 = 空串 → 保存时落 null。
+  const sessionModeSelect = document.createElement("select");
+  for (const option of SESSION_MODE_OPTIONS) {
+    const opt = document.createElement("option");
+    opt.value = option.value;
+    opt.textContent = option.label;
+    sessionModeSelect.appendChild(opt);
+  }
+  sessionModeSelect.value = existing?.sessionMode ?? "";
+
   // 上级：只读展示（票 #35）。
   // 本期不支持在界面里移动 Agent —— 上级由入口决定，保存时不改变上级。
   // 新建时上级 = 入口所在上级；编辑时上级 = 该 Agent 现有的上级。
@@ -7265,6 +7286,9 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
         )));
         container.appendChild(formRow("模型", modelSelect));
         container.appendChild(el("div", "muted", "只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
+        // 票 #284（AC-8）：会话模式声明——派发给这个 Agent 时该用新会话还是旧会话。
+        container.appendChild(formRow("会话模式", sessionModeSelect));
+        container.appendChild(el("div", "muted", "派发时必须显式声明 session；强制声明（带 !）与调用冲突会报错，倾向声明冲突放行。"));
         // 票 #114 AC-1：自动压缩开关 + 三个百分比（默认 90/80/30）。
         compactionForm = appendCompactionSection(container, { compaction: existing?.compaction });
       },
@@ -7401,6 +7425,8 @@ async function openAgentEditor({ scope, project = null, existing = null, parentP
         ...(() => { const picked = mcpPicker.collect(); return { mcps: picked.mcps, mcpTools: picked.mcpTools }; })(),
         skills: [...selectedSkills],
         reports: [...selectedReports],
+        // 票 #284（AC-8）：未指定 = null（保存路径清空该声明）。
+        sessionMode: sessionModeSelect.value || null,
         compaction: compactionPicked.compaction,
         instructions: prompt,
       }),

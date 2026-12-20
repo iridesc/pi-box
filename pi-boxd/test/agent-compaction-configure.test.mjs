@@ -205,7 +205,7 @@ test("AC-1：subagent spawn 的新子会话按该 Agent 定义换算 compaction�
 
   // 主会话这一轮：先派发 spawned（faux 工具调用），再收尾。
   faux.setResponses([
-    fauxAssistantMessage([fauxToolCall("subagent", { action: "spawn", name: "spawned", message: "干活" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("subagent", { action: "spawn", name: "spawned", message: "干活", session: "new" })], { stopReason: "toolUse" }),
     ...Array(30).fill(fauxAssistantMessage("done")),
   ]);
   const mainConv = await harness.conversation(mainId, context);

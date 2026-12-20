@@ -3,7 +3,7 @@
 // 覆盖：
 // - AC-1：parseAgentDef 解析 autoCompaction / compactionThreshold / backgroundCompactionStart /
 //         compactionKeepRatio；未声明 = 禁用、阈值 90、起点 80、保留 30（默认语义由 resolveCompactionSettings 补齐）。
-// - AC-2：serializeAgentDef 往返等价；未设置的字段不落盘（与 spawnSession / heredity 同一风格）；
+// - AC-2：serializeAgentDef 往返等价；未设置的字段不落盘（与 sessionMode / heredity 同一风格）；
 //         保存路径未传 compaction 时保留文件里已有的值。
 // - AC-3：resolveCompactionSettings(def, contextWindow) 纯函数（按人类决策 A 修正后的公式）：
 //           reserveTokens      = round(W × (1 − 阈值%))
@@ -137,7 +137,7 @@ test("AC-2：未设置的压缩字段不落盘（空对象 / 只写开关）", (
   assert.equal(onlySwitch.includes("compactionKeepRatio"), false);
 });
 
-test("AC-2：saveAgentFile 未传 compaction 时保留文件里已有的值（与 spawnSession / heredity 同风格）", async () => {
+test("AC-2：saveAgentFile 未传 compaction 时保留文件里已有的值（与 sessionMode / heredity 同风格）", async () => {
   const project = "p111-keep";
   await saveAgentFile(project, "keeper", "project", {
     model: "faux/faux-1",

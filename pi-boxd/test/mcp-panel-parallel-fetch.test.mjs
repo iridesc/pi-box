@@ -257,6 +257,8 @@ function buildEditorRuntime() {
   };
   const runtime = `
   (() => {
+    // 票 #284：openAgentEditor 依赖模块级常量 SESSION_MODE_OPTIONS（会话模式下拉选项），一并切真实源码。
+    ${/const SESSION_MODE_OPTIONS = \[[\s\S]*?\];/.exec(source)?.[0] ?? ""}
     ${EDITOR_FUNCTION_NAMES.map(sliceFunction).join("\n")}
     return { ${EDITOR_FUNCTION_NAMES.join(", ")} };
   })()

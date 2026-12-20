@@ -7,7 +7,7 @@
 //          （`@` 在 Agent 名字符集中非法——AGENT_SEGMENT_RE 只允许
 //          Unicode 字母数字、-、_——保留 key 与用户 key 天然无冲突）。
 //   值   = { revisions: [{ at, def }] }：def 是全量定义（icon/model/tools/mcps/
-//          mcpTools/skills/agents/reports/locked/spawnSession/heredity/compaction/
+//          mcpTools/skills/agents/reports/locked/sessionMode/heredity/compaction/
 //          instructions），revisions 是按时间升序的修订历史，最新一条即当前值。
 //
 // revision 历史为什么内嵌在文档值里（而不是依赖 pi-durable 的 history 标志）：
@@ -32,7 +32,7 @@ import { PROJECTS_DIR, META_PROJECT, META_DIR, META_AGENTS_DIR } from "./paths.m
 import { canonicalAgentPath } from "./agent-paths.mjs";
 import {
   parseAgentDef,
-  normalizeSpawnSession,
+  normalizeSessionMode,
   normalizeHeredity,
   normalizeCompaction,
 } from "./agents.mjs";
@@ -185,13 +185,14 @@ export async function listProjectAgentDefs(projectName) {
 // ── 写入（AC-2）：创建 / 更新，每次编辑留 revision ─────────────────────
 
 /** 定义字段的规范化（创建/更新共用）：数组去重前的原样保存（与文件时代
- *  frontmatter 语义一致），spawnSession / heredity / compaction 走与
- *  saveAgentFile / saveAssistantFile 相同的规范化与合并语义。 */
+ *  frontmatter 语义一致），sessionMode / heredity / compaction 走与
+ *  saveAgentFile / saveAssistantFile 相同的规范化与合并语义。
+ *  旧配置残留的 spawnSession 键（票 #284 已删除）不在输出字段里，静默忽略。 */
 function normalizeDefInput(existing, input) {
   const pick = (name) => (input[name] === undefined ? existing?.[name] ?? null : input[name]);
-  const spawnSession = input.spawnSession === undefined
-    ? existing?.spawnSession ?? null
-    : normalizeSpawnSession(input.spawnSession);
+  const sessionMode = input.sessionMode === undefined
+    ? existing?.sessionMode ?? null
+    : normalizeSessionMode(input.sessionMode);
   const heredity = input.heredity === undefined
     ? existing?.heredity ?? null
     : normalizeHeredity(input.heredity);
@@ -215,7 +216,7 @@ function normalizeDefInput(existing, input) {
     agents: pick("agents"),
     reports: pick("reports"),
     locked: !!pick("locked"),
-    spawnSession,
+    sessionMode,
     heredity,
     compaction,
     instructions: pick("instructions") ?? "",
@@ -408,7 +409,7 @@ function defFromFileText(text) {
     agents: def.agents ?? null,
     reports: def.reports ?? null,
     locked: !!def.locked,
-    spawnSession: def.spawnSession ?? null,
+    sessionMode: def.sessionMode ?? null,
     heredity: def.heredity ?? null,
     compaction: def.compaction ?? {},
     instructions: def.instructions ?? "",

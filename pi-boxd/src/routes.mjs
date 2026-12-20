@@ -14,7 +14,7 @@ import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProv
 // 票 #205：/api/settings 的 retry 读写校验复用票 #203 的单一事实源。
 import { parseMaxRetries, maxRetriesFromConfig } from "./retry-backoff.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSessionMode, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig, modelGateOf } from "./harness.mjs";
 import { ConversationMeta, setConversationMeta } from "./extension.mjs";
 import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
@@ -1354,7 +1354,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           res.end(JSON.stringify({ project, agents: await listAgentTree(project), compactionDefaults: DEFAULT_COMPACTION }));
           return;
         }
-        const { project: rawProject, name, oldName, oldPath, path: agentPath, scope = "project", model: m, tools: rawTools, mcps, mcpTools, skills, reports, instructions, icon, spawnSession: rawSpawnSession, compaction: rawCompaction } = await readBody(req);
+        const { project: rawProject, name, oldName, oldPath, path: agentPath, scope = "project", model: m, tools: rawTools, mcps, mcpTools, skills, reports, instructions, icon, sessionMode: rawSessionMode, compaction: rawCompaction } = await readBody(req);
+        // 票 #284：旧配置里的 spawnSession 键不再是入参，传了也静默忽略（不报错）。
         // 票 #156：scope=meta 与业务项目走同一套 API，项目固定为元项目。
         const project = scope === "meta" ? META_PROJECT : rawProject;
         // 派发工具由系统按“有无直属 Agent”自动装配（票 #8），不写进角色配置；
@@ -1402,8 +1403,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           validateModelRef(m);
           resolveAgentTools(tools, [], null, { role: "agent" });
           validateAgentConfig({ tools, mcps, mcpTools, reports, skills, role: "agent" });
-          // 强制子会话模式（票 #61）：非法取值当场报错并说明合法取值。
-          normalizeSpawnSession(rawSpawnSession);
+          // 会话模式声明（票 #284）：非法取值当场报错并说明合法取值。
+          normalizeSessionMode(rawSessionMode);
           // 自动压缩配置（票 #113 AC-1）：开关 + 三个百分比，百分比必须是 1~99 的整数（端点 0/100 拒绝，与解析层同口径）。
           normalizeCompactionInput(rawCompaction);
         } catch (error) {
@@ -1452,7 +1453,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           // 改名 / 改上级统一走子树迁移：定义文件 + 整个下级目录一起搬家，层级关系不变。
           // 目标已存在时 renameAgentSubtree 直接拒绝，不覆盖既有定义。
           const normalizedIcon = icon === undefined ? undefined : normalizeIcon(icon);
-          const spawnSession = normalizeSpawnSession(rawSpawnSession);
+          const sessionMode = normalizeSessionMode(rawSessionMode);
           // 未传 compaction（undefined）= 保留文件里已有的配置（票 #113 AC-3）；显式 null = 清空。
           const compaction = normalizeCompactionInput(rawCompaction);
           // 改名 / 改上级、落盘、会话引用迁移、配置同步与失败回滚统一由 agents 模块负责。
@@ -1471,7 +1472,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
               skills: Array.isArray(skills) ? skills : null,
               reports: resolvedReports,
               icon: normalizedIcon,
-              spawnSession,
+              sessionMode,
               compaction,
               instructions,
             },
@@ -1611,7 +1612,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           }));
           return;
         }
-        const { project, model: m, tools, mcps, mcpTools, skills, agents, reports, instructions, icon, spawnSession: rawSpawnSession, compaction: rawCompaction } = await readBody(req);
+        const { project, model: m, tools, mcps, mcpTools, skills, agents, reports, instructions, icon, compaction: rawCompaction } = await readBody(req);
+        // 票 #284：spawnSession 已从助理定义删除；残留的 spawnSession / sessionMode 入参静默忽略。
         if (!project) {
           res.writeHead(400);
           res.end(JSON.stringify({ error: "缺少 project" }));
@@ -1623,8 +1625,6 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           // 同时完成内置工具名与 MCP 可用性的校验；subagent 由后端强制附加，不落入用户配置。
           resolveAssistantTools(tools, mcps, mcpTools);
           validateAgentConfig({ tools, mcps, mcpTools, reports, skills, role: "assistant" });
-          // 强制子会话模式（票 #61）：非法取值当场报错并说明合法取值。
-          normalizeSpawnSession(rawSpawnSession);
           // 自动压缩配置（票 #113 AC-1）：开关 + 三个百分比，百分比必须是 1~99 的整数（端点 0/100 拒绝，与解析层同口径）。
           normalizeCompactionInput(rawCompaction);
           const { skills: resolvedSkills, missing, invalid } = await resolveSkills(skills, project);
@@ -1655,7 +1655,6 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
             agents: Array.isArray(agents) ? agents : [],
             reports: resolvedReports,
             icon: icon === undefined ? undefined : normalizeIcon(icon),
-            spawnSession: normalizeSpawnSession(rawSpawnSession),
             // 未传 compaction（undefined）= 保留现有配置（票 #113 AC-3）；显式 null = 清空。
             compaction: normalizeCompactionInput(rawCompaction),
             instructions,
