@@ -5360,7 +5360,7 @@ async function populateAgentModelSelect(select, selectedValue) {
     if (sources.length === 0) {
       const empty = document.createElement("option");
       empty.value = "";
-      empty.textContent = "（尚未配置任何来源，请先在 ⚙ 设置 → 模型中配置）";
+      empty.textContent = "（尚未配置任何提供商，请先在 ⚙ 设置 → 模型中配置）";
       empty.disabled = true;
       select.appendChild(empty);
     }
@@ -5591,7 +5591,7 @@ function renderSourceTree() {
     }
   }
   if (cfgSources.length === 0) {
-    nav.appendChild(el("div", "muted", "还没有配置任何来源"));
+    nav.appendChild(el("div", "muted", "还没有配置任何提供商"));
   }
 }
 
@@ -5615,7 +5615,7 @@ function renderDefaultModelSelect() {
   }
   if (current) sel.value = `${current.provider}/${current.modelId}`;
   const hint = document.getElementById("default-model-hint");
-  hint.textContent = current ? `当前：${current.provider}/${current.modelId}` : "未设置（新会话将使用第一个可用来源）";
+  hint.textContent = current ? `当前：${current.provider}/${current.modelId}` : "未设置（新会话将使用第一个可用提供商）";
 }
 
 /** 未配置 retry 时的默认额外重试次数（与 src/retry-backoff.mjs 的
@@ -5654,11 +5654,11 @@ function renderSourceForm() {
   idInput.value = draft ? (draft.id ?? "") : source.id;
   idInput.readOnly = !!source; // 已存在的来源：ID 不允许改
   document.getElementById("source-form-title").textContent = draft
-    ? "添加来源"
+    ? "添加提供商"
     : (source.name || sourceDisplayName(source));
   document.getElementById("source-form-kind").textContent = builtin
-    ? "内置来源 · 模型目录来自官方，勾选后可用"
-    : "自建来源 · 模型与能力由你定义";
+    ? "内置提供商 · 模型目录来自官方，勾选后可用"
+    : "自建提供商 · 模型与能力由你定义";
   document.getElementById("source-name").value = draft ? (draft.name ?? "") : (source.name ?? "");
   document.getElementById("source-baseurl").value = draft
     ? (draft.baseUrl ?? "")
@@ -5927,9 +5927,9 @@ function renderAddSourcePanel() {
   panel.innerHTML = "";
   const configured = new Set(cfgSources.map((s) => s.id));
   const candidates = cfgCatalog.filter((p) => !configured.has(p.id));
-  panel.appendChild(el("div", "provider-add-title", "内置来源"));
+  panel.appendChild(el("div", "provider-add-title", "内置提供商"));
   if (candidates.length === 0) {
-    panel.appendChild(el("div", "muted", "全部内置来源都已添加"));
+    panel.appendChild(el("div", "muted", "全部内置提供商都已添加"));
   }
   for (const p of candidates) {
     const b = el("button", "provider-add-item", p.name);
@@ -5951,10 +5951,10 @@ function renderAddSourcePanel() {
     panel.appendChild(b);
   }
 
-  panel.appendChild(el("div", "provider-add-title", "自建来源"));
+  panel.appendChild(el("div", "provider-add-title", "自建提供商"));
   const idInput = el("input");
   idInput.type = "text";
-  idInput.placeholder = "来源 ID，如 local-qwen";
+  idInput.placeholder = "提供商 ID，如 local-qwen";
   idInput.className = "provider-add-input";
   const nameInput = el("input");
   nameInput.type = "text";
@@ -5981,12 +5981,12 @@ function renderAddSourcePanel() {
   panel.appendChild(urlInput);
   panel.appendChild(apiSel);
   panel.appendChild(modelInput);
-  const create = el("button", "provider-add-item", "创建自建来源");
+  const create = el("button", "provider-add-item", "创建自建提供商");
   create.type = "button";
   create.onclick = async () => {
     const id = idInput.value.trim();
     if (!id) {
-      alert("请填写来源 ID（小写字母开头）");
+      alert("请填写提供商 ID（小写字母开头）");
       return;
     }
     const modelIds = modelInput.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
@@ -8626,7 +8626,7 @@ document.getElementById("source-delete").onclick = async () => {
   const id = cfgCurrentSource;
   if (!id) return;
   const source = sourceById(id);
-  if (!confirm(`删除来源「${sourceDisplayName(source)}」？引用了它的 Agent 会回到「未配置」状态。`)) return;
+  if (!confirm(`删除提供商「${sourceDisplayName(source)}」？引用了它的 Agent 会回到「未配置」状态。`)) return;
   const r = await fetch("/api/settings/delete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -8649,7 +8649,7 @@ document.getElementById("source-save").onclick = async () => {
   const payload = sourceFormPayload();
   if (!payload.id) {
     status.className = "form-status err";
-    status.textContent = "❌ 请填写来源 ID";
+    status.textContent = "❌ 请填写提供商 ID";
     return;
   }
   // 票 #210 AC-1：非法并发上限在界面上拒绝，不发起保存（不允许写入坏值）。
