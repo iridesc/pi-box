@@ -76,6 +76,19 @@ test("AC-1：未配置的模型不限并发（modelLimits 缺失 / 空）", asyn
   assert.equal(modelLimitOf(cfg, "any", "model"), null, "未配置 → 不限");
 });
 
+test("#219 AC-2/AC-3：modelLimitOf 支持候选来源 id（配置键与运行时实例 id 不同时仍命中）", async () => {
+  await saveConfig({
+    version: 4,
+    defaultModel: null,
+    providers: {},
+    modelLimits: { "minimax-cn/MiniMax-M2.7": { maxConcurrency: 4 } },
+  });
+  const cfg = await loadConfig();
+  assert.equal(modelLimitOf(cfg, "minimax", "MiniMax-M2.7"), null, "不传候选 → 只查实例自身键（历史行为）");
+  assert.equal(modelLimitOf(cfg, "minimax", "MiniMax-M2.7", ["minimax", "minimax-cn"]), 4, "候选展开后命中配置键");
+  assert.equal(modelLimitOf(cfg, "minimax", "other", ["minimax", "minimax-cn"]), null, "候选都不命中 → 不限");
+});
+
 test("AC-1：老配置（无 modelLimits）迁移后仍可读写，磁盘上写出的 JSON 保留该字段", async () => {
   // 直接写磁盘（模拟手写 config.json，没有 modelLimits 字段）。
   const configPath = join(process.env.PI_BOXD_DATA_DIR, "config.json");

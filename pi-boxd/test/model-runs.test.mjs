@@ -105,9 +105,11 @@ test("AC-3：排队等待单列一类，带位置与入队时刻；能联到会�
       { key: "local-qwen/qwen3", limit: 1, owner: "8", position: 2, enqueuedAt: 1_000 },
       { key: "local-qwen/qwen3", limit: 1, owner: "7", position: 1, enqueuedAt: 500 },
     ],
+    // 票 #219 AC-2：上限只能从配置的 modelLimits 取，不得从排队条目推导。
+    limits: { "local-qwen/qwen3": { maxConcurrency: 1 } },
   });
   const group = out.groups[0];
-  assert.equal(group.limit, 1, "上限从排队快照带出");
+  assert.equal(group.limit, 1, "上限从配置的 modelLimits 取（票 #219）");
   assert.equal(group.queued.length, 2);
   assert.equal(group.queued[0].position, 1, "按位置排序");
   assert.equal(group.queued[0].conversationId, "7");
@@ -165,4 +167,74 @@ test("AC-3：排队中的会话不再重复出现在「会话运行」里（单�
   assert.equal(group.queued.length, 1);
   assert.equal(out.totals.runs, 1);
   assert.equal(out.totals.queued, 1);
+});
+
+// ── 票 #219：分组上限与排队无关，只从 config 的 modelLimits 取 ──
+
+test("#219 AC-1/AC-5：无人排队时分组上限也显示配置值（不再误报「不限并发」）", () => {
+  const out = buildModelRuns(
+    [conv({ id: "1", model: "local-qwen/qwen3", status: "running" })],
+    { limits: { "local-qwen/qwen3": { maxConcurrency: 4 } } },
+  );
+  assert.equal(out.groups.length, 1);
+  assert.equal(out.groups[0].limit, 4, "配置了上限 → 显示 4，与有没有人排队无关");
+  assert.equal(out.totals.queued, 0);
+});
+
+test("#219 AC-5：有人排队时显示同一个配置值（与无人排队恒等）", () => {
+  const limits = { "local-qwen/qwen3": { maxConcurrency: 4 } };
+  const withQueue = buildModelRuns(
+    [conv({ id: "1", status: "running", model: "local-qwen/qwen3" })],
+    {
+      queued: [{ key: "local-qwen/qwen3", limit: 4, owner: "2", position: 1, enqueuedAt: 100 }],
+      limits,
+    },
+  );
+  const withoutQueue = buildModelRuns(
+    [conv({ id: "1", status: "running", model: "local-qwen/qwen3" })],
+    { limits },
+  );
+  assert.equal(withQueue.groups[0].limit, withoutQueue.groups[0].limit, "两种情形显示同一个数");
+  assert.equal(withQueue.groups[0].limit, 4);
+});
+
+test("#219 AC-2：上限不从排队条目推导（排队快照里的 limit 字段被忽略）", () => {
+  const out = buildModelRuns(
+    [conv({ id: "1", status: "running", model: "a/b" })],
+    {
+      // 闸门快照带了 limit，但配置里没配 —— 显示侧必须按「未配置」处理。
+      queued: [{ key: "a/b", limit: 9, owner: "2", position: 1, enqueuedAt: 100 }],
+      limits: {},
+    },
+  );
+  assert.equal(out.groups[0].limit, null, "配置未配 → 不限，不从排队者推导");
+});
+
+test("#219 AC-3：实例 id ≠ 配置来源 id 时（minimax → minimax-cn）上限仍命中", () => {
+  const limits = { "minimax-cn/MiniMax-M2.7": { maxConcurrency: 4 } };
+  const candidatesOf = (provider) =>
+    provider === "minimax" ? ["minimax", "minimax-cn"] : [provider];
+  const out = buildModelRuns(
+    [conv({ id: "1", model: "minimax/MiniMax-M2.7", status: "running" })],
+    { limits, candidatesOf },
+  );
+  assert.equal(out.groups[0].limit, 4, "配置用 minimax-cn 设的上限，分组键是 minimax 也要命中");
+  // 非法值仍按不限处理。
+  const bad = buildModelRuns(
+    [conv({ id: "1", model: "minimax/MiniMax-M2.7", status: "running" })],
+    { limits: { "minimax-cn/MiniMax-M2.7": { maxConcurrency: 0 } }, candidatesOf },
+  );
+  assert.equal(bad.groups[0].limit, null);
+});
+
+test("#219 AC-4：未配置上限的模型不受影响（null = 前端显示不限并发）", () => {
+  const out = buildModelRuns(
+    [
+      conv({ id: "1", model: "local-qwen/qwen3", status: "running" }),
+      conv({ id: "2", model: "deepseek/deepseek-chat", status: "running" }),
+    ],
+    { limits: { "local-qwen/qwen3": { maxConcurrency: 2 } } },
+  );
+  assert.equal(out.groups[0].limit, null, "deepseek 未配置 → 不限");
+  assert.equal(out.groups[1].limit, 2);
 });

@@ -223,12 +223,27 @@ function normalizeConfig(raw) {
   return structuredClone(DEFAULT_CONFIG);
 }
 
-/** 取某模型的并发上限（provider/modelId）：未配置 / 非法值 → null（不限）。 */
-export function modelLimitOf(cfg, provider, modelId) {
+/**
+ * 取某模型的并发上限：未配置 / 非法值 → null（不限）。
+ *
+ * 键口径（票 #219 AC-2/AC-3）：modelLimits 的键恒为「配置里的来源 id + 模型 id」。
+ * 调用方手上的 provider 可能是运行时 provider 实例 id（如 minimax-cn 的实例是 minimax），
+ * 这时把该实例对应的全部配置来源 id 作为 `candidateProviders` 传进来，按顺序取第一个
+ * 命中的合法上限；不传则只查 `provider/modelId` 本身（与历史行为一致）。
+ * 执行侧（闸门）与显示侧（模型运行快照）必须走这同一个函数，保证三处同一个数。
+ */
+export function modelLimitOf(cfg, provider, modelId, candidateProviders = null) {
   const limits = cfg?.modelLimits;
-  const entry = limits && typeof limits === "object" ? limits[`${provider ?? ""}/${modelId ?? ""}`] : undefined;
-  const value = Number(entry?.maxConcurrency);
-  return Number.isInteger(value) && value > 0 ? value : null;
+  if (!limits || typeof limits !== "object") return null;
+  const providers = Array.isArray(candidateProviders) && candidateProviders.length > 0
+    ? candidateProviders
+    : [provider];
+  for (const candidate of providers) {
+    const entry = limits[`${candidate ?? ""}/${modelId ?? ""}`];
+    const value = Number(entry?.maxConcurrency);
+    if (Number.isInteger(value) && value > 0) return value;
+  }
+  return null;
 }
 
 /**

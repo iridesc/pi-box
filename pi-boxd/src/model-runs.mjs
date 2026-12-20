@@ -33,7 +33,7 @@ export function emptyModelRuns() {
   return { groups: [], totals: { groups: 0, runs: 0, queued: 0 } };
 }
 
-function groupFor(groups, key, limit = null) {
+function groupFor(groups, key) {
   let group = groups.get(key);
   if (!group) {
     const slash = key.indexOf("/");
@@ -41,14 +41,34 @@ function groupFor(groups, key, limit = null) {
       key,
       provider: slash >= 0 ? key.slice(0, slash) : null,
       modelId: slash >= 0 ? key.slice(slash + 1) : key,
-      limit: Number.isInteger(limit) && limit > 0 ? limit : null,
+      limit: null,
       runs: [],
       queued: [],
     };
     groups.set(key, group);
   }
-  if (Number.isInteger(limit) && limit > 0) group.limit = limit;
   return group;
+}
+
+/**
+ * 分组当前生效的并发上限（票 #219 AC-1/AC-2/AC-5）：
+ * 只从 config.json 的 modelLimits 取（与闸门执行同一个数据源），与当前有没有人在排队无关。
+ * 分组 key 的 provider 段是运行时实例 id；用 `candidatesOf` 展开成配置来源 id 候选
+ * （minimax → [minimax, minimax-cn]）后逐个查，命中第一个合法上限；查不到 → null（不限）。
+ * **不得从排队条目推导上限**（排队快照里的 limit 字段不再使用，AC-2）。
+ */
+function configuredLimitOf(limits, candidatesOf, key) {
+  if (!limits || typeof limits !== "object") return null;
+  const slash = key.indexOf("/");
+  const provider = slash >= 0 ? key.slice(0, slash) : key;
+  const modelId = slash >= 0 ? key.slice(slash + 1) : key;
+  const expanded = typeof candidatesOf === "function" ? candidatesOf(provider) : null;
+  const providers = Array.isArray(expanded) && expanded.length > 0 ? expanded : [provider];
+  for (const candidate of providers) {
+    const value = Number(limits[`${candidate ?? ""}/${modelId}`]?.maxConcurrency);
+    if (Number.isInteger(value) && value > 0) return value;
+  }
+  return null;
 }
 
 /** 压缩状态条目（durable CompactionStatus）→ 视图条目里保留的字段。 */
@@ -69,12 +89,14 @@ function compactionFields(entry) {
  *     model: "provider/modelId" | null, hasRun: boolean,
  *     compactions: [{ taskId, trigger, blocking, attempt }] }
  * @param options {
- *   queued?: [{ key, limit, owner, position, enqueuedAt }],  // 闸门排队快照（#209）
+ *   queued?: [{ key, limit, owner, position, enqueuedAt }],  // 闸门排队快照（#209；limit 字段不再使用，AC-2）
  *   scheduleRuns?: [{ id, scheduleId, scheduleName, status, kind, triggeredAt, occurrenceId }],
+ *   limits?: object,        // config.json 的 modelLimits（票 #219：分组上限的唯一数据源）
+ *   candidatesOf?: (provider: string) => string[],  // 实例 id → 配置来源 id 候选（默认只查自身）
  * }
  * @returns {{ groups: Array, totals: { groups, runs, queued } }}
  */
-export function buildModelRuns(conversations, { queued = [], scheduleRuns = [] } = {}) {
+export function buildModelRuns(conversations, { queued = [], scheduleRuns = [], limits = null, candidatesOf = null } = {}) {
   const groups = new Map();
 
   // 定时任务运行记录索引：occurrenceId 优先，scheduleId 兜底取最近一条活跃记录。
@@ -120,10 +142,10 @@ export function buildModelRuns(conversations, { queued = [], scheduleRuns = [] }
         run.runId = record?.id ?? null;
         run.triggeredAt = record?.triggeredAt ?? null;
       }
-      groupFor(groups, model).runs.push(run);
+      groupFor(groups, model).runs.push(run); // 上限在收尾统一从 modelLimits 解析（票 #219）
     }
     for (const entry of conv.compactions ?? []) {
-      groupFor(groups, model).runs.push({
+      groupFor(groups, model).runs.push({ // 同上：上限不在此处带入
         type: MODEL_RUN_TYPES.COMPACTION,
         status: "compacting",
         ...baseOf(conv),
@@ -137,7 +159,7 @@ export function buildModelRuns(conversations, { queued = [], scheduleRuns = [] }
   for (const item of queued ?? []) {
     if (!item || item.owner == null) continue;
     const conv = convById.get(String(item.owner));
-    const group = groupFor(groups, item.key ?? "unknown", item.limit);
+    const group = groupFor(groups, item.key ?? "unknown");
     group.queued.push({
       type: MODEL_RUN_TYPES.QUEUED,
       status: "queued",
@@ -149,6 +171,9 @@ export function buildModelRuns(conversations, { queued = [], scheduleRuns = [] }
     });
   }
   for (const group of groups.values()) {
+    // AC-1/AC-5：上限只从配置的 modelLimits 解析，与有没有人排队无关；
+    // 未配置 → null（前端显示「不限并发」，AC-4）。
+    group.limit = configuredLimitOf(limits, candidatesOf, group.key);
     group.queued.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
   }
 

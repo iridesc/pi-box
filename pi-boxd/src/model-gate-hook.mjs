@@ -21,6 +21,7 @@
 
 import { AgentDoc, CompactionTask, GenerationTask, LiveDoc, defineExtension, hook } from "@earendil-works/pi-durable";
 import { loadConfig, modelLimitOf } from "./io.mjs";
+import { configSourceIdsFor } from "./model.mjs";
 import { createModelGate, gateKey, DEFAULT_LEASE_MS, WAIT_ABORTED } from "./model-gate.mjs";
 
 /** 排队等待时的中止检查轮询间隔（毫秒）。只是检查条件，条件满足立刻返回。 */
@@ -47,10 +48,15 @@ function waitAbortedError(key, owner) {
   return error;
 }
 
-/** 读当前配置里某模型的并发上限；每次取额度前重新读 config.json（保存即生效）。读不到 → null（不限）。 */
-export async function readModelLimit(provider, modelId, readConfig = loadConfig) {
+/**
+ * 读当前配置里某模型的并发上限；每次取额度前重新读 config.json（保存即生效）。读不到 → null（不限）。
+ * 票 #219 AC-3：provider 可能是运行时实例 id（minimax-cn 的实例是 minimax），
+ * 而 modelLimits 键恒为配置来源 id —— 用 `sourceIdsOf` 展开候选后交给
+ * io.modelLimitOf 取上限（与显示侧 model-runs 同一个函数，键口径统一）。
+ */
+export async function readModelLimit(provider, modelId, readConfig = loadConfig, sourceIdsOf = configSourceIdsFor) {
   try {
-    return modelLimitOf(await readConfig(), provider, modelId);
+    return modelLimitOf(await readConfig(), provider, modelId, sourceIdsOf?.(provider));
   } catch {
     return null;
   }
@@ -91,9 +97,10 @@ function sleep(ms, signal) {
  * - leaseMs → 租约时长（默认 DEFAULT_LEASE_MS）
  * - pollMs → 排队等待时中止检查的轮询间隔（默认 GATE_POLL_MS）
  * - readConfig → 读配置（默认 loadConfig）
+ * - sourceIdsOf → 运行时 provider 实例 id → 配置来源 id 候选（默认 model.mjs 的 configSourceIdsFor；票 #219 AC-3）
  */
 export function createModelGateExtension(options = {}) {
-  const { now = () => Date.now(), leaseMs = DEFAULT_LEASE_MS, pollMs = GATE_POLL_MS, readConfig = loadConfig } = options;
+  const { now = () => Date.now(), leaseMs = DEFAULT_LEASE_MS, pollMs = GATE_POLL_MS, readConfig = loadConfig, sourceIdsOf = configSourceIdsFor } = options;
   const gate = createModelGate({ now, leaseMs });
   const heartbeatMs = gateHeartbeatMs(leaseMs);
 
@@ -187,7 +194,7 @@ export function createModelGateExtension(options = {}) {
   async function gateAcquire({ conversationId, provider, modelId, signal, isAborted }) {
     const key = gateKey(provider, modelId);
     const owner = ownerOf(conversationId);
-    const limit = await readModelLimit(provider, modelId, readConfig);
+    const limit = await readModelLimit(provider, modelId, readConfig, sourceIdsOf);
     const release = () => releaseOwnerKey(owner, key);
 
     // 先对账：本进程里已经结束的持有者先把额度还回来（失败 / 中止那条归还路径）。
@@ -325,7 +332,7 @@ export function createModelGateExtension(options = {}) {
     const refs = await scanActiveRunRefs(harness, context);
     const rebuilt = [];
     for (const { id, provider, modelId } of refs) {
-      const limit = await readModelLimit(provider, modelId, readConfig);
+      const limit = await readModelLimit(provider, modelId, readConfig, sourceIdsOf);
       if (limit === null) continue; // 不限并发的不进账本
       const key = gateKey(provider, modelId);
       forceHold(key, id, limit);
@@ -351,7 +358,7 @@ export function createModelGateExtension(options = {}) {
     for (const { id, provider, modelId } of refs) {
       const key = gateKey(provider, modelId);
       if (!wanted.has(key)) continue;
-      const limit = await readModelLimit(provider, modelId, readConfig);
+      const limit = await readModelLimit(provider, modelId, readConfig, sourceIdsOf);
       if (limit === null) continue;
       const snap = gate.snapshot(key);
       if (snap.holders.some((holder) => holder.owner === id)) continue; // 已记账
