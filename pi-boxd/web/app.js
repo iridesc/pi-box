@@ -406,6 +406,8 @@ async function renameConversation(conversation) {
     alert(data.error || "重命名失败");
     return;
   }
+  // 票 #167：重命名后的会话可能落在快照瘦身窗口之外，历史缓存里是旧标题，作废重拉。
+  convHistoryCache.clear();
   await refresh();
 }
 
@@ -467,6 +469,8 @@ function forgetDeletedConversation(id) {
   composerCache.delete(key);
   draftCache.delete(key);
   previousConvStatus.delete(key);
+  // 票 #167：历史会话缓存里可能还持有已删会话的陈旧条目，立即摘除。
+  dropConversationFromHistoryCaches(key);
   if (selected?.type === "conversation" && String(selected.id) === key) selected = null;
   if (unreadConversations.delete(key)) saveUnread();
   updateTitleBadge();
@@ -2361,7 +2365,8 @@ function sessionSourceLabel(conversation) {
 function actorFromSelection() {
   if (selected?.type === "actor") return selected;
   if (selected?.type !== "conversation") return null;
-  const conversation = state.conversations.find((item) => item.id === selected.id);
+  // 票 #167：选中会话可能在瘦身窗口外，兜底查历史缓存。
+  const conversation = findConversationById(selected.id);
   if (!conversation?.actorType) return null;
   const identity = conversation.agentPath ?? conversation.actorName;
   return {
@@ -2719,6 +2724,103 @@ function bucketSessions(conversations, { now = Date.now(), isUnread } = {}) {
   };
 }
 
+// ── 历史会话按需拉取（票 #167 快照瘦身）──
+// 快照/SSE 通道的 conversations 只带「活跃 + 最近 N 条」（convCoverage 标记总量）；
+// 其余历史会话按当前选中 actor 用游标接口 /api/conversations/query 分页拉全，
+// 缓存在 convHistoryCache，渲染时与快照通道合并（同 id 以快照字段为准，快照更新鲜）。
+// AC-2：分页拉到底才标记 done，列表在任意会话数下都完整呈现，不静默少显示。
+const CONV_HISTORY_TTL_MS = 60_000;
+const CONV_HISTORY_PAGE_SIZE = 200;
+// actorKey -> { items: Map<id, conv>, done: boolean, fetchedAt: number }
+const convHistoryCache = new Map();
+let convHistoryInflight = null;
+
+/** actor 缓存键：项目 + 类型 + 身份，与端点过滤条件一一对应（AC-3 口径一致）。 */
+function actorConvCacheKey(actor) {
+  return `${actor.project}\u0000${actor.actorType}\u0000${actor.agentPath ?? actor.actorName}`;
+}
+
+/** 快照通道里的会话是否属于该 actor：与服务端 query 过滤条件同口径（AC-3/AC-4）。 */
+function convMatchesActor(conv, actor) {
+  if (conv.project !== actor.project || conv.actorType !== actor.actorType) return false;
+  if (actor.actorType === "agent") {
+    return (conv.agentPath ?? conv.actorName) === (actor.agentPath ?? actor.actorName);
+  }
+  return true;
+}
+
+/** 合并后的 actor 会话列表：历史缓存 ∪ 快照通道（同 id 快照字段优先）。 */
+function actorConversationList(actor) {
+  const byId = new Map();
+  const cached = convHistoryCache.get(actorConvCacheKey(actor));
+  if (cached) {
+    for (const conv of cached.items.values()) byId.set(String(conv.id), conv);
+  }
+  for (const conv of state?.conversations ?? []) {
+    if (convMatchesActor(conv, actor)) byId.set(String(conv.id), conv);
+  }
+  return [...byId.values()];
+}
+
+/** 会话查找兜底（票 #167）：快照通道优先，再查历史缓存——
+ *  选中的会话可能在瘦身窗口之外（历史会话被点开时快照里没有它）。 */
+function findConversationById(id) {
+  const key = String(id);
+  const inState = (state?.conversations ?? []).find((c) => String(c.id) === key);
+  if (inState) return inState;
+  for (const entry of convHistoryCache.values()) {
+    const hit = entry.items.get(key);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** 从全部历史缓存里摘掉一个会话（删除成功后的前端清理，票 #123 AC-5 延伸）。 */
+function dropConversationFromHistoryCaches(id) {
+  const key = String(id);
+  for (const entry of convHistoryCache.values()) entry.items.delete(key);
+}
+
+/**
+ * 按需拉取：把该 actor 的历史会话游标接口翻页拉全（TTL 60s 内复用缓存）。
+ * 返回 true 表示本次真的拉了新数据（调用方据此重绘）；失败保留旧缓存不报错
+ * （AC-9：不打断会话页其它部分）。
+ */
+async function ensureConvHistory(actor) {
+  const key = actorConvCacheKey(actor);
+  if (convHistoryInflight === key) return false;
+  const cached = convHistoryCache.get(key);
+  if (cached?.done && Date.now() - cached.fetchedAt < CONV_HISTORY_TTL_MS) return false;
+  convHistoryInflight = key;
+  try {
+    const items = new Map(cached?.items);
+    const params = new URLSearchParams({
+      project: actor.project,
+      actorType: actor.actorType,
+      limit: String(CONV_HISTORY_PAGE_SIZE),
+    });
+    if (actor.actorType === "agent") params.set("agentPath", actor.agentPath ?? actor.actorName);
+    let cursor = null;
+    for (;;) {
+      if (cursor !== null) params.set("cursor", cursor);
+      const response = await fetch(`/api/conversations/query?${params}`);
+      if (!response.ok) return false; // 失败：保留旧缓存，等下次触发重拉
+      const data = await response.json();
+      for (const conv of Array.isArray(data.conversations) ? data.conversations : []) {
+        items.set(String(conv.id), conv);
+      }
+      cursor = typeof data.nextCursor === "string" ? data.nextCursor : null;
+      if (cursor === null) break;
+    }
+    convHistoryCache.set(key, { items, done: true, fetchedAt: Date.now() });
+    return true;
+  } catch {
+    return false; // 网络错误：保留旧缓存
+  } finally {
+    if (convHistoryInflight === key) convHistoryInflight = null;
+  }
+}
+
 /** 创建一个会话列表条目节点（结构固定，后续只 patch 文本与 class）。
  *  票 #150 AC-1：行首不再有独立圆点；状态点在标题行末尾的操作按钮位，
  *  固定顺序 [状态点][重命名][删除]；无状态时不渲染状态点元素（懒创建）。 */
@@ -2851,10 +2953,13 @@ function renderSessions() {
   heading.appendChild(el("span", "", actor.project));
   if (nestedActor) heading.appendChild(el("span", "muted", "嵌套 Agent 只能由上级派发，不能直接建会话"));
   body.replaceChildren(heading);
-  const actorIdentity = actor.agentPath ?? actor.actorName;
-  const conversations = (state?.conversations ?? [])
-    .filter((item) => item.project === actor.project && item.actorType === actor.actorType
-      && (actor.actorType !== "agent" || (item.agentPath ?? item.actorName) === actorIdentity));
+  const conversations = actorConversationList(actor);
+  // 快照只带瘦身后的子集；异步补拉该 actor 的历史会话，拉到后重绘（AC-2）。
+  void ensureConvHistory(actor).then((refreshed) => {
+    if (!refreshed) return;
+    const current = actorFromSelection();
+    if (current && actorConvCacheKey(current) === actorConvCacheKey(actor)) renderSessions();
+  });
   if (conversations.length === 0) {
     body.appendChild(el("div", "session-empty", actor.actorType === "agent" ? "这个 Agent 还没有会话；助理首次派发任务后会自动创建。" : "暂无会话。"));
     sessionItemNodes.clear();
@@ -4595,7 +4700,8 @@ async function openPromptModal(conv) {
 }
 
 function renderConversation(view) {
-  const conv = state.conversations.find((c) => c.id === selected.id);
+  // 票 #167：兜底查历史缓存（选中的历史会话不在快照瘦身窗口内）。
+  const conv = findConversationById(selected.id);
   if (!conv) {
     // 会话已被删除：清掉对应的渲染/详情缓存，避免陈旧数据占内存。
     const key = String(selected.id);
@@ -8842,6 +8948,9 @@ function resyncSnapshot() {
       const merged = preserveSnapshotUnderMaintenance(state, next);
       if (!merged) return;
       rememberStaticVersions(merged);
+      // 票 #167：重建连接时重拉快照，历史会话缓存一并作废，
+      // 下次 renderSessions 会按当前 actor 重新补拉（及时反映外部删除）。
+      convHistoryCache.clear();
       const prev = state;
       const diff = diffSnapshot(prev, merged);
       state = merged;
