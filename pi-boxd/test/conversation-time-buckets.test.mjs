@@ -68,7 +68,10 @@ function createFakeDom() {
       this.dataset = {};
       this.className = "";
       this._text = "";
+      this._attributes = new Map();
     }
+    setAttribute(name, value) { this._attributes.set(String(name), String(value)); }
+    getAttribute(name) { return this._attributes.has(String(name)) ? this._attributes.get(String(name)) : null; }
     get parentElement() { return this.parentNode && this.parentNode.kind === "element" ? this.parentNode : null; }
     get firstChild() { return this.childNodes[0] ?? null; }
     get nextSibling() {
@@ -159,6 +162,10 @@ function createFakeDom() {
 const SLICED_FUNCTIONS = [
   "el",
   "isActiveConversationStatus",
+  // #232（票 #150）引入：patchSessionItemNode 经状态点纯函数渲染行内状态点，
+  // seam 必须一并切出，否则渲染路径 ReferenceError（票 #255）。
+  "isHumanFacingConversation",
+  "conversationStatusDotPresentation",
   "conversationCreatedAtMs",
   "bucketSessions",
   "createSessionItemNode",
