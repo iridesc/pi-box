@@ -10,6 +10,10 @@ pi-box 是一个多项目 Agent 管理台：把持久化会话能力包装成项
 一个项目的根 Agent，唯一且常驻；负责理解意图并把工作派发出去。
 _Avoid_: 根 agent、元 agent
 
+**助理名（Assistant Name）**:
+助理的唯一名字。一个助理只有一个名字：它既是界面上的称呼，也是会话元数据、报告 actor 与运行态提示词里用的那一个字符串。未设置时用默认名（业务项目「助理」，元项目「元项目助理」）；与项目内 Agent 重名不被允许；改名不改写历史会话元数据。决策过程见 `docs/adr/0017-assistant-has-a-single-name.md`。
+_Avoid_: 显示名、别名、程序名、昵称
+
 **Agent 定义（Definition）**:
 一个 Agent 的静态配置：提示词、模型、工具集、以及它在层级中的位置。统一定义存放在 pi-durable 数据库文档族中（session scope、可回溯 rewindable），以 key 路径标识（`<项目>/<agentPath>`，元项目为 `meta/<agentPath>`，助理为保留 key `@assistant`）；每次编辑保留 revision 历史，可回读与回滚。决策过程见 `docs/adr/0014-agent-definitions-in-durable-database.md`。
 _Avoid_: 角色、配置文件
