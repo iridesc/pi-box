@@ -580,8 +580,7 @@ function render() {
   setReportsChrome(reportsMode);
   renderStatus();
   renderActiveAgentStrip();
-  renderActiveSessionsModal(); // 票 #96：弹窗开着时随全量重绘同步更新
-  renderModelRunsModal(); // 票 #211：弹窗开着时随全量重绘同步更新
+  renderActiveSessionsModal(); // 票 #96/#277：弹窗开着时随全量重绘同步更新
   renderTree();
   if (filesMode) {
     // 文件模式：第二/第四栏由 renderFilePanels 接管，SSE 周期刷新不重绘，避免丢滚动位置和图片重载。
@@ -755,51 +754,195 @@ function deriveActiveAgentStrip(snapshot, options = {}) {
   };
 }
 
-// ─── 活跃会话弹窗：快照 → 项目分区 + Agent 树 + 会话行（票 #96） ────────────────
-/** 节点状态取该 Agent 活跃会话里优先级最高的一个：running > waiting-tool > pending（AC-3）。 */
-function activeNodeStatus(conversations) {
-  const rank = { running: 3, "waiting-tool": 2, pending: 1 };
+// ─── 活跃会话弹窗：快照 → 项目分区 + Agent 树（含助理节点）+ 活跃行（票 #96 / #277）──
+/** 节点状态取该节点全部活跃行里优先级最高的一个：
+ *  running > compacting > waiting-tool > pending > queued（票 #277 扩到排队/压缩行）。 */
+function activeNodeStatus(rows) {
+  const rank = { running: 5, compacting: 4, "waiting-tool": 3, pending: 2, queued: 1 };
   let best = null;
-  for (const conv of conversations) {
-    if (best === null || (rank[conv.status] ?? 0) > (rank[best] ?? 0)) best = conv.status;
+  for (const row of rows) {
+    if (best === null || (rank[row.status] ?? 0) > (rank[best] ?? 0)) best = row.status;
   }
   return best;
 }
 
-/** 纯函数（AC-1/AC-2/AC-3/AC-8）：SSE 快照 → 活跃会话弹窗结构。
- * 输入 { conversations, agentsByProject }（完全复用快照契约，不动后端）；输出：
- * - sections：每个有活跃会话的项目一段（按项目名排序），{ project, nodes }；
- *   nodes 是按 agentsByProject[project] 的 parentPath 从根（助理直属层）递归展平的 Agent 树，
- *   只保留有活跃会话的 Agent 及其祖先链；仅作骨架的祖先节点 skeleton=true（AC-2），
- *   depth 从 1 起（渲染时按 depth 缩进）。
- * - 节点：{ path, name, icon, depth, skeleton, status, conversations }；conversations 挂它
- *   此刻的全部活跃会话（多会话不合并、全部可见，AC-3），每行 { id, title, status }，
- *   title 沿用既有 conversationDisplayTitle 派生。
- * - empty：整窗没有任何活跃会话（AC-1 空态）。
- * 活跃判据与顶栏一致：actorType === "agent" 且 status ∈ {running, waiting-tool, pending}；
- * 助理会话不进弹窗。注册表里找不到的活跃路径也按根层展示，会话不丢。 */
-function deriveActiveSessionsModal(snapshot) {
+/** 活跃行状态 → 弹窗行尾中文标签（票 #277 AC-7）。与 agentStatusLabel 分开：
+ *  合并后的弹窗是「谁在干活」视图，排队口径用「排队中」、压缩用「压缩中」。 */
+function activeSessionRowStatusLabel(status) {
+  return {
+    running: "运行中",
+    "waiting-tool": "等待工具结果",
+    pending: "待启动",
+    queued: "排队中",
+    compacting: "压缩中",
+  }[status] ?? status;
+}
+
+/** 排队已等待时长的紧凑格式（秒 → 「37s」/「4m 05s」/「1h 02m」）。票 #211 引入、
+ *  票 #277 随合并继续用：已等待时长由前端 1s ticker 用 enqueuedAt 现算。 */
+function formatWaitedMs(ms) {
+  const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes}m ${String(total % 60).padStart(2, "0")}s`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/** 纯函数（票 #277 AC-1 ~ AC-6）：SSE 快照 → 活跃会话弹窗结构（唯一运行视图）。
+ * 输入 { conversations, agentsByProject, assistantByProject, modelRuns }（快照契约不动）；输出：
+ * - sections：每个有活跃行的项目一段（按项目名排序），{ project, nodes }；
+ * - 节点：{ kind, path, name, icon, depth, skeleton, status, rows }。
+ *   kind="assistant" 的助理节点是项目根层节点（path=null），由
+ *   assistantByProject[project] 的 name/icon 合成（缺省回落「助理」/
+ *   DEFAULT_ICONS.assistant），与 Agent 节点结构同构（AC-1）；
+ *   Agent 树按 agentsByProject[project] 的 parentPath 递归展平，只保留有活跃行
+ *   的节点及其祖先链；仅作骨架的祖先节点 skeleton=true，depth 从 1 起。
+ * - rows 三种来源：
+ *   1. 会话运行/排队：conversations[] 判据 isActiveConversationStatus（含 queued，
+ *      AC-2），不按 actorType 过滤（AC-1）；排队行经 modelRuns.queued[] 按
+ *      conversationId 关联出 position/waitedLabel，无关联条目退化为不带位置/时长
+ *      的「排队中」（AC-5）；
+ *   2. 压缩 / 定时任务 LLM 段：modelRuns.runs[] 里 type ∈ {compaction, schedule-llm}
+ *      的运行按 conversationId 反查会话 → 同一节点下的一行，带类型标签与状态
+ *      （AC-3）；
+ *   3. 反查不到节点归属的 run（快照瘦身只带「活跃 + 最近 60 条」）不静默丢弃：
+ *      兜底挂到该项目根层（助理节点），orphan=true；run 无 project 时落在
+ *      project 为空的分区里，结构里仍可见（AC-4）。
+ * - empty：一整窗没有任何行（含排队/压缩/定时任务）才为空态（AC-6）。
+ * now 只影响排队已等待时长的现算值（1s ticker 驱动）。 */
+function deriveActiveSessionsModal(snapshot, now = Date.now()) {
   const conversations = Array.isArray(snapshot?.conversations) ? snapshot.conversations : [];
   const agentsByProject = snapshot?.agentsByProject ?? {};
-  const activeByKey = new Map();
+  const assistantByProject = snapshot?.assistantByProject ?? {};
+  const groups = Array.isArray(snapshot?.modelRuns?.groups) ? snapshot.modelRuns.groups : [];
+
+  // 排队账本索引：conversationId → 闸门排队条目（位置 + enqueuedAt；AC-5）。
+  const queuedByConv = new Map();
+  for (const group of groups) {
+    for (const item of group?.queued ?? []) {
+      if (item?.conversationId != null && !queuedByConv.has(String(item.conversationId))) {
+        queuedByConv.set(String(item.conversationId), item);
+      }
+    }
+  }
+
+  const convById = new Map();
+  for (const conv of conversations) {
+    if (conv?.id != null) convById.set(String(conv.id), conv);
+  }
+
+  // 活跃会话（AC-1/AC-2）：不按 actorType 过滤，判据 isActiveConversationStatus（含 queued）。
+  const activeByKey = new Map(); // "project\0agentPath" → conv[]
+  const assistantConvs = new Map(); // project → conv[]（挂助理节点）
   const projectSet = new Set();
   for (const conv of conversations) {
-    if (conv?.actorType !== "agent") continue;
-    if (!isActiveConversationStatus(conv.status)) continue;
+    if (!isActiveConversationStatus(conv?.status)) continue;
     const project = conv.project ?? "";
+    projectSet.add(project);
+    if (conv.actorType === "assistant") {
+      if (!assistantConvs.has(project)) assistantConvs.set(project, []);
+      assistantConvs.get(project).push(conv);
+      continue;
+    }
     const agentPath = conv.agentPath ?? conv.actorName ?? "";
     if (!agentPath) continue;
-    projectSet.add(project);
     const key = `${project}\u0000${agentPath}`;
     if (!activeByKey.has(key)) activeByKey.set(key, []);
     activeByKey.get(key).push(conv);
   }
+
+  // 压缩 / 定时任务 LLM 段（AC-3）：按 conversationId 反查会话归属；反查不到
+  // 兜底挂项目根层（AC-4，orphan=true 不静默丢弃）；排队条目查不到会话时同口径兜底。
+  const runBuckets = new Map(); // project → { assistant: entry[], agent: Map<path, entry[]> }
+  const ensureBucket = (project) => {
+    if (!runBuckets.has(project)) runBuckets.set(project, { assistant: [], agent: new Map() });
+    return runBuckets.get(project);
+  };
+  for (const group of groups) {
+    for (const run of group?.runs ?? []) {
+      if (run?.type !== "compaction" && run?.type !== "schedule-llm") continue;
+      const conv = run.conversationId != null ? convById.get(String(run.conversationId)) ?? null : null;
+      let project;
+      let agentPath = null;
+      if (conv) {
+        project = conv.project ?? "";
+        if (conv.actorType !== "assistant") agentPath = conv.agentPath ?? conv.actorName ?? null;
+      } else {
+        project = run.project ?? "";
+      }
+      projectSet.add(project);
+      const bucket = ensureBucket(project);
+      const entry = { run, orphan: !conv };
+      if (agentPath) {
+        if (!bucket.agent.has(agentPath)) bucket.agent.set(agentPath, []);
+        bucket.agent.get(agentPath).push(entry);
+      } else {
+        bucket.assistant.push(entry);
+      }
+    }
+    for (const item of group?.queued ?? []) {
+      if (item?.conversationId == null) continue;
+      if (convById.has(String(item.conversationId))) continue; // 已随会话行显示（AC-5 关联）
+      const project = item.project ?? "";
+      projectSet.add(project);
+      ensureBucket(project).assistant.push({ queued: item, orphan: true });
+    }
+  }
+
+  const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const byId = (a, b) => (Number(a) || 0) - (Number(b) || 0);
+  const convRow = (conv) => {
+    const q = queuedByConv.get(String(conv.id)) ?? null;
+    return {
+      kind: "conversation",
+      id: conv.id,
+      title: conversationDisplayTitle(conv),
+      status: conv.status,
+      typeLabel: null,
+      position: q && Number.isInteger(q.position) ? q.position : null,
+      waitedLabel: q?.enqueuedAt != null ? formatWaitedMs(now - q.enqueuedAt) : null,
+      orphan: false,
+    };
+  };
+  const runRow = (entry) => {
+    const { run } = entry;
+    const isSchedule = run.type === "schedule-llm";
+    const conv = run.conversationId != null ? convById.get(String(run.conversationId)) ?? null : null;
+    return {
+      kind: "run",
+      runType: run.type,
+      id: run.conversationId ?? null,
+      title: conv
+        ? conversationDisplayTitle(conv)
+        : (run.scheduleName || run.title || `会话 #${run.conversationId ?? "?"}`),
+      // 类型标签（AC-3）：定时任务取 scheduleName/title，压缩取「压缩」。
+      typeLabel: isSchedule ? (run.scheduleName || run.title || "定时任务") : "压缩",
+      status: run.status ?? "running",
+      position: null,
+      waitedLabel: null,
+      orphan: entry.orphan === true,
+    };
+  };
+  const orphanQueuedRow = (entry) => {
+    const item = entry.queued;
+    return {
+      kind: "queued",
+      id: item.conversationId,
+      title: item.title || `会话 #${item.conversationId}`,
+      typeLabel: "排队",
+      status: "queued",
+      position: Number.isInteger(item.position) ? item.position : null,
+      waitedLabel: item.enqueuedAt != null ? formatWaitedMs(now - item.enqueuedAt) : null,
+      orphan: true,
+    };
+  };
+
   const sections = [];
-  for (const project of [...projectSet].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+  for (const project of [...projectSet].sort(byName)) {
     const entries = (Array.isArray(agentsByProject[project]) ? agentsByProject[project] : [])
       .filter((entry) => entry?.path);
     const byPath = new Map(entries.map((entry) => [entry.path, entry]));
-    // parentPath 建父子关系（AC-2）；上级缺失/不在表内时按根处理，孤儿节点不丢。
+    // parentPath 建父子关系；上级缺失/不在表内时按根处理，孤儿节点不丢。
     const childrenOf = new Map();
     const roots = [];
     for (const entry of entries) {
@@ -809,59 +952,81 @@ function deriveActiveSessionsModal(snapshot) {
         childrenOf.get(entry.parentPath).push(entry.path);
       }
     }
-    // 保留集（AC-2）：活跃路径本身 + 它的祖先链；其余分支不进弹窗。
+    // 保留集：活跃路径本身 + 它的祖先链；其余分支不进弹窗。
     const keep = new Set();
     const prefix = `${project}\u0000`;
-    const unknownActive = [];
+    const unknownRoots = [];
+    const retainChain = (path) => {
+      keep.add(path);
+      if (!byPath.has(path)) { unknownRoots.push(path); return; }
+      let cursor = path;
+      const seen = new Set();
+      while (cursor && !seen.has(cursor)) {
+        seen.add(cursor);
+        keep.add(cursor);
+        cursor = byPath.get(cursor)?.parentPath ?? null;
+      }
+    };
     for (const key of activeByKey.keys()) {
       if (!key.startsWith(prefix)) continue;
-      let path = key.slice(prefix.length);
-      if (!byPath.has(path)) {
-        // 注册表里没有的活跃路径：挂成根层节点，会话不静默丢失。
-        keep.add(path);
-        unknownActive.push(path);
-        continue;
-      }
-      const seen = new Set();
-      while (path && !seen.has(path)) {
-        seen.add(path);
-        keep.add(path);
-        path = byPath.get(path)?.parentPath ?? null;
-      }
+      retainChain(key.slice(prefix.length));
     }
-    // 节点是否要画：自己活跃，或子树里有活跃后代。
+    // run 的节点归属同样点亮目标路径与祖先链（AC-3/AC-4）。
+    const bucket = runBuckets.get(project);
+    const runPaths = bucket?.agent ?? new Map();
+    for (const path of runPaths.keys()) retainChain(path);
+    // 节点是否要画：自己在保留集里，或子树里有要画的后代。
     const displayed = (path, seen = new Set()) => {
       if (seen.has(path)) return false;
       seen.add(path);
       if (keep.has(path)) return true;
       return (childrenOf.get(path) ?? []).some((child) => displayed(child, seen));
     };
-    const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
     const nodes = [];
     const walk = (path, depth) => {
       const entry = byPath.get(path) ?? null;
-      const convs = (activeByKey.get(`${prefix}${path}`) ?? [])
-        .slice()
-        .sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
+      const convs = (activeByKey.get(`${prefix}${path}`) ?? []).slice().sort((a, b) => byId(a.id, b.id));
+      const runs = (runPaths.get(path) ?? []).slice()
+        .sort((a, b) => byId(a.run.conversationId, b.run.conversationId));
+      const rows = [...convs.map(convRow), ...runs.map(runRow)];
       nodes.push({
+        kind: "agent",
         path,
         name: entry?.name || path.split("/").pop() || path,
         icon: entry?.icon || DEFAULT_ICONS.agent,
         depth,
-        skeleton: convs.length === 0, // 仅作结构骨架的祖先链（AC-2 视觉区分依据）
-        status: activeNodeStatus(convs),
-        conversations: convs.map((conv) => ({
-          id: conv.id,
-          title: conversationDisplayTitle(conv),
-          status: conv.status ?? "idle",
-        })),
+        skeleton: rows.length === 0, // 仅作结构骨架的祖先链（视觉区分依据）
+        status: activeNodeStatus(rows),
+        rows,
       });
       for (const childPath of [...(childrenOf.get(path) ?? [])].sort(byName)) {
         if (displayed(childPath)) walk(childPath, depth + 1);
       }
     };
-    for (const root of [...roots, ...unknownActive].filter((path) => displayed(path)).sort(byName)) walk(root, 1);
-    sections.push({ project, nodes });
+    for (const root of [...roots, ...unknownRoots].filter((path) => displayed(path)).sort(byName)) walk(root, 1);
+    // 助理节点（AC-1）：根层、与 Agent 节点同构；name/icon 由 assistantByProject 合成。
+    const assistantEntries = bucket?.assistant ?? [];
+    const asstConvs = (assistantConvs.get(project) ?? []).slice().sort((a, b) => byId(a.id, b.id));
+    const assistantRows = [
+      ...asstConvs.map(convRow),
+      ...assistantEntries.filter((entry) => entry.run).map(runRow),
+      ...assistantEntries.filter((entry) => entry.queued).map(orphanQueuedRow),
+    ];
+    if (assistantRows.length > 0) {
+      const asstMeta = assistantByProject[project] ?? {};
+      const asstName = typeof asstMeta.name === "string" && asstMeta.name.trim() ? asstMeta.name.trim() : "助理";
+      nodes.unshift({
+        kind: "assistant",
+        path: null,
+        name: asstName,
+        icon: asstMeta.icon || DEFAULT_ICONS.assistant,
+        depth: 1,
+        skeleton: false,
+        status: activeNodeStatus(assistantRows),
+        rows: assistantRows,
+      });
+    }
+    if (nodes.length > 0) sections.push({ project, nodes });
   }
   return { sections, empty: sections.length === 0 };
 }
@@ -6104,7 +6269,7 @@ function renderActiveAgentStrip() {
   }
 }
 
-// ─── 活跃会话弹窗（票 #96）：按项目分区 + Agent 树 + 会话行 + 跳转 ──────────────
+// ─── 活跃会话弹窗（票 #96 / #277）：唯一运行视图 —— 分区 + 树（含助理）+ 活跃行 + 跳转 ──
 function openActiveSessionsModal(focus) {
   const modal = document.getElementById("active-sessions-modal");
   if (!modal) return;
@@ -6115,7 +6280,21 @@ function openActiveSessionsModal(focus) {
     body.dataset.signature = ""; // 打开时强制重建，并定位到 focus 项目
   }
   modal.classList.remove("hidden");
+  startActiveSessionsTicker(); // 票 #277：1s ticker 从已删除的模型运行弹窗挂到这里
   renderActiveSessionsModal();
+}
+
+// 弹窗开着时每 1s 重算一次排队已等待时长（不依赖 SSE 推送节奏）；
+// 内容签名没变时 renderActiveSessionsModal 不动 DOM。
+let activeSessionsTicker = null;
+function startActiveSessionsTicker() {
+  if (activeSessionsTicker) return;
+  activeSessionsTicker = setInterval(() => renderActiveSessionsModal(), 1000);
+}
+function stopActiveSessionsTicker() {
+  if (!activeSessionsTicker) return;
+  clearInterval(activeSessionsTicker);
+  activeSessionsTicker = null;
 }
 
 /** 弹窗打开期间随 SSE 快照实时更新（AC-5）：内容签名没变不动 DOM；
@@ -6127,11 +6306,9 @@ function renderActiveSessionsModal() {
   const scroll = body?.parentElement; // .modal-body 是滚动容器
   if (!body || !scroll) return;
   const derived = deriveActiveSessionsModal(state);
-  const signature = derived.sections
-    .map((section) => `${section.project}:${section.nodes.map((node) =>
-      `${node.path}${node.skeleton ? "" : `=${node.status}>${node.conversations.map((c) => c.id).join(",")}`}`)
-    .join("|")}`)
-    .join(";");
+  // 签名含排队已等待时长（now 派生）：排队行跳动时每秒重建一次，
+  // 其余情况内容没变就不动 DOM（AC-7）。
+  const signature = JSON.stringify(derived);
   if (body.dataset.signature === signature) return;
   const prevScroll = scroll.scrollTop;
   body.dataset.signature = signature;
@@ -6149,35 +6326,38 @@ function renderActiveSessionsModal() {
     sectionEl.dataset.project = section.project;
     const head = el("div", "active-sessions-project");
     head.appendChild(el("span", "active-sessions-project-icon", iconOf("project", section.project)));
-    head.appendChild(el("span", "active-sessions-project-name", section.project));
+    head.appendChild(el("span", "active-sessions-project-name", section.project || "未知项目"));
     sectionEl.appendChild(head);
     for (const node of section.nodes) {
       const nodeEl = el("div", `active-agent-node${node.skeleton ? " active-agent-node-skeleton" : ""}`);
       nodeEl.style.paddingLeft = `${(node.depth - 1) * 16}px`;
       nodeEl.appendChild(el("span", "active-agent-node-icon", node.icon));
       nodeEl.appendChild(el("span", "active-agent-node-name", node.name));
-      nodeEl.appendChild(el("span", "active-agent-node-path", node.path));
-      // 状态只挂在有活跃会话的节点上（AC-3）；骨架节点由 CSS 区分。
+      if (node.path) nodeEl.appendChild(el("span", "active-agent-node-path", node.path)); // 助理节点无 path
+      // 状态只挂在有活跃行的节点上；骨架节点由 CSS 区分。
       if (!node.skeleton) {
-        nodeEl.appendChild(el("span", `active-agent-node-status status-${node.status}`, agentStatusLabel(node.status)));
+        nodeEl.appendChild(el("span", `active-agent-node-status status-${node.status}`, activeSessionRowStatusLabel(node.status)));
       }
       sectionEl.appendChild(nodeEl);
-      for (const conv of node.conversations) {
-        const row = el("button", "active-session-row");
-        row.type = "button";
-        row.style.paddingLeft = `${(node.depth - 1) * 16 + 22}px`; // 跟着节点缩进挂在节点下
-        row.title = `跳转到会话 #${conv.id}`;
-        row.appendChild(el("span", "active-session-row-id", `#${conv.id}`));
-        row.appendChild(el("span", "active-session-row-title", conv.title));
-        // AC-4：点会话行跳转 —— 切 selected、必要时切移动端面板、关弹窗并重绘会话视图。
-        row.onclick = () => {
-          expandedProjects.add(section.project);
-          selected = { type: "conversation", project: section.project, id: String(conv.id) };
-          setMobilePanel("view");
-          closeActiveSessionsModal();
-          render();
-        };
-        sectionEl.appendChild(row);
+      for (const row of node.rows) {
+        const rowEl = el("button",
+          `active-session-row active-session-row-${row.kind}`
+          + `${row.runType ? ` active-session-row-${row.runType}` : ""}`
+          + `${row.orphan ? " active-session-row-orphan" : ""}`);
+        rowEl.type = "button";
+        rowEl.style.paddingLeft = `${(node.depth - 1) * 16 + 22}px`; // 跟着节点缩进挂在节点下
+        rowEl.title = row.id != null ? `跳转到会话 #${row.id}` : "对应会话不在当前快照里，无法跳转";
+        if (row.id != null) rowEl.appendChild(el("span", "active-session-row-id", `#${row.id}`));
+        rowEl.appendChild(el("span", "active-session-row-title", row.title));
+        if (row.typeLabel) rowEl.appendChild(el("span", "active-session-row-tag", row.typeLabel)); // 类型标签（AC-3）
+        // 排队行：位置 + 已等待时长（AC-5；时长由 1s ticker 现算）。
+        if (row.position != null) rowEl.appendChild(el("span", "active-session-row-position", `位置 ${row.position}`));
+        if (row.waitedLabel) rowEl.appendChild(el("span", "active-session-row-waited", `已等待 ${row.waitedLabel}`));
+        rowEl.appendChild(el("span", `active-session-row-status status-${row.status}`, activeSessionRowStatusLabel(row.status)));
+        // AC-7：点任意行（会话运行/排队/压缩/定时任务）同一条跳转路径 ——
+        // 切 selected、必要时切移动端面板、关弹窗并重绘会话视图。
+        rowEl.onclick = () => jumpToActiveSessionRow(row.id, section.project);
+        sectionEl.appendChild(rowEl);
       }
     }
     body.appendChild(sectionEl);
@@ -6200,6 +6380,20 @@ function renderActiveSessionsModal() {
 
 function closeActiveSessionsModal() {
   document.getElementById("active-sessions-modal")?.classList.add("hidden");
+  stopActiveSessionsTicker();
+}
+
+/** 活跃会话弹窗任意行 → 跳转到对应会话（票 #277 AC-7：会话运行/排队/压缩/
+ *  定时任务行同一条跳转路径；对应会话已不在快照里的兜底行无处可跳，不报错）。 */
+function jumpToActiveSessionRow(conversationId, project) {
+  if (conversationId == null) return;
+  const conv = (state?.conversations ?? []).find((c) => String(c.id) === String(conversationId));
+  if (!conv) return;
+  expandedProjects.add(conv.project ?? project ?? "");
+  selected = { type: "conversation", project: conv.project ?? project ?? "", id: String(conversationId) };
+  setMobilePanel("view");
+  closeActiveSessionsModal();
+  render();
 }
 document.getElementById("close-active-sessions").onclick = closeActiveSessionsModal;
 document.getElementById("active-sessions-modal").onclick = (ev) => {
@@ -6210,166 +6404,6 @@ if (typeof window !== "undefined") {
   window.addEventListener("resize", () => renderActiveAgentStrip());
 }
 
-// ─── 模型运行弹窗（票 #211）：按模型分组列出正在吃模型的运行 + 排队等待 ────────
-
-/** 运行类型 → 中文标签（与后端 model-runs.mjs 的 MODEL_RUN_TYPES 同一组值）。 */
-const MODEL_RUN_TYPE_LABEL = {
-  session: "会话运行",
-  compaction: "压缩",
-  "schedule-llm": "定时任务 LLM 段",
-  queued: "排队等待",
-};
-
-/** 排队已等待时长的紧凑格式（秒 → 「37s」/「4m 05s」/「1h 02m」）。 */
-function formatWaitedMs(ms) {
-  const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
-  if (total < 60) return `${total}s`;
-  const minutes = Math.floor(total / 60);
-  if (minutes < 60) return `${minutes}m ${String(total % 60).padStart(2, "0")}s`;
-  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
-}
-
-/** 纯函数（AC-1/AC-3）：快照 modelRuns → 弹窗结构（标签 + 排队已等待时长现算）。
- *  已等待时长在前端算（服务端只给 enqueuedAt），配合 1s 定时器让等待时长跳动，
- *  不依赖 SSE 每秒推一次。输入形状见 src/model-runs.mjs。 */
-function deriveModelRuns(snapshot, now = Date.now()) {
-  const modelRuns = snapshot?.modelRuns;
-  const groups = Array.isArray(modelRuns?.groups) ? modelRuns.groups : [];
-  return groups.map((group) => ({
-    key: group.key,
-    limit: Number.isInteger(group.limit) && group.limit > 0 ? group.limit : null,
-    runs: (group.runs ?? []).map((run) => ({
-      type: run.type,
-      typeLabel: MODEL_RUN_TYPE_LABEL[run.type] ?? run.type,
-      status: run.status,
-      statusLabel: agentStatusLabel(run.status),
-      conversationId: run.conversationId ?? null,
-      project: run.project ?? null,
-      title: run.title ?? null,
-      scheduleName: run.scheduleName ?? null,
-      trigger: run.trigger ?? null,
-      blocking: run.blocking === true,
-    })),
-    queued: (group.queued ?? []).map((item) => ({
-      conversationId: item.conversationId ?? null,
-      project: item.project ?? null,
-      title: item.title ?? null,
-      position: item.position ?? null,
-      waitedLabel: item.enqueuedAt != null ? formatWaitedMs(now - item.enqueuedAt) : "—",
-    })),
-  }));
-}
-
-function openModelRunsModal() {
-  const modal = document.getElementById("model-runs-modal");
-  if (!modal) return;
-  const body = document.getElementById("model-runs-body");
-  if (body) body.dataset.signature = ""; // 打开时强制重建
-  modal.classList.remove("hidden");
-  startModelRunsTicker();
-  renderModelRunsModal();
-}
-
-function closeModelRunsModal() {
-  document.getElementById("model-runs-modal")?.classList.add("hidden");
-  stopModelRunsTicker();
-}
-
-// 弹窗开着时每 1s 重算一次排队等待时长（不依赖 SSE 推送节奏）；
-// 内容签名没变时 renderModelRunsModal 不动 DOM。
-let modelRunsTicker = null;
-function startModelRunsTicker() {
-  if (modelRunsTicker) return;
-  modelRunsTicker = setInterval(() => renderModelRunsModal(), 1000);
-}
-function stopModelRunsTicker() {
-  if (!modelRunsTicker) return;
-  clearInterval(modelRunsTicker);
-  modelRunsTicker = null;
-}
-
-/** 弹窗开着时随 SSE 快照 / 定时器实时刷新（AC-4）：内容签名没变不动 DOM。 */
-function renderModelRunsModal() {
-  const modal = document.getElementById("model-runs-modal");
-  if (!modal || modal.classList.contains("hidden")) return;
-  const body = document.getElementById("model-runs-body");
-  if (!body) return;
-  const sections = deriveModelRuns(state);
-  const signature = JSON.stringify(sections);
-  if (body.dataset.signature === signature) return;
-  body.dataset.signature = signature;
-  const scroll = body.parentElement; // .modal-body 是滚动容器
-  const prevScroll = scroll ? scroll.scrollTop : 0;
-  while (body.firstChild) body.removeChild(body.firstChild);
-  if (sections.length === 0) {
-    body.className = "active-sessions-placeholder";
-    body.textContent = "当前没有任何正在吃模型的运行";
-    if (scroll) scroll.scrollTop = 0;
-    return;
-  }
-  body.className = "";
-  for (const section of sections) {
-    const groupEl = el("div", "model-run-group");
-    const head = el("div", "model-run-group-head");
-    head.appendChild(el("span", "model-run-model", section.key));
-    head.appendChild(el("span", "model-run-limit",
-      section.limit === null ? "不限并发" : `上限 ${section.limit} 并发`));
-    groupEl.appendChild(head);
-    for (const run of section.runs) {
-      const row = el("div", `model-run-row model-run-type-${run.type}`);
-      row.appendChild(el("span", "model-run-tag", run.typeLabel));
-      const where = el("span", "model-run-where",
-        `${run.project ?? "—"} · ${run.title ?? (run.conversationId != null ? `会话 #${run.conversationId}` : "—")}`);
-      if (run.scheduleName) where.title = `定时任务：${run.scheduleName}`;
-      row.appendChild(where);
-      row.appendChild(el("span", "model-run-model muted", section.key));
-      row.appendChild(el("span", `model-run-status status-${run.status}`, run.statusLabel));
-      if (run.conversationId != null) {
-        row.classList.add("model-run-row-jump");
-        row.title = `跳转到会话 #${run.conversationId}`;
-        row.onclick = () => jumpToModelRunConversation(run.conversationId, run.project);
-      }
-      groupEl.appendChild(row);
-    }
-    if (section.queued.length > 0) {
-      groupEl.appendChild(el("div", "model-run-queued-head", `排队等待（${section.queued.length}）`));
-      for (const item of section.queued) {
-        const row = el("div", "model-run-row model-run-type-queued");
-        row.appendChild(el("span", "model-run-tag", "排队等待"));
-        row.appendChild(el("span", "model-run-where",
-          `${item.project ?? "—"} · ${item.title ?? (item.conversationId != null ? `会话 #${item.conversationId}` : "—")}`));
-        row.appendChild(el("span", "model-run-position",
-          item.position != null ? `位置 ${item.position}` : "位置 —"));
-        row.appendChild(el("span", "model-run-waited", `已等待 ${item.waitedLabel}`));
-        if (item.conversationId != null) {
-          row.classList.add("model-run-row-jump");
-          row.title = `跳转到会话 #${item.conversationId}`;
-          row.onclick = () => jumpToModelRunConversation(item.conversationId, item.project);
-        }
-        groupEl.appendChild(row);
-      }
-    }
-    body.appendChild(groupEl);
-  }
-  if (scroll) scroll.scrollTop = prevScroll;
-}
-
-/** 模型运行行 → 跳转到对应会话（同活跃会话弹窗的跳转路径）。 */
-function jumpToModelRunConversation(conversationId, project) {
-  const conv = (state?.conversations ?? []).find((c) => String(c.id) === String(conversationId));
-  if (!conv) return;
-  expandedProjects.add(conv.project ?? project);
-  selected = { type: "conversation", project: conv.project ?? project, id: String(conversationId) };
-  setMobilePanel("view");
-  closeModelRunsModal();
-  render();
-}
-
-document.getElementById("open-model-runs").onclick = openModelRunsModal;
-document.getElementById("close-model-runs").onclick = closeModelRunsModal;
-document.getElementById("model-runs-modal").onclick = (ev) => {
-  if (ev.target.id === "model-runs-modal") closeModelRunsModal();
-};
 
 // ─── 系统设置弹窗（两栏：左侧导航 + 右侧内容） ────────────────────────────────────────
 let settingsLoadedTabs = new Set();
@@ -6383,7 +6417,6 @@ async function openSettingsModal(tab) {
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && !document.getElementById("settings-modal").classList.contains("hidden")) closeSettings();
   if (ev.key === "Escape") closeActiveSessionsModal();
-  if (ev.key === "Escape") closeModelRunsModal();
 });
 
 async function switchSettingsTab(tab) {
@@ -8739,8 +8772,7 @@ function applySnapshotDiff(prev, diff) {
     if (diff.status) renderStatus();
     if (diff.projects || diff.agents || diff.assistants) renderTree();
     if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
-    renderActiveSessionsModal(); // 票 #96：SSE 驱动弹窗实时更新（AC-5）
-    renderModelRunsModal(); // 票 #211：SSE 驱动模型运行弹窗实时更新（AC-4）
+    renderActiveSessionsModal(); // 票 #96/#277：SSE 驱动弹窗实时更新
     if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
     if (selected.type === "files") {
       ensureFileBrowser(selected.project);
@@ -8753,8 +8785,7 @@ function applySnapshotDiff(prev, diff) {
   if (diff.status) renderStatus();
   if (diff.projects || diff.agents || diff.assistants) renderTree();
   if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
-  renderActiveSessionsModal(); // 票 #96：SSE 驱动弹窗实时更新（AC-5）
-  renderModelRunsModal(); // 票 #211：SSE 驱动模型运行弹窗实时更新（AC-4）
+  renderActiveSessionsModal(); // 票 #96/#277：SSE 驱动弹窗实时更新
   // 报告数据不在快照里，靠 TTL 自己刷新（agent 刚发完报告能很快看到）。
   if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
   if (diff.conversations.size > 0 || diff.conversationList || diff.assistants) renderSessions();

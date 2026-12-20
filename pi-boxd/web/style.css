@@ -1583,46 +1583,23 @@ body.mode-reports #file-upload-btn { display: none; }
 .active-session-row:hover { background: #1f2937; }
 .active-session-row-id { color: #8b949e; flex: 0 0 auto; }
 .active-session-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* ── 模型运行弹窗（票 #211）── */
-.model-run-group { margin-top: 10px; }
-.model-run-group:first-child { margin-top: 0; }
-.model-run-group-head {
-  display: flex; align-items: center; gap: 8px;
-  padding: 4px 2px; border-bottom: 1px solid #21262d;
-  font-size: 13px; font-weight: 600; color: #c9d1d9;
-}
-.model-run-model { font-family: ui-monospace, monospace; }
-.model-run-limit { margin-left: auto; font-size: 11px; font-weight: 400; color: #8b949e; white-space: nowrap; }
-.model-run-row {
-  display: flex; align-items: center; gap: 8px;
-  padding: 3px 4px; font-size: 12px; min-width: 0;
-}
-.model-run-row-jump { cursor: pointer; border-radius: 4px; }
-.model-run-row-jump:hover { background: #1f2937; }
-.model-run-tag {
+/* ── 活跃行的类型标签 / 排队位置与已等待时长 / 行尾状态（票 #277，
+   原模型运行弹窗 #211 的视觉口径挪进合并后的弹窗）── */
+.active-session-row-tag {
   flex: 0 0 auto; padding: 1px 6px; border-radius: 8px;
   font-size: 10px; white-space: nowrap;
   background: #21304a; color: #79c0ff;
 }
-.model-run-type-compaction .model-run-tag { background: #3a2d1a; color: var(--warn-fg); }
-.model-run-type-schedule-llm .model-run-tag { background: #1e3327; color: #56d364; }
-.model-run-type-queued .model-run-tag { background: #3d2330; color: #ff7b9c; }
-.model-run-where {
-  min-width: 0; color: #c9d1d9;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.model-run-group-head .model-run-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-run-row > .model-run-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-run-status { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: var(--warn-fg); white-space: nowrap; }
-.model-run-status.status-running { color: #3fb950; }
-.model-run-status.status-queued { color: var(--warn-fg); }
-.model-run-queued-head {
-  padding: 5px 4px 2px; font-size: 11px; font-weight: 600; color: var(--warn-fg);
-  border-top: 1px dashed #21262d; margin-top: 3px;
-}
-.model-run-position { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: #8b949e; white-space: nowrap; }
-.model-run-waited { flex: 0 0 auto; font-size: 11px; color: var(--warn-fg); white-space: nowrap; }
+.active-session-row-compaction .active-session-row-tag { background: #3a2d1a; color: var(--warn-fg); }
+.active-session-row-schedule-llm .active-session-row-tag { background: #1e3327; color: #56d364; }
+.active-session-row-queued .active-session-row-tag { background: #3d2330; color: #ff7b9c; }
+.active-session-row-position { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: #8b949e; white-space: nowrap; }
+.active-session-row-waited { flex: 0 0 auto; font-size: 11px; color: var(--warn-fg); white-space: nowrap; }
+.active-session-row-status { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: var(--warn-fg); white-space: nowrap; }
+.active-session-row-status.status-running { color: #3fb950; }
+.active-session-row-status.status-queued { color: var(--warn-fg); }
+/* 兜底行（AC-4：归属会话已不在快照里）：标题变淡提示不可跳转。 */
+.active-session-row-orphan .active-session-row-title { color: #8b949e; }
 
 /* 移动端 760px 断点：头像条同样横向滚动，配合 JS 的「＋N」折叠（AC-6）。 */
 @media (max-width: 760px) {
