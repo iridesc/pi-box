@@ -10,6 +10,8 @@ import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, res
 import { PROJECTS_DIR, DATA_DIR, META_PROJECT, META_DIR, WEB_DIR, projectCwd } from "./paths.mjs";
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
+// 票 #205：/api/settings 的 retry 读写校验复用票 #203 的单一事实源。
+import { parseMaxRetries, maxRetriesFromConfig } from "./retry-backoff.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 import { listProjects, listAgents, listAgentTree, listAgentCatalog, listGlobalAgents, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, agentFilePath, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSpawnSession, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig, modelGateOf } from "./harness.mjs";
@@ -1160,6 +1162,9 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
               input: m.input ?? ["text"], contextWindow: m.contextWindow, maxTokens: m.maxTokens,
             })),
             enabledModels: enabledModelIds(cfg, id),
+            // retry（票 #205 AC-2/AC-4）：读回当前生效的额外重试次数；
+            // 未配置/非法值按缺省 8（maxRetriesFromConfig 口径，0 按 0）。
+            retry: { maxRetries: maxRetriesFromConfig(cfg, id) },
           }));
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({
@@ -1182,6 +1187,24 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         const id = String(input.id ?? input.provider ?? "").trim();
         const old = await loadConfig();
         const existing = old.providers?.[id] ?? null;
+        // retry（票 #205 AC-1/AC-3）：严格校验——非法（负数/小数/非数字/>100）
+        // 返回 400 并说明原因；未传 retry（旧客户端）保留已有配置不抹掉。
+        let retryInput;
+        if (input.retry !== undefined && input.retry !== null) {
+          if (typeof input.retry !== "object" || Array.isArray(input.retry)) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ error: `providers.${id}.retry 非法：期望对象，收到 ${typeof input.retry}` }));
+          }
+          retryInput = { ...input.retry };
+          if (retryInput.maxRetries !== undefined) {
+            try {
+              retryInput.maxRetries = parseMaxRetries(retryInput.maxRetries, id);
+            } catch (error) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              return res.end(JSON.stringify({ error: error.message }));
+            }
+          }
+        }
         let entry;
         try {
           entry = validateSourceEntry(id, input, { existing: existing ? { ...existing, id } : null });
@@ -1192,6 +1215,11 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         // 掩码星号 / 空值 = 保留已存 key（前端不回显明文）。
         if (input.apiKey === undefined || input.apiKey === null || input.apiKey === "" || /^\*+$/.test(input.apiKey)) {
           entry.apiKey = existing?.apiKey ?? "";
+        }
+        // retry（票 #205）：传了就合并写入（合法值已校验），没传保留已有配置。
+        if (retryInput !== undefined) {
+          entry.retry = { ...(existing?.retry ?? {}), ...retryInput };
+          if (Object.keys(entry.retry).length === 0) delete entry.retry;
         }
         const next = {
           version: 4,
