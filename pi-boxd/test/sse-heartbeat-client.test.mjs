@@ -122,10 +122,13 @@ function makeRuntime() {
     let sseLastRxAt = 0;
     let sseStarted = true;
     let heldStaticVersions = {};
+    let sseRecoveryTimer = null;
+    let sseFullFallbackDone = false;
     ${sliceConst("SSE_SILENCE_MS")}
     ${sliceConst("SSE_BACKOFF_MS")}
     ${sliceConst("SSE_DELTA_VERSION")}
-    ${["closeSse", "restartSse", "connectSse", "startSseWatchdog"].map(sliceFunction).join("\n")}
+    ${sliceConst("SSE_RECOVERY_FALLBACK_MS")}
+    ${["closeSse", "restartSse", "connectSse", "startSseWatchdog", "fullSnapshotFallback"].map(sliceFunction).join("\n")}
     return {
       connectSse, restartSse, closeSse, startSseWatchdog,
       getSource: () => sseSource,
@@ -187,7 +190,11 @@ test("AC-4/AC-6：完全收不到任何字节超过静默阈值——仍然重�
   rt.clock.advance(1_000);
   assert.equal(rt.instances.length, 2, "退避后应重建连接");
   assert.notEqual(rt.getSource(), first);
-  assert.equal(rt.resyncCalls.length >= 1, true, "重建前应补一次快照");
+  // 票 #168：重建不再无条件拉全量；但新连接 6s 内收不到任何数据帧
+  // → 协议不兼容 / 增量缺失，全量兜底恰好一次。
+  assert.equal(rt.resyncCalls.length, 0, "重建时不应立即拉全量快照（票 #168）");
+  rt.clock.advance(6_000);
+  assert.equal(rt.resyncCalls.length, 1, "收不到数据帧超时应全量兜底一次（票 #168）");
 });
 
 test("AC-1：客户端显式监听 heartbeat 具名事件，且心跳刷新「最后收到时间」并复位退避", () => {
