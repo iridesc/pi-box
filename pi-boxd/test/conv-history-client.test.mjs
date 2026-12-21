@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
@@ -40,13 +41,13 @@ function sliceFunction(source, name) {
 
 /** 从源文件里切一个顶层 `const NAME = ...;` 声明。 */
 function sliceConst(name) {
-  const re = new RegExp(`^const ${name} = [^\\n]*?;`, "m");
+  const re = new RegExp(`^(?:export )?const ${name} = [^\\n]*?;`, "m");
   const match = re.exec(source);
   assert.ok(match, `web/app.js 里找不到常量 ${name}`);
-  return match[0];
+  return match[0].replace(/^export /, "");
 }
 
-const source = await readFile(APP_JS, "utf8");
+const source = await loadFrontendSource();
 
 /** ensureConvHistory 是 async 函数，seam 容器必须用 AsyncFunction 构造。 */
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;

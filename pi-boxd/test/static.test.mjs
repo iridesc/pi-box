@@ -148,3 +148,20 @@ test("/reports 与子路径都返回主应用 index.html，不是公开页 publi
     server.close();
   }
 });
+
+test("票 #327：/js/ 拆分模块可被静态服务（text/javascript + 短缓存），目录穿越被拒绝", async () => {
+  const { server, base } = await startServer();
+  try {
+    for (const name of ["snapshot", "tree", "files", "reports", "conversation-body", "settings", "sse"]) {
+      const res = await fetch(`${base}/js/${name}.js`, { headers: { "Accept-Encoding": "identity" } });
+      assert.equal(res.status, 200, `/js/${name}.js 应可访问`);
+      assert.match(res.headers.get("content-type") ?? "", /text\/javascript/, `${name}.js MIME`);
+      assert.match(res.headers.get("cache-control") ?? "", /max-age=300/, `${name}.js 走页面代码短缓存`);
+    }
+    // 目录穿越：%2f 解码后是 ../，必须被拒绝并回落到原 handler（text/plain fallback）。
+    const trav = await fetch(`${base}/js/..%2f..%2fpackage.json`, { headers: { "Accept-Encoding": "identity" } });
+    assert.doesNotMatch(trav.headers.get("content-type") ?? "", /javascript/, "穿越请求不得命中模块路由");
+  } finally {
+    server.close();
+  }
+});

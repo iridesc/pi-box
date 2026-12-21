@@ -19,6 +19,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import vm from "node:vm";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const root = await mkdtemp(join(tmpdir(), "pibox-model-limits-settings-"));
 process.env.PI_BOX_WORKSPACE = join(root, "workspace");
@@ -173,7 +174,7 @@ test("AC-5（路由口径）：移除模型后条目消失；删除来源后该�
 // ── 前端 seam：app.js 的收集/校验与展示文本 ─────────────────────────────────
 
 const APP_JS = join(dirname(fileURLToPath(import.meta.url)), "..", "web", "app.js");
-const appSource = await readFile(APP_JS, "utf8");
+const appSource = await loadFrontendSource();
 
 /** 从 app.js 按 `function <name>(` 切出完整函数源码（同 mcp-panel 测试的做法）。 */
 function sliceFunction(name) {

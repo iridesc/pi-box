@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
@@ -49,7 +50,7 @@ function sliceFunction(source, name) {
   throw new Error(`函数 ${name} 的源码没切完（花括号不配平）`);
 }
 
-const source = await readFile(APP_JS, "utf8");
+const source = await loadFrontendSource();
 
 // ── 纯函数：本地数据保留（AC-1 / AC-3）────────────────────────────────────────
 // eslint-disable-next-line no-new-func
@@ -230,6 +231,7 @@ function buildRefresh(fetchStub, initialState) {
     let renderCount = 0;
     const saveExpandedProjects = () => {};
     const rememberStaticVersions = (s) => s;
+    ${sliceFunction(source, "adoptSnapshot")}
     function render() { renderCount += 1; }
     const fetch = arguments[1];
     ${sliceFunction(source, "preserveSnapshotUnderMaintenance")}

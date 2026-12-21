@@ -15,10 +15,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
-const source = await readFile(APP_JS, "utf8");
+const source = await loadFrontendSource();
 
 function sliceFunction(name) {
   const anchor = source.indexOf(`function ${name}(`);
@@ -48,10 +49,10 @@ function sliceFunction(name) {
 
 /** 从源文件里切一个顶层 `const NAME = ...;` 声明（行尾可能带注释）。 */
 function sliceConst(name) {
-  const re = new RegExp(`^const ${name} = [^\\n]*?;`, "m");
+  const re = new RegExp(`^(?:export )?const ${name} = [^\\n]*?;`, "m");
   const match = re.exec(source);
   assert.ok(match, `web/app.js 里找不到常量 ${name}`);
-  return match[0];
+  return match[0].replace(/^export /, "");
 }
 
 // ── 最小 DOM 垫片 ────────────────────────────────────────────────────────────

@@ -6,10 +6,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const WEB_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), "web");
 const indexHtml = await readFile(join(WEB_DIR, "index.html"), "utf8");
-const appJs = await readFile(join(WEB_DIR, "app.js"), "utf8");
+const appJs = await loadFrontendSource();
 
 test("AC-1：设置弹窗（index.html）不再出现「来源」", () => {
   const tab = indexHtml.slice(indexHtml.indexOf('id="tab-models"'), indexHtml.indexOf('id="tab-agents"'));

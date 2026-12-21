@@ -15,10 +15,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = join(dirname(_srcDir), "web");
-const source = await readFile(join(WEB_DIR, "app.js"), "utf8");
+const source = await loadFrontendSource();
 
 /** 从 app.js 源文件里按 `function <name>(` 切出顶层函数的完整源码（花括号配平）。 */
 function sliceFunction(name) {
@@ -48,10 +49,10 @@ function sliceFunction(name) {
 
 /** 从源文件里切一个顶层 `const NAME = ...;` 声明（行尾可能带注释）。 */
 function sliceConst(name) {
-  const re = new RegExp(`^const ${name} = [^\\n]*?;`, "m");
+  const re = new RegExp(`^(?:export )?const ${name} = [^\\n]*?;`, "m");
   const match = re.exec(source);
   assert.ok(match, `web/app.js 里找不到常量 ${name}`);
-  return match[0];
+  return match[0].replace(/^export /, "");
 }
 
 // 把被测函数与它们依赖的常量切成一份可求值的源码（不引 DOM：这组全是纯计算）。

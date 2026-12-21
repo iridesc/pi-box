@@ -15,10 +15,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
-const source = await readFile(APP_JS, "utf8");
+const source = await loadFrontendSource();
 
 /** 从 app.js 源文件里按 `function <name>(` 切出顶层函数的完整源码（花括号配平）。 */
 function sliceFunction(name) {
@@ -188,7 +189,7 @@ const SLICED_CONSTS = ["SESSION_BUCKET_FRESH_MS", "SESSION_BUCKET_DAY_MS", "SESS
 const SLICED_ARRAYS = ["SESSION_DRAWER_DEFS"];
 
 const runtimeSource = `
-  ${SLICED_CONSTS.map((name) => source.match(new RegExp(`^const ${name} = [^\\n]*;`, "m"))[0]).join("\n")}
+  ${SLICED_CONSTS.map((name) => source.match(new RegExp(`^(?:export )?const ${name} = [^\\n]*;`, "m"))[0]).join("\n")}
   ${SLICED_ARRAYS.map(sliceArrayConst).join("\n")}
   ${SLICED_FUNCTIONS.map(sliceFunction).join("\n")}
   return {
@@ -230,7 +231,7 @@ function makeRuntime({ conversations = [], selected = null, unread = new Set() }
     // 票 #167：历史会话按需拉取的容器与常量。
     const convHistoryCache = new Map();
     let convHistoryInflight = null;
-    ${["CONV_HISTORY_TTL_MS", "CONV_HISTORY_PAGE_SIZE"].map((n) => source.match(new RegExp(`^const ${n} = [^\\n]*;`, "m"))[0]).join("\n")}
+    ${["CONV_HISTORY_TTL_MS", "CONV_HISTORY_PAGE_SIZE"].map((n) => source.match(new RegExp(`^(?:export )?const ${n} = [^\\n]*;`, "m"))[0]).join("\n")}
     ${runtimeSource}
     `,
   )(

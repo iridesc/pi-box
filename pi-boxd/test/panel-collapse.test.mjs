@@ -7,9 +7,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const WEB_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), "web");
-const appJs = await readFile(join(WEB_DIR, "app.js"), "utf8");
+const appJs = await loadFrontendSource();
 const styleCss = (await readFile(join(WEB_DIR, "style.css"), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
 const indexHtml = await readFile(join(WEB_DIR, "index.html"), "utf8");
 
@@ -96,10 +97,10 @@ function sliceFunction(name) {
 }
 
 function sliceConst(name) {
-  const re = new RegExp(`^const ${name} = [^\\n]*?;`, "m");
+  const re = new RegExp(`^(?:export )?const ${name} = [^\\n]*?;`, "m");
   const match = re.exec(appJs);
   assert.ok(match, `web/app.js 里找不到常量 ${name}`);
-  return match[0];
+  return match[0].replace(/^export /, "");
 }
 
 /** 切一个跨行的 `const NAME = [ ... ];` 数组声明（方括号配平）。 */

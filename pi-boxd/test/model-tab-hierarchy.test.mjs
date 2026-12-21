@@ -6,10 +6,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const WEB_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), "web");
 const html = await readFile(join(WEB_DIR, "index.html"), "utf8");
-const appJs = await readFile(join(WEB_DIR, "app.js"), "utf8");
+const appJs = await loadFrontendSource();
 const css = await readFile(join(WEB_DIR, "style.css"), "utf8");
 
 test("AC-2：右侧面板有「提供商配置」与「模型」两个带标题 section，模型列表在后一个里", () => {

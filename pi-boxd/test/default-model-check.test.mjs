@@ -11,11 +11,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = join(dirname(_srcDir), "web");
 const html = await readFile(join(WEB_DIR, "index.html"), "utf8");
-const appJs = await readFile(join(WEB_DIR, "app.js"), "utf8");
+const appJs = await loadFrontendSource();
 const css = await readFile(join(WEB_DIR, "style.css"), "utf8");
 
 /** 从 app.js 源文件里按 `function <name>(` 切出顶层函数的完整源码（花括号配平）。 */
