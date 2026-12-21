@@ -410,9 +410,15 @@ export class McpDurableBridge {
       .map(([name]) => name);
     if (failed.length === 0) return { attempted: [], recovered: [] };
     const { mcpServers = {} } = await loadMcpConfig();
-    // 工具名全局唯一：重连时要避开已连接 server 已占用的名字。
+    // 工具名全局唯一：重连时要避开「本轮不重连」的 server 已占用的名字。
+    // 正在重连的 server 自己的旧工具名必须排除（与 rebuildServer 的 `other === name` 一致，票 #141），
+    // 否则重建出来的工具名会被加 `_<sha8>` 后缀漂移，mcpTools 收窄名单失效。
+    const retrying = new Set(failed);
     const used = new Set();
-    for (const tools of this.toolsByServer.values()) for (const tool of tools) used.add(tool.name);
+    for (const [other, tools] of this.toolsByServer) {
+      if (retrying.has(other)) continue;
+      for (const tool of tools) used.add(tool.name);
+    }
     const recovered = [];
     for (const name of failed) {
       const raw = mcpServers[name];
