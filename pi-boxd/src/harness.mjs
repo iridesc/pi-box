@@ -18,7 +18,7 @@ import { createProjectConversation } from "./project-conversation.mjs";
 import { DATA_DIR, META_PROJECT, META_DIR, projectCwd, projectFromCwd } from "./paths.mjs";
 import { acquireDataDirLock } from "./data-dir-lock.mjs";
 import { models, currentModel, getHasKey, configSourceIdsFor } from "./model.mjs";
-import { loadConfig } from "./io.mjs";
+import { loadConfig, loadPrefs, steerBatchMode } from "./io.mjs";
 import { withProviderRetry } from "./model-retry.mjs";
 import {
   listProjects,
@@ -87,17 +87,24 @@ function envTokens(name, fallback) {
  *   「会话顶部手动压缩」这一条路。上下文超限时宁可让请求直接报错，也不悄悄改历史。
  *   keepRecentTokens 决定手动压缩保留多少最近上下文（默认 8k，durable 默认是 20k）：
  *   用户主动点压缩多半是为了让请求体真的小下来，留 20k 等于白点。
+ * - steeringMode 由偏好 steerBatchMode 驱动（票 #312）：每次使用时现读，
+ *   /api/prefs 切换后下一次边界即生效，不需重启进程。followUpMode 不动，
+ *   保持 durable 默认（AC-6）。
  */
 export function harnessSettings() {
   return {
     retry: { maxRetries: 0 },
     compaction: { enabled: false, keepRecentTokens: envTokens("PI_BOX_COMPACT_KEEP_TOKENS", 8000) },
+    steeringMode: steerBatchMode(),
   };
 }
 
 /** 装好 pi-box 扩展的 Harness + 全局对象。返回时 PiBoxExtension 已注册。 */
 export async function createHarness() {
   await mkdir(DATA_DIR, { recursive: true });
+  // 先把 prefs.json 读进内存（steerBatchMode 的同步副本），
+  // 否则 Harness 首次读 settings 时只能用默认值。
+  await loadPrefs();
   // 数据目录的跨进程独占（票 #73 / ADR 0009）：第二个进程打开同一目录立即失败并报出占用者。
   // 同一进程内重复获取（维护窗口关掉 harness 再重建）是幂等的，不误判成被他人占用。
   await acquireDataDirLock(DATA_DIR);
@@ -175,7 +182,8 @@ export async function createHarness() {
           error instanceof Error ? (error.stack ?? error.message) : (error ?? ""));
       },
       // 完整 settings（关掉 durable 全局重试 + 关掉自动压缩，见 harnessSettings 注释，票 #204）。
-      settings: harnessSettings(),
+      // 函数式传入：durable 每次使用时现读，steerBatchMode 切换即时生效（票 #312 AC-5）。
+      settings: () => harnessSettings(),
     },
     context,
   );

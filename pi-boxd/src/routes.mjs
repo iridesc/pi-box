@@ -30,6 +30,7 @@ import { collectOrphanConversations, collectProjectConversationIds, dirFootprint
 import { scanAllConversations } from "./conversation-scan.mjs";
 import { createProjectDir, deleteProjectPath, listDirectory, readFilePreview, renameProjectPath, resolveProjectPath, sendProjectFile, uploadProjectFile } from "./files.mjs";
 import { buildAttachmentContent, deleteAttachment, readAttachment, saveAttachment } from "./attachments.mjs";
+import { forgetSteer, steeringQueueOf, trackSteer } from "./steering-queue.mjs";
 import { DEFAULT_IMAGE_LIMITS, detectImageMime, prepareImageBlocks } from "./image-slices.mjs";
 import {
   createGroup as createReportGroup,
@@ -473,6 +474,15 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           context,
         );
         submission.wait(context).catch(() => {});
+        // 票 #312：steer 提交登记进引导队列视图，供 /api/steering-queue 展示 placed 态
+        // （durable inbox 落库后丢掉 mode 标记，内存登记补齐）。
+        if (whenBusy === "steer") {
+          trackSteer(submission.id, {
+            conversationId: Number(conversation.id),
+            text: payload,
+            ...(entry === undefined ? {} : { attachments: entry.data.attachments }),
+          });
+        }
         // 票 #149 AC-2/AC-3：人类经「发送消息」入口提交成功 → 打上「人类介入过」标记。
         // 只此一条路径打标；先读后写，已打标则跳过（重复发消息不改首次标记）。
         // 打标失败不影响消息投递，只记日志。
@@ -558,6 +568,44 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           res.writeHead(error.status ?? 500, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: error.message }));
         }
+      },
+    },
+    // 引导队列只读接口（票 #312 AC-1/AC-2）：按会话返回引导（steer）队列，
+    // 按 submissionId 升序（即发送顺序）；会话不存在 → 404。
+    "/api/steering-queue": {
+      method: "GET",
+      async handler(req, res) {
+        const params = queryOf(req);
+        const conversationId = params.get("conversationId");
+        const conversation = conversationId ? await harness.conversation(String(conversationId), context) : undefined;
+        if (!conversation) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "会话不存在" }));
+        }
+        const queue = await steeringQueueOf(harness, context, Number(conversation.id));
+        sendJson(res, 200, { ok: true, queue });
+      },
+    },
+    // 引导撤回接口（票 #312 AC-3）：对 queued 的引导调 durable 撤回；
+    // placed → already_placed，不存在 → not_found，已结算 → settled，都不抛 500。
+    "/api/steering-queue/abort": {
+      method: "POST",
+      async handler(req, res) {
+        const { conversationId, submissionId } = await readBody(req);
+        const id = Number(submissionId);
+        if (!Number.isSafeInteger(id) || id <= 0) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "缺少或非法的 submissionId" }));
+        }
+        const numericConversationId =
+          conversationId == null || conversationId === "" ? undefined : Number(conversationId);
+        if (numericConversationId !== undefined && (!Number.isSafeInteger(numericConversationId) || numericConversationId <= 0)) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "conversationId 无效" }));
+        }
+        const result = await harness.abortSubmission(id, context, numericConversationId);
+        if (result === "aborted") forgetSteer(id);
+        sendJson(res, 200, { ok: true, result });
       },
     },
     // 终止会话：中止当前运行（跨后台边界，撤回排队中的输入）。
