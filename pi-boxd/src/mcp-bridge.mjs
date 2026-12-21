@@ -5,7 +5,7 @@ import { McpClient, McpSessionExpiredError, StdioTransport, StreamableHttpTransp
 
 import { loadMcpConfig } from "./io.mjs";
 import { PROJECTS_DIR } from "./paths.mjs";
-import { setMcpToolsByServer, mcpToolEntry } from "./agents.mjs";
+import { setMcpToolsByServer, mcpToolEntry } from "./tool-catalog.mjs";
 
 const NAME_RE = /^[A-Za-z0-9_-]+$/;
 const EXPOSURES = new Set(["codemode", "codemode-deferred", "deferred", "direct", "hidden"]);
