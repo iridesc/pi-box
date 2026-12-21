@@ -1,0 +1,21 @@
+pi-boxd/src/routes.mjs
+  s_3e57e717915ec0::t_f1a5844ec62225 18
+pi-boxd/test/snapshot-conv-slim.test.mjs
+  s_3e57e717915ec0::t_eb27f3dcf16d96 25,189-221
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "603dc39827c05f25ed3096bb0edf41dc33045575",
+  "prompts": {},
+  "sessions": {
+    "s_3e57e717915ec0": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a29838-a1fc-7641-9d70-0eb393a40157",
+        "model": "deepseek-flash"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
