@@ -113,6 +113,12 @@ export function isActiveConversationStatus(status) {
  * 只重建真正受影响的部分：项目树 / 会话列表 / 会话头部。
  */
 export function applySnapshotDiff(prev, diff) {
+  // 票 #316 AC-1：观察本帧里所有会话的运行态↔空闲态跃迁——未选中的
+  // 会话也要标 stale。放在文件/报告视图早退分支**之前**（票 #316
+  // findings F-1）：用户在文件/报告面板期间，任意会话的运行态跃迁同样
+  // 要被观察到；observe 只写 detailRefreshState、不渲染 DOM、不发请求
+  // （AC-3），放在前面无副作用。
+  observeConversationDetailStaleness(state, diff);
   // 文件 / 报告视图的第二、第四栏由文件浏览器、报告面板接管：#session-list 与 #task-graph
   // 里放的是文件树和文件预览。不能继续走下面的会话列表重绘，
   // 否则 agent 一跑起来 SSE 每隔几秒推一次，正在看的文件就被顶掉了。
@@ -137,9 +143,6 @@ export function applySnapshotDiff(prev, diff) {
   // 报告数据不在快照里，靠 TTL 自己刷新（agent 刚发完报告能很快看到）。
   if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
   if (diff.conversations.size > 0 || diff.conversationList || diff.assistants) renderSessions();
-  // 票 #316 AC-1：观察本帧里所有会话的运行态↔空闲态跃迁——未选中的
-  // 会话也要标 stale；标记本身不触发任何请求（AC-3）。
-  observeConversationDetailStaleness(state, diff);
   if (selected?.type !== "conversation") return;
   const key = String(selected.id);
   const conv = state.conversations.find((c) => String(c.id) === key);

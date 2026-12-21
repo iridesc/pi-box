@@ -2576,7 +2576,11 @@ function renderConversation(view) {
     mount(el("div", "conversation-loading", "正在加载会话记录…"));
     loadConversationDetail(conv.id).then(() => {
       // 票 #316 AC-2：首载成功后建立「已知状态」基线，状态机从此可判 stale。
-      noteConversationDetailLoaded(String(conv.id), conv.status);
+      // 取基线时用**此刻** state 里的最新 status（票 #316 findings F-2）：
+      // 加载在途期间快照可能已前进，渲染时刻捕获的 conv.status 会短暂记错。
+      // 快照里已无此会话（加载期间被删）：不建基线，按「未知」处理（AC-2）。
+      const latest = (state?.conversations ?? []).find((c) => String(c.id) === String(conv.id));
+      if (latest) noteConversationDetailLoaded(String(conv.id), latest.status);
       if (selected?.type === "conversation" && selected.id === conv.id) renderView();
     }).catch((error) => {
       if (selected?.type === "conversation" && selected.id === conv.id) {

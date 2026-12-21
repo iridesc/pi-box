@@ -157,6 +157,53 @@ test("AC-1：运行态内部变化（running→waiting-tool）不算跃迁，不
   assert.equal(rt.detailFetches.length, 0);
 });
 
+test("AC-1/F-1：文件视图期间任意会话跃迁也标 stale，切回会话后必拉一次详情", () => {
+  const rt = makeRuntime();
+  loadBaseline(rt, "7", "running");
+  // 用户处于文件视图（selected.type='files'）：applySnapshotDiff 走早退分支。
+  rt.selected.type = "files";
+  rt.state.conversations = [{ id: 7, status: "idle" }];
+  rt.applySnapshotDiff(null, conversationDiff(["7"]));
+  assert.equal(rt.detailRefreshState.get("7").stale, true, "文件视图期间的跃迁也要被观察（F-1）");
+  assert.equal(rt.detailFetches.length, 0, "标 stale 本身不触发请求（AC-3）");
+
+  // 用户切回会话 7：必须触发恰好一次详情拉取。
+  selectConversation(rt, "7");
+  rt.applySnapshotDiff(null, conversationDiff(["7"]));
+  const fetched7 = rt.detailFetches.filter((f) => f.id === "7");
+  assert.equal(fetched7.length, 1, "文件视图期间被标 stale 的会话切回后必拉一次");
+  assert.equal(rt.detailRefreshState.get("7").stale, false, "拉取后 stale 复位");
+});
+
+test("AC-1/F-1：文件视图期间净状态不变的往返跃迁（running→idle→running）也能被检出", () => {
+  const rt = makeRuntime();
+  loadBaseline(rt, "7", "running");
+  rt.selected.type = "files";
+  // 帧 1：running→idle（标 stale）；帧 2：idle→running（净状态与基线相同，
+  // 若 observe 未生效则永远不会刷新——正是本票要修的症状）。
+  rt.state.conversations = [{ id: 7, status: "idle" }];
+  rt.applySnapshotDiff(null, conversationDiff(["7"]));
+  rt.state.conversations = [{ id: 7, status: "running" }];
+  rt.applySnapshotDiff(null, conversationDiff(["7"]));
+  assert.equal(rt.detailRefreshState.get("7").stale, true, "往返跃迁后 stale 必须保持");
+  assert.equal(rt.detailFetches.length, 0, "文件视图期间仍零请求");
+
+  selectConversation(rt, "7");
+  rt.applySnapshotDiff(null, conversationDiff(["7"]));
+  assert.equal(rt.detailFetches.filter((f) => f.id === "7").length, 1,
+    "往返跃迁后的会话切回时必须拉一次，才能看到最终内容");
+});
+
+test("AC-1/F-1：报告视图（selected.type='reports'）期间跃迁同样标 stale", () => {
+  const rt = makeRuntime();
+  loadBaseline(rt, "7", "idle");
+  rt.selected.type = "reports";
+  rt.state.conversations = [{ id: 7, status: "running" }];
+  rt.applySnapshotDiff(null, conversationDiff(["7"]));
+  assert.equal(rt.detailRefreshState.get("7").stale, true, "报告视图期间的跃迁也要被观察");
+  assert.equal(rt.detailFetches.length, 0);
+});
+
 // ── AC-2：首载后持有确定基线，不再把「未知」缺省成「当前 status」 ────────────
 
 test("AC-2：空闲首次打开的会话建立基线后，状态变化能被标 stale（旧实现下永不刷新）", () => {
