@@ -36,10 +36,21 @@ export const SANDBOX_PATH_VARS = Object.freeze({
 });
 
 /**
- * 平台内部令牌类变量：不出现在子进程环境里（从子进程 env 里摘掉，不是置空）。
- * 平台级 HTTP Basic Auth 凭据——子进程没有理由拿到它。
+ * 不该出现在子进程环境里的变量：不出现在子进程 env 里（从子进程 env 里摘掉，不是置空）。
+ *
+ * 两类：
+ * - 平台级 HTTP Basic Auth 凭据——子进程没有理由拿到它；
+ * - `PI_BOXD_WEB_DIR`（票 #292）：平台注入的**生产前端目录**。子进程（agent shell 里
+ *   起的 dev-sandbox 隔离实例、嵌套 pi-boxd）若继承它，静态资源会直出生产旧前端，
+ *   与仓库代码不一致。不能改写到沙箱子目录——沙箱里不会预置前端文件，改写反而让
+ *   实例服务一个空目录；摘除后 paths.mjs 自然回落到仓库自带的 `pi-boxd/web/`，
+ *   这正是隔离实例期望的行为。
  */
-export const SANDBOX_SCRUBBED_VARS = Object.freeze(["PI_BOX_AUTH_USERNAME", "PI_BOX_AUTH_PASSWORD"]);
+export const SANDBOX_SCRUBBED_VARS = Object.freeze([
+  "PI_BOX_AUTH_USERNAME",
+  "PI_BOX_AUTH_PASSWORD",
+  "PI_BOXD_WEB_DIR",
+]);
 
 /** 沙箱数量上限（超限按最旧淘汰）。 */
 export const DEFAULT_SANDBOX_MAX_COUNT = 50;
