@@ -9219,7 +9219,8 @@ function mergeSnapshotPayload(prev, payload, held) {
     return { state: payload, held: heldNext };
   }
   // 差量帧（票 #164）：服务端只推了真正变的部分，合并成本地完整状态。
-  if (typeof payload.delta === "number") {
+  // 票 #226：严格比对 SSE_DELTA_VERSION，避免未来裸快照偶然带数字 delta 字段被误判为差量帧。
+  if (payload.delta === SSE_DELTA_VERSION) {
     const next = { ...(prev ?? {}) };
     if (payload.conv && typeof payload.conv === "object") {
       next.conversations = mergeConversationDelta(next.conversations, payload.conv);

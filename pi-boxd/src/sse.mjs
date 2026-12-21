@@ -73,10 +73,15 @@ export function readDeltaCapability(url) {
 }
 
 /**
- * 每连接差量基线的内存上限（票 #164 AC-4，计算口径）：
+ * 每连接差量基线的内存上限（票 #164 AC-4，计算口径；票 #226 措辞修正）：
  *   - 基线内容 = 该连接「最后一次推给客户端的完整 dynamic 快照对象」一份；
- *   - 单连接内存 ≈ 1 × dynamic 快照序列化字节数（字符串形态，UTF-16 码元≈字节）；
- *   - 总内存上限 ≈ 连接数 × min(dynamic 快照字节数, 本上限)；
+ *   - 度量基准 = dynamic 快照的序列化字节数（JSON.stringify 结果长度）——上限判定
+ *     比较的是 dynamicJson.length，不是对象图实测内存；
+ *   - 驻留形态 = 对象（deltaBaseline 直接持有该快照对象，非字符串）。对象图的
+ *     实际内存通常为数倍于 JSON 字符串长度（对象头/属性槽/字符串副本），因此本
+ *     上限是按序列化口径的预算而非精确的堆内存度量；按经验系数 2~4× 折算，
+ *     单连接实际驻留预算 ≈ min(dynamic 快照序列化字节数, 本上限) × (2~4)；
+ *   - 总驻留预算 ≈ 连接数 × min(dynamic 快照序列化字节数, 本上限)（序列化口径）；
  *   - 快照超过本上限时丢弃基线（=null），该连接退回旧的全量推送模式，
  *     内存回落到改造前已有的 lastJson 字符串一份，不随会话数增长而无限增长。
  * 8MB 口径：现网整包约 437KB（spec #162 实测），留 ~18× 余量；超限说明快照
@@ -128,12 +133,13 @@ export function computeDynamicDelta(prev, next) {
   const removedFields = [];
   for (const [k, v] of Object.entries(next ?? {})) {
     if (k === "conversations") continue;
-    if (!(k in (prev ?? {}))) fields[k] = v;
+    // 票 #226：Object.hasOwn 只查自有属性，避免 `in` 命中原型链上的同名属性。
+    if (!Object.hasOwn(prev ?? {}, k)) fields[k] = v;
     else if (JSON.stringify(prev[k]) !== JSON.stringify(v)) fields[k] = v;
   }
   for (const k of Object.keys(prev ?? {})) {
     if (k === "conversations") continue;
-    if (!(k in (next ?? {}))) removedFields.push(k);
+    if (!Object.hasOwn(next ?? {}, k)) removedFields.push(k);
   }
   const convChanged = conv.added.length > 0 || conv.changed.length > 0 || conv.removed.length > 0;
   if (!convChanged && Object.keys(fields).length === 0 && removedFields.length === 0) return null;

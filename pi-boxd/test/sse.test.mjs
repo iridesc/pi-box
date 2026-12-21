@@ -302,6 +302,24 @@ test("#164：computeDynamicDelta 无变化返 null；缺 id 返 null（安全护
   assert.equal(computeDynamicDelta({ conversations: [{ id: "1" }] }, { conversations: [{ noId: 1 }] }), null);
 });
 
+test("#226：computeDynamicDelta 只查自有属性，原型链同名键不算「已存在」（Object.hasOwn 加固）", () => {
+  // prev.model 只存在于原型链上（值与 next 相同）：
+  // 若用 `in` 会判为「未变」→ 返 null；Object.hasOwn 语义下它是新字段 → 进 fields。
+  const prev = Object.create({ model: "proto" });
+  prev.conversations = [];
+  const next = { conversations: [], model: "proto" };
+  const delta = computeDynamicDelta(prev, next);
+  assert.ok(delta, "仅存在于原型链的键应被当作新增字段而非静默忽略");
+  assert.equal(delta.fields.model, "proto");
+  assert.ok(!(delta.removedFields ?? []).includes("model"), "不应被误报为删除");
+  // 反向：next 上只在原型链存在的键（自有属性里没有）应进 removedFields。
+  const prev2 = { conversations: [], model: "m" };
+  const next2 = Object.create({ model: "proto" });
+  next2.conversations = [];
+  const delta2 = computeDynamicDelta(prev2, next2);
+  assert.ok(delta2 && delta2.removedFields.includes("model"), "next 自有属性缺失的键应进 removedFields");
+});
+
 test("#164：服务端差量通道 —— 首推全量，小变化只推变更集；未变化会话不整包出现（AC-1/AC-5）", async () => {
   const conv = (id, status = "idle") => ({ id, title: `t${id}`, status });
   let conversations = [conv("1"), conv("2"), conv("3")];
@@ -441,5 +459,7 @@ test("#164 AC-1：同场景下全量包 vs 增量包字节对比（单字段小�
 
 test("#164 AC-4：差量基线内存上限常量存在且口径合理（8MB ≥ 现网整包 ~18×）", () => {
   assert.equal(MAX_DELTA_BASELINE_BYTES, 8 * 1024 * 1024);
-  // 口径：每连接最多 1 份基线；超限丢基线退回全量（见 sse.mjs MAX_DELTA_BASELINE_BYTES 注释）。
+  // 口径（票 #226 修正后）：度量基准 = 序列化字节数（dynamicJson.length），
+  // 驻留形态 = 对象；每连接最多 1 份基线，超限丢基线退回全量
+  //（见 sse.mjs MAX_DELTA_BASELINE_BYTES 注释）。
 });
