@@ -1,10 +1,11 @@
-// 票 #277（父 spec #276）：活跃会话弹窗合并模型运行视图 —— 派生纯函数单测。
-// 覆盖 AC-1（助理节点同构）/ AC-2（queued 算活跃）/ AC-3（压缩、定时任务挂所属节点）/
-// AC-4（反查不到归属的 run 兜底不丢）/ AC-5（排队位置与已等待时长）/ AC-6（空态判据）/
-// AC-8（模型运行弹窗已删除，静态可查）。
+// 票 #340（父 spec #337）：活跃会话弹窗改会话树 —— 派生纯函数单测。
+// 覆盖 AC-1（项目分区 / 空态）/ AC-2（节点=会话、父子取 parentConversationId、
+// 只含活跃会话+祖先链、骨架标记、找不到父按根层）/ AC-3（节点字段收紧）/
+// AC-4（statusSince → 持续时长、model 透传）/ AC-7（状态描述两档 statusDetail 分支）/
+// AC-8（pending 不出现在判据里，静态可查）。
 //
-// 沿用既有 seam（同 active-agent-strip.test.mjs）：从 web/app.js 源文件按函数名
-// 切出真实实现（逐字），用 new Function 搭最小求值环境，不引入 DOM。
+// 沿用既有 seam（同旧 #277 版）：从前端源码按函数名切出真实实现（逐字），
+// 用 new Function 搭最小求值环境，不引入 DOM。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -13,14 +14,13 @@ import { dirname, join } from "node:path";
 import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
-const APP_JS = join(dirname(_srcDir), "web", "app.js");
 const INDEX_HTML = join(dirname(_srcDir), "web", "index.html");
 const source = await loadFrontendSource();
 
-/** 从 app.js 源文件里按 `function <name>(` 切出顶层函数的完整源码（花括号配平）。 */
+/** 从拼接源码里按 `function <name>(` 切出一个顶层函数的完整源码（花括号配平）。 */
 function sliceFunction(name) {
   const anchor = source.indexOf(`function ${name}(`);
-  assert.ok(anchor >= 0, `web/app.js 里找不到函数 ${name}`);
+  assert.ok(anchor >= 0, `前端源码里找不到函数 ${name}`);
   let i = anchor + `function ${name}`.length;
   let parens = 0;
   for (; i < source.length; i += 1) {
@@ -47,31 +47,32 @@ function sliceFunction(name) {
 function sliceConst(name) {
   const re = new RegExp(`^(?:export )?const ${name} = [^\\n]*?;`, "m");
   const match = re.exec(source);
-  assert.ok(match, `web/app.js 里找不到常量 ${name}`);
+  assert.ok(match, `前端源码里找不到常量 ${name}`);
   return match[0].replace(/^export /, "");
 }
 
 // 用真实源码搭最小求值环境（纯函数，不需要 DOM）。
+const deriveSrc = sliceFunction("deriveActiveSessionsModal");
+const labelSrc = sliceFunction("activeSessionStatusLabel");
 const runtimeSource = `
   ${sliceConst("DEFAULT_ICONS")}
   let state = null; // conversationDisplayTitle 会读快照里的助理名
   ${sliceFunction("assistantDisplayNameFor")}
   ${sliceFunction("isActiveConversationStatus")}
   ${sliceFunction("conversationDisplayTitle")}
-  ${sliceFunction("activeNodeStatus")}
   ${sliceFunction("formatWaitedMs")}
-  ${sliceFunction("activeSessionRowStatusLabel")}
-  ${sliceFunction("deriveActiveSessionsModal")}
-  return { DEFAULT_ICONS, isActiveConversationStatus, conversationDisplayTitle,
-    activeNodeStatus, formatWaitedMs, activeSessionRowStatusLabel, deriveActiveSessionsModal };
+  ${labelSrc}
+  ${deriveSrc}
+  return { DEFAULT_ICONS, assistantDisplayNameFor, isActiveConversationStatus,
+    conversationDisplayTitle, formatWaitedMs, activeSessionStatusLabel, deriveActiveSessionsModal };
 `;
 // eslint-disable-next-line no-new-func
 const {
-  DEFAULT_ICONS, conversationDisplayTitle, activeNodeStatus,
-  formatWaitedMs, activeSessionRowStatusLabel, deriveActiveSessionsModal,
+  DEFAULT_ICONS, conversationDisplayTitle, formatWaitedMs,
+  activeSessionStatusLabel, deriveActiveSessionsModal,
 } = new Function(runtimeSource)();
 
-/** 造一条 agent 会话（字段名与快照契约一致）。 */
+/** 造一条 agent 会话（字段名与快照契约一致，含 #338 新增的三个短字段）。 */
 function agentConv(over = {}) {
   return {
     actorType: "agent",
@@ -80,6 +81,10 @@ function agentConv(over = {}) {
     agentPath: "team/worker",
     actorName: "worker",
     id: 1,
+    parentConversationId: null,
+    model: null,
+    statusSince: null,
+    statusDetail: null,
     ...over,
   };
 }
@@ -92,221 +97,91 @@ function assistantConv(over = {}) {
     project: "proj-a",
     actorName: "助理",
     id: 2,
+    parentConversationId: null,
+    model: null,
+    statusSince: null,
+    statusDetail: null,
     ...over,
   };
 }
 
-test("AC-1：助理会话进树、挂助理根层节点；名字/图标由 assistantByProject 合成", () => {
-  const snapshot = {
-    conversations: [assistantConv({ id: 2, title: "跑巡检" })],
-    assistantByProject: { "proj-a": { name: "小管家", icon: "🧑‍💼" } },
-  };
-  const derived = deriveActiveSessionsModal(snapshot);
-  assert.equal(derived.empty, false);
-  const nodes = derived.sections[0].nodes;
-  const asst = nodes.find((n) => n.kind === "assistant");
-  assert.ok(asst, "助理节点存在");
-  assert.equal(asst.path, null, "助理是根层节点（path=null）");
-  assert.equal(asst.depth, 1);
-  assert.equal(asst.name, "小管家");
-  assert.equal(asst.icon, "🧑‍💼");
-  assert.equal(asst.skeleton, false);
-  assert.deepEqual(asst.rows.map((r) => r.id), [2]);
-  assert.equal(asst.rows[0].title, "跑巡检");
-  // 与 Agent 节点同构：同样的字段形状。
-  for (const key of ["kind", "path", "name", "icon", "depth", "skeleton", "status", "rows"]) {
-    assert.ok(key in asst, `助理节点与 Agent 节点同构，缺字段 ${key}`);
-  }
-});
+const nodesOf = (snapshot, now) =>
+  deriveActiveSessionsModal(snapshot, now).sections[0].nodes;
 
-test("AC-1：assistantByProject 缺省时回落「助理」/ DEFAULT_ICONS.assistant", () => {
-  const derived = deriveActiveSessionsModal({ conversations: [assistantConv()] });
-  const asst = derived.sections[0].nodes.find((n) => n.kind === "assistant");
-  assert.equal(asst.name, "助理");
-  assert.equal(asst.icon, DEFAULT_ICONS.assistant);
-});
-
-test("AC-1/AC-2：不再按 actorType 过滤，agent 与 assistant 会话各自挂到对应节点", () => {
-  const snapshot = {
+test("AC-2：节点=会话，父子关系取 parentConversationId（根层 depth 从 1 起）", () => {
+  const nodes = nodesOf({
     conversations: [
-      agentConv({ id: 10, agentPath: "worker" }),
-      assistantConv({ id: 11 }),
+      agentConv({ id: 10, agentPath: "lead", actorName: "lead", parentConversationId: null }),
+      agentConv({ id: 11, agentPath: "lead/web", actorName: "web", parentConversationId: "10" }),
     ],
-    agentsByProject: { "proj-a": [{ path: "worker", name: "worker", parentPath: null }] },
-  };
-  const nodes = deriveActiveSessionsModal(snapshot).sections[0].nodes;
-  assert.deepEqual(nodes.map((n) => n.kind).sort(), ["agent", "assistant"]);
-  assert.deepEqual(nodes.find((n) => n.kind === "agent").rows.map((r) => r.id), [10]);
-  assert.deepEqual(nodes.find((n) => n.kind === "assistant").rows.map((r) => r.id), [11]);
-});
-
-test("AC-2：queued 算活跃（行上带「排队中」状态）；idle 与未知状态不算", () => {
-  const snapshot = {
-    conversations: [
-      agentConv({ id: 20, status: "queued" }),
-      agentConv({ id: 21, status: "idle" }),
-      agentConv({ id: 22, status: "weird-unknown" }),
-    ],
-    agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", parentPath: null }] },
-  };
-  const derived = deriveActiveSessionsModal(snapshot);
-  const rows = derived.sections[0].nodes.find((n) => n.path === "team/worker").rows;
-  assert.deepEqual(rows.map((r) => r.id), [20]);
-  assert.equal(rows[0].status, "queued");
-  assert.equal(activeSessionRowStatusLabel("queued"), "排队中");
-  assert.equal(activeSessionRowStatusLabel("running"), "运行中");
-  assert.equal(activeSessionRowStatusLabel("waiting-tool"), "等待工具结果");
-  assert.equal(activeSessionRowStatusLabel("compacting"), "压缩中");
-});
-
-test("AC-3：压缩 / 定时任务 LLM 段按 conversationId 挂到会话所在节点，带类型标签与状态", () => {
-  const snapshot = {
-    conversations: [
-      assistantConv({ id: 30 }), // 助理会话：压缩挂在助理节点下
-      agentConv({ id: 31, agentPath: "worker" }),
-    ],
-    agentsByProject: { "proj-a": [{ path: "worker", name: "worker", parentPath: null }] },
-    modelRuns: {
-      groups: [{
-        key: "local/qwen",
-        runs: [
-          { type: "compaction", status: "compacting", conversationId: "30", project: "proj-a", title: "助理会话" },
-          { type: "schedule-llm", status: "running", conversationId: "31", project: "proj-a", title: "跑批", scheduleName: "每日巡检" },
-        ],
-        queued: [],
-      }],
-    },
-  };
-  const nodes = deriveActiveSessionsModal(snapshot).sections[0].nodes;
-  const asst = nodes.find((n) => n.kind === "assistant");
-  const worker = nodes.find((n) => n.path === "worker");
-  const compaction = asst.rows.find((r) => r.kind === "run");
-  assert.equal(compaction.runType, "compaction");
-  assert.equal(compaction.typeLabel, "压缩");
-  assert.equal(compaction.status, "compacting");
-  assert.equal(activeSessionRowStatusLabel(compaction.status), "压缩中");
-  assert.equal(compaction.orphan, false);
-  const schedule = worker.rows.find((r) => r.kind === "run");
-  assert.equal(schedule.runType, "schedule-llm");
-  assert.equal(schedule.typeLabel, "每日巡检", "定时任务标签取 scheduleName/title");
-  assert.equal(schedule.status, "running");
-  assert.equal(schedule.id, "31", "run 行 id 沿用 conversationId（字符串）");
-});
-
-test("AC-3：定时任务 LLM 段的会话停在 idle 也进弹窗（run 本身点亮节点）", () => {
-  const snapshot = {
-    conversations: [agentConv({ id: 40, agentPath: "worker", status: "idle" })],
-    agentsByProject: { "proj-a": [{ path: "worker", name: "worker", parentPath: null }] },
-    modelRuns: {
-      groups: [{
-        key: "local/qwen",
-        runs: [{ type: "schedule-llm", status: "running", conversationId: "40", project: "proj-a", title: "巡检", scheduleName: "每日巡检" }],
-        queued: [],
-      }],
-    },
-  };
-  const derived = deriveActiveSessionsModal(snapshot);
-  const worker = derived.sections[0].nodes.find((n) => n.path === "worker");
-  assert.ok(worker, "idle 会话的节点被 run 点亮");
-  assert.equal(worker.skeleton, false);
-  assert.deepEqual(worker.rows.map((r) => r.kind), ["run"]);
-});
-
-test("AC-4：反查不到会话的 run 兜底挂项目根层（助理节点），不静默丢弃", () => {
-  const snapshot = {
-    conversations: [], // 快照瘦身：压缩所属会话已不在列表里
-    modelRuns: {
-      groups: [{
-        key: "local/qwen",
-        runs: [{ type: "compaction", status: "compacting", conversationId: "99", project: "proj-a", title: "助理" }],
-        queued: [],
-      }],
-    },
-  };
-  const derived = deriveActiveSessionsModal(snapshot);
-  assert.equal(derived.empty, false);
-  const asst = derived.sections[0].nodes.find((n) => n.kind === "assistant");
-  assert.ok(asst, "兜底挂到该项目根层（助理节点）");
-  const row = asst.rows.find((r) => r.kind === "run");
-  assert.equal(row.orphan, true);
-  assert.equal(row.id, "99", "run 行 id 沿用 conversationId（字符串）");
-});
-
-test("AC-4：run 无 project 也要在结构里可见（project 为空的分区）", () => {
-  const snapshot = {
-    conversations: [],
-    modelRuns: {
-      groups: [{
-        key: "local/qwen",
-        runs: [{ type: "compaction", status: "compacting", conversationId: "98", project: null, title: "无主压缩" }],
-        queued: [],
-      }],
-    },
-  };
-  const derived = deriveActiveSessionsModal(snapshot);
-  assert.equal(derived.empty, false);
-  assert.ok(derived.sections.some((s) => s.nodes.some((n) =>
-    n.rows.some((r) => String(r.id) === "98"))), "无 project 的 run 在结构里可见");
-});
-
-test("AC-5：排队行带位置与已等待时长（now − enqueuedAt）；无关联条目退化为不带位置/时长", () => {
-  const snapshot = {
-    conversations: [
-      agentConv({ id: 50, status: "queued", agentPath: "worker", title: "排队的会话" }),
-      agentConv({ id: 51, status: "queued", agentPath: "worker" }),
-    ],
-    agentsByProject: { "proj-a": [{ path: "worker", name: "worker", parentPath: null }] },
-    modelRuns: {
-      groups: [{
-        key: "local/qwen",
-        runs: [],
-        queued: [{ conversationId: "50", project: "proj-a", title: "排队的会话", position: 2, enqueuedAt: 1_000 }],
-      }],
-    },
-  };
-  const rows = deriveActiveSessionsModal(snapshot, 61_000).sections[0].nodes
-    .find((n) => n.path === "worker").rows;
-  const q50 = rows.find((r) => r.id === 50);
-  assert.equal(q50.status, "queued");
-  assert.equal(q50.position, 2);
-  assert.equal(q50.waitedLabel, "1m 00s", "61s − 1s = 60s");
-  const q51 = rows.find((r) => r.id === 51);
-  assert.equal(q51.status, "queued");
-  assert.equal(q51.position, null, "无关联条目 → 不带位置");
-  assert.equal(q51.waitedLabel, null, "无关联条目 → 不带已等待时长");
-});
-
-test("AC-5：排队账本里查不到会话的条目兜底可见（不静默丢弃）", () => {
-  const snapshot = {
-    conversations: [],
-    modelRuns: {
-      groups: [{
-        key: "local/qwen", runs: [],
-        queued: [{ conversationId: "77", project: "proj-a", title: "消失的排队者", position: 1, enqueuedAt: 56_000 }],
-      }],
-    },
-  };
-  const derived = deriveActiveSessionsModal(snapshot, 61_000);
-  assert.equal(derived.empty, false);
-  const asst = derived.sections[0].nodes.find((n) => n.kind === "assistant");
-  const row = asst.rows.find((r) => r.kind === "queued");
-  assert.equal(row.status, "queued");
-  assert.equal(row.position, 1);
-  assert.equal(row.waitedLabel, "5s");
-});
-
-test("AC-6：只有压缩 / 定时任务 / 排队也算非空；一整窗没有任何行才空态", () => {
-  const onlyCompaction = deriveActiveSessionsModal({
-    conversations: [],
-    modelRuns: { groups: [{ key: "a/b", runs: [
-      { type: "compaction", status: "compacting", conversationId: "1", project: "p" },
-    ], queued: [] }] },
   });
-  assert.equal(onlyCompaction.empty, false, "只有压缩 → 非空");
-  const onlyQueued = deriveActiveSessionsModal({
-    conversations: [agentConv({ id: 5, status: "queued" })],
+  assert.deepEqual(nodes.map((n) => n.id), [10, 11], "父子按派生链排列、同级按 id 排序");
+  assert.deepEqual(nodes.map((n) => n.depth), [1, 2]);
+  assert.deepEqual(nodes.map((n) => n.skeleton), [false, false]);
+  assert.ok(!("rows" in nodes[0]), "旧形态的常驻会话行（rows）已删除");
+  assert.ok(!("path" in nodes[0]), "节点不再带 Agent 路径字段");
+});
+
+test("AC-2：祖先不在活跃集合 → 骨架节点入树（skeleton=true），活跃链完整", () => {
+  const nodes = nodesOf({
+    conversations: [
+      agentConv({ id: 20, status: "idle", agentPath: "a", actorName: "a" }), // 祖先，不活跃
+      agentConv({ id: 21, status: "idle", agentPath: "b", actorName: "b", parentConversationId: "20" }),
+      agentConv({ id: 22, status: "running", agentPath: "c", actorName: "c", parentConversationId: "21" }),
+    ],
   });
-  assert.equal(onlyQueued.empty, false, "只有排队 → 非空");
+  assert.deepEqual(nodes.map((n) => n.id), [20, 21, 22]);
+  assert.deepEqual(nodes.map((n) => n.skeleton), [true, true, false], "只画活跃会话+祖先链，祖先作骨架");
+  assert.deepEqual(nodes.map((n) => n.depth), [1, 2, 3]);
+});
+
+test("AC-2：找不到父（parentConversationId 不在快照里）按根层处理，不丢节点", () => {
+  const nodes = nodesOf({
+    conversations: [agentConv({ id: 30, parentConversationId: "999" })],
+  });
+  assert.equal(nodes.length, 1);
+  assert.equal(nodes[0].id, 30);
+  assert.equal(nodes[0].depth, 1, "找不到父按根层");
+  assert.equal(nodes[0].skeleton, false);
+});
+
+test("AC-2：父会话本身活跃时不重复标骨架；共享祖先只挂一份", () => {
+  const nodes = nodesOf({
+    conversations: [
+      agentConv({ id: 40, agentPath: "p", actorName: "p" }), // 活跃父
+      agentConv({ id: 41, agentPath: "x", actorName: "x", parentConversationId: "40" }),
+      agentConv({ id: 42, agentPath: "y", actorName: "y", parentConversationId: "40" }),
+    ],
+  });
+  assert.deepEqual(nodes.map((n) => n.id), [40, 41, 42]);
+  assert.deepEqual(nodes.map((n) => n.skeleton), [false, false, false]);
+  assert.deepEqual(nodes.map((n) => n.depth), [1, 2, 2], "两个子会话并列挂在同一父下");
+});
+
+test("AC-2：派生链成环不死循环（seen 防环）", () => {
+  const nodes = nodesOf({
+    conversations: [
+      agentConv({ id: 50, parentConversationId: "51" }),
+      agentConv({ id: 51, parentConversationId: "50" }),
+    ],
+  });
+  // 环从哪端进入都只成一条链（从父端入树），不死循环、不丢节点。
+  assert.deepEqual(nodes.map((n) => n.id).sort(), [50, 51]);
+  assert.deepEqual(nodes.map((n) => n.depth).sort(), [1, 2]);
+});
+
+test("AC-1/AC-6：按 project 分区、按项目名排序；空态判据不变（无活跃会话才空）", () => {
+  const derived = deriveActiveSessionsModal({
+    conversations: [
+      agentConv({ id: 60, project: "proj-b", agentPath: "b", actorName: "b" }),
+      agentConv({ id: 61, project: "proj-a", agentPath: "a", actorName: "a" }),
+    ],
+  });
+  assert.equal(derived.empty, false);
+  assert.deepEqual(derived.sections.map((s) => s.project), ["proj-a", "proj-b"]);
+  assert.deepEqual(derived.sections[0].nodes.map((n) => n.id), [61]);
+  assert.deepEqual(derived.sections[1].nodes.map((n) => n.id), [60]);
+
   const onlyIdle = deriveActiveSessionsModal({
     conversations: [
       agentConv({ status: "idle" }),
@@ -314,61 +189,89 @@ test("AC-6：只有压缩 / 定时任务 / 排队也算非空；一整窗没有�
       agentConv({ status: "done" }),
     ],
   });
-  assert.equal(onlyIdle.empty, true);
+  assert.equal(onlyIdle.empty, true, "整窗没有活跃会话才空态");
   assert.deepEqual(onlyIdle.sections, []);
   assert.equal(deriveActiveSessionsModal({}).empty, true);
   assert.equal(deriveActiveSessionsModal(undefined).empty, true);
   assert.equal(deriveActiveSessionsModal({ conversations: null }).empty, true);
 });
 
-test("既有结构行为：只含有活跃行的节点与祖先链，骨架祖先 skeleton=true、depth 正确", () => {
-  const snapshot = {
-    conversations: [agentConv({ agentPath: "team/worker/deep", id: 7 })],
-    agentsByProject: {
-      "proj-a": [
-        { path: "team", name: "team", parentPath: null },
-        { path: "team/worker", name: "worker", parentPath: "team" },
-        { path: "team/worker/deep", name: "deep", parentPath: "team/worker" },
-        { path: "team/worker/idle-branch", name: "idle-branch", parentPath: "team/worker" }, // 无行 → 不出现
-        { path: "unrelated", name: "unrelated", parentPath: null }, // 无行 → 不出现
-      ],
-    },
-  };
-  const nodes = deriveActiveSessionsModal(snapshot).sections[0].nodes;
-  assert.deepEqual(nodes.map((n) => n.path), ["team", "team/worker", "team/worker/deep"]);
-  assert.deepEqual(nodes.map((n) => n.depth), [1, 2, 3]);
-  assert.deepEqual(nodes.map((n) => n.skeleton), [true, true, false]);
+test("AC-2/AC-3：节点字段收紧 —— 名字取 agent 名、图标取 agent 图标、助理回落", () => {
+  const nodes = nodesOf({
+    conversations: [agentConv({ id: 70, agentPath: "team/worker", actorName: "worker" })],
+    agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", icon: "🧩", parentPath: null }] },
+  });
+  assert.equal(nodes[0].name, "worker");
+  assert.equal(nodes[0].icon, "🧩");
+  assert.equal(nodes[0].title, conversationDisplayTitle(agentConv({ id: 70 })), "气泡标题用会话标题派生");
+
+  // 注册表里查不到的 agent 会话：名字取 agentPath 末段，图标回落缺省。
+  const orphanNodes = nodesOf({
+    conversations: [agentConv({ id: 71, agentPath: "ghost/path", actorName: "" })],
+    agentsByProject: { "proj-a": [] },
+  });
+  assert.equal(orphanNodes[0].name, "path");
+  assert.equal(orphanNodes[0].icon, DEFAULT_ICONS.agent);
+
+  // 助理会话：actorName 缺省时回落 assistantByProject 的名字 / 「助理」。
+  const asstNodes = nodesOf({
+    conversations: [assistantConv({ id: 72, actorName: null })],
+    assistantByProject: { "proj-a": { name: "小管家", icon: "🧑‍💼" } },
+  });
+  assert.equal(asstNodes[0].name, "小管家");
+  assert.equal(asstNodes[0].icon, "🧑‍💼");
+  const asstFallback = nodesOf({ conversations: [assistantConv({ id: 73, actorName: null })] });
+  assert.equal(asstFallback[0].name, "助理");
+  assert.equal(asstFallback[0].icon, DEFAULT_ICONS.assistant);
 });
 
-test("既有结构行为：同一 Agent 多会话全部挂同一节点、按 id 排序；节点状态取最高优先级", () => {
-  const snapshot = {
-    conversations: [
-      agentConv({ id: 30, status: "waiting-tool" }),
-      agentConv({ id: 10 }),
-      agentConv({ id: 20, title: "跑批任务" }),
-      agentConv({ id: 40, agentPath: "team/worker/idle-branch", status: "idle" }),
-    ],
-    agentsByProject: {
-      "proj-a": [
-        { path: "team", name: "team", parentPath: null, icon: "🧩" },
-        { path: "team/worker", name: "worker", parentPath: "team" },
-      ],
-    },
-  };
-  const worker = deriveActiveSessionsModal(snapshot).sections[0].nodes
-    .find((n) => n.path === "team/worker");
-  assert.deepEqual(worker.rows.map((r) => r.id), [10, 20, 30], "全部可见、按 id 排序");
-  assert.equal(worker.status, "running");
-  assert.equal(worker.rows[1].title, "跑批任务");
-  assert.equal(worker.rows[0].title, conversationDisplayTitle(agentConv({ id: 10 })));
-  assert.equal(deriveActiveSessionsModal(snapshot).sections[0].nodes
-    .find((n) => n.path === "team").icon, "🧩");
-  // 节点状态优先级：running > compacting > waiting-tool > queued（pending 档已删，票 #338）。
-  assert.equal(activeNodeStatus([{ status: "pending" }, { status: "waiting-tool" }]), "waiting-tool");
-  assert.equal(activeNodeStatus([{ status: "queued" }, { status: "pending" }]), "queued");
-  assert.equal(activeNodeStatus([{ status: "queued" }, { status: "running" }]), "running");
-  assert.equal(activeNodeStatus([{ status: "compacting" }, { status: "waiting-tool" }]), "compacting");
-  assert.equal(activeNodeStatus([]), null);
+test("AC-4：statusSince → 持续时长现算（now 注入）；model 透传", () => {
+  const nodes = nodesOf({
+    conversations: [agentConv({ id: 80, statusSince: 1_000, model: "local/qwen" })],
+  }, 246_000);
+  assert.equal(nodes[0].sinceLabel, "已 4m 05s", "245s → 已 4m 05s（1s ticker 驱动）");
+  assert.equal(nodes[0].model, "local/qwen");
+  assert.equal(nodes[0].statusSince, 1_000);
+
+  const noSince = nodesOf({ conversations: [agentConv({ id: 81 })] });
+  assert.equal(noSince[0].sinceLabel, null, "statusSince 缺省 → 无时长（渲染层给占位文案）");
+  assert.equal(noSince[0].model, null);
+});
+
+test("AC-7：状态描述两档 statusDetail 分支；queued/running 沿用既有中文文案", () => {
+  assert.equal(activeSessionStatusLabel("waiting-tool", "waiting-subagent"), "等待子会话");
+  assert.equal(activeSessionStatusLabel("waiting-tool", null), "等待工具结果");
+  assert.equal(activeSessionStatusLabel("waiting-tool", undefined), "等待工具结果");
+  assert.equal(activeSessionStatusLabel("running"), "运行中");
+  assert.equal(activeSessionStatusLabel("queued"), "排队中");
+  // waiting-subagent 只细分 waiting-tool：其他档不受 statusDetail 影响。
+  assert.equal(activeSessionStatusLabel("queued", "waiting-subagent"), "排队中");
+
+  // 判据随快照走：statusDetail 原样进节点字段，供渲染层出描述。
+  const nodes = nodesOf({
+    conversations: [agentConv({ id: 90, status: "waiting-tool", statusDetail: "waiting-subagent" })],
+  });
+  assert.equal(nodes[0].status, "waiting-tool");
+  assert.equal(nodes[0].statusDetail, "waiting-subagent");
+});
+
+test("AC-8：pending 不出现在判据里（静态可查，无「待启动」文案）", () => {
+  for (const src of [deriveSrc, labelSrc]) {
+    assert.ok(!src.includes("pending"), "判据源码里不应再出现 pending");
+    assert.ok(!src.includes("待启动"), "判据源码里不应再出现「待启动」");
+  }
+  // 行为兜底：queued 仍算活跃（唯一排队口径）。
+  assert.equal(activeSessionStatusLabel("pending"), "pending", "pending 无专属文案，原样返回");
+});
+
+test("AC-9：整窗只剩 modelRuns 也不进树（快照契约不变、只消费会话字段）", () => {
+  const derived = deriveActiveSessionsModal({
+    conversations: [],
+    modelRuns: { groups: [{ key: "a/b", runs: [
+      { type: "compaction", status: "compacting", conversationId: "1", project: "p" },
+    ], queued: [] }] },
+  });
+  assert.equal(derived.empty, true, "会话行形态已删：只剩 run 不点亮弹窗");
 });
 
 test("formatWaitedMs：秒 / 分秒 / 时分三档，负数钳到 0", () => {
@@ -379,21 +282,7 @@ test("formatWaitedMs：秒 / 分秒 / 时分三档，负数钳到 0", () => {
   assert.equal(formatWaitedMs(-5), "0s");
 });
 
-test("边界：注册表里没有的活跃路径按根层节点展示，会话不丢", () => {
-  const snapshot = {
-    conversations: [agentConv({ agentPath: "ghost/path", actorName: "" })],
-    agentsByProject: { "proj-a": [] },
-  };
-  const nodes = deriveActiveSessionsModal(snapshot).sections[0].nodes;
-  assert.equal(nodes.length, 1);
-  assert.equal(nodes[0].path, "ghost/path");
-  assert.equal(nodes[0].name, "path");
-  assert.equal(nodes[0].depth, 1);
-  assert.equal(nodes[0].skeleton, false);
-  assert.equal(nodes[0].icon, DEFAULT_ICONS.agent);
-});
-
-test("AC-8：模型运行弹窗与顶栏按钮已从页面与脚本中移除（静态可查）", async () => {
+test("AC-8（沿用）：模型运行弹窗与顶栏按钮已从页面与脚本中移除（静态可查）", async () => {
   const html = await readFile(INDEX_HTML, "utf8");
   for (const token of ["model-runs-modal", "open-model-runs", "close-model-runs", "model-runs-body"]) {
     assert.ok(!html.includes(token), `index.html 不应再有 ${token}`);
@@ -401,7 +290,7 @@ test("AC-8：模型运行弹窗与顶栏按钮已从页面与脚本中移除（�
   for (const token of ["model-runs-modal", "open-model-runs", "renderModelRunsModal",
     "openModelRunsModal", "closeModelRunsModal", "modelRunsTicker", "deriveModelRuns",
     "MODEL_RUN_TYPE_LABEL"]) {
-    assert.ok(!source.includes(token), `web/app.js 不应再有 ${token}`);
+    assert.ok(!source.includes(token), `前端源码不应再有 ${token}`);
   }
   // 合并后的唯一入口与 1s ticker 仍在。
   assert.ok(html.includes("active-sessions-modal"));
