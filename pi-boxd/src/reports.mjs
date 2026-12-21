@@ -16,11 +16,10 @@
 import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { join, dirname, sep } from "node:path";
 import { randomBytes } from "node:crypto";
-import { DATA_DIR, PROJECTS_DIR, META_PROJECT } from "./paths.mjs";
+import { DATA_DIR, PROJECTS_DIR, META_PROJECT, REPORTS_PUBLIC_INDEX_FILE } from "./paths.mjs";
 import { fileError, projectRoot } from "./files.mjs";
 
 const REPORTS_SUBDIR = ".pi/reports";
-const PUBLIC_INDEX_FILE = "reports-public.json";
 
 /** 单份报告上限。html 报告会把 js/css/图片全部内嵌，所以给得比 md 宽。 */
 export const MAX_REPORT_BYTES = 20 * 1024 * 1024;
@@ -268,13 +267,9 @@ async function withGroupLock(key, fn) {
 
 // ── 公开索引 ────────────────────────────────────────────────────────────
 
-function publicIndexPath() {
-  return join(DATA_DIR, PUBLIC_INDEX_FILE);
-}
-
 export async function loadPublicIndex() {
   try {
-    const raw = JSON.parse(await readFile(publicIndexPath(), "utf-8"));
+    const raw = JSON.parse(await readFile(REPORTS_PUBLIC_INDEX_FILE, "utf-8"));
     const entries = raw && typeof raw === "object" && raw.entries && typeof raw.entries === "object" ? raw.entries : {};
     const clean = {};
     for (const [slug, value] of Object.entries(entries)) {
@@ -291,10 +286,9 @@ export async function loadPublicIndex() {
 
 async function savePublicIndex(entries) {
   await mkdir(DATA_DIR, { recursive: true });
-  const file = publicIndexPath();
-  const temporary = `${file}.${process.pid}.tmp`;
+  const temporary = `${REPORTS_PUBLIC_INDEX_FILE}.${process.pid}.tmp`;
   await writeFile(temporary, `${JSON.stringify({ version: 1, entries }, null, 2)}\n`, "utf-8");
-  await rename(temporary, file);
+  await rename(temporary, REPORTS_PUBLIC_INDEX_FILE);
 }
 
 /** 公开 slug → { project, group }（不做存在性校验，调用方负责）。 */

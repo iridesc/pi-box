@@ -8,7 +8,7 @@ import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/u
 import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, loadMcpConfigCached, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_MIME, mergeSourceModelLimits, dropSourceModelLimits } from "./io.mjs";
 import { limitGainedKeys } from "./model-gate.mjs";
 import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, resolveSkills, projectSkillsDir, USER_SKILLS_DIR, BUILTIN_SKILLS_DIR } from "./skills.mjs";
-import { PROJECTS_DIR, DATA_DIR, META_PROJECT, WEB_DIR, projectCwd } from "./paths.mjs";
+import { PROJECTS_DIR, DATA_DIR, META_PROJECT, WEB_DIR, BRANDING_DIR, projectCwd } from "./paths.mjs";
 import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
 // 票 #205：/api/settings 的 retry 读写校验复用票 #203 的单一事实源。
@@ -49,7 +49,7 @@ import { guardCompression } from "./compress.mjs";
 import { parseDetailCursor } from "./conversation-detail.mjs";
 // 票 #322：分页读取（需要会话对象）与品牌图标文件存储搬出 HTTP 层，路由只做请求/响应适配。
 import { loadConversationDetail } from "./conversation-detail-read.mjs";
-import { BRANDING_DIR, ICON_MAX_BYTES, clearBrandingIcons, saveBrandingIcon } from "./branding-icons.mjs";
+import { ICON_MAX_BYTES, clearBrandingIcons, saveBrandingIcon } from "./branding-icons.mjs";
 
 const NAME_RE = /^[a-zA-Z0-9_-]+$/;
 const AGENT_NAME_RE = /^[\p{L}\p{N}_-]+$/u;
