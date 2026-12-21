@@ -255,6 +255,46 @@ test("GET /api/settings 带出模型 thinkingLevel 与可用等级列表，POST 
   assert.match(badTable.body, /合法取值/);
 });
 
+// ── 返工回归（#307 test-failed）：内置来源二次保存不丢值 ────────────────
+
+test("二次保存不丢值：内置来源的 modelThinkingLevels 按新值覆盖、不被清空", async () => {
+  // 回归点：内置条目归一化后 models 恒为 []（非 nullish），旧实现
+  // `entry.models?.map(...) ?? entry.enabledModels` 的 ?? 不回落，
+  // 第二次保存时可⻅列表被误判为空 → 该来源条目被删光且新值不写入。
+  const post = (body) => callRoutes("/api/settings", {
+    method: "POST", headers: { host: "x" }, body,
+  });
+
+  // 第一次保存：high。
+  const first = await post({
+    id: "groq", enabledModels: ["llama-3.3-70b-versatile"],
+    modelThinkingLevels: { "llama-3.3-70b-versatile": "high" },
+  });
+  assert.equal(first.status, 200);
+  assert.equal((await loadConfig()).modelThinkingLevels["groq/llama-3.3-70b-versatile"], "high");
+
+  // 第二次保存：改成 medium——必须覆盖新值，不能丢。
+  const second = await post({
+    id: "groq", enabledModels: ["llama-3.3-70b-versatile"],
+    modelThinkingLevels: { "llama-3.3-70b-versatile": "medium" },
+  });
+  assert.equal(second.status, 200);
+  // 响应里的 models 列表同样是可见模型（不是空数组）。
+  assert.deepEqual(JSON.parse(second.body).models, ["llama-3.3-70b-versatile"]);
+  assert.equal((await loadConfig()).modelThinkingLevels["groq/llama-3.3-70b-versatile"], "medium");
+
+  // 同一条合并表达式的 modelLimits 分支：整表保存同样不丢值。
+  const limitSecond = await post({
+    id: "groq", enabledModels: ["llama-3.3-70b-versatile"],
+    modelLimits: { "llama-3.3-70b-versatile": 3 },
+    modelThinkingLevels: { "llama-3.3-70b-versatile": "medium" },
+  });
+  assert.equal(limitSecond.status, 200);
+  const cfg = await loadConfig();
+  assert.deepEqual(cfg.modelLimits["groq/llama-3.3-70b-versatile"], { maxConcurrency: 3 });
+  assert.equal(cfg.modelThinkingLevels["groq/llama-3.3-70b-versatile"], "medium");
+});
+
 // ── AC-4 / AC-5 / AC-7：同步层 configure 参数带出解析值 + 回滚快照 ───────
 
 /** durable 替身（与 config-sync-rollback.test.mjs 同款）：

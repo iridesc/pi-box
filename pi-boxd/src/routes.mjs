@@ -1149,6 +1149,14 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           entry.retry = { ...(existing?.retry ?? {}), ...retryInput };
           if (Object.keys(entry.retry).length === 0) delete entry.retry;
         }
+        // 该来源最终可见的模型列表：自建来源存 models[] 定义，内置来源不存
+        // （normalizeSourceEntry 给内置条目补 models:[] 空数组）→ 用 enabledModels。
+        // 判据：不能用 `entry.models?.map(...) ?? entry.enabledModels` 回落——
+        // 空数组不是 nullish，?? 不回落，第二次保存时可见列表会被误判为空，
+        // 把该来源的 modelLimits / modelThinkingLevels 既有条目清空（#307 返工）。
+        const modelIds = entry.models?.length
+          ? entry.models.map((m) => m.id)
+          : (entry.enabledModels ?? []);
         const next = {
           version: 4,
           defaultModel: old.defaultModel ?? null,
@@ -1158,7 +1166,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           modelLimits: mergeSourceModelLimits(
             old.modelLimits,
             id,
-            entry.models?.map((m) => m.id) ?? entry.enabledModels ?? [],
+            modelIds,
             input.modelLimits,
           ),
           // 思考等级默认（票 #307）：与 modelLimits 同形合并；
@@ -1166,7 +1174,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           modelThinkingLevels: mergeSourceModelThinkingLevels(
             old.modelThinkingLevels,
             id,
-            entry.models?.map((m) => m.id) ?? entry.enabledModels ?? [],
+            modelIds,
             input.modelThinkingLevels,
           ),
         };
@@ -1194,7 +1202,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({
           ok: true, hasKey: newHasKey, id,
-          models: entry.models?.map((m) => m.id) ?? entry.enabledModels ?? [],
+          models: modelIds,
           baseUrl: entry.baseUrl,
           defaultModel: next.defaultModel, effectiveProvider: currentModel.provider,
         }));
