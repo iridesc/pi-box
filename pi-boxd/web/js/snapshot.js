@@ -4,7 +4,7 @@
 import { SSE_DELTA_VERSION, convHistoryCache, notifyConversationFinished, renderActiveAgentStrip, renderActiveSessionsModal, renderSessions, renderStatus, renderView, selected, trackUnreadConversations } from "../app.js";
 import { ensureFileBrowser, renderFilePanels } from "./files.js";
 import { refreshReportCachesIfStale, renderReportsPanels } from "./reports.js";
-import { maybeRefreshConversationDetail } from "./sse.js";
+import { maybeRefreshConversationDetail, observeConversationDetailStaleness } from "./sse.js";
 import { renderTree } from "./tree.js";
 
 export let state = null;
@@ -137,6 +137,9 @@ export function applySnapshotDiff(prev, diff) {
   // 报告数据不在快照里，靠 TTL 自己刷新（agent 刚发完报告能很快看到）。
   if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
   if (diff.conversations.size > 0 || diff.conversationList || diff.assistants) renderSessions();
+  // 票 #316 AC-1：观察本帧里所有会话的运行态↔空闲态跃迁——未选中的
+  // 会话也要标 stale；标记本身不触发任何请求（AC-3）。
+  observeConversationDetailStaleness(state, diff);
   if (selected?.type !== "conversation") return;
   const key = String(selected.id);
   const conv = state.conversations.find((c) => String(c.id) === key);

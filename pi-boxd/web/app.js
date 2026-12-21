@@ -6,7 +6,7 @@ import { ensureFileBrowser, fileBrowser, isFileDrag, loadFileDir, openFilePrevie
 import { bootReportView, parseReportRoute, renderReportsPanels, setReportsChrome } from "./js/reports.js";
 import { cleanupStepLabel, formatBytes } from "./js/settings.js";
 import { adoptSnapshot, agentsCache, el, isActiveConversationStatus, preserveSnapshotUnderMaintenance, rememberStaticVersions, schedulesCache, state } from "./js/snapshot.js";
-import { maybeRefreshConversationDetail, refreshConversationDetail, startEventStream } from "./js/sse.js";
+import { maybeRefreshConversationDetail, noteConversationDetailLoaded, refreshConversationDetail, startEventStream } from "./js/sse.js";
 import { DEFAULT_ICONS, actorIcon, iconOf, renderTree } from "./js/tree.js";
 
 // selected = { type: "conversation"|"assistant"|"agent", project, id?, name? }
@@ -290,7 +290,9 @@ const sessionBucketNodes = new Map();
 // 抽屉展开/折叠的用户手动选择：分组 key -> 是否展开（票 #160）。
 // 列表重渲染时优先沿用这里的用户选择，不再每次强制重置；仅内存态，不跨页面刷新记忆。
 const sessionBucketOpen = new Map();
-// 会话详情拉取节流状态：conversation id -> { lastFetch, status }
+// 会话详情拉取节流状态：conversation id -> { lastFetch, status, stale }。
+// status 是「已知状态」基线（详情首载/刷新后才写入，票 #316）；
+// stale = 详情可能过期（基线建立后发生过运行态↔空闲态跃迁）。
 export const detailRefreshState = new Map();
 
 // 详情重拉节流窗口（毫秒）。运行中的会话需要跟上流式输出，空闲会话只做兜底。
@@ -2573,6 +2575,8 @@ function renderConversation(view) {
   if (!detail) {
     mount(el("div", "conversation-loading", "正在加载会话记录…"));
     loadConversationDetail(conv.id).then(() => {
+      // 票 #316 AC-2：首载成功后建立「已知状态」基线，状态机从此可判 stale。
+      noteConversationDetailLoaded(String(conv.id), conv.status);
       if (selected?.type === "conversation" && selected.id === conv.id) renderView();
     }).catch((error) => {
       if (selected?.type === "conversation" && selected.id === conv.id) {
