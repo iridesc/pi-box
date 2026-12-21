@@ -50,12 +50,17 @@ const { loadPendingDestroy, markConversationDestroyed, markProjectDestroyed, cle
 const { defineTask } = await import("@earendil-works/pi-durable");
 const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
 
-await saveAssistantFile(PROJECT, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
 await initProvider();
 
+// 票 #261：定义存储在数据库（#156）——先起 runtime 绑定 agent-def-store，再写助理种子；
+// 与 schedule-delete-linkage.test.mjs 的修复模式一致。
 const rt = await bootRuntime();
 let harness = rt.harness;
 let context = rt.context;
+await saveAssistantFile(PROJECT, { tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT" });
+// 票 #261：#286 后主会话按需新建、启动不再补建 → 显式创建项目主会话作为种子。
+const { createProjectConversation } = await import("../src/project-conversation.mjs");
+await createProjectConversation(harness, PROJECT, context);
 harness.resume();
 
 /** 一个永不结束的任务夹具：未注册到 registry，调度器无法接管 → 一直停在 pending（活任务）。 */
