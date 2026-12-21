@@ -6,7 +6,7 @@
 // - AC-2：点击先 confirm() 二次确认，文案含「不可恢复」与「全部历史」；取消不发请求、不改状态。
 // - AC-3：确认后 POST /api/conversation/delete，body { conversationId }；请求在途禁用按钮避免重复点击；
 //         失败（409/404/503/400）时 alert 服务端 error 文案，界面状态不变（选中不变、条目仍在）。
-// - AC-4：忙碌会话（running / waiting-tool / pending）🗑 置灰 + tooltip「先终止会话」，点击不确认、不发请求。
+// - AC-4：忙碌会话（running / waiting-tool / queued）🗑 置灰 + tooltip「先终止会话」，点击不确认、不发请求。
 // - AC-5：删除成功后 selected 正是被删会话 → selected = null、第三栏回 .view-empty「pi-box」；
 //         清理 conversationDetailCache / conversationRenderCache / composerCache / draftCache / unreadConversations。
 // - AC-6：删除后 unreadConversations 不含该 id，updateTitleBadge() 反映的未读数同步下降。
@@ -335,7 +335,7 @@ for (const [status, errorText] of [
 }
 
 test("AC-4：忙碌会话 🗑 置灰 + tooltip「先终止会话」，点击不确认、不发请求", async () => {
-  for (const status of ["running", "waiting-tool", "pending"]) {
+  for (const status of ["running", "waiting-tool", "queued"]) {
     const { api, calls, dom } = buildRuntime({
       fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
     });

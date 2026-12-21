@@ -165,7 +165,7 @@ function initColumnResizers() {
 
 // ── 未读标记 ──
 // 没有后端时间戳可用（LiveDoc 不带时间、entries 表无时间列），所以用「跑完的瞬间」判定：
-// 会话状态从 running/waiting-tool/pending 掉回 idle 就标未读，用户点进该会话后清除。
+// 会话状态从 running/waiting-tool 掉回 idle 就标未读，用户点进该会话后清除。
 const UNREAD_STORAGE_KEY = "pi-box.unread-conversations.v1";
 function loadUnread() {
   try {
@@ -192,7 +192,7 @@ function isHumanFacingConversation(conversation) {
  *  返回 null 表示不渲染状态点元素（空闲且无待读、未知状态、排队等额度）。 */
 export function conversationStatusDotPresentation(conversation, { unread = false } = {}) {
   const status = conversation?.status ?? "idle";
-  if (status === "running" || status === "waiting-tool" || status === "pending") {
+  if (status === "running" || status === "waiting-tool") {
     return { kind: "running", label: "运行中" };
   }
   if (status === "error") {
@@ -360,7 +360,7 @@ export async function savePrefsPatch(patch) {
 
 /** 会话是否正在处理中（有正在运行、等待工具或排队中等额度的任务）。 */
 function conversationBusy(conversation) {
-  return ["running", "waiting-tool", "pending", "queued"].includes(conversation?.status);
+  return ["running", "waiting-tool", "queued"].includes(conversation?.status);
 }
 
 /** 票 #180：助理当前生效的名字——快照 assistantByProject[project].name，
@@ -485,7 +485,6 @@ export function agentStatusLabel(status) {
     "waiting-tool": "等待工具结果",
     // 票 #211 AC-5：排队中等额度是独立一档，与 running / waiting-tool / idle 区分开。
     queued: "排队中等额度",
-    pending: "待启动",
     error: "上次运行出错",
     unknown: "未启动",
   }[status] ?? status;
@@ -603,7 +602,7 @@ const ACTIVE_STRIP_MOBILE_MAX_VISIBLE = 3;
  *   每项 { project, agentPath, name, count, icon }；
  * - overflowCount：因 maxVisible 收起的头像数（options.maxVisible 缺省不限）；
  * - totalAgents / totalActiveConversations：聚合前后总数（弹窗占位文案用）。
- * 判据：只收 actorType === "agent" 且 status ∈ {running, waiting-tool, pending} 的会话；
+ * 判据：只收 actorType === "agent" 且 status ∈ {running, waiting-tool, queued} 的会话；
  * icon 与左栏同源：agentsByProject[project][path].icon，缺省 DEFAULT_ICONS.agent。 */
 function deriveActiveAgentStrip(snapshot, options = {}) {
   const conversations = Array.isArray(snapshot?.conversations) ? snapshot.conversations : [];
@@ -646,9 +645,9 @@ function deriveActiveAgentStrip(snapshot, options = {}) {
 
 // ─── 活跃会话弹窗：快照 → 项目分区 + Agent 树（含助理节点）+ 活跃行（票 #96 / #277）──
 /** 节点状态取该节点全部活跃行里优先级最高的一个：
- *  running > compacting > waiting-tool > pending > queued（票 #277 扩到排队/压缩行）。 */
+ *  running > compacting > waiting-tool > queued（票 #277 扩到排队/压缩行）。 */
 function activeNodeStatus(rows) {
-  const rank = { running: 5, compacting: 4, "waiting-tool": 3, pending: 2, queued: 1 };
+  const rank = { running: 5, compacting: 4, "waiting-tool": 3, queued: 1 };
   let best = null;
   for (const row of rows) {
     if (best === null || (rank[row.status] ?? 0) > (rank[best] ?? 0)) best = row.status;
@@ -662,7 +661,6 @@ function activeSessionRowStatusLabel(status) {
   return {
     running: "运行中",
     "waiting-tool": "等待工具结果",
-    pending: "待启动",
     queued: "排队中",
     compacting: "压缩中",
   }[status] ?? status;

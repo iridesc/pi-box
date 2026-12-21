@@ -238,7 +238,7 @@ function makeRuntime({ conversations = [], selected = null, unread = new Set() }
     document, state, selectedRef, unread, // 第三参对应形参 selected（对象引用）
     () => actor, () => false, () => "",
     (value) => `T(${value})`, () => "会话", (conversation) => `会话 ${conversation.id}`,
-    (status) => status, (conversation) => ["running", "waiting-tool", "pending"].includes(conversation.status),
+    (status) => status, (conversation) => ["running", "waiting-tool", "queued"].includes(conversation.status),
     () => {}, () => {},
     () => {}, () => {}, FixedDate,
   );
@@ -285,7 +285,7 @@ test("AC-1/AC-2：默认区 = 待读 → 活跃 → 3 小时内普通，块内�
   const rt = makeRuntime();
   const convs = [
     makeConv("u1", { createdAt: ago(5 * D) }),                       // 待读（10 天前也一样常驻）
-    makeConv("ua", { createdAt: ago(10 * D), status: "pending" }),   // 待读 ∩ 活跃 → 待读块
+    makeConv("ua", { createdAt: ago(10 * D), status: "queued" }),   // 待读 ∩ 活跃 → 待读块
     makeConv("a1", { createdAt: ago(10 * D), status: "running" }),   // 活跃
     makeConv("a2", { createdAt: ago(3 * D), status: "waiting-tool" }),
     makeConv("f2", { createdAt: ago(2 * H) }),                       // 普通（3 小时内）

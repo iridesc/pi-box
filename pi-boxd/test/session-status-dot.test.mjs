@@ -59,11 +59,12 @@ test("AC-4：空输入不炸", () => {
 
 // ── AC-2/AC-3：状态 → 点形态映射 ───────────────────────────────────
 
-test("AC-2：运行中 / 等待工具结果 / 待启动 → 绿色闪烁点", () => {
-  for (const status of ["running", "waiting-tool", "pending"]) {
+test("AC-2：运行中 / 等待工具结果 → 绿色闪烁点；pending（已删档）不再特判", () => {
+  for (const status of ["running", "waiting-tool"]) {
     const p = conversationStatusDotPresentation({ status });
     assert.deepEqual(p, { kind: "running", label: "运行中" }, `status=${status}`);
   }
+  assert.equal(conversationStatusDotPresentation({ status: "pending" }), null);
 });
 
 test("AC-2：上次运行出错 → 红色静止点", () => {

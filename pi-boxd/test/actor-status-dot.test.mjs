@@ -44,8 +44,8 @@ test("AC-1：无状态（未启动 / 无条目）→ 不渲染圆点元素", () 
   assert.equal(actorStatusDotPresentation(undefined, unread), null);
 });
 
-test("AC-1：在动（running/waiting-tool/pending）→ 绿闪（kind=running）", () => {
-  for (const status of ["running", "waiting-tool", "pending"]) {
+test("AC-1：在动（running/waiting-tool）→ 绿闪（kind=running）", () => {
+  for (const status of ["running", "waiting-tool"]) {
     const p = actorStatusDotPresentation({ status, conversationIds: ["42"] }, unread);
     assert.deepEqual(p, { kind: "running", label: "运行中" }, `status=${status}`);
   }

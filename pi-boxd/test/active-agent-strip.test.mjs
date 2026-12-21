@@ -70,10 +70,11 @@ function agentConv(over = {}) {
   };
 }
 
-test("活跃判据与既有 isActiveConversationStatus 一致（AC-2）", () => {
+test("活跃判据与后端 ACTIVE_CONVERSATION_STATUSES 一致（AC-2）", () => {
   assert.equal(isActiveConversationStatus("running"), true);
   assert.equal(isActiveConversationStatus("waiting-tool"), true);
-  assert.equal(isActiveConversationStatus("pending"), true);
+  assert.equal(isActiveConversationStatus("queued"), true);
+  assert.equal(isActiveConversationStatus("pending"), false); // 票 #338：pending 档已删
   assert.equal(isActiveConversationStatus("idle"), false);
   assert.equal(isActiveConversationStatus("done"), false);
   assert.equal(isActiveConversationStatus(undefined), false);
@@ -84,7 +85,7 @@ test("deriveActiveAgentStrip 只收活跃 agent 会话：助理 / 非活跃状�
     conversations: [
       agentConv(), // 收
       agentConv({ status: "waiting-tool", project: "proj-a", agentPath: "team/bot" }),
-      agentConv({ status: "pending", project: "proj-b", agentPath: "solo" }),
+      agentConv({ status: "queued", project: "proj-b", agentPath: "solo" }),
       agentConv({ actorType: "assistant", actorName: "助理", project: "proj-a" }), // 助理不进
       agentConv({ status: "idle", project: "proj-b", agentPath: "sleeper" }), // idle 不算
       agentConv({ status: "done", project: "proj-c", agentPath: "finished" }),

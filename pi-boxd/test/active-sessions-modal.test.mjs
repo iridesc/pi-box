@@ -156,7 +156,6 @@ test("AC-2：queued 算活跃（行上带「排队中」状态）；idle 与未�
   assert.equal(activeSessionRowStatusLabel("queued"), "排队中");
   assert.equal(activeSessionRowStatusLabel("running"), "运行中");
   assert.equal(activeSessionRowStatusLabel("waiting-tool"), "等待工具结果");
-  assert.equal(activeSessionRowStatusLabel("pending"), "待启动");
   assert.equal(activeSessionRowStatusLabel("compacting"), "压缩中");
 });
 
@@ -364,9 +363,9 @@ test("既有结构行为：同一 Agent 多会话全部挂同一节点、按 id 
   assert.equal(worker.rows[0].title, conversationDisplayTitle(agentConv({ id: 10 })));
   assert.equal(deriveActiveSessionsModal(snapshot).sections[0].nodes
     .find((n) => n.path === "team").icon, "🧩");
-  // 节点状态优先级：running > compacting > waiting-tool > pending > queued。
+  // 节点状态优先级：running > compacting > waiting-tool > queued（pending 档已删，票 #338）。
   assert.equal(activeNodeStatus([{ status: "pending" }, { status: "waiting-tool" }]), "waiting-tool");
-  assert.equal(activeNodeStatus([{ status: "queued" }, { status: "pending" }]), "pending");
+  assert.equal(activeNodeStatus([{ status: "queued" }, { status: "pending" }]), "queued");
   assert.equal(activeNodeStatus([{ status: "queued" }, { status: "running" }]), "running");
   assert.equal(activeNodeStatus([{ status: "compacting" }, { status: "waiting-tool" }]), "compacting");
   assert.equal(activeNodeStatus([]), null);
