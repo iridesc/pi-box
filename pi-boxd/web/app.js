@@ -190,7 +190,7 @@ function isHumanFacingConversation(conversation) {
 /** 状态 → 会话行状态点形态映射（票 #150 AC-2/AC-3，纯函数）。
  *  返回 { kind, label }：kind ∈ "running"（绿闪）/ "error"（红静）/ "unread"（蓝静）；
  *  返回 null 表示不渲染状态点元素（空闲且无待读、未知状态、排队等额度）。 */
-function conversationStatusDotPresentation(conversation, { unread = false } = {}) {
+export function conversationStatusDotPresentation(conversation, { unread = false } = {}) {
   const status = conversation?.status ?? "idle";
   if (status === "running" || status === "waiting-tool" || status === "pending") {
     return { kind: "running", label: "运行中" };
@@ -202,6 +202,19 @@ function conversationStatusDotPresentation(conversation, { unread = false } = {}
     return { kind: "unread", label: "有新结果未查看，点开对应会话后消失" };
   }
   return null;
+}
+
+/** actor 行（助理 / agent）状态 → 会话行状态点形态（票 #329，纯函数）。
+ *  复用票 #150 的三色映射；unreadIds 是未读会话 id 集合，trackUnreadConversations
+ *  已把集合收窄到「面向人类」的会话，所以这里命中即满足 AC 的「面向人类且未读」。
+ *  返回 { kind, label } 或 null（null 表示不渲染圆点元素）。 */
+export function actorStatusDotPresentation(actorState, unreadIds) {
+  if (!actorState) return null;
+  const convIds = (actorState.conversationIds ?? (actorState.conversationId ? [actorState.conversationId] : [])).map(String);
+  const unread = convIds.some((id) => unreadIds.has(id));
+  // 有待读时构造一个面向人类的会话实体，让映射走蓝静分支；在动 / 出错分支不看来源。
+  const conversation = unread ? { status: actorState.status, source: "main" } : { status: actorState.status };
+  return conversationStatusDotPresentation(conversation, { unread });
 }
 function saveUnread() {
   try {

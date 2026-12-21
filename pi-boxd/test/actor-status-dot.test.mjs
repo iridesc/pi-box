@@ -1,0 +1,175 @@
+// 左栏 actor 行状态圆点改造（票 #329）前端单测：
+//
+// 沿用既有前端单测 seam —— 从拼接后的前端源码里按函数名切出真实实现（逐字），
+// 不打桩逻辑；再对 style.css / tree.js 源做静态断言。
+//
+// 覆盖：
+// - AC-1/AC-2/AC-3：actorStatusDotPresentation 的状态 → 圆点形态映射各分支；
+// - AC-1：圆点元素带 title / role="img" + aria-label（actorStatusDotNode 接线）；
+// - AC-3：⚙ 不再挂 tree-settings-busy/unread，相关样式与动画已删；
+// - AC-4：.tree-settings 默认隐藏、仅行悬停 / 选中显现的样式存在；
+// - AC-5：agent 行不再渲染 scope 文字标签，warn / drawer 的 tree-tag 保持原样；
+// - AC-6：状态点与 ⚙ 都在行尾区（圆点 auto 推到行尾、⚙ 跟随圆点时取消推动）。
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { WEB_DIR, loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
+
+const STYLE_CSS = join(WEB_DIR, "style.css");
+const TREE_JS = join(WEB_DIR, "js", "tree.js");
+const SETTINGS_JS = join(WEB_DIR, "js", "settings.js");
+
+const source = await loadFrontendSource();
+const css = await readFile(STYLE_CSS, "utf8");
+const treeSrc = await readFile(TREE_JS, "utf8");
+const settingsSrc = await readFile(SETTINGS_JS, "utf8");
+
+// 用真实实现搭最小运行环境：actorStatusDotPresentation 复用会话行的三色映射。
+const runtime = new Function(`
+  ${sliceFunction(source, "isHumanFacingConversation")}
+  ${sliceFunction(source, "conversationStatusDotPresentation")}
+  ${sliceFunction(source, "actorStatusDotPresentation")}
+  return { isHumanFacingConversation, conversationStatusDotPresentation, actorStatusDotPresentation };
+`)();
+const { actorStatusDotPresentation } = runtime;
+
+const unread = new Set(["42", "77"]);
+
+// ── AC-1/AC-2/AC-3：状态 → 圆点形态映射 ───────────────────────────
+
+test("AC-1：无状态（未启动 / 无条目）→ 不渲染圆点元素", () => {
+  assert.equal(actorStatusDotPresentation(null, unread), null);
+  assert.equal(actorStatusDotPresentation(undefined, unread), null);
+});
+
+test("AC-1：在动（running/waiting-tool/pending）→ 绿闪（kind=running）", () => {
+  for (const status of ["running", "waiting-tool", "pending"]) {
+    const p = actorStatusDotPresentation({ status, conversationIds: ["42"] }, unread);
+    assert.deepEqual(p, { kind: "running", label: "运行中" }, `status=${status}`);
+  }
+});
+
+test("AC-1：出错（error）→ 红静（kind=error）", () => {
+  const p = actorStatusDotPresentation({ status: "error", conversationIds: ["42"] }, unread);
+  assert.deepEqual(p, { kind: "error", label: "上次运行出错" });
+});
+
+test("AC-1：有未读（unreadConversations 命中）→ 蓝静（kind=unread）", () => {
+  const p = actorStatusDotPresentation({ status: "idle", conversationIds: ["42", "9"] }, unread);
+  assert.deepEqual(p, { kind: "unread", label: "有新结果未查看，点开对应会话后消失" });
+});
+
+test("AC-1：在动优先于未读（映射顺序与会话行一致）", () => {
+  const p = actorStatusDotPresentation({ status: "running", conversationIds: ["42"] }, unread);
+  assert.equal(p.kind, "running");
+});
+
+test("AC-1：空闲且无未读 / 排队等额度（无未读）→ 不渲染圆点元素", () => {
+  assert.equal(actorStatusDotPresentation({ status: "idle", conversationIds: ["9"] }, unread), null);
+  assert.equal(actorStatusDotPresentation({ status: "queued", conversationIds: ["9"] }, unread), null);
+  assert.equal(actorStatusDotPresentation({ status: "unknown", conversationIds: ["9"] }, unread), null);
+});
+
+test("AC-1：排队中但其它会话有未读 → 蓝静（与会话行「待读优先于静默」一致）", () => {
+  const p = actorStatusDotPresentation({ status: "queued", conversationIds: ["42"] }, unread);
+  assert.equal(p?.kind, "unread");
+});
+
+test("AC-1：单会话字段 conversationId（无 conversationIds）也参与判定", () => {
+  const p = actorStatusDotPresentation({ status: "idle", conversationId: 77 }, unread);
+  assert.equal(p?.kind, "unread");
+  assert.equal(actorStatusDotPresentation({ status: "idle", conversationId: 9 }, unread), null);
+});
+
+// ── AC-1：圆点元素接线（title / role=img / aria-label） ─────────────
+
+test("AC-1：actorStatusDotNode 复用会话行三色类并带无障碍标签", () => {
+  const dotSrc = sliceFunction(source, "actorStatusDotNode");
+  assert.ok(dotSrc.includes("session-status-dot"), "应复用会话行的 session-status-dot 样式类");
+  assert.ok(dotSrc.includes('presentation.kind'), "类名应带 kind（running/error/unread）");
+  assert.ok(dotSrc.includes('setAttribute("role", "img")'), "圆点应带 role=\"img\"");
+  assert.ok(dotSrc.includes("aria-label"), "圆点应带 aria-label");
+  assert.ok(dotSrc.includes("dot.title"), "圆点应带 title");
+  assert.ok(dotSrc.includes("return null"), "无形态时不渲染元素");
+});
+
+// ── AC-2/AC-6：圆点与 ⚙ 都在行尾区 ────────────────────────────────
+
+test("AC-2/AC-6：agent 行内顺序为 label → 圆点 → ⚙（圆点在头像之后）", () => {
+  const labelIdx = treeSrc.indexOf('el("span", "tree-label", a.name)');
+  const orphanIdx = treeSrc.indexOf('el("span", "tree-tag tree-tag-warn"');
+  const dotIdx = treeSrc.indexOf("actorStatusDotNode(actorStatusDotPresentation(agentState");
+  const gearIdx = treeSrc.indexOf('el("button", "tree-settings", a.locked ? "🔒" : "⚙")');
+  assert.ok(labelIdx > 0 && orphanIdx > labelIdx, "warn 标签应在 label 之后");
+  assert.ok(dotIdx > orphanIdx && gearIdx > dotIdx, "圆点应在 warn 标签之后、⚙ 之前（都在行尾区）");
+});
+
+test("AC-6：圆点 auto 推到行尾，⚙ 跟随圆点时取消自身推动（不互相覆盖）", () => {
+  assert.match(css, /\.tree-item \.session-status-dot\s*\{[^}]*margin-left:\s*auto/);
+  assert.match(css, /\.tree-item \.session-status-dot \+ \.tree-settings\s*\{[^}]*margin-left:\s*0/);
+});
+
+// ── AC-3：⚙ 去状态化 ──────────────────────────────────────────────
+
+test("AC-3：tree.js 不再给 ⚙ 挂 tree-settings-busy/unread 或按状态改写 title", () => {
+  assert.ok(!treeSrc.includes("tree-settings-busy"), "不应再有 tree-settings-busy");
+  assert.ok(!treeSrc.includes("tree-settings-unread"), "不应再有 tree-settings-unread");
+  assert.ok(!treeSrc.includes("有新结果未查看"), "⚙ 不再改写未读 title（文案只属于圆点）");
+});
+
+test("AC-3：style.css 已删 busy/unread 规则与 gear-spin/gear-blink 动画", () => {
+  for (const gone of ["tree-settings-busy", "tree-settings-unread", "gear-spin", "gear-blink"]) {
+    assert.ok(!css.includes(gone), `style.css 不应再含 ${gone}`);
+  }
+});
+
+// ── AC-4：⚙ 默认隐藏、仅悬停 / 选中显现，不产生布局跳动 ────────────
+
+test("AC-4：.tree-settings 默认 opacity:0，行悬停 / 选中时显现", () => {
+  assert.match(
+    css,
+    /\.tree-item \.tree-settings, \.tree-project \.tree-settings\s*\{[^}]*opacity:\s*0/,
+    "应有默认隐藏规则（opacity: 0）",
+  );
+  assert.match(
+    css,
+    /\.tree-item:hover \.tree-settings[^{]*\{[^}]*opacity:\s*1/,
+    "行悬停时应显现",
+  );
+  assert.match(
+    css,
+    /\.tree-item\.selected \.tree-settings[^{]*\{[^}]*opacity:\s*1/,
+    "选中时应显现（移动端无 hover 仍可点）",
+  );
+  assert.match(
+    css,
+    /\.tree-project:hover \.tree-settings[^{]*\{[^}]*opacity:\s*1/,
+    "项目行悬停时其 ⚙ 也应显现",
+  );
+});
+
+test("AC-4：隐藏用 opacity 而非 display（按钮占位不塌陷）且锁定项显现时压暗", () => {
+  const hideRule = css.match(/\.tree-item \.tree-settings, \.tree-project \.tree-settings\s*\{[^}]*\}/);
+  assert.ok(hideRule, "应有隐藏规则");
+  assert.ok(!hideRule[0].includes("display"), "不应使用 display 隐藏（会造成布局跳动）");
+  assert.match(
+    css,
+    /\.tree-item:hover \.tree-settings:disabled[^{]*\{[^}]*opacity:\s*\.4/,
+    "锁定（disabled）项显现时应压暗到 0.4",
+  );
+});
+
+// ── AC-5：scope 文字标签移除，其它 tree-tag 保持原样 ───────────────
+
+test("AC-5：agent 行不再渲染 scope 文字标签（项目/元）", () => {
+  assert.ok(!treeSrc.includes('el("span", "tree-tag", tag)'), "不应再渲染 scope 标签");
+  assert.ok(!treeSrc.includes('"meta" ? "元" : "项目"'), "scope 文案三元式应已删除");
+});
+
+test("AC-5：上级失效（tree-tag-warn）与抽屉里的 tree-tag 不被误删", () => {
+  assert.ok(treeSrc.includes('tree-tag tree-tag-warn'), "agent 行应保留「上级失效」warn 标签");
+  assert.ok(settingsSrc.includes('"🔒锁"'), "抽屉里的 🔒锁 标签应保持原样");
+  assert.ok(settingsSrc.includes("drawer-tag-"), "抽屉里的 tree-tag drawer-tag-* 应保持原样");
+});
