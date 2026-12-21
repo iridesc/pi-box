@@ -39,10 +39,15 @@ function sliceFunction(source, name) {
 }
 
 const source = await readFile(APP_JS, "utf8");
+// 票 #226：差量帧判定改为严格比对 SSE_DELTA_VERSION 常量，一并从源文件切出定义，
+// 保证测试注入的是真实常量值（app.js 改版本号时这里自动跟随，payload 里的
+// 硬编码 delta 值若不再匹配会直接暴露）。
+const deltaVersionDecl = source.match(/^const SSE_DELTA_VERSION = \d+;$/m);
+assert.ok(deltaVersionDecl, "web/app.js 里找不到 SSE_DELTA_VERSION 常量定义");
 // eslint-disable-next-line no-new-func
 // 票 #164：差量帧合并依赖 mergeConversationDelta，一并切出真实实现。
 const mergeSnapshotPayload = new Function(
-  `${sliceFunction(source, "mergeConversationDelta")}\n${sliceFunction(source, "mergeSnapshotPayload")}\n return mergeSnapshotPayload;`,
+  `${deltaVersionDecl[0]}\n${sliceFunction(source, "mergeConversationDelta")}\n${sliceFunction(source, "mergeSnapshotPayload")}\n return mergeSnapshotPayload;`,
 )();
 
 test("旧版全量快照原样透传（向后兼容）", () => {
@@ -190,6 +195,18 @@ test("非法差量帧不炸：坏条目跳过，本地状态不被污染", () =>
   assert.deepEqual(broken.state.conversations, [{ id: "1" }, { id: "2" }], "坏条目被跳过");
   const empty = mergeSnapshotPayload(prev, { delta: 2 }, {});
   assert.deepEqual(empty.state.conversations, [{ id: "1" }]);
+});
+
+test("票 #226：数字 delta ≠ SSE_DELTA_VERSION 的裸快照不被误判为差量帧（严格比对）", () => {
+  const prev = { conversations: [{ id: "1", status: "idle" }], model: "m1" };
+  // 未来若裸快照偶然带一个数字 delta 字段（如 delta: 7 / delta: 1），
+  // 应走非差量帧分支（无 dynamic/static 键 → 原样透传），而不是被当成差量帧合并。
+  for (const fake of [1, 3, 7]) {
+    const payload = { delta: fake, foo: "bar" };
+    const merged = mergeSnapshotPayload(prev, payload, {});
+    assert.equal(merged.state, payload, `delta=${fake} 不应被当作差量帧`);
+    assert.deepEqual(merged.held, {}, "held 不变");
+  }
 });
 
 test("非法/异常 payload 不炸：透传或跳过坏块", () => {
