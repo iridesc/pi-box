@@ -6,7 +6,7 @@
 
 1. 涉及实现细节，先去源码里确认。本文只给地图，不给答案。
 2. 本文与源码冲突时，以源码为准，并指出本文过期的地方。
-3. 不要在第 1 层（本文）找到答案后就停止。本文第 8 节列了「常见问题的入口文件」，去读那里的注释——大部分模块头部有 `// 设计要点` 段落，写的是理由。
+3. 不要在第 1 层（本文）找到答案后就停止。本文第 9 节列了「常见问题的入口文件」，去读那里的注释——大部分模块头部有 `// 设计要点` 段落，写的是理由。
 
 ---
 
@@ -90,7 +90,7 @@ server.listen(PORT)
 | `agent-paths.mjs` | Agent 路径规范化与直属层级校验（拒绝越界与非法路径） |
 | `agent-parent.mjs` | 直接上级 Agent 路径的**唯一**推导实现（会话快照与界面共用） |
 | `skills.mjs` | Skill 库：扫描 / 解析 / 校验 / prompt 渲染 / 上传 |
-| `skills-extension.mjs` | Skill 注入扩展（必须是独立扩展，见第 7 节） |
+| `skills-extension.mjs` | Skill 注入扩展（必须是独立扩展，见第 8 节） |
 | `extension.mjs` | 主扩展：定时任务（ScheduleCommandTask / ScheduleLlmTask）；派发能力已拆到 `subagent-extension.mjs` |
 | `subagent-extension.mjs` | 派发扩展：`subagent` 工具 + Anchor + Reporter + 层级提示词 |
 | `conversation-meta.mjs` | 会话元数据 doc：项目、角色、Agent 路径与深度 |
@@ -114,9 +114,18 @@ server.listen(PORT)
 | `tool-guard-extension.mjs` | 工具白名单守卫：会话没启用的工具直接拒绝 |
 | `sse.mjs` | `/api/events` 心跳（15s 具名事件帧 `event: heartbeat`，`data: {"t":<Unix ms>}`），防代理层超时假死；客户端看门狗认心跳（注释行仅承担连接建立痕迹与代理保活） |
 
-## 5. 前端结构
+## 5. 模块边界守则
 
-单文件，约 5000 行。没有模块系统，靠函数名组织。
+新增模块 / 新增代码时的硬约束，违反即埋维护坑：
+
+1. **依赖只准单向下行**：接入层（`routes.mjs`、`auth.mjs`、`sse.mjs`、`static.mjs`、`report-pages.mjs` 等 HTTP 出入口）→ 装配层（`index.mjs`、`runtime.mjs`、`harness.mjs`）→ 领域层（`schedules.mjs`、`reports.mjs`、`skills.mjs`、`agents.mjs` 等业务模块）→ 基础层（`paths.mjs`、`io.mjs`、`exec.mjs`、`runtime-guard.mjs` 等无业务语义的支撑模块）。业务模块不得反向依赖接入层：领域逻辑不 import 路由模块、不接触 HTTP 请求对象，需要什么就由接入层作参数传入。
+2. **路径常量只准在 `paths.mjs` 定义**：新增数据目录 / 目录布局先改 `paths.mjs`，其他模块一律引用常量，不散写目录字符串。
+3. **「Agent 也要用」的能力必须独立成扩展**：凡是创建 Agent 会话时要保留的能力（派发、报告工具、skill 注入等），不能挂在主扩展 `extension.mjs` 上（它会被 `extensions.remove` 拿掉），必须新建独立扩展文件，理由见第 8 节。
+4. **纯函数与被会话对象驱动的读写在文件上分离**：选窗、游标编解码、成败判定这类纯逻辑放专门的纯函数模块（如 `conversation-detail.mjs`、`schedule-outcome.mjs`），依赖会话对象 / HTTP 上下文的读写留在接入或存储模块，两者不混在一个文件里——纯函数才能被测试直接调用，也避免循环依赖（`schedule-outcome.mjs` 拆出来就是为了避开与 extension 的环）。
+
+## 6. 前端结构
+
+单文件，当前 10263 行（2026-12-21 实测，以 `wc -l` 为准；不要凭印象写约数）。没有模块系统，靠函数名组织。
 
 | 位置 | 内容 |
 |---|---|
@@ -138,7 +147,7 @@ server.listen(PORT)
 2. 不引入框架。用 `el()` 手写。
 3. CSS 用现有变量，不要硬编码颜色。
 
-## 6. 数据落盘
+## 7. 数据落盘
 
 | 数据 | 位置 | 形态 |
 |---|---|---|
@@ -156,7 +165,7 @@ server.listen(PORT)
 
 核心原则：**文件即真相。** 没有注册表，没有缓存一致性层。目录里有什么就是什么，读盘即读状态。加数据前先想清楚「能不能不建表」。
 
-## 7. 关键设计决策
+## 8. 关键设计决策
 
 这些决策的理由**在源码里读不出来**（代码只写怎么做），下面是要点，细节看对应文件头。
 
@@ -281,7 +290,7 @@ Agent 的 frontmatter 写 `reports: [组名]` 才能发布到该组。没绑定�
 
 修改方式只有两种：改 seed 后走系统设置的「覆盖」流程，或在宿主机上直接改文件（需先 `chmod`）。
 
-## 8. 改动索引
+## 9. 改动索引
 
 | 想做的事 | 动哪些文件 |
 |---|---|
@@ -297,7 +306,7 @@ Agent 的 frontmatter 写 `reports: [组名]` 才能发布到该组。没绑定�
 | 改 Skill 注入 | `skills.mjs`（库）+ `skills-extension.mjs`（注入） |
 | 起隔离实例做验证 | `scripts/dev-sandbox.mjs`（隔离环境复用 `runtime-guard.mjs` 的清单，不另拼变量） |
 
-## 9. 已知陷阱
+## 10. 已知陷阱
 
 这些都是踩过的，改之前先看一眼。
 
@@ -309,7 +318,7 @@ Agent 的 frontmatter 写 `reports: [组名]` 才能发布到该组。没绑定�
 6. **SSE 每帧重绘会冲掉滚动位置和展开状态。** 有状态的列表要加 dirty 标记，别每帧重建。
 7. **元项目 `assistant.md` 是 444。** 直接 `write` 会失败，先想清楚走哪条流程。
 
-## 10. 自检方法
+## 11. 自检方法
 
 改完不确定对不对，按这个顺序验：
 
