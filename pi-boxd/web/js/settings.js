@@ -2822,6 +2822,11 @@ async function renderDrawerCleanup(panel, flash) {
 }
 
 // ── 系统 Tab ──
+/** 票 #314 AC-5：开关选中态 ↔ steerBatchMode 值（开=合并 "all"，关=逐条 "one-at-a-time"）。 */
+function steerBatchModeFor(checked) {
+  return checked ? "all" : "one-at-a-time";
+}
+
 async function renderDrawerSystem(panel) {
   const sys = await (await fetch("/api/system")).json();
   const prefs = await (await fetch("/api/prefs")).json();
@@ -2943,6 +2948,21 @@ async function renderDrawerSystem(panel) {
     notifyHint.textContent = "浏览器已拒绝本站通知权限，需要到站点设置里手动允许后才能开启。";
   }
   sec4.appendChild(notifyHint);
+
+  // 票 #314 AC-5：多条引导合并发出（steerBatchMode，默认开）。
+  // 开启时多条排队的引导在同一阶段边界一并落进会话流；关闭时一次只落一条。
+  // 服务端每次使用时现读 prefs（#312），保存即生效，无需刷新页面。
+  const steerBatchRow = el("div", "form-row");
+  steerBatchRow.appendChild(el("label", "", "多条引导合并发出"));
+  const steerBatchChk = document.createElement("input");
+  steerBatchChk.type = "checkbox";
+  steerBatchChk.checked = (prefs.steerBatchMode ?? "all") === "all";
+  steerBatchChk.title = "开启：多条排队的引导在同一阶段边界一并插入会话；关闭：一次只插入一条。";
+  steerBatchChk.onchange = async () => {
+    await savePrefsPatch({ steerBatchMode: steerBatchModeFor(steerBatchChk.checked) });
+  };
+  steerBatchRow.appendChild(steerBatchChk);
+  sec4.appendChild(steerBatchRow);
 
   // 大图处理：边长阈值 + 重叠率。比例正常（宽高比 ≤ 1.85）的图直接缩放到边长阈值；
   // 长条图（> 1.85）先切成正方形块再缩放。
