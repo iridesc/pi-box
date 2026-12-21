@@ -121,6 +121,23 @@ test("只改图标不会丢助理/Agent 的其它配置", async () => {
   assert.equal(agent.instructions, "研究");
 });
 
+// 票 #330 AC-4 反向：保存其它字段（payload 不带 icon）不得把已自定义图标冲回默认。
+test("只改其它字段不会把已自定义图标冲回默认（票 #330 AC-4）", async () => {
+  await saveAgentFile("demo", "档案员", "project", { model: "m9", instructions: "整理" });
+  await setAgentIcon("demo", "档案员", "project", "📎");
+  // 模拟 openAgentEditor 保存：payload 里没有 icon 字段。
+  await saveAgentFile("demo", "档案员", "project", { instructions: "整理 v2" });
+  const agent = await getAgentDef("demo", "档案员");
+  assert.equal(agent.icon, "📎", "未传 icon 时保留现有图标");
+  assert.equal(agent.instructions, "整理 v2");
+
+  await setAssistantIcon("demo", "✨");
+  await saveAssistantFile("demo", { instructions: "助理 v2" });
+  const assistant = await getAgentDef("demo", null);
+  assert.equal(assistant.icon, "✨", "助理同样：未传 icon 保留现有图标");
+  assert.equal(assistant.instructions, "助理 v2");
+});
+
 test("元项目：项目图标仍固定，助理/Agent 图标可改（票 #156）", async () => {
   await assert.rejects(saveProjectIcon("meta", "🎯"), /元项目/);
   assert.equal(await loadProjectIcon("meta"), null);
