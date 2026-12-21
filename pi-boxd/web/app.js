@@ -4145,6 +4145,164 @@ function assistantText(msg) {
   return msg.content.filter((part) => part?.type === "text").map((part) => part.text ?? "").join("\n");
 }
 
+// ─── 本轮耗时 / 步骤耗时 / 估算 token 速率（票 #273，父 spec #270） ────────
+// 全部是纯前端计算：会话详情是 500ms 轮询快照，没有 token 级流，速率只能按
+// 「两次快照间流式文本的估算 token 增量 / 时间差」推算，界面上一律标注估算；
+// 没有数据时不显示（不显示 0 / NaN）。
+
+/** 消息时间戳 → 毫秒数；缺失或不可解析返回 null（调用方据此不显示耗时）。 */
+function timestampMs(value) {
+  if (value === undefined || value === null) return null;
+  const t = new Date(value).getTime();
+  return Number.isFinite(t) ? t : null;
+}
+
+/**
+ * 本轮耗时（毫秒）：本轮起点（第一条有时间戳的消息）到最后一个步骤结束
+ * （最后一条有时间戳的消息）的时间差。无时间戳或无法推导 → null（不显示）。
+ */
+function turnElapsedMs(turn) {
+  const msgs = [...(turn?.users ?? []), ...(turn?.items ?? []).map((item) => item?.msg)];
+  let start = null;
+  let end = null;
+  for (const msg of msgs) {
+    const t = timestampMs(msg?.timestamp);
+    if (t === null) continue;
+    if (start === null) start = t;
+    end = t;
+  }
+  if (start === null || end === null || end < start) return null;
+  return end - start;
+}
+
+/** 本轮耗时格式化（同 pi-web formatTurnDuration）：14s / 3m 5s / 1h 2m 5s；无法推导返回 ""。 */
+function formatTurnDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+/** 步骤耗时显示下限（同 pi-web TOOL_DURATION_MIN_MS）：低于它不显示。 */
+const TOOL_DURATION_MIN_MS = 100;
+
+/** 步骤耗时格式化（同 pi-web formatToolDuration 口径）：1.3s / 2m 5s；无数据或低于下限返回 ""。 */
+function formatToolDuration(ms) {
+  if (!Number.isFinite(ms) || ms < TOOL_DURATION_MIN_MS) return "";
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return s > 0 ? `${m}m ${s}s` : `${m}m`;
+  return `${s}s`; // 理论不可达（<100ms 已被下限拦掉），保底格式。
+}
+
+/**
+ * 本轮工具调用数（票 #273 AC-1）：从步骤类型统计。一次工具调用通常产生
+ * 两个步骤——带 toolCall part 的 assistant 步骤与对应的 toolResult 步骤——
+ * 这里按「调用」口径去重：toolCall part 数与 toolResult 数取较大值，
+ * 未回结果的调用与没有对应调用的结果都各算一次。
+ */
+function countProcessToolCalls(items) {
+  let callParts = 0;
+  let results = 0;
+  for (const item of items ?? []) {
+    const msg = item?.msg ?? item;
+    if (msg?.role === "toolResult") {
+      results += 1;
+      continue;
+    }
+    if (msg?.role === "assistant" && Array.isArray(msg.content)) {
+      callParts += msg.content.filter((part) => part?.type === "toolCall").length;
+    }
+  }
+  return Math.max(callParts, results);
+}
+
+/** 估算 token 速率两次快照的最小时间差（毫秒）：低于它数值抖动太大，不显示。 */
+const TOKEN_RATE_MIN_INTERVAL_MS = 300;
+
+/**
+ * 估算文本 token 数（票 #273 AC-4 的估算口径）：
+ * CJK（含假名 / 兼容表意文字 / 全角）~1 token/字，其余 ~4 chars/token。
+ */
+function estimateTokenCount(text) {
+  if (!text) return 0;
+  const str = String(text);
+  let cjk = 0;
+  for (const ch of str) {
+    if (/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(ch)) cjk += 1;
+  }
+  return cjk + Math.ceil((str.length - cjk) / 4);
+}
+
+/** 本轮流式文本：本轮所有 assistant 消息的文本 part 拼接（随轮询逐帧增长）。 */
+function currentTurnStreamText(turn) {
+  const parts = [];
+  for (const item of turn?.items ?? []) {
+    if (item?.msg?.role === "assistant") {
+      const t = assistantText(item.msg);
+      if (t) parts.push(t);
+    }
+  }
+  return parts.join("\n");
+}
+
+/**
+ * 采样一次估算 token 速率（票 #273 AC-4/AC-5）。每个会话保留上一帧快照
+ * { tokens, ts }；速率 = 估算 token 增量 / 两次快照时间差（t/s）。
+ * 返回 null（→ 不显示）的情形：会话不在运行、首帧还没有基线、两次快照
+ * 间隔过短（< TOKEN_RATE_MIN_INTERVAL_MS）、文本没有增长。
+ * 会话不再运行时清掉上一帧，避免新一轮拿陈旧基线算出假速率。
+ */
+const tokenRateSamples = new Map();
+function sampleTokenRate(convKey, active, text, now = Date.now()) {
+  const key = String(convKey);
+  if (!active) {
+    tokenRateSamples.delete(key);
+    return null;
+  }
+  const tokens = estimateTokenCount(text);
+  const prev = tokenRateSamples.get(key);
+  tokenRateSamples.set(key, { tokens, ts: now });
+  if (!prev) return null; // 首帧还没有基线。
+  const dt = now - prev.ts;
+  if (dt < TOKEN_RATE_MIN_INTERVAL_MS) return null;
+  const dTokens = tokens - prev.tokens;
+  if (dTokens <= 0) return null; // 文本没有增长。
+  return dTokens / (dt / 1000);
+}
+
+/**
+ * 运行中回复区的估算 token 速率徽章（票 #273 AC-4/AC-5）：每次渲染会话
+ * 正文时采样一次；算不出速率（首帧 / 间隔过短 / 无增长 / 会话已结束）就把
+ * 徽章摘掉。title 里注明这是估算值及其口径。
+ */
+function updateStreamingTokenRate(convKey, conv, body, detail) {
+  const active = isActiveConversationStatus(conv?.status);
+  let rate = null;
+  if (active) {
+    const turns = conversationTurns(detail?.entries ?? []);
+    rate = sampleTokenRate(convKey, true, currentTurnStreamText(turns.at(-1)));
+  } else {
+    sampleTokenRate(convKey, false, "");
+  }
+  // 旧徽章先摘掉：速率变化 / 不再显示时以本次采样为准。
+  for (const node of body.querySelectorAll?.(".agent-token-rate") ?? []) node.remove();
+  if (rate === null) return;
+  const title = body.querySelector?.(".agent-response-running .agent-response-title");
+  if (!title) return;
+  const badge = el("span", "agent-token-rate", `${rate.toFixed(1)} t/s`);
+  badge.title = "估算 token 速率：本轮流式文本估算 token 增量 ÷ 两次轮询快照的时间差（CJK ~1 token/字，其余 ~4 chars/token）";
+  title.appendChild(badge);
+}
+
 function conversationTurns(entries) {
   const turns = [];
   let current = null;
@@ -4384,7 +4542,15 @@ function renderConversationTurn(turn, convKey = "") {
     process.open = rememberedFrame === undefined ? finalIndex < 0 : rememberedFrame;
     // 脚本赋值 open 会异步触发 toggle：打 restoring 标记，处理器跳过这一次（F-1）。
     markRestoringToggle(process, process.open);
-    const summary = el("summary", "agent-process-summary", `处理过程 · ${processItems.length} 个步骤`);
+    // 摘要行统计（#273 AC-1/AC-2）：步骤数 · 工具调用数 · 本轮耗时；
+    // 耗时无法从消息时间戳推导时不显示（不显示 0 / NaN）。
+    const summaryParts = [
+      `处理过程 · ${processItems.length} 个步骤`,
+      `${countProcessToolCalls(processItems)} 次工具调用`,
+    ];
+    const turnDuration = formatTurnDuration(turnElapsedMs(turn));
+    if (turnDuration) summaryParts.push(turnDuration);
+    const summary = el("summary", "agent-process-summary", summaryParts.join(" · "));
     process.appendChild(summary);
     const list = el("div", "agent-process-list");
     // 默认贴底；用户手动上翻后本轮刷新不再把他拽回底部。
@@ -4395,6 +4561,10 @@ function renderConversationTurn(turn, convKey = "") {
       list.dataset.stick = processListStuck(list) ? "1" : "0";
       syncProcessFollowButton(list);
     }, { passive: true });
+    // 步骤耗时（#273 AC-3）：每步耗时 = 本步时间戳 - 上一步时间戳
+    // （首步以本轮起点为基线）；无时间戳或低于 100ms 下限的不显示。
+    let prevStepTs = timestampMs(turn.users[0]?.timestamp)
+      ?? timestampMs(processItems[0]?.msg?.timestamp);
     processItems.forEach(({ entry, msg }, index) => {
       const step = el("details", `agent-step agent-step-${msg.role}`);
       // 步骤展开状态记忆（#272）：重建后用户点开过的步骤不再自己合上。
@@ -4402,7 +4572,12 @@ function renderConversationTurn(turn, convKey = "") {
       step.open = readProcessOpen(stepKey) === true;
       // 脚本赋值 open 会异步触发 toggle：打 restoring 标记，处理器跳过这一次（F-2）。
       markRestoringToggle(step, step.open);
-      step.appendChild(el("summary", "agent-step-summary", messageRoleLabel(msg, entry)));
+      const stepTs = timestampMs(msg.timestamp);
+      const stepMs = stepTs !== null && prevStepTs !== null ? stepTs - prevStepTs : null;
+      if (stepTs !== null) prevStepTs = stepTs;
+      const stepDuration = formatToolDuration(stepMs);
+      const stepLabel = messageRoleLabel(msg, entry);
+      step.appendChild(el("summary", "agent-step-summary", stepDuration ? `${stepLabel} · ${stepDuration}` : stepLabel));
       const content = el("div", "agent-step-content");
       content.appendChild(markdownBlock(messageText(msg)));
       step.appendChild(content); list.appendChild(step);
@@ -5054,6 +5229,9 @@ function renderConversation(view) {
   const { body, rebuilt } = renderConversationBody(String(conv.id), detail);
   // 增量路径下 body 已经在视图里，不要再挂载（摘下再挂回会丢滚动位置）。
   if (body.parentElement !== view) mount(body);
+  // 运行中回复区的估算 token 速率徽章（#273）：每次渲染重新采样，
+  // 会话结束（不再运行）后徽章摘除。
+  updateStreamingTokenRate(String(conv.id), conv, body, detail);
   // 用户已经往上翻时不要被后台推送拉回底部。
   if (rebuilt) body.scrollTop = viewScrollState.atBottom ? body.scrollHeight : viewScrollState.top;
   else if (viewScrollState.atBottom) body.scrollTop = body.scrollHeight;
