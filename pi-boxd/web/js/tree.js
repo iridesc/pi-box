@@ -149,18 +149,13 @@ export function renderTree() {
       if (isSel) n.classList.add("selected");
       n.appendChild(el("span", "tree-arrow", ""));
       const avatarText = a.icon || DEFAULT_ICONS.agent;
-      // 票 #158：全局 Agent 库已废除，只剩「元项目 / 项目」两种 scope；图标都可改。
       const scopeLabel = a.scope === "meta" ? "元项目 Agent" : "项目 Agent";
       const pathHint = a.parentPath
         ? (a.parentMissing ? `上级：${a.parentPath}（已失效）` : `上级：${a.parentPath}`)
         : "直属项目助理";
-      const avatar = iconButton(avatarText, `${scopeLabel} · 点击修改图标`, () => {
-        openIconPicker({
-          title: `Agent 图标 · ${a.path}`,
-          current: a.icon ?? null,
-          onPick: (icon) => saveEntityIcon({ kind: "agent", project: proj, name: a.path, scope: a.scope, icon }),
-        });
-      }, `agent-avatar agent-avatar-${a.scope} entity-icon-avatar`);
+      // 票 #330：头像只展示，改图标入口搬进 agent 设置弹窗（openAgentEditor）。
+      const avatar = el("span", `agent-avatar agent-avatar-${a.scope}`, avatarText);
+      avatar.title = scopeLabel;
       n.appendChild(avatar);
       const label = el("span", "tree-label", a.name);
       label.title = `${a.path}（${pathHint}）`;

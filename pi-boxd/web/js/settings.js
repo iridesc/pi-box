@@ -1832,6 +1832,36 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
   });
   const instructions = promptEditor.textarea;
 
+  // 票 #330：改图标入口从左栏头像搬进本弹窗，仅已落盘的 Agent 有图标可改
+  //（新建 Agent 尚未落盘，没有图标可改）。保存走既有 /api/entities/icon，
+  // 不碰其它字段；保存其它字段时后端未传 icon 保留现有值，两边互不覆盖。
+  // 元项目 Agent 在本弹窗里只读展示图标（AC-3）：修改入口仍在
+  // 系统设置 → 元项目 Agents 列表（renderDrawerAgents）。
+  let iconRowControl = null;
+  if (!isNew) {
+    const iconTarget = existing.path ?? existing.name;
+    const iconPreview = el("span", `agent-avatar agent-avatar-${scope}`, existing.icon || DEFAULT_ICONS.agent);
+    iconRowControl = el("div", "agent-icon-row", "");
+    iconRowControl.appendChild(iconPreview);
+    if (isMeta) {
+      iconRowControl.appendChild(el("span", "muted agent-icon-hint", "只读展示；元项目 Agent 的图标请在系统设置 → 元项目 Agents 里修改。"));
+    } else {
+      const changeIcon = el("button", "btn-secondary", "修改图标…");
+      changeIcon.type = "button";
+      changeIcon.onclick = () => {
+        openIconPicker({
+          title: `Agent 图标 · ${iconTarget}`,
+          current: existing.icon ?? null,
+          onPick: async (icon) => {
+            await saveEntityIcon({ kind: "agent", project, name: iconTarget, scope, icon });
+            iconPreview.textContent = icon || DEFAULT_ICONS.agent;
+          },
+        });
+      };
+      iconRowControl.appendChild(changeIcon);
+    }
+  }
+
   // toolsGroup / mcpPicker 由各模块的 render 回调填充；Skills 模块依赖 toolsGroup.refresh()，
   // 因此模块顺序必须保持 工具 → Skills。
   let toolsGroup = null;
@@ -1843,6 +1873,9 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
       label: "⚙ 基本信息",
       render(container) {
         container.appendChild(formRow("名称", nameInput));
+        if (iconRowControl) {
+          container.appendChild(formRow("图标", iconRowControl));
+        }
         if (isProject) {
           // 上级只读：新建时由入口决定，编辑时沿用现有上级；本期界面不提供移动。
           const parentWrap = el("div", "agent-parent-wrap");
