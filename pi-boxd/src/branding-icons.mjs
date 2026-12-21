@@ -5,9 +5,8 @@
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { APP_ICON_EXTS, loadPrefs, savePrefs } from "./io.mjs";
-import { DATA_DIR } from "./paths.mjs";
+import { BRANDING_DIR } from "./paths.mjs";
 
-export const BRANDING_DIR = join(DATA_DIR, "branding");
 export const ICON_MAX_BYTES = 512 * 1024;
 // dataURL 的 MIME → 落盘扩展名（只允许位图与 SVG）
 const ICON_MIME_EXT = {

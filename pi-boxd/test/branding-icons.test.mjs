@@ -21,7 +21,8 @@ if (process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd")) {
   process.exit(1);
 }
 
-const { BRANDING_DIR, ICON_MAX_BYTES, clearBrandingIcons, saveBrandingIcon } = await import("../src/branding-icons.mjs");
+const { ICON_MAX_BYTES, clearBrandingIcons, saveBrandingIcon } = await import("../src/branding-icons.mjs");
+const { BRANDING_DIR } = await import("../src/paths.mjs");
 const { loadPrefs } = await import("../src/io.mjs");
 
 test.after(async () => {

@@ -7,13 +7,12 @@
 import { mkdir, readdir, readFile, rename, stat, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { DATA_DIR, projectCwd } from "./paths.mjs";
+import { CLEANUP_CONFIG_FILE, DATA_DIR, projectCwd } from "./paths.mjs";
 import { listProjects } from "./agents.mjs";
 import { pruneScheduleLogs, scheduleLogDir } from "./schedule-log.mjs";
 import { pruneProjectReports } from "./reports.mjs";
 import { releaseConversationSandboxes } from "./runtime-guard.mjs";
 
-const CONFIG_PATH = join(DATA_DIR, "cleanup.json");
 const DAY_MS = 86_400_000;
 
 export const DEFAULT_CLEANUP_CONFIG = {
@@ -91,7 +90,7 @@ export function normalizeCleanupConfig(raw) {
 
 export async function loadCleanupConfig() {
   try {
-    return normalizeCleanupConfig(JSON.parse(await readFile(CONFIG_PATH, "utf-8")));
+    return normalizeCleanupConfig(JSON.parse(await readFile(CLEANUP_CONFIG_FILE, "utf-8")));
   } catch {
     return normalizeCleanupConfig({});
   }
@@ -109,9 +108,9 @@ export async function saveCleanupConfig(patch) {
     lastRuns: { ...current.lastRuns, ...(patch?.lastRuns ?? {}) },
   });
   await mkdir(DATA_DIR, { recursive: true });
-  const temporary = `${CONFIG_PATH}.${process.pid}.tmp`;
+  const temporary = `${CLEANUP_CONFIG_FILE}.${process.pid}.tmp`;
   await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
-  await rename(temporary, CONFIG_PATH);
+  await rename(temporary, CLEANUP_CONFIG_FILE);
   return next;
 }
 

@@ -20,6 +20,13 @@ export const META_DIR = process.env.PI_BOX_META_DIR
 export const META_AGENTS_DIR = join(META_DIR, "agents");
 // 持久化数据目录（SQLite + config.json）
 export const DATA_DIR = process.env.PI_BOXD_DATA_DIR ?? join(WORKSPACE, ".pi-boxd");
+// 以下三条是数据目录下的固定路径，只准在这里定义，业务模块一律从本模块导入。
+// 清理配置文件（cleanup.mjs 读写，tmp+rename 原子写、0600）。
+export const CLEANUP_CONFIG_FILE = join(DATA_DIR, "cleanup.json");
+// 报告公开索引（reports.mjs 读写；真相在各项目 .meta.json 里，表丢了可扫描重建）。
+export const REPORTS_PUBLIC_INDEX_FILE = join(DATA_DIR, "reports-public.json");
+// 自定义品牌图标存储目录（branding-icons.mjs 写入）。
+export const BRANDING_DIR = join(DATA_DIR, "branding");
 export const PORT = Number(process.env.PORT ?? 8787);
 // 派生子进程的一次性沙箱根目录（票 #72）：平台数据目录相关环境变量在子进程里都被改写到
 // 它下面。不能在平台数据目录（DATA_DIR）里，也不应该复用工作区；缺省落在系统的临时目录。
