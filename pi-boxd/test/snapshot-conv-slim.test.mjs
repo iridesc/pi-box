@@ -22,6 +22,7 @@ const {
   selectSnapshotConversations,
   SNAPSHOT_CONV_RECENT_LIMIT,
 } = await import("../src/harness.mjs");
+const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { projectCwd } = await import("../src/paths.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
@@ -185,4 +186,36 @@ test("#167 AC-1：1095 会话规模下会话部分从 ~420KB 进入 100KB 量级
   console.log(`#167 AC-1 字节对比：全量 ${fullBytes} B vs 瘦身 ${slimBytes} B`);
   assert.ok(fullBytes > 300_000, `全量应为数百 KB 量级，实际 ${fullBytes}`);
   assert.ok(slimBytes < 100_000, `瘦身部分应进入 100KB 量级，实际 ${slimBytes}`);
+});
+
+// ---- /api/conversations/query 路由回归 ----
+// 票 #167 的路由处理器调用了 queryConversationSummaries；漏导入时 handler 会抛
+// ReferenceError 并被 catch 成 500。这里通过真实 buildExtraRoutes 调用该路由，锁住导入绑定。
+
+test("#167：GET /api/conversations/query 路由可用且按过滤条件分页（回归：缺导入导致 500）", async () => {
+  const harness = fakeHarness(10, (i) => ({
+    project: "demo",
+    actorType: "agent",
+    actorName: "worker",
+    agentPath: "worker",
+    title: `w${i}`,
+    createdAt: 1_700_000_000_000 + i * 1000,
+  }));
+  const routes = buildExtraRoutes(harness, {}, null);
+  const res = {
+    status: null, headers: null, body: "", ended: false,
+    writeHead(code, headers) { this.status = code; this.headers = headers; return this; },
+    end(chunk) { if (chunk !== undefined) this.body += chunk; this.ended = true; return this; },
+  };
+  await routes["/api/conversations/query"].handler({
+    method: "GET",
+    url: "/api/conversations/query?project=demo&actorType=agent&agentPath=worker&limit=4",
+    headers: { host: "x" },
+  }, res);
+  assert.equal(res.status, 200, `路由不应返回 500，实际 ${res.status}: ${res.body}`);
+  const payload = JSON.parse(res.body);
+  assert.equal(payload.total, 10);
+  assert.equal(payload.conversations.length, 4);
+  assert.ok(payload.nextCursor, "首页应有下一页游标");
+  assert.ok(payload.conversations.every((c) => c.project === "demo" && c.actorType === "agent" && c.agentPath === "worker"));
 });
