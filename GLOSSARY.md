@@ -297,5 +297,5 @@ _Avoid_: 模型来源、型号
 _Avoid_: 全局模型、兜底模型（回退的是提供商可用性，不是单独的兜底模型概念）
 
 **思考等级（Thinking Level）**：
-模型思考强度，单值枚举 `off | minimal | low | medium | high | xhigh | max`（与 pi-ai 的 `ModelThinkingLevel`、pi-durable 的 `AgentState.thinkingLevel` 同名同值）。`off` 即禁用思考——一个值同时承载「启用/禁用」与「等级」，不再另设独立的启用/禁用开关。配置分两层：模型级默认（系统设置 → 模型，平台配置里模型的 `thinkingLevel`，或内置来源给出的 `modelThinkingLevels`）与 Agent 级覆盖（Agent / 助理定义上的 `thinkingLevel` 字段）。解析顺序 = Agent 覆盖 → 模型默认 → `off`；写入会话前用 `clampThinkingLevel(model, level)` 钳到该模型支持的等级，等级候选值由 `getSupportedThinkingLevels(model)` 按模型能力动态给出。决策过程见 `docs/adr/0027-thinking-level-single-value-two-layer-config.md`。
+模型思考到什么程度的单值枚举 `off | minimal | low | medium | high | xhigh | max`（与 pi-ai 的 `ModelThinkingLevel`、pi-durable 的 `AgentState.thinkingLevel` 同名同值）。`off` 即禁用思考——一个值同时承载「启用/禁用」与「等级」，不再另设独立的启用/禁用开关。配置分两层：模型级默认（系统设置 → 模型，平台配置里模型的 `thinkingLevel`，或内置来源给出的 `modelThinkingLevels`）与 Agent 级覆盖（Agent / 助理定义上的 `thinkingLevel` 字段）。解析顺序 = Agent 覆盖 → 模型默认 → `off`；写入会话前用 `clampThinkingLevel(model, level)` 钳到该模型支持的等级，等级候选值由 `getSupportedThinkingLevels(model)` 按模型能力动态给出。决策过程见 `docs/adr/0028-thinking-level-single-value-two-layer-config.md`。
 _Avoid_: 思考强度、推理等级、思考开关（禁用就是 `off`，没有另一个开关）
