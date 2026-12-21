@@ -314,6 +314,53 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .view-input button.view-steer:hover:not(:disabled) { background: var(--warn-bg-hover); border-color: var(--warn-fg-strong); color: var(--warn-fg-strong); }
 .view-stop { margin-left: auto; flex-shrink: 0; padding: 3px 10px; font-size: 11px; }
 
+/* ── 票 #314：悬浮引导队列（贴输入区上沿；非 modal，插在会话正文与输入区之间，不遮输入区） ── */
+.steer-queue {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 10px;
+  background: #161b22;
+  border-top: 1px solid var(--warn-border);
+  box-shadow: 0 -6px 14px rgba(1, 4, 9, .45);
+}
+/* display 覆盖 [hidden] 的 UA 默认，需自己补隐藏规则（同 .agent-process-follow）。 */
+.steer-queue[hidden] { display: none; }
+.steer-item {
+  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 8px;
+  background: #0d1117;
+  border: 1px solid var(--warn-border); border-radius: 6px;
+  padding: 6px 8px;
+}
+/* AC-1：每条带明确的「引导」标识。 */
+.steer-item-badge {
+  flex-shrink: 0; font-size: 11px; line-height: 1.6;
+  color: var(--warn-fg); background: var(--warn-bg);
+  border: 1px solid var(--warn-border); border-radius: 999px; padding: 0 8px;
+}
+.steer-item-text {
+  flex: 1; min-width: 0;
+  white-space: pre-wrap; word-break: break-word;
+  font-size: 12px; color: #c9d1d9;
+}
+.steer-item-abort {
+  flex-shrink: 0; font-family: inherit; font-size: 11px;
+  background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
+  border-radius: 4px; padding: 2px 10px; cursor: pointer;
+}
+.steer-item-abort:hover:not(:disabled) { border-color: var(--warn-fg); color: var(--warn-fg); }
+.steer-item-abort:disabled { opacity: .55; cursor: default; }
+/* AC-4：撤回失败的可见错误，显示在悬浮条目内部。 */
+.steer-item-error { flex-basis: 100%; font-size: 11px; color: #f85149; }
+/* AC-3：placed 时的「插入会话流」过渡：上移淡出，结束后节点由 JS 摘除。 */
+.steer-item-placing {
+  animation: steer-insert .42s ease-in forwards;
+  pointer-events: none;
+}
+@keyframes steer-insert {
+  0% { transform: none; opacity: 1; }
+  35% { transform: translateY(-4px); opacity: 1; }
+  100% { transform: translateY(-28px) scale(.96); opacity: 0; }
+}
+
 /* 会话详情：尾部优先分页，顶部给一个「加载更早的会话记录」入口（ADR 0006）。 */
 .conversation-older { display: flex; justify-content: center; padding: 2px 0 10px; }
 .conversation-older-btn {

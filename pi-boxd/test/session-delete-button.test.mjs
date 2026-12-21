@@ -162,6 +162,9 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
     const conversationRenderCache = new Map();
     const composerCache = new Map();
     const draftCache = new Map();
+    // 票 #314：悬浮引导队列的缓存（删除会话后一并清理）。
+    const steerQueueCache = new Map();
+    const steerRendered = new Map();
     const sessionItemNodes = new Map();
     // 票 #167：历史会话缓存（删除后摘除陈旧条目）。
     const convHistoryCache = new Map();
@@ -181,7 +184,7 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
     ${sliceFunction("patchSessionItemNode")}
     return {
       unreadConversations, previousConvStatus, conversationDetailCache, conversationRenderCache,
-      composerCache, draftCache, sessionItemNodes, deletingConversations,
+      composerCache, draftCache, steerQueueCache, steerRendered, sessionItemNodes, deletingConversations,
       updateTitleBadge, deleteConversation, forgetDeletedConversation,
       createSessionItemNode, patchSessionItemNode, conversationBusy,
       getSelected: () => selected, setSelected: (v) => { selected = v; },
@@ -372,6 +375,9 @@ test("AC-5/AC-6：删除成功后清空选中 + 清缓存 + 清未读（持久�
   api.conversationRenderCache.set("42", { turns: [] });
   api.composerCache.set("42", { form: {} });
   api.draftCache.set("42", "草稿");
+  // 票 #314：悬浮引导队列缓存也应被清掉。
+  api.steerQueueCache.set("42", { fetchedAt: 0, queue: [] });
+  api.steerRendered.set("42", new Map());
   api.conversationDetailCache.set("7", { entries: [2] });
   api.unreadConversations.add("42");
   api.unreadConversations.add("7");
@@ -389,6 +395,8 @@ test("AC-5/AC-6：删除成功后清空选中 + 清缓存 + 清未读（持久�
   assert.equal(api.conversationRenderCache.has("42"), false, "conversationRenderCache 已清");
   assert.equal(api.composerCache.has("42"), false, "composerCache 已清");
   assert.equal(api.draftCache.has("42"), false, "draftCache 已清");
+  assert.equal(api.steerQueueCache.has("42"), false, "悬浮引导队列缓存已清（票 #314）");
+  assert.equal(api.steerRendered.has("42"), false, "悬浮引导条目已清（票 #314）");
   assert.equal(api.previousConvStatus.has("42"), false, "previousConvStatus 已清");
   assert.equal(api.unreadConversations.has("42"), false, "未读标记已清");
   assert.equal(api.unreadConversations.has("7"), true, "其它会话的未读不受影响");
