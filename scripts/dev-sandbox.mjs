@@ -51,8 +51,12 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--port") {
       const value = Number(argv[++i]);
-      if (!Number.isInteger(value) || value < 0 || value > 65535) {
-        console.error(`[dev-sandbox] --port 需要 0-65535 的整数，收到: ${argv[i]}`);
+      if (!Number.isInteger(value) || value < 1 || value > 65535) {
+        console.error(
+          `[dev-sandbox] --port 需要 1-65535 的整数，收到: ${argv[i]}` +
+            `（不支持 0：内核随机挑端口会导致横幅打印 http://127.0.0.1:0，拿不到真实地址；` +
+            `省略 --port 即可让脚本自动挑空闲端口）`,
+        );
         process.exit(2);
       }
       opts.port = value;
@@ -95,7 +99,7 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
 
   const port = opts.port ?? (await pickFreePort());
-  if (opts.port !== null && opts.port !== 0 && (await portInUse(port))) {
+  if (opts.port !== null && (await portInUse(port))) {
     console.error(`[dev-sandbox] 端口 ${port} 已被占用，换一个（或不传 --port 让脚本自动挑）`);
     process.exit(2);
   }

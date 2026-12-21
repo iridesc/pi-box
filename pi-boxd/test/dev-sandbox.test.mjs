@@ -3,7 +3,9 @@
 // 验证 scripts/dev-sandbox.mjs：
 // - AC-1 一条命令起隔离实例：输出端口、数据目录、工作区、日志路径；实例真的能服务请求；
 // - AC-2 实例数据目录不是平台数据目录（启动输出 + 沙箱内真的长出 session.sqlite）；
-// - AC-3 正常退出（SIGTERM）与异常退出（端口被占、实例起不来）都清理沙箱目录；
+// - AC-3 正常退出（SIGTERM）与异常退出（端口被占、实例起不来、--copy-config 失败、
+//   实例 spawn 后立即崩溃）都清理沙箱目录；
+// - 票 #98 边缘：--port 0 显式拒绝（避免横幅打印 http://127.0.0.1:0 的误导输出）。
 // - AC-4 隔离环境与票 #72 平台机制同源：沙箱布局来自 runtime-guard 的 SANDBOX_PATH_VARS
 //   （data/workspace/meta/mcp.json/skills-*，断言这些路径都在沙箱内）。
 //
@@ -153,11 +155,10 @@ test("AC-3：异常退出（端口被占）也有兜底清理", { timeout: 120_0
   await new Promise((r) => blocker.close(r));
 });
 
-test("AC-3：实例崩溃（非预检路径）退出后沙箱仍被清理", { timeout: 120_000 }, async () => {
-  // 用假 index.mjs 顶不上去——这里改验证另一条兜底路径：launcher 预检通过但实例启动即死。
-  // 做法：把 PATH 指到一个没有 node 的环境不现实，改为直接检查清理函数的幂等与退出码透传：
-  // 预检只挡「端口被占」，实例自身崩溃（如配置损坏）时 exit 事件同样触发 cleanup。
-  // 这里构造一个必然崩溃的实例：--copy-config 指向不存在的文件 → launcher 在复制阶段失败退出。
+test("AC-3：--copy-config 失败（launcher 复制阶段即退出，实例未启动）后不留沙箱", { timeout: 120_000 }, async () => {
+  // 预检只挡「端口被占」；--copy-config 指向不存在的文件时，launcher 在复制阶段
+  // 失败退出（退出码 2）并自清理——实例从未被 spawn。「实例 spawn 后立即崩溃」
+  // 的直接回归用例见下一条测试。
   const { readdir } = await import("node:fs/promises");
   const { proc, getOutput, exited } = launch([
     "--port",
@@ -170,5 +171,51 @@ test("AC-3：实例崩溃（非预检路径）退出后沙箱仍被清理", { ti
   assert.match(getOutput(), /--copy-config 失败/);
   const leftovers = await readdir(devSandboxRoot).catch(() => []);
   assert.deepEqual(leftovers, [], "复制配置失败后不应留下沙箱目录");
+  void proc;
+});
+
+test("AC-3：实例 spawn 后立即崩溃，exit 兜底清理沙箱且退出码透传", { timeout: 120_000 }, async () => {
+  // 注入用例（票 #98）：用 NODE_OPTIONS --import 让 index.mjs 一加载就退出，
+  // 真实演练「spawn 后实例立即崩溃」→ launcher 的 exit 事件 → cleanup 兜底路径。
+  // 注入模块只在入口是 index.mjs 时生效（launcher 自身也继承 NODE_OPTIONS，需放行）。
+  const { writeFile, readdir } = await import("node:fs/promises");
+  const crashModule = join(root, "instant-crash.mjs");
+  await writeFile(
+    crashModule,
+    [
+      "if ((process.argv[1] ?? \"\").endsWith('index.mjs')) {",
+      "  console.error('[test-inject] index.mjs 启动即崩溃（注入用例）');",
+      "  process.exit(7);",
+      "}",
+      "",
+    ].join("\n"),
+  );
+
+  const { proc, getOutput, exited } = launch([], {
+    ...childEnv(),
+    NODE_OPTIONS: `--import ${crashModule}`,
+  });
+  const { code } = await exited;
+  assert.equal(code, 7, `实例崩溃退出码应透传，实际 ${code}\n${getOutput()}`);
+  const output = getOutput();
+  assert.match(output, /\[test-inject\]/, `注入崩溃信息应出现在输出中:\n${output}`);
+  assert.match(output, /已清理沙箱/, `崩溃后应走兜底清理:\n${output}`);
+  const leftovers = await readdir(devSandboxRoot).catch(() => []);
+  assert.deepEqual(leftovers, [], "崩溃清理后不应留下沙箱目录");
+  void proc;
+});
+
+test("边缘：--port 0 被显式拒绝（提示改用缺省自动挑），且不创建沙箱", { timeout: 30_000 }, async () => {
+  // 票 #98：PORT=0 会让内核随机挑端口，横幅只能打印 http://127.0.0.1:0（误导）；
+  // 现在 launcher 在参数解析阶段就拒绝 0。
+  const { readdir } = await import("node:fs/promises");
+  const { proc, getOutput, exited } = launch(["--port", "0"]);
+  const { code } = await exited;
+  assert.equal(code, 2, `--port 0 应以退出码 2 拒绝，实际 ${code}\n${getOutput()}`);
+  const output = getOutput();
+  assert.match(output, /--port 需要 1-65535/, `拒绝信息应说明合法范围:\n${output}`);
+  assert.match(output, /不支持 0/, `拒绝信息应解释 0 不可用:\n${output}`);
+  const leftovers = await readdir(devSandboxRoot).catch(() => []);
+  assert.deepEqual(leftovers, [], "参数拒绝阶段不应留下沙箱目录");
   void proc;
 });
