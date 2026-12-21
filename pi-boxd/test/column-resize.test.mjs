@@ -252,9 +252,15 @@ test("AC-3：恢复时非法槽位值被跳过，不产生 NaN 宽度", () => {
 // ═══ AC-5：≤760px 不渲染把手、不应用记忆宽度 ═══
 
 test("AC-5：≤760px 媒体查询隐藏把手", () => {
-  const media = css.match(/@media\s*\(max-width:\s*760px\)\s*\{([\s\S]*?)\n\}/);
-  assert.ok(media, "应有 ≤760px 断点");
-  assert.match(media[1], /\.col-resizer\s*\{[^}]*display:\s*none/, "移动端必须隐藏把手");
+  // #282：#176 使首个 760px 媒体块内容变化（prompt-modal 块先出现），
+  // 断言不能再锚定「第一个」760px 块；改为遍历全部 760px 媒体块，
+  // 只要其中任一块含 .col-resizer { display: none } 即满足 AC。
+  const blocks = [...css.matchAll(/@media\s*\(max-width:\s*760px\)\s*\{([\s\S]*?)\n\}/g)];
+  assert.ok(blocks.length >= 1, "应有 ≤760px 断点");
+  assert.ok(
+    blocks.some((b) => /\.col-resizer\s*\{[^}]*display:\s*none/.test(b[1])),
+    "移动端必须隐藏把手（所有 760px 媒体块中均未找到隐藏规则）",
+  );
 });
 
 test("AC-5：移动端断点下清场逻辑移除两个内联栏宽变量", () => {
