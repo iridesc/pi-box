@@ -6061,27 +6061,46 @@ function renderSourceTree() {
   }
 }
 
-/** 默认模型下拉：所有来源 × 其可见模型。 */
-function renderDefaultModelSelect() {
-  const sel = document.getElementById("default-model-select");
-  const current = cfgSettings?.defaultModel ?? null;
-  sel.innerHTML = "";
-  for (const source of cfgSources) {
-    const ids = sourceModelIds(source);
-    if (ids.length === 0) continue;
-    const group = document.createElement("optgroup");
-    group.label = sourceDisplayName(source);
-    for (const id of ids) {
-      const o = document.createElement("option");
-      o.value = `${source.id}/${id}`;
-      o.textContent = `${sourceDisplayName(source)} › ${id}`;
-      group.appendChild(o);
+/** 票 #269：某模型是否为当前全局默认模型（条目勾选态判定，AC-2）。
+ * 纯函数：settings 由调用方传入，便于静态断言测试逐字切出验证。 */
+function isDefaultModel(settings, sourceId, modelId) {
+  const cur = settings?.defaultModel ?? null;
+  return !!cur && cur.provider === sourceId && cur.modelId === modelId;
+}
+
+/** 票 #269 AC-2/AC-3/AC-4：模型条目上的「设为默认」勾选控件。
+ * - 勾选态 = 该模型是全局默认模型（以 GET /api/settings 的 defaultModel 为准）；
+ * - 点击已勾选条目不取消（默认模型必须唯一存在，AC-3）；
+ * - 勾选其它模型 → POST /api/settings/default 成功后按服务端状态整体重绘，
+ *   其他提供商的勾选自动取消（全局唯一，AC-2/AC-4）。 */
+function defaultModelCheck(sourceId, modelId) {
+  const box = el("input");
+  box.type = "checkbox";
+  box.className = "cfg-model-default-check";
+  box.checked = isDefaultModel(cfgSettings, sourceId, modelId);
+  box.dataset.provider = sourceId;
+  box.dataset.modelId = modelId;
+  box.title = box.checked ? "当前默认模型（不可取消；勾选其它模型可切换）" : "设为默认模型";
+  box.setAttribute("aria-label", `设为默认模型：${sourceId}/${modelId}`);
+  box.onclick = async (ev) => {
+    // AC-3：已勾选时点击不取消；未勾选时也不让浏览器先翻转状态，
+    // 成功后统一由服务端状态重绘（失败则保持原勾选态）。
+    ev.preventDefault();
+    if (isDefaultModel(cfgSettings, sourceId, modelId)) return;
+    const r = await fetch("/api/settings/default", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: sourceId, modelId }),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      alert(data.error || "设置默认模型失败");
+      return;
     }
-    sel.appendChild(group);
-  }
-  if (current) sel.value = `${current.provider}/${current.modelId}`;
-  const hint = document.getElementById("default-model-hint");
-  hint.textContent = current ? `当前：${current.provider}/${current.modelId}` : "未设置（新会话将使用第一个可用提供商）";
+    await reloadModelSettings(cfgCurrentSource);
+    refresh();
+  };
+  return box;
 }
 
 /** 未配置 retry 时的默认额外重试次数（与 src/retry-backoff.mjs 的
@@ -6171,8 +6190,11 @@ function renderSourceModels() {
       box.appendChild(el("div", "muted", "（还没有勾选模型；从下方目录添加）"));
     }
     const wrap = el("div", "cfg-chips-wrap");
+    // 票 #269 AC-5：内置来源的已启用模型也能通过条目勾选设为默认
+    //（仅对已保存的来源；未保存的新建草稿没有服务端模型，不提供勾选）。
     cfgEnabledModels.forEach((id) => {
       const chip = el("span", "cfg-chip");
+      if (source) chip.appendChild(defaultModelCheck(source.id, id));
       chip.appendChild(el("span", "", id));
       const rm = el("button", "cfg-chip-remove", "×");
       rm.type = "button";
@@ -6207,7 +6229,11 @@ function renderSourceModels() {
     // 票 #267 AC-4：操作入口收进独立容器，与 ID/徽标不挤在一层；
     // 默认勾选控件的预留槽位（控件本体由默认模型票提供，这里只占位）。
     const actions = el("div", "cfg-model-actions");
-    actions.appendChild(el("span", "cfg-model-default-slot"));
+    // 票 #269：#267 预留的槽位里放入默认勾选控件本体（AC-2/AC-5）；
+    // 未保存的新建草稿没有服务端模型，只留空槽位。
+    const defaultSlot = el("span", "cfg-model-default-slot");
+    if (source) defaultSlot.appendChild(defaultModelCheck(source.id, m.id));
+    actions.appendChild(defaultSlot);
     const edit = el("button", "cfg-chip-remove", "⚙");
     edit.type = "button";
     edit.title = "编辑能力";
@@ -6346,7 +6372,6 @@ function selectSource(id) {
   cfgModelsCatalog = [];
   renderSourceTree();
   renderSourceForm();
-  renderDefaultModelSelect();
   fillModelCatalog();
 }
 
@@ -6376,7 +6401,8 @@ function sourceFormPayload() {
   } else {
     payload.enabledModels = cfgEnabledModels;
   }
-  // 默认模型只由顶部的「默认模型」下拉设置（全局唯一入口），表单不重复提供。
+  // 默认模型只由模型条目上的「设为默认」勾选设置（票 #269），
+  // 保存表单不隐式改变默认模型（AC-6）。
   payload.setDefault = false;
   payload.defaultModelId = undefined;
   // 票 #210：并发上限按「该来源可见的模型」收集；非法输入在保存时被拒绝（AC-1）。
@@ -6502,7 +6528,6 @@ async function reloadModelSettings(selectId) {
   else {
     document.getElementById("source-form").classList.add("hidden");
     document.getElementById("provider-empty").classList.remove("hidden");
-    renderDefaultModelSelect();
   }
 }
 
@@ -8933,27 +8958,6 @@ document.getElementById("add-source").onclick = () => {
   const panel = document.getElementById("add-provider-panel");
   renderAddSourcePanel();
   panel.classList.toggle("hidden");
-};
-
-// 默认模型：全局唯一入口
-document.getElementById("default-model-select").onchange = async (ev) => {
-  const value = ev.target.value;
-  if (!value) return;
-  const idx = value.indexOf("/");
-  const provider = value.slice(0, idx);
-  const modelId = value.slice(idx + 1);
-  const r = await fetch("/api/settings/default", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ provider, modelId }),
-  });
-  const data = await r.json();
-  if (!r.ok) {
-    alert(data.error || "设置默认模型失败");
-    return;
-  }
-  await reloadModelSettings(cfgCurrentSource);
-  refresh();
 };
 
 // 测试连接
