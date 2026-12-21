@@ -925,14 +925,13 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 .provider-form .form-section-head h4 { margin: 0; font-size: 13px; color: #c9d1d9; }
 .provider-form .form-section-hint { font-size: 11px; }
 
-/* 默认模型：全局唯一入口 */
-.default-model-bar {
-  display: flex; align-items: center; gap: 8px; margin-bottom: 14px;
-  padding-bottom: 12px; border-bottom: 1px solid #30363d;
+/* 票 #269：模型条目上的「设为默认」勾选控件（取代旧的顶部默认模型下拉）。
+   勾选态 = 全局默认模型；已勾选时点击不取消（行为在 app.js defaultModelCheck）。 */
+.cfg-model-default-check {
+  flex: 0 0 auto; width: auto; min-width: auto; margin: 0; cursor: pointer;
+  accent-color: #58a6ff; vertical-align: middle;
 }
-.default-model-bar label { font-size: 12px; color: #8b949e; white-space: nowrap; }
-.default-model-bar select { flex: 1; min-width: 260px; max-width: 420px; }
-.default-model-bar .muted { font-size: 11px; white-space: nowrap; }
+.cfg-chip .cfg-model-default-check { margin-right: 4px; }
 
 /* 来源详情：模型定义与能力 */
 .drawer-content .cfg-models-list { display: flex; flex-direction: column; gap: 6px; min-height: 26px; }
@@ -945,7 +944,7 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 .cfg-model-head .cfg-model-id { flex-shrink: 0; }
 .cfg-model-head .cfg-model-tags { min-width: 0; }
 .cfg-model-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; margin-left: auto; }
-/* 默认勾选控件的预留槽位：控件本体由默认模型票提供，插入这里。 */
+/* 默认勾选控件的预留槽位（票 #267）：控件本体已由票 #269 填入。 */
 .cfg-model-default-slot { flex: 0 0 auto; }
 .cfg-model-limit-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .cfg-model-limit-row label { font-size: 12px; }
