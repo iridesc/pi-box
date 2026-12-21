@@ -12,7 +12,7 @@ import { cleanDestroyedProjects, cleanOrphanConversations, loadPendingDestroy } 
 import { boxSnapshot, boxSnapshotParts, reconcileOnBoot, createHarness, syncAllConfig, closeModelGate } from "./harness.mjs";
 import { listProjects } from "./agents.mjs";
 import { startProjectScheduler } from "./schedules.mjs";
-import { listDegraded, repairGuidance, setRecoveryTrigger } from "./resilience.mjs";
+import { listDegraded, loadDegraded, repairGuidance, setRecoveryTrigger } from "./resilience.mjs";
 import { versionOf } from "./snapshot-cache.mjs";
 import { emptyModelRuns } from "./model-runs.mjs";
 import { getHasKey, currentModel } from "./model.mjs";
@@ -81,6 +81,10 @@ export function isMaintenance() {
 }
 
 async function boot() {
+  // 票 #84（follow-up #75 评审）：boot 入口先从磁盘载入降级登记表 —— 进程重启后已知坏会话
+  // 直接跳过（不用重新撞一遍 failed 才重建 harness），启动重试预算只花在**新**坏会话上；
+  // 人工隔离标记（isolated:true）也不会因为重启丢内存而被自动标记覆盖。损坏文件按空表处理，安全。
+  await loadDegraded();
   // 会话级故障隔离（票 #75）：启动对账时若撞上坏会话，它会被标成降级（从正常列表隔离）；
   // 但那次失败已经把刚开的 durable 会话打成 failed —— 关掉、重建 harness 再来一次（这次跳过降级会话）。
   // 最多重试 3 次（对应最多 3 个坏会话），避免坏数据把启动卡死。

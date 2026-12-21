@@ -362,3 +362,18 @@ test("降级登记表落盘并可在重启后读回（不会反复撞坏会话�
   assert.ok(info.size > 0, "降级登记表写在数据目录里");
   await clearDegraded(9999);
 });
+
+// 票 #84（follow-up #75 评审）：boot 入口先载入降级登记表 —— 重启/重建后内存不丢登记。
+test("boot 前载入降级登记表（已知降级会话无需再撞一次坏会话）", async () => {
+  // 登记一个降级会话（isolated=true 模拟人工隔离，验证跨 boot 不被清掉）并落盘。
+  await markDegraded(8888, new Error("boot-load check"), { project: "demo", isolated: true });
+  // 模拟「进程重启」：清空内存登记表；degraded.json 仍在磁盘上。
+  resetDegradedMemory();
+  assert.equal(isDegraded(8888), false, "清空内存后登记不可见");
+  // 重建运行时（restartRuntime 内部走 boot()，boot 入口应 loadDegraded 从磁盘读回）。
+  const { restartRuntime } = await import("../src/runtime.mjs");
+  await restartRuntime({ reason: "test-boot-load", skipClean: true });
+  assert.ok(isDegraded(8888), "boot 入口从磁盘载入登记表：已知降级会话直接回到内存");
+  assert.equal(getDegraded(8888)?.isolated, true, "人工隔离标记跨 boot 保留");
+  await clearDegraded(8888);
+});
