@@ -248,6 +248,8 @@ let scheduleRunsCache = {}; // project -> 最近运行记录
 // conversation id -> 会话详情（ADR 0006 尾部优先分页协议）：
 // { entries, hasOlder, olderCursor, afterCursor, latestId }
 // entries 只含已加载的那一段（尾部一批 + 已向前翻的批次），不是全量历史。
+// 服务端响应字段口径（票 #68）：hasOlder 只表示「还有更早内容」；增量（after=）响应
+// 另有 hasMore 表示「还有新增没取完」（截断后拿新 afterCursor 续取，运行中轮询会自然续上）。
 const conversationDetailCache = new Map();
 // 会话详情请求的合并键：普通加载 / 增量 / 向更早翻页各用各的 key，互不吞并。
 const conversationDetailRequests = new Map();
@@ -2777,6 +2779,8 @@ function mergeConversationDetail(key, current, page, { direction = "tail" } = {}
   const base = current ?? {};
   return {
     entries: merged,
+    // 增量响应里 page.hasOlder 恒为 false（服务端口径：hasOlder 只表示「还有更早内容」），
+    // 「还有没有更早」由已加载基线 base.hasOlder 决定，不能被增量页覆盖。
     hasOlder: direction === "tail" ? Boolean(page?.hasOlder) : Boolean(base.hasOlder ?? page?.hasOlder),
     olderCursor: direction === "tail" ? (page?.olderCursor ?? null) : (base.olderCursor ?? page?.olderCursor ?? null),
     afterCursor: page?.afterCursor ?? base.afterCursor ?? null,

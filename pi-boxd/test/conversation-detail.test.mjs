@@ -29,7 +29,7 @@ await writeFile(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
 
 const { initProvider } = await import("../src/model.mjs");
 const { createHarness } = await import("../src/harness.mjs");
-const { buildExtraRoutes } = await import("../src/routes.mjs");
+const { buildExtraRoutes, loadConversationDetail } = await import("../src/routes.mjs");
 const { DETAIL_MAX_BYTES, DETAIL_MAX_ENTRIES, entryBytes, stripImageData } = await import("../src/conversation-detail.mjs");
 
 await initProvider();
@@ -339,4 +339,97 @@ test("AC-7：旧全量语义下线——无游标时只给尾部，不把全部�
   // AgentDoc 在（证明 cwd 与缩略图定位的前提）：这里只确认测试没有依赖未初始化状态。
   const doc = await harness.snapshot(AgentDoc, id, context);
   assert.ok(doc?.cwd, "会话有 cwd");
+});
+
+// ── 票 #68 非阻塞跟进的回归（F-2 / F-3 / F-4）───────────────────────
+
+/** 造一个可分页的假 conversation（按 durable 口径），并记录实际扫过的条目数。 */
+function fakeConversation(count) {
+  const all = [];
+  for (let id = 1; id <= count; id += 1) all.push({ id, kind: "pi.user", data: null, model: null });
+  const stats = { scanned: 0, calls: 0 };
+  const conversation = {
+    async entries(query, limit, cursor) {
+      stats.calls += 1;
+      let items = query.order === "descending" ? [...all].reverse() : [...all];
+      if (query.maxEntryId !== undefined) items = items.filter((entry) => entry.id <= query.maxEntryId);
+      if (query.minEntryId !== undefined) items = items.filter((entry) => entry.id >= query.minEntryId);
+      const items_ = items.slice(0, limit);
+      stats.scanned += items_.length;
+      const rest = items.slice(limit);
+      return { items: items_, next: rest.length > 0 ? { after: items_.at(-1).id } : undefined };
+    },
+  };
+  return { conversation, stats };
+}
+
+test("F-2 回归：向更早翻页只读有界窗口，不从会话最早一条扫起（读放大修复）", async () => {
+  const { conversation, stats } = fakeConversation(1000);
+  const stub = { conversation: async () => conversation };
+  // 锚点 before=1000：旧实现会把 ≤1000 的 999 条全读一遍；新实现只读一页窗口 + 一条探针。
+  const page = await loadConversationDetail(stub, "42", {}, { before: 1000 });
+  assert.ok(stats.scanned <= 501, `扫描量 ${stats.scanned} 应在一页（500）+ 探针（1）以内`);
+  assert.ok(stats.calls <= 2, `读取次数 ${stats.calls} 应不超过窗口读 + 探针两次`);
+  assert.ok(page.entries.length <= 200);
+  assert.equal(page.entries.at(-1).id, "999", "最靠近锚点的一条在页尾");
+  assert.equal(page.entries[0].id, "800", "窗口恰好一页（200 条）");
+  assert.equal(page.hasOlder, true, "窗口外还有更早内容");
+  assert.match(page.olderCursor, /^before:800$/, "继续翻页的锚点指向窗口最早一条");
+});
+
+test("F-2 回归：向更新增量也只读到条数闸门够用为止（不扫锚点之后的全部）", async () => {
+  const { conversation, stats } = fakeConversation(1000);
+  const stub = { conversation: async () => conversation };
+  const page = await loadConversationDetail(stub, "42", {}, { after: 100 });
+  assert.ok(stats.scanned <= 500, `扫描量 ${stats.scanned} 应在一页以内`);
+  assert.ok(page.entries.length <= 200);
+  assert.equal(page.entries[0].id, "101", "锚点之后的第一条");
+  assert.equal(page.hasMore, true, "窗口之外还有新增：hasMore 准确");
+});
+
+test("F-3 回归：增量（after=）方向也有 512KB 体量闸门，截断时 hasMore=true 且能用新锚点续取", async () => {
+  const { id } = await newConversation();
+  const conv = await harness.conversation(id, context);
+  for (let i = 0; i < 5; i += 1) await appendTurn(conv, i);
+  const before = (await getDetail(id)).json;
+  // 锚点后追加 150 轮（300 条），每条用户消息约 3.5KB → 新增体量约 1MB，体量闸门应先到。
+  for (let i = 0; i < 150; i += 1) await appendTurn(conv, 10000 + i, { userBytes: 3500 });
+  const page1 = (await getDetail(id, `&after=${encodeURIComponent(before.afterCursor)}`)).json;
+  const bytes = page1.entries.reduce((sum, entry) => sum + entryBytes(entry), 0);
+  assert.ok(bytes <= DETAIL_MAX_BYTES, `增量批体量 ${bytes} 应 ≤512KB`);
+  assert.ok(page1.entries.length < 300, "增量按闸门截断，不一次全给");
+  assert.equal(page1.hasMore, true, "截断的增量用 hasMore 表达「还有新增没取完」");
+  assert.equal(page1.hasOlder, false, "增量响应的 hasOlder 不再表示「还有新增」");
+  assert.equal(page1.olderCursor, null, "增量响应不带更早游标（hasOlder 与 olderCursor 不再自相矛盾）");
+  // 续取：用新锚点接着取，直到 hasMore=false；拼起来应恰好等于全部新增（不重不漏）。
+  const newestBefore = Number(before.latestId);
+  const seen = page1.entries.map((entry) => Number(entry.id));
+  let page = page1;
+  let guard = 0;
+  while (page.hasMore && page.afterCursor) {
+    page = (await getDetail(id, `&after=${encodeURIComponent(page.afterCursor)}`)).json;
+    seen.push(...page.entries.map((entry) => Number(entry.id)));
+    guard += 1;
+    assert.ok(guard < 100, "续取次数有上限，不无限循环");
+  }
+  assert.equal(page.hasMore, false, "续取到底：hasMore=false");
+  const all = (await readAll(id)).map((entry) => Number(entry.id)).filter((entryId) => entryId > newestBefore);
+  assert.deepEqual(seen, all, "增量续取拼起来等于全部新增（不重不漏）");
+});
+
+test("F-4 回归：hasOlder 只表示「还有更早内容」，增量方向的小新增 hasMore=false", async () => {
+  const { id } = await newConversation();
+  const conv = await harness.conversation(id, context);
+  for (let i = 0; i < 260; i += 1) await appendTurn(conv, i);
+  const tail = (await getDetail(id)).json;
+  assert.equal(tail.hasOlder, true);
+  assert.equal("hasMore" in tail, false, "尾部/更早响应用 hasOlder 表达「还有更多」，不带 hasMore");
+  const older = (await getDetail(id, `&before=${encodeURIComponent(tail.olderCursor)}`)).json;
+  // hasOlder 与 olderCursor 一致：有更早内容必带游标，没有则游标为 null。
+  assert.equal(Boolean(older.hasOlder), older.olderCursor !== null, "「更早」方向的 hasOlder 与游标一致");
+  await appendTurn(conv, 9000);
+  const incr = (await getDetail(id, `&after=${encodeURIComponent(tail.afterCursor)}`)).json;
+  assert.equal(incr.hasOlder, false, "增量响应的 hasOlder 不再表示「还有新增」");
+  assert.equal(incr.olderCursor, null);
+  assert.equal(incr.hasMore, false, "小增量一次取完：hasMore=false");
 });

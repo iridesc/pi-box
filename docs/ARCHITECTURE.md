@@ -69,13 +69,14 @@ server.listen(PORT)
 
 ## 4. 后端模块表
 
-`src/` 下 33 个模块。一句话职责，细节读文件头注释。
+`src/` 下 54 个模块（下表列主要模块）。一句话职责，细节读文件头注释。
 
 | 模块 | 职责 |
 |---|---|
 | `index.mjs` | 入口：装配 + 启动 + 优雅退出 |
 | `paths.mjs` | 全部路径常量，支持环境变量覆盖。**要加新目录先改这里** |
 | `routes.mjs` | HTTP 路由（`extraRoutes`）。**加 API 就改这里** |
+| `conversation-detail.mjs` | 会话详情的尾部优先分页纯函数（ADR 0006）：条数/体量双闸切批、轮次不切半、游标编解码；读窗口在 `routes.mjs` |
 | `auth.mjs` | HTTP Basic Auth，支持 `exempt` 豁免回调 |
 | `static.mjs` | 静态资源：gzip + ETag + 缓存头 |
 | `compress.mjs` | API 响应压缩层：按 `Accept-Encoding` 对 JSON/文本 gzip（阈值默认 1KB，可配 `PI_BOX_API_COMPRESS_MIN_BYTES`）；SSE、已带 `Content-Encoding` 的响应、以及文件下载/流式响应（带 `Content-Disposition` 或 `Accept-Ranges`，如 `/api/files/raw`）不碰；`Vary` 与既有值合并（不覆盖） |

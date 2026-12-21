@@ -84,12 +84,13 @@ function makePage(entries, { hasOlder = true } = {}) {
   };
 }
 
-/** 默认页表：尾部 101,102（还有更早）→ 翻一页取到 50,51（翻到底）→ 增量新增 201,202。 */
+/** 默认页表：尾部 101,102（还有更早）→ 翻一页取到 50,51（翻到底）→ 增量新增 201,202。
+ *  增量页按服务端口径（票 #68 F-4）：hasOlder 恒为 false（「还有更早」由已加载基线决定）。 */
 function defaultPages() {
   return {
     tail: makePage([entry(101), entry(102)], { hasOlder: true }),
     older: { "before:101": makePage([entry(50), entry(51)], { hasOlder: false }) },
-    newer: { "after:102": makePage([entry(201), entry(202)], { hasOlder: true }) },
+    newer: { "after:102": makePage([entry(201), entry(202)], { hasOlder: false }) },
   };
 }
 
@@ -168,7 +169,7 @@ test("F-1 回归：增量请求在途期间用户翻页，合并基线取合并�
 test("F-1 底线：增量无新增时也不得丢掉已翻到的更早条目", async () => {
   const { fetchImpl } = makeApi({
     ...defaultPages(),
-    newer: { "after:102": makePage([entry(101), entry(102)], { hasOlder: true }) },
+    newer: { "after:102": makePage([entry(101), entry(102)], { hasOlder: false }) },
   });
   const { conversationDetailCache, loadConversationDetail, loadOlderConversationDetail } = makeRuntime(fetchImpl);
   await loadConversationDetail("8");
@@ -176,4 +177,19 @@ test("F-1 底线：增量无新增时也不得丢掉已翻到的更早条目", a
   const merged = await loadConversationDetail("8", { force: true });
   assert.deepEqual(idsOf(merged), [50, 51, 101, 102], "增量为空时也不得丢掉已翻到的更早条目");
   assert.deepEqual(idsOf(conversationDetailCache.get("8")), [50, 51, 101, 102]);
+});
+
+// 票 #68 F-4：服务端把「还有新增没取完」改到独立字段 hasMore，
+// 增量响应的 hasOlder 恒为 false；「还有没有更早」由已加载基线决定，不得被增量页覆盖。
+test("#68 F-4 契约：增量响应 hasOlder 恒 false，「还有更早」跟随已加载基线", async () => {
+  const { fetchImpl } = makeApi({
+    tail: makePage([entry(101), entry(102)], { hasOlder: true }),
+    newer: { "after:102": makePage([entry(201)], { hasOlder: false }) },
+  });
+  const { loadConversationDetail } = makeRuntime(fetchImpl);
+  const first = await loadConversationDetail("9");
+  assert.equal(first.hasOlder, true, "尾部报「还有更早」");
+  const merged = await loadConversationDetail("9", { force: true });
+  assert.equal(merged.hasOlder, true, "增量响应的 hasOlder=false 不得抹掉基线的「还有更早」");
+  assert.deepEqual(idsOf(merged), [101, 102, 201]);
 });

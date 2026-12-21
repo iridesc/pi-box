@@ -440,7 +440,9 @@ test("harness installs custom tasks and can start its recovery scheduler", async
 
 // ── 会话历史读取（/api/conversation）────────────────────────────────────────
 
-const { loadConversationDetail, loadAllDetailEntries } = await import("../src/routes.mjs");
+const { loadConversationDetail } = await import("../src/routes.mjs");
+// 全量重建 helper 在测试侧（票 #68 F-6）：线上读路径不走它。
+const { loadAllDetailEntries } = await import("./helpers/load-all-detail-entries.mjs");
 
 test("loadConversationDetail：默认返回尾部一页并映射字段（旧的全量语义已下线）", async () => {
   const stub = {

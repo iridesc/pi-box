@@ -22,7 +22,7 @@ await writeFile(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
 const { initProvider, getFaux } = await import("../src/model.mjs");
 const { saveAgentFile, saveAssistantFile } = await import("../src/agents.mjs");
 const { createHarness, boxSnapshot } = await import("../src/harness.mjs");
-const { loadAllDetailEntries } = await import("../src/routes.mjs");
+const { loadAllDetailEntries } = await import("./helpers/load-all-detail-entries.mjs");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai/providers/faux");
 
