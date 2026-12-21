@@ -689,6 +689,36 @@ export function deriveAgentStatus(live, { queued = false } = {}) {
   return "running";
 }
 
+/** 停放槽状态集合：槽已发起但还没在跑（pending / 挂起等待 / 定时停放）。 */
+const PARKED_SLOT_STATUSES = new Set(["pending", "sleeping", "waiting"]);
+
+/**
+ * 票 #339 AC-3：`statusDetail` 判据（纯函数）。
+ * run 活跃 + 存在停放的 subagent 派发槽 + 没有任何 running 槽 → "waiting-subagent"
+ * （主会话在等子会话回流，而不是等普通工具结果）；其余一律 null。
+ * 只加派生字段，不改 status 取值与状态枚举。
+ */
+export function deriveStatusDetail(live) {
+  if (!live?.run) return null;
+  const tools = live.tools ?? [];
+  const parkedSubagent = tools.some((t) => t.name === "subagent" && PARKED_SLOT_STATUSES.has(t.status));
+  if (parkedSubagent && !tools.some((t) => t.status === "running")) return "waiting-subagent";
+  return null;
+}
+
+// 票 #339 AC-2：statusSince 的内存账本（conversationId → {status, since}）。
+// 进程重启后账本为空，首轮回落 now；持久化不在本票范围（已知语义，留 follow-up）。
+const statusSinceLedger = new Map();
+
+/** 会话当前状态的起始时刻：与账本里上一轮状态不同（或账本无记录）则记 now，相同则沿用旧值。 */
+export function statusSinceOf(conversationId, status, now = Date.now()) {
+  const key = String(conversationId);
+  const prev = statusSinceLedger.get(key);
+  if (prev && prev.status === status) return prev.since;
+  statusSinceLedger.set(key, { status, since: now });
+  return now;
+}
+
 /** 状态活跃度排序：取「最活跃的那个会话」代表一个 Agent / 助理（排队中高于 running）。 */
 const ACTOR_STATUS_RANK = { queued: 5, running: 4, "waiting-tool": 3, pending: 2, idle: 1 };
 
@@ -895,6 +925,8 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
         meta,
         // AC-10：排队等额度的会话是独立一档状态（queued），与 running / waiting-tool / idle 区分开。
         status: deriveAgentStatus(live, { queued: gate?.isQueued(id) === true }),
+        // 票 #339 AC-3：等待细分（等子会话 vs 等工具）在 live 还在手上时算好。
+        statusDetail: deriveStatusDetail(live),
         // 票 #211「模型运行」视图需要的字段：目标模型 / 活跃运行 / 活跃压缩 /
         // 运行记录关联键。都放在内部 info 里，不进会话摘要（快照瘦身守卫）。
         model: agent?.model?.provider && agent?.model?.modelId
@@ -947,6 +979,11 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
       // 票 #149 AC-4：「人类介入过」标记随快照下发；旧会话缺字段按 false（未介入）读。
       humanIntervened: meta.humanIntervened ?? false,
       status: info.status ?? "idle",
+      // 票 #339 AC-1：模型（"provider/modelId" 或 null）与状态起始时刻 / 等待细分，
+      // 供活跃会话弹窗气泡显示。statusSince 走内存账本（AC-2），每轮算完 status 后维护。
+      model: info.model ?? null,
+      statusSince: statusSinceOf(c.id, info.status ?? "idle"),
+      statusDetail: info.statusDetail ?? null,
     };
   });
   const projects = await listProjects();

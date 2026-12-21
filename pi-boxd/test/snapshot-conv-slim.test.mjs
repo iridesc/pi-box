@@ -162,6 +162,7 @@ test("#167：非法 cursor 按 0 处理，limit 越界被夹取", async () => {
 
 test("#167 AC-1：1095 会话规模下会话部分从 ~420KB 进入 100KB 量级", () => {
   // 与真实摘要同形状（字段集同 buildBoxSnapshotParts 的输出）的合成数据。
+  // 票 #339：补 model / statusSince / statusDetail 三个短字段，量级断言不变。
   const build = (n) => Array.from({ length: n }, (_, i) => ({
     id: String(i + 1),
     owner: null,
@@ -178,6 +179,9 @@ test("#167 AC-1：1095 会话规模下会话部分从 ~420KB 进入 100KB 量级
     createdAt: 1_700_000_000_000 + i * 60_000,
     humanIntervened: i % 10 === 0,
     status: "idle",
+    model: null,
+    statusSince: 1_700_000_000_000 + i * 60_000,
+    statusDetail: null,
   }));
   const full = build(1095);
   const slim = selectSnapshotConversations(full);
