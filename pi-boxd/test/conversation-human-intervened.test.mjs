@@ -30,7 +30,7 @@ assert.ok(process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())
   && !process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd"), "DATA_DIR 未隔离，拒绝执行");
 
 const { buildExtraRoutes } = await import("../src/routes.mjs");
-const { boxSnapshotParts } = await import("../src/harness.mjs");
+const { boxSnapshotParts } = await import("../src/box-snapshot.mjs");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 const { setConversationMeta } = await import("../src/conversation-meta.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");

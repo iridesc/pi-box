@@ -16,7 +16,8 @@ await mkdir(join(root, "meta"), { recursive: true });
 const { makeSubagentTool, Subagents, migrateSubagents, currentSessionOf, allSessionsOf } = await import("../src/subagent-extension.mjs");
 const { saveAgentFile } = await import("../src/agents.mjs");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
-const { backfillLegacySpawnedSessions, renameAgentReferences, syncSubagentInstances } = await import("../src/harness.mjs");
+const { backfillLegacySpawnedSessions } = await import("../src/box-snapshot.mjs");
+const { renameAgentReferences, syncSubagentInstances } = await import("../src/harness.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");
 
 test.after(async () => {

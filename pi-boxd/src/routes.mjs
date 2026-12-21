@@ -15,7 +15,9 @@ import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProv
 import { parseMaxRetries, maxRetriesFromConfig } from "./retry-backoff.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, validateAgentCandidate, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
-import { conversationContextSummary, queryConversationSummaries, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig, modelGateOf } from "./harness.mjs";
+import { createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
+import { conversationContextSummary, queryConversationSummaries } from "./box-snapshot.mjs";
+import { modelGateOf } from "./model-gate-handle.mjs";
 import { ConversationMeta, setConversationMeta } from "./extension.mjs";
 import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
 import { mcpConfigCacheStats } from "./mcp-config-cache.mjs";

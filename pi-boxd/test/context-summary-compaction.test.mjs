@@ -34,7 +34,8 @@ if (process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd")) {
 
 const { initProvider } = await import("../src/model.mjs");
 const { saveAssistantFile, resolveCompactionSettings } = await import("../src/agents.mjs");
-const { createHarness, conversationContextSummary } = await import("../src/harness.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+const { conversationContextSummary } = await import("../src/box-snapshot.mjs");
 const { createProjectConversation, ensureProjectConversation } = await import("../src/project-conversation.mjs");
 
 const { AgentDoc } = await import("@earendil-works/pi-durable");

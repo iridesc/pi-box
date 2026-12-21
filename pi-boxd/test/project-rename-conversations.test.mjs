@@ -27,7 +27,8 @@ await mkdir(join(root, "meta"), { recursive: true });
 await writeFile(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
 
 const { initProvider } = await import("../src/model.mjs");
-const { createHarness, boxSnapshot } = await import("../src/harness.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+const { boxSnapshot } = await import("../src/box-snapshot.mjs");
 const { createProjectConversation, ensureProjectConversation } = await import("../src/project-conversation.mjs");
 
 const { buildExtraRoutes } = await import("../src/routes.mjs");

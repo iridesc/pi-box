@@ -44,7 +44,8 @@ assert.ok(!DATA_DIR.includes("/home/agent/.pi-boxd"), "绝不能指向生产数�
 
 const { initProvider, getFaux } = await import("../src/model.mjs");
 const { saveAssistantFile } = await import("../src/agents.mjs");
-const { boxSnapshot, createRoleConversation } = await import("../src/harness.mjs");
+const { createRoleConversation } = await import("../src/harness.mjs");
+const { boxSnapshot } = await import("../src/box-snapshot.mjs");
 const { bootRuntime, getRuntime, restartRuntime, startCleanupScheduler } = await import("../src/runtime.mjs");
 const { loadPendingDestroy, markConversationDestroyed, markProjectDestroyed, cleanDestroyedProjects } = await import("../src/project-destroy.mjs");
 const { defineTask } = await import("@earendil-works/pi-durable");

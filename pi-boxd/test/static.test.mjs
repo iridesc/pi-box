@@ -106,8 +106,8 @@ test("目录穿越被拒绝并回落", async () => {
 
 // ── 快照瘦身（P2-2）：确保未被前端使用的重字段不回到 SSE/state 里 ──────────
 test("boxSnapshot 不下发会话级 instructions/cwd/scheduleRunId", async () => {
-  const { boxSnapshot } = await import("../src/harness.mjs");
-  const src = await import("node:fs/promises").then((fs) => fs.readFile("src/harness.mjs", "utf8"));
+  const { boxSnapshot } = await import("../src/box-snapshot.mjs");
+  const src = await import("node:fs/promises").then((fs) => fs.readFile("src/box-snapshot.mjs", "utf8"));
   // 会话对象里只允许保留前端实际读取的字段（结构断言，避免真实快照依赖）。
   const start = src.indexOf("const conversations = records.map");
   assert.ok(start >= 0, "应能在 boxSnapshot 中定位会话摘要构造处");

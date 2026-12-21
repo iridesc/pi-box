@@ -1,7 +1,7 @@
 // 上下文占用摘要：实测优先、没有实测才全估算；图片按字节单列。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { summarizeContext } from "../src/harness.mjs";
+import { summarizeContext } from "../src/box-snapshot.mjs";
 
 const user = (text) => ({ role: "user", content: text });
 const assistant = (text, usage) => ({ role: "assistant", content: [{ type: "text", text }], usage });

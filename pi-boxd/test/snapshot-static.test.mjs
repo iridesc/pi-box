@@ -21,7 +21,7 @@ await mkdir(join(root, "meta"), { recursive: true });
 
 const { getStaticBlocks, invalidateStaticCache, staticCacheStats, buildStaticBlocks } =
   await import("../src/snapshot-cache.mjs");
-const { boxSnapshot, boxSnapshotParts } = await import("../src/harness.mjs");
+const { boxSnapshot, boxSnapshotParts } = await import("../src/box-snapshot.mjs");
 const { projectCwd } = await import("../src/paths.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
@@ -114,7 +114,7 @@ test("会话扫描分页取完：超过 1000 条不截断（AC-4；票 #167 后�
   // 扫描不截断的原意（#57 AC-4）改由游标接口翻页拉全验证。
   assert.ok(parts.dynamic.conversations.length <= 60, `快照应瘦身，实际 ${parts.dynamic.conversations.length}`);
   assert.equal(parts.dynamic.convCoverage.total, 1205, "coverage 应报全量总数");
-  const { queryConversationSummaries } = await import("../src/harness.mjs");
+  const { queryConversationSummaries } = await import("../src/box-snapshot.mjs");
   const seen = [];
   let cursor = null;
   for (;;) {
