@@ -14,7 +14,7 @@ import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProv
 // 票 #205：/api/settings 的 retry 读写校验复用票 #203 的单一事实源。
 import { parseMaxRetries, maxRetriesFromConfig } from "./retry-backoff.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, resolveAgentTools, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeSessionMode, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, validateAgentCandidate, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { conversationContextSummary, queryConversationSummaries, createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig, modelGateOf } from "./harness.mjs";
 import { ConversationMeta, setConversationMeta } from "./extension.mjs";
 import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
@@ -52,7 +52,6 @@ import { loadConversationDetail } from "./conversation-detail-read.mjs";
 import { ICON_MAX_BYTES, clearBrandingIcons, saveBrandingIcon } from "./branding-icons.mjs";
 
 const NAME_RE = /^[a-zA-Z0-9_-]+$/;
-const AGENT_NAME_RE = /^[\p{L}\p{N}_-]+$/u;
 
 const sleep = (ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); t.unref?.(); });
 
@@ -1221,128 +1220,26 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           res.end(JSON.stringify({ project, agents: await listAgentTree(project), compactionDefaults: DEFAULT_COMPACTION }));
           return;
         }
-        const { project: rawProject, name, oldName, oldPath, path: agentPath, scope = "project", model: m, tools: rawTools, mcps, mcpTools, skills, reports, instructions, icon, sessionMode: rawSessionMode, compaction: rawCompaction } = await readBody(req);
-        // 票 #284：旧配置里的 spawnSession 键不再是入参，传了也静默忽略（不报错）。
-        // 票 #156：scope=meta 与业务项目走同一套 API，项目固定为元项目。
-        const project = scope === "meta" ? META_PROJECT : rawProject;
-        // 派发工具由系统按“有无直属 Agent”自动装配（票 #8），不写进角色配置；
-        // 旧文件/前端锁定项里带 subagent 时落盘前统一剔除。
-        const tools = Array.isArray(rawTools) ? rawTools.filter((toolName) => toolName !== "subagent") : rawTools;
-        if (!name || !AGENT_NAME_RE.test(name)) {
-          res.writeHead(400);
-          res.end(JSON.stringify({ error: "Agent 名只能含中文或其他语言的字母、数字、-、_" }));
-          return;
-        }
-        // 路径合法性统一走 agent-paths.mjs（与读/写/派发同一处实现）。
-        if (agentPath !== undefined && agentPath !== null) {
-          try {
-            normalizeAgentPath(agentPath);
-          } catch (error) {
-            res.writeHead(400, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ error: error.message }));
-            return;
-          }
-        }
-        if (scope === "project" && !project) {
-          res.writeHead(400);
-          res.end(JSON.stringify({ error: "项目级 agent 需要 project 参数" }));
-          return;
-        }
-        // 上级必须真实存在：定义 key 的路径是层级的唯一事实来源，写进一个不存在的上级
-        // 只会造出孤儿定义（树会标 parentMissing）。新建嵌套 Agent 时当场拒绝。
-        // 票 #156：元项目与业务项目同一规则（不再有 scope=meta 禁写特例）。
-        if (scope !== "global" && agentPath?.includes("/")) {
-          const parentPath = agentPath.slice(0, agentPath.lastIndexOf("/"));
-          const tree = await listAgentTree(project);
-          const parent = tree.find((node) => node.path === parentPath);
-          if (!parent || parent.parentMissing) {
-            res.writeHead(400, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ error: `上级 Agent “${parentPath}”不存在；请先创建它，或选择其它上级` }));
-            return;
-          }
-        }
-        if (!instructions?.trim()) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "提示词不能为空" }));
-          return;
-        }
+        // 候选校验的单一入口在 agents 模块（票 #323）：路由层不内联规则，
+        // 只把抛出的错误映射成 400 + JSON 错误消息；校验全部通过后才落盘。
+        let candidate;
         try {
-          validateModelRef(m);
-          resolveAgentTools(tools, [], null, { role: "agent" });
-          validateAgentConfig({ tools, mcps, mcpTools, reports, skills, role: "agent" });
-          // 会话模式声明（票 #284）：非法取值当场报错并说明合法取值。
-          normalizeSessionMode(rawSessionMode);
-          // 自动压缩配置（票 #113 AC-1）：开关 + 三个百分比，百分比必须是 1~99 的整数（端点 0/100 拒绝，与解析层同口径）。
-          normalizeCompactionInput(rawCompaction);
+          candidate = await validateAgentCandidate(await readBody(req));
         } catch (error) {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: error.message }));
           return;
         }
-        const mcpConfig = await loadMcpConfig();
-        const availableMcps = new Set(
-          Object.entries(mcpConfig.mcpServers ?? {})
-            .filter(([, config]) => config.enabled !== false)
-            .map(([mcpName]) => mcpName),
-        );
-        const invalidMcps = Array.isArray(mcps) ? mcps.filter((mcp) => !availableMcps.has(mcp)) : [];
-        if (invalidMcps.length > 0) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: `MCP 不存在或已停用：${invalidMcps.join(", ")}` }));
-          return;
-        }
+        const { name, scope, project, fields } = candidate;
         try {
-          // skill 必须先解析成功；引用了不存在的定义直接拒绝，避免角色静默失效。
-          const { skills: resolvedSkills, missing, invalid } = await resolveSkills(skills, project);
-          if (missing.length > 0) {
-            throw new Error(`未知 Skill：${missing.join(", ")}（请先在系统设置 → Skills 中上传）`);
-          }
-          if (invalid.length > 0) {
-            throw new Error(`Skill 定义非法：${invalid.map((item) => `${item.name}（${item.error}）`).join("; ")}`);
-          }
-          ensureSkillReadTool(
-            resolveAgentTools(tools, Array.isArray(mcps) ? mcps : [], mcpTools, { role: "agent" }),
-            resolvedSkills.length,
-          );
-          // 报告组绑定：必须是已存在的组，避免 agent 写了拼错的 slug 才发现。
-          // 所有校验必须在任何迁移/落盘之前完成，避免失败时留下半提交状态。
-          let resolvedReports = null;
-          if (Array.isArray(reports)) {
-            const known = new Set((await listReportGroups(project)).map((group) => group.slug));
-            const unknown = reports.filter((slug) => !known.has(slug));
-            if (unknown.length > 0) {
-              throw new Error(`报告组不存在：${unknown.join(", ")}（请先在左栏「报告」里创建）`);
-            }
-            resolvedReports = reports;
-          } else if (reports === null) {
-            resolvedReports = null;
-          }
-          // 改名 / 改上级统一走子树迁移：定义文件 + 整个下级目录一起搬家，层级关系不变。
-          // 目标已存在时 renameAgentSubtree 直接拒绝，不覆盖既有定义。
-          const normalizedIcon = icon === undefined ? undefined : normalizeIcon(icon);
-          const sessionMode = normalizeSessionMode(rawSessionMode);
-          // 未传 compaction（undefined）= 保留文件里已有的配置（票 #113 AC-3）；显式 null = 清空。
-          const compaction = normalizeCompactionInput(rawCompaction);
           // 改名 / 改上级、落盘、会话引用迁移、配置同步与失败回滚统一由 agents 模块负责。
           const file = await saveAgentWithRollback(project, {
             name,
             scope,
-            agentPath: agentPath ?? null,
-            oldName,
-            oldPath,
-            fields: {
-              model: m,
-              // tools 缺失 → 空数组落盘（显式模型：没有就是没有）
-              tools: Array.isArray(tools) ? tools : [],
-              mcps: Array.isArray(mcps) ? mcps : [],
-              mcpTools: Array.isArray(mcpTools) && mcpTools.length > 0 ? mcpTools : null,
-              skills: Array.isArray(skills) ? skills : null,
-              reports: resolvedReports,
-              icon: normalizedIcon,
-              sessionMode,
-              compaction,
-              instructions,
-            },
+            agentPath: candidate.agentPath,
+            oldName: candidate.oldName,
+            oldPath: candidate.oldPath,
+            fields,
             migrateReferences: (from, to) => renameAgentReferences(harness, { scope, projectName: project, oldPath: from, newPath: to }),
             sync: ({ agentName }) => syncAfterConfigChange(harness, { scope, projectName: project, agentName }),
           });
