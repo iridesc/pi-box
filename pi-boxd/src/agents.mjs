@@ -7,10 +7,11 @@
 //   层级语义不变：路径层级决定父子关系（ADR-0001，介质从目录变为 family key）。
 import { readdir, readFile, writeFile, mkdir, unlink, stat } from "node:fs/promises";
 import { join, dirname } from "node:path";
+import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { PROJECTS_DIR, META_PROJECT, META_DIR } from "./paths.mjs";
-import { currentModel, models, resolveModelRef } from "./model.mjs";
+import { currentModel, models, resolveModelRef, configSourceIdsFor } from "./model.mjs";
+import { loadMcpConfig, loadConfig, THINKING_LEVELS, isThinkingLevel, modelThinkingLevelOf } from "./io.mjs";
 import { AGENT_SEGMENT_RE, assertDirectChild, canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { loadMcpConfig } from "./io.mjs";
 import { resolveSkills } from "./skills.mjs";
 import { listGroups as listReportGroups } from "./reports.mjs";
 import { buildHeredityChain, renderAgentHeredityPrompt } from "./heredity.mjs";
@@ -111,6 +112,65 @@ export function sessionModeSummary(mode) {
     case "reuse": return "倾向复用";
     default: return "未指定";
   }
+}
+
+// ── 思考等级（票 #307，父 spec #306） ────────────────────────────────
+// 单值枚举 THINKING_LEVELS（io.mjs 是唯一事实源，与 pi-ai 的取值一致）：
+// 模型级默认写在 config.json（自建来源 models[] 条目的 thinkingLevel；内置来源
+// 启用模型走顶层 modelThinkingLevels 表），Agent / 助理定义上的 thinkingLevel 覆盖它。
+// 解析顺序：Agent 定义 → 目标模型默认 → "off"，再用 clampThinkingLevel 钳到模型支持的等级。
+
+/** 规范化思考等级取值（保存路径，与 normalizeSessionMode 同风格）：
+ *  - undefined = 未传（调用方据此保留旧值，见 normalizeDefInput）；
+ *  - null / 空串 = 清除（未设置 = 跟随模型默认）；
+ *  - 合法枚举 = trim 后原样返回；
+ *  - 其它 = 报错并列出合法取值。 */
+export function normalizeThinkingLevel(value) {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+  if (!THINKING_LEVELS.includes(raw)) {
+    throw new Error(`thinkingLevel 取值非法：“${raw}”。合法取值：${THINKING_LEVELS.join("、")}（或留空表示未设置）`);
+  }
+  return raw;
+}
+
+/** 目标模型的模型级默认思考等级（票 #307 AC-1/AC-3）：
+ *  先查顶层 modelThinkingLevels 表，再查自建来源 models[] 条目的 thinkingLevel；
+ *  都未配置 → null（解析层最终落 "off"）。 */
+export async function modelDefaultThinkingLevel(modelRef) {
+  if (!modelRef?.provider || !modelRef?.modelId) return null;
+  const cfg = await loadConfig();
+  const candidates = configSourceIdsFor(modelRef.provider);
+  const tableLevel = modelThinkingLevelOf(cfg, modelRef.provider, modelRef.modelId, candidates);
+  if (tableLevel !== null) return tableLevel;
+  for (const candidate of candidates) {
+    const entry = cfg.providers?.[candidate];
+    const model = (entry?.models ?? []).find((m) => m?.id === modelRef.modelId);
+    if (isThinkingLevel(model?.thinkingLevel)) return model.thinkingLevel.trim();
+  }
+  return null;
+}
+
+/** 解析会话的思考等级（票 #307 AC-3）：
+ *  agent 定义 thinkingLevel → 目标模型默认 thinkingLevel → "off"，
+ *  再用 clampThinkingLevel 钳到该模型支持的等级（模型不支持 reasoning 时只有 "off"）；
+ *  取不到模型（未注册等）时回落 "off"。 */
+export async function resolveThinkingLevel(def, modelRef) {
+  let model = null;
+  if (modelRef?.provider && modelRef?.modelId) {
+    try {
+      model = models.getModel(modelRef.provider, modelRef.modelId);
+    } catch {
+      model = null;
+    }
+  }
+  if (!model) return "off";
+  const level = isThinkingLevel(def?.thinkingLevel)
+    ? def.thinkingLevel.trim()
+    : (await modelDefaultThinkingLevel(modelRef)) ?? "off";
+  return clampThinkingLevel(model, level);
 }
 
 /** 解析 frontmatter 里的 heredity 字段（遗传提示词，票 #89）。
@@ -419,7 +479,7 @@ export function compactionForModel(def, modelRef) {
  *  旧配置里残留的 spawnSession 键（票 #284 已删除该字段）不在解析范围内，静默忽略。 */
 export function parseAgentDef(md) {
   const m = md.match(/^---\r?\n([\s\S]*?)(?:\r?\n)?---(?:\r?\n)?([\s\S]*)$/);
-  if (!m) return { model: null, tools: null, mcps: null, mcpTools: null, skills: null, agents: null, reports: null, sessionMode: null, heredity: null, icon: null, compaction: {}, instructions: md.trim() };
+  if (!m) return { model: null, tools: null, mcps: null, mcpTools: null, skills: null, agents: null, reports: null, sessionMode: null, thinkingLevel: null, heredity: null, icon: null, compaction: {}, instructions: md.trim() };
   const fm = {};
   for (const line of m[1].split("\n")) {
     const kv = line.match(/^(\w+):\s*(.+)$/);
@@ -429,12 +489,12 @@ export function parseAgentDef(md) {
     const a = s?.match(/\[([^\]]*)\]/);
     return a ? a[1].split(",").map((x) => x.trim()).filter(Boolean) : null;
   };
-  return { model: fm.model || null, tools: arr(fm.tools), mcps: arr(fm.mcps), mcpTools: arr(fm.mcpTools), skills: arr(fm.skills), agents: arr(fm.agents), reports: arr(fm.reports), sessionMode: fm.sessionMode || null, heredity: parseHeredityField(fm.heredity), locked: /^true$/i.test(fm.locked ?? ""), icon: fm.icon || null, compaction: parseCompactionFields(fm), instructions: m[2].trim() };
+  return { model: fm.model || null, tools: arr(fm.tools), mcps: arr(fm.mcps), mcpTools: arr(fm.mcpTools), skills: arr(fm.skills), agents: arr(fm.agents), reports: arr(fm.reports), sessionMode: fm.sessionMode || null, thinkingLevel: fm.thinkingLevel || null, heredity: parseHeredityField(fm.heredity), locked: /^true$/i.test(fm.locked ?? ""), icon: fm.icon || null, compaction: parseCompactionFields(fm), instructions: m[2].trim() };
 }
 
 /** 序列化回 .md（保存到文件）
  * icon 是纯展示用的 emoji，放在 frontmatter 首行便于人工阅读与修改。 */
-export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, agents, reports, locked, icon, sessionMode, heredity, compaction, instructions }) {
+export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, agents, reports, locked, icon, sessionMode, thinkingLevel, heredity, compaction, instructions }) {
   const fm = [];
   if (icon) fm.push(`icon: ${icon}`);
   if (m) fm.push(`model: ${m}`);
@@ -457,6 +517,8 @@ export function serializeAgentDef({ model: m, tools, mcps, mcpTools, skills, age
   if (heredity?.length) fm.push(`heredity: ${JSON.stringify(heredity)}`);
   // 会话模式声明（票 #284）：未设置不落盘（= 未指定）。
   if (sessionMode) fm.push(`sessionMode: ${sessionMode}`);
+  // 思考等级（票 #307）：未设置不落盘（= 跟随模型默认）。
+  if (thinkingLevel) fm.push(`thinkingLevel: ${thinkingLevel}`);
   if (locked) fm.push(`locked: true`);
   const body = (instructions ?? "").trim();
   return fm.length ? `---\n${fm.join("\n")}\n---\n\n${body}\n` : `${body}\n`;
@@ -593,6 +655,7 @@ export async function listAgentTree(projectName) {
       skills: def.skills ?? null,
       reports: def.reports ?? null,
       sessionMode: def.sessionMode ?? null,
+      thinkingLevel: def.thinkingLevel ?? null,
       heredity: def.heredity ?? null,
       compaction: def.compaction ?? {},
       locked: !!def.locked,
@@ -736,6 +799,7 @@ export async function loadAssistant(projectName) {
       skills: null,
       agents: [],
       reports: null,
+      thinkingLevel: null,
       heredity: null,
       compaction: {},
       icon: null,
@@ -754,6 +818,7 @@ export async function loadAssistant(projectName) {
     skills: def.skills ?? null,
     agents: def.agents ?? [],
     reports: def.reports ?? null,
+    thinkingLevel: def.thinkingLevel ?? null,
     heredity: def.heredity ?? null,
     compaction: def.compaction ?? {},
     icon: def.icon ?? null,
@@ -897,6 +962,7 @@ export async function validateAgentCandidate(raw) {
     icon,
     sessionMode: rawSessionMode,
     heredity: rawHeredity,
+    thinkingLevel: rawThinkingLevel,
     compaction: rawCompaction,
   } = raw ?? {};
 
@@ -940,6 +1006,9 @@ export async function validateAgentCandidate(raw) {
   const sessionMode = normalizeSessionMode(rawSessionMode);
   // 遗传提示词（票 #387 AC-4）：非法输入当场报错；undefined 透传，由存储层保留旧值。
   const heredity = normalizeHeredity(rawHeredity);
+  // 思考等级（票 #307 AC-2）：undefined = 保留原值；null / 空串 = 清除；
+  // 合法枚举 = 显式值；非法取值当场报错并列出合法取值。
+  const thinkingLevel = normalizeThinkingLevel(rawThinkingLevel);
   // 自动压缩配置（票 #113 AC-1）：开关 + 三个百分比，百分比必须是 1~99 的整数。
   const compaction = normalizeCompactionInput(rawCompaction);
 
@@ -997,6 +1066,7 @@ export async function validateAgentCandidate(raw) {
       icon: icon === undefined ? undefined : normalizeIcon(icon),
       sessionMode,
       heredity,
+      thinkingLevel,
       compaction,
       instructions,
     },

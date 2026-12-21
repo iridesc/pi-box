@@ -36,6 +36,7 @@ import {
   resolveAssistantTools,
   resolveSessionToolsForAgent,
   compactionForModel,
+  resolveThinkingLevel,
 } from "./agents.mjs";
 import { setAssistantRequiredTools, setMcpToolsByServer, setToolCatalog } from "./tool-catalog.mjs";
 import { exclusionReason, pendingDestroyState } from "./project-destroy.mjs";
@@ -292,11 +293,14 @@ export async function createRoleConversation(harness, projectName, actorType, ac
     const agents = await listAgents(projectName);
     const assistantModel = resolveAgentModel(assistant.model);
     const assistantCompaction = compactionFor(assistant, assistantModel);
+    // 票 #307：思考等级按「定义 → 模型默认 → off」解析并钳位后写进会话。
+    const assistantThinking = await resolveThinkingLevel(assistant, assistantModel);
     config = {
       model: assistantModel,
       instructions: await assistantInstructions(projectName, assistant, agents),
       tools: resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools),
       cwd,
+      thinkingLevel: assistantThinking,
       ...(assistantCompaction ? { compaction: assistantCompaction } : {}),
     };
     // 票 #179 AC-7：助理角色的 actorName 同样取定义里的当前名字。
@@ -312,11 +316,14 @@ export async function createRoleConversation(harness, projectName, actorType, ac
     }
     const agentModel = resolveAgentModel(def.model);
     const agentCompaction = compactionFor(def, agentModel);
+    // 票 #307：同助理分支，解析后的思考等级写进会话。
+    const agentThinking = await resolveThinkingLevel(def, agentModel);
     config = {
       model: agentModel,
       instructions: def.instructions,
       tools: await resolveSessionToolsForAgent(projectName, def.path, def),
       cwd,
+      thinkingLevel: agentThinking,
       ...(agentCompaction ? { compaction: agentCompaction } : {}),
     };
     resolvedActorName = def.name;
@@ -425,6 +432,8 @@ async function syncProjectAssistant(harness, projectName, scope = new ConfigSync
   const assistantModel = resolveAgentModel(assistant.model);
   const assistantTools = resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools);
   const assistantCompaction = compactionFor(assistant, assistantModel);
+  // 票 #307 AC-5：同步时重算思考等级，已有会话立即按新解析值生效。
+  const assistantThinking = await resolveThinkingLevel(assistant, assistantModel);
   const records = await scope.candidates();
   let n = 0;
   for (const rec of records) {
@@ -445,6 +454,8 @@ async function syncProjectAssistant(harness, projectName, scope = new ConfigSync
       instructions,
       model: assistantModel,
       tools: assistantTools,
+      // 票 #307 AC-5：思考等级随同步写入（解析层兜底 "off"，总能给出确定值）。
+      thinkingLevel: assistantThinking,
       // 票 #112 AC-2 / AC-5：定义改了压缩配置 → 同步时写入新换算值；未启用时不传（不改动会话既有配置）。
       ...(assistantCompaction ? { compaction: assistantCompaction } : {}),
     }), context);
@@ -460,6 +471,8 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
   const tools = await resolveSessionToolsForAgent(projectName, agentName, def);
   const agentModel = resolveAgentModel(def.model);
   const agentCompaction = compactionFor(def, agentModel);
+  // 票 #307 AC-5：同步时重算思考等级，已有会话立即按新解析值生效。
+  const agentThinking = await resolveThinkingLevel(def, agentModel);
   const records = await scope.candidates();
 
   const targets = [];
@@ -497,6 +510,8 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
         instructions: def.instructions,
         model: agentModel,
         tools,
+        // 票 #307 AC-5：思考等级随同步写入（解析层兜底 "off"，总能给出确定值）。
+        thinkingLevel: agentThinking,
         // 票 #112 AC-2 / AC-5：同步时重算并写入压缩配置；未启用时不传（不改动会话既有配置）。
         ...(agentCompaction ? { compaction: agentCompaction } : {}),
       }),
@@ -541,6 +556,8 @@ async function snapshotConversationConfigs(harness, projects, scope = new Config
         tools: agent.tools ?? null,
         // 票 #112：压缩配置也是会话配置的一部分，同步失败回滚时一并恢复（null = 清除持久化的 compaction）。
         compaction: agent.compaction ?? null,
+        // 票 #307：思考等级同理（null = 清除，回到 configure 的「未设置」默认 off）。
+        thinkingLevel: agent.thinkingLevel ?? null,
       },
     });
   }

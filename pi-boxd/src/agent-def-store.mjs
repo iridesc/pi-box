@@ -33,6 +33,7 @@ import { canonicalAgentPath } from "./agent-paths.mjs";
 import {
   parseAgentDef,
   normalizeSessionMode,
+  normalizeThinkingLevel,
   normalizeHeredity,
   normalizeCompaction,
 } from "./agents.mjs";
@@ -193,6 +194,10 @@ function normalizeDefInput(existing, input) {
   const sessionMode = input.sessionMode === undefined
     ? existing?.sessionMode ?? null
     : normalizeSessionMode(input.sessionMode);
+  // 思考等级（票 #307）：undefined = 保留现有；null / 空串 = 清除（未设置）；合法枚举 = 显式值。
+  const thinkingLevel = input.thinkingLevel === undefined
+    ? existing?.thinkingLevel ?? null
+    : normalizeThinkingLevel(input.thinkingLevel);
   const heredity = input.heredity === undefined
     ? existing?.heredity ?? null
     : normalizeHeredity(input.heredity);
@@ -217,6 +222,7 @@ function normalizeDefInput(existing, input) {
     reports: pick("reports"),
     locked: !!pick("locked"),
     sessionMode,
+    thinkingLevel,
     heredity,
     compaction,
     instructions: pick("instructions") ?? "",
@@ -410,6 +416,7 @@ function defFromFileText(text) {
     reports: def.reports ?? null,
     locked: !!def.locked,
     sessionMode: def.sessionMode ?? null,
+    thinkingLevel: def.thinkingLevel ?? null,
     heredity: def.heredity ?? null,
     compaction: def.compaction ?? {},
     instructions: def.instructions ?? "",

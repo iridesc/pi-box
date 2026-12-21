@@ -12,6 +12,7 @@ import {
   resolveAgentModel,
   resolveAssistantTools,
   compactionForModel,
+  resolveThinkingLevel,
   assistantDisplayName,
 } from "./agents.mjs";
 import { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
@@ -51,6 +52,8 @@ export async function createProjectConversation(harness, name, context) {
   const mainModel = resolveAgentModel(assistant.model);
   // 票 #112 AC-1：新建项目主会话按该模型的窗口换算压缩配置写入（未启用时 null = 不写）。
   const mainCompaction = compactionForModel(assistant, mainModel);
+  // 票 #307：主会话创建时写入解析后的思考等级（定义 → 模型默认 → off，并钳位）。
+  const mainThinkingLevel = await resolveThinkingLevel(assistant, mainModel);
   const conv = await harness.createConversation(
     {
       ownership: { kind: "ownerless" },
@@ -59,6 +62,7 @@ export async function createProjectConversation(harness, name, context) {
         instructions: await assistantInstructions(name, assistant, agents),
         tools: resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools),
         cwd,
+        thinkingLevel: mainThinkingLevel,
         ...(mainCompaction ? { compaction: mainCompaction } : {}),
       },
       init: (tx, conversationId) => setConversationMeta(tx, conversationId, {

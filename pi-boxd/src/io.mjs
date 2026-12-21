@@ -44,7 +44,20 @@ const prefsPath = join(DATA_DIR, "prefs.json");
 //   "modelLimits": { "local-qwen/qwen3-35b-a3b": { "maxConcurrency": 2 } }
 // 键是 provider/modelId；未配置 = 不限并发；非法值（0 / 负数 / 非数字）按不限处理而不是报错。
 // 归一化必须显式保留这个字段：v4 归一化只挑已知顶层字段，漏掉它会在下一次保存时被抹掉。
-const DEFAULT_CONFIG = { version: 4, defaultModel: null, providers: {}, modelLimits: {} };
+//
+// 顶层 modelThinkingLevels（票 #307）与 modelLimits 同形，是内置来源启用模型的
+// 「模型级默认思考等级」表（自建来源的默认写在 models[] 条目的 thinkingLevel 上）：
+//   "modelThinkingLevels": { "openai/gpt-5": "high" }
+// 取值必须是 THINKING_LEVELS 之一；未配置 = 未设置（解析层最终落 "off"）。
+// 同样必须显式保留：漏掉它会在下一次保存时被抹掉。
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+const DEFAULT_CONFIG = { version: 4, defaultModel: null, providers: {}, modelLimits: {}, modelThinkingLevels: {} };
+
+/** 值是否是合法思考等级（trim 后判枚举；非字符串一律 false）。 */
+export function isThinkingLevel(value) {
+  return typeof value === "string" && THINKING_LEVELS.includes(value.trim());
+}
 
 /** 自定义端点支持的协议（与 pi-ai 的 createProvider API 实现一一对应）。 */
 export const CUSTOM_APIS = ["openai-completions", "anthropic-messages"];
@@ -85,7 +98,7 @@ function normalizeModelDef(raw) {
   const input = Array.isArray(raw.input)
     ? [...new Set(raw.input.filter((x) => x === "text" || x === "image"))]
     : ["text"];
-  return {
+  const def = {
     ...raw,
     id,
     name: typeof raw.name === "string" ? raw.name : "",
@@ -94,6 +107,29 @@ function normalizeModelDef(raw) {
     contextWindow: positiveInt(raw.contextWindow, 128000),
     maxTokens: positiveInt(raw.maxTokens, 16384),
   };
+  // thinkingLevel（票 #307 AC-1）：合法则归一化保留，未配置不落值；
+  // 读取路径非法值丢弃（= 未设置，与 modelLimits 同口径），
+  // 保存路径的严格校验（400 + 合法取值列表）在路由层。
+  if (def.thinkingLevel !== undefined) {
+    if (isThinkingLevel(def.thinkingLevel)) def.thinkingLevel = def.thinkingLevel.trim();
+    else delete def.thinkingLevel;
+  }
+  return def;
+}
+
+/**
+ * modelThinkingLevels 归一化（票 #307 AC-1）：键 provider/modelId → 合法思考等级。
+ * 与 normalizeModelLimits 同口径：非法 / 空值丢弃（= 未设置），不报错。
+ */
+function normalizeModelThinkingLevels(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [rawKey, value] of Object.entries(raw)) {
+    const key = String(rawKey ?? "").trim();
+    if (!key || !isThinkingLevel(value)) continue;
+    out[key] = value.trim();
+  }
+  return out;
 }
 
 /**
@@ -214,11 +250,13 @@ function normalizeConfig(raw) {
       ),
       // 模型并发上限（票 #209 AC-1）：显式保留，非法值按不限（丢弃）。
       modelLimits: normalizeModelLimits(raw.modelLimits),
+      // 模型级默认思考等级（票 #307 AC-1）：显式保留，非法值按未设置（丢弃）。
+      modelThinkingLevels: normalizeModelThinkingLevels(raw.modelThinkingLevels),
     };
   }
   // version 3 / 2 / 1：一律按 v3 结构解释后迁移。
   if (raw && typeof raw === "object" && (raw.providers || raw.provider || raw.custom)) {
-    return { ...migrateV3(raw), modelLimits: normalizeModelLimits(raw.modelLimits) };
+    return { ...migrateV3(raw), modelLimits: normalizeModelLimits(raw.modelLimits), modelThinkingLevels: normalizeModelThinkingLevels(raw.modelThinkingLevels) };
   }
   return structuredClone(DEFAULT_CONFIG);
 }
@@ -276,6 +314,55 @@ export function dropSourceModelLimits(limits, provider) {
   const out = {};
   for (const [key, entry] of Object.entries(limits ?? {})) {
     if (!key.startsWith(prefix)) out[key] = entry;
+  }
+  return out;
+}
+
+/**
+ * 取某模型的模型级默认思考等级（票 #307）：未配置 → null。
+ * 键口径与 modelLimitOf 相同（候选来源 id 展开由调用方经 configSourceIdsFor 提供）。
+ */
+export function modelThinkingLevelOf(cfg, provider, modelId, candidateProviders = null) {
+  const table = cfg?.modelThinkingLevels;
+  if (!table || typeof table !== "object") return null;
+  const providers = Array.isArray(candidateProviders) && candidateProviders.length > 0
+    ? candidateProviders
+    : [provider];
+  for (const candidate of providers) {
+    const value = table[`${candidate ?? ""}/${modelId ?? ""}`];
+    if (isThinkingLevel(value)) return String(value).trim();
+  }
+  return null;
+}
+
+/**
+ * 把某来源的思考等级设置合并进 modelThinkingLevels 表（票 #307，与
+ * mergeSourceModelLimits 同形）：先去掉该来源的既有条目，再按最终可见模型列表
+ * 写入合法新值；空 / 非法 → 不写（= 未设置）；模型被移除 → 旧条目自然消失。
+ * raw 形状是来源作用域的 `{ 模型ID: 等级 }`。
+ */
+export function mergeSourceModelThinkingLevels(table, provider, modelIds, raw) {
+  const out = {};
+  const prefix = `${provider ?? ""}/`;
+  for (const [key, level] of Object.entries(table ?? {})) {
+    if (!key.startsWith(prefix)) out[key] = level;
+  }
+  for (const modelId of modelIds ?? []) {
+    const id = String(modelId ?? "").trim();
+    if (!id) continue;
+    const value = typeof raw?.[id] === "string" ? raw[id].trim() : raw?.[id];
+    if (!isThinkingLevel(value)) continue; // 空 / 非法 → 未设置（不写）；严格校验在路由层
+    out[`${prefix}${id}`] = String(value).trim();
+  }
+  return out;
+}
+
+/** 删掉某来源的全部思考等级条目（删除来源时用，票 #307）。 */
+export function dropSourceModelThinkingLevels(table, provider) {
+  const prefix = `${provider ?? ""}/`;
+  const out = {};
+  for (const [key, level] of Object.entries(table ?? {})) {
+    if (!key.startsWith(prefix)) out[key] = level;
   }
   return out;
 }
