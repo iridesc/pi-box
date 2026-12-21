@@ -1634,61 +1634,47 @@ body.mode-reports #file-upload-btn { display: none; }
 .active-agent-more:hover { background: #30363d; }
 .active-sessions-placeholder { color: #8b949e; font-size: 13px; margin: 0; }
 
-/* ─── 活跃会话弹窗（票 #96）：项目分区 + Agent 树 + 会话行 ─────────────────── */
-/* 树 + 会话行比单行文案宽，用专用宽度；内容多时由 .modal-body 滚动（AC-5 保位）。 */
+/* ─── 活跃会话弹窗（票 #96 / #340）：项目分区 + 会话树（节点=会话）+ 气泡 ─── */
+/* 树比单行文案宽，用专用宽度；内容多时由 .modal-body 滚动（AC-9 保位）。 */
 .modal-sessions { width: 460px; }
 .active-agent-node {
+  position: relative; /* 气泡锚点（票 #340） */
   display: flex; align-items: center; gap: 6px;
   padding: 3px 4px; font-size: 12px; min-width: 0;
 }
 .active-agent-node-icon { flex: 0 0 auto; }
 .active-agent-node-name { color: #c9d1d9; flex: 0 0 auto; }
-.active-agent-node-path {
-  color: #8b949e; font-size: 11px; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.active-agent-node-status {
-  margin-left: auto; flex: 0 0 auto;
-  font-size: 11px; color: var(--warn-fg); white-space: nowrap;
-}
-.active-agent-node-status.status-running { color: #3fb950; }
-/* 仅作结构骨架的祖先节点（AC-2）：变淡 + 无状态，与挂会话的节点区分。 */
+/* 仅作结构骨架的祖先节点（AC-2）：变淡、无状态圆点、不参与点击。 */
 .active-agent-node-skeleton { opacity: 0.55; }
 .active-agent-node-skeleton .active-agent-node-name { color: #8b949e; }
-.active-sessions-project {
-  display: flex; align-items: center; gap: 6px;
-  padding: 4px 2px; margin-top: 8px;
-  font-size: 13px; font-weight: 600; color: #c9d1d9;
-  border-bottom: 1px solid #21262d;
+/* 活跃会话节点（AC-4）：可点弹气泡。 */
+.active-agent-node-live { cursor: pointer; border-radius: 6px; }
+.active-agent-node-live:hover { background: #1f2937; }
+/* 状态圆点（AC-3）：queued / idle / running / waiting-tool 四档，沿用既有色板。 */
+.active-session-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  margin-left: auto; flex-shrink: 0;
 }
-.active-sessions-section:first-child .active-sessions-project { margin-top: 0; }
-.active-session-row {
-  display: flex; align-items: center; gap: 6px; width: 100%;
-  padding: 2px 4px 2px 22px;
-  background: transparent; border: none; border-radius: 4px;
-  font-family: inherit; font-size: 12px; color: #58a6ff;
-  text-align: left; cursor: pointer;
+.active-session-dot-idle { background: #58a6ff; }                    /* 蓝 */
+.active-session-dot-running { background: #3fb950; animation: agent-pulse 1s ease-in-out infinite; } /* 绿闪 */
+.active-session-dot-waiting-tool { background: var(--warn-fg); }     /* 黄 */
+.active-session-dot-queued { background: #6e7681; }                  /* 灰（排队=尚未起跑） */
+/* 气泡（AC-4 / AC-5）：会话 id + 标题 + 状态描述 + 持续时长 + 模型。 */
+.active-session-bubble {
+  position: absolute; top: calc(100% + 2px); left: 8px; z-index: 30;
+  display: flex; flex-direction: column; gap: 3px;
+  min-width: 210px; padding: 8px 10px;
+  background: #161b22; border: 1px solid #30363d; border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .4);
+  font-size: 12px; color: #c9d1d9;
 }
-.active-session-row:hover { background: #1f2937; }
-.active-session-row-id { color: #8b949e; flex: 0 0 auto; }
-.active-session-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* ── 活跃行的类型标签 / 排队位置与已等待时长 / 行尾状态（票 #277，
-   原模型运行弹窗 #211 的视觉口径挪进合并后的弹窗）── */
-.active-session-row-tag {
-  flex: 0 0 auto; padding: 1px 6px; border-radius: 8px;
-  font-size: 10px; white-space: nowrap;
-  background: #21304a; color: #79c0ff;
+.active-session-bubble-id {
+  align-self: flex-start; padding: 0; border: none; background: none;
+  color: #58a6ff; font-size: 12px; cursor: pointer;
 }
-.active-session-row-compaction .active-session-row-tag { background: #3a2d1a; color: var(--warn-fg); }
-.active-session-row-schedule-llm .active-session-row-tag { background: #1e3327; color: #56d364; }
-.active-session-row-queued .active-session-row-tag { background: #3d2330; color: #ff7b9c; }
-.active-session-row-position { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: #8b949e; white-space: nowrap; }
-.active-session-row-waited { flex: 0 0 auto; font-size: 11px; color: var(--warn-fg); white-space: nowrap; }
-.active-session-row-status { margin-left: auto; flex: 0 0 auto; font-size: 11px; color: var(--warn-fg); white-space: nowrap; }
-.active-session-row-status.status-running { color: #3fb950; }
-.active-session-row-status.status-queued { color: var(--warn-fg); }
-/* 兜底行（AC-4：归属会话已不在快照里）：标题变淡提示不可跳转。 */
-.active-session-row-orphan .active-session-row-title { color: #8b949e; }
+.active-session-bubble-id:hover { text-decoration: underline; }
+.active-session-bubble-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.active-session-bubble-row { color: #8b949e; font-size: 11px; }
 
 /* 移动端 760px 断点：头像条同样横向滚动，配合 JS 的「＋N」折叠（AC-6）。 */
 @media (max-width: 760px) {
