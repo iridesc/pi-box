@@ -2857,6 +2857,9 @@ async function abortSteerItem(convKey, item, text) {
         composer.input.focus?.();
       }
     } else if (outcome.kind === "placed") {
+      // 服务端队列已变化：作废缓存，防新鲜期内旧快照把已摘除条目
+      // 重建回悬浮框并重播插入动画（与 refill 分支同一动机）。
+      steerQueueCache.delete(convKey);
       startSteerPlacing(convKey, item);
     } else {
       if (abortBtn) abortBtn.disabled = false;

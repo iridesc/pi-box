@@ -418,6 +418,30 @@ test("AC-4：撤回返回 already_placed → 按 AC-3 播插入动画", async ()
   assert.equal(detailCalls.length, 1, "并强刷会话详情");
 });
 
+test("AC-4：撤回 already_placed 后缓存新鲜期内 syncSteerQueue 不复活条目、不重播动画", async () => {
+  let pulls = 0;
+  const fetchImpl = makeFetch();
+  fetchImpl.on((url) => url.startsWith("/api/steering-queue?"), () => {
+    pulls += 1;
+    // 首次拉到 queued；之后服务端已变为 placed（旧代码会复用缓存的旧快照）。
+    return jsonResponse({ ok: true, queue: pulls === 1 ? [queueRow("11", "引导", "queued")] : [queueRow("11", "引导", "placed", { entryId: "e1" })] });
+  });
+  fetchImpl.on((url) => url === "/api/steering-queue/abort", () => jsonResponse({ ok: true, result: "already_placed" }));
+  const { api, view, form } = setupSteerEnv({ fetchImpl });
+  await api.syncSteerQueue("7", view, form);
+  const item = api.steerQueueBox().childNodes[0];
+  await item.querySelector(".steer-item-abort").onclick();
+  item.dispatch("animationend"); // 动画结束：节点摘除，steerRendered 同步清空
+  assert.equal(item.parentNode, null);
+
+  // 缓存新鲜期内再次同步：旧代码复用未作废的 queued 快照，条目被重建回悬浮框。
+  await api.syncSteerQueue("7", view, form);
+  const refetched = fetchImpl.calls.filter((c) => c.url.startsWith("/api/steering-queue?")).length;
+  assert.equal(refetched, 2, "缓存已作废，应重新拉取而非复用旧快照");
+  assert.equal(api.steerQueueBox().childNodes.length, 0, "已撤回条目不得被重建回悬浮框");
+  assert.equal(api.steerQueueBox().hidden, true, "重拉的 placed 条目不展示，队列空则隐藏");
+});
+
 test("AC-4：撤回失败（settled / 网络错误）→ 可见错误且悬浮项不丢", async () => {
   // settled：条目保留、错误可见、按钮恢复可用。
   let result = "settled";
