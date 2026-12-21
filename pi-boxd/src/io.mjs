@@ -425,6 +425,9 @@ export const DEFAULT_PREFS = {
   // agent 回复完成后是否弹浏览器通知（"off" | "hidden" | "always"）。
   // "hidden"：只在页面切到后台时提醒；"always"：不管在不在前台都提醒。
   browserNotify: "hidden",
+  // 引导（steer）批量模式（票 #312）："all" = 同一阶段边界把队列里全部 steer 一并落进
+  // transcript；"one-at-a-time" = 每边界只落一条。驱动 durable 的 steeringMode。
+  steerBatchMode: "all",
   // 大图切块策略：tileEdge = 缩放后图片的长边（也是切块时的正方形块边长），
   // overlapRatio = 相邻块重叠比例。宽高比 > 1.85 才切，否则直接缩放（见 image-slices.mjs）。
   imageTiles: { tileEdge: 1568, overlapRatio: 0.15 },
@@ -483,20 +486,34 @@ function normalizePrefs(raw) {
   merged.appTitle = title ? title.slice(0, APP_TITLE_MAX) : DEFAULT_PREFS.appTitle;
   merged.appIcon = normalizeAppIcon(merged.appIcon);
   if (!["off", "hidden", "always"].includes(merged.browserNotify)) merged.browserNotify = DEFAULT_PREFS.browserNotify;
+  if (!["all", "one-at-a-time"].includes(merged.steerBatchMode)) merged.steerBatchMode = DEFAULT_PREFS.steerBatchMode;
   merged.imageTiles = normalizeImageTiles(merged.imageTiles);
   return merged;
 }
 
+// steerBatchMode 的同步内存副本：durable 的 HarnessOptions.settings 函数是同步调用的，
+// 读不到异步 prefs；loadPrefs / savePrefs 是唯一写入口，进程内始终与 prefs.json 一致。
+let steerBatchModeCache = DEFAULT_PREFS.steerBatchMode;
+
+/** 当前 steerBatchMode（同步）；loadPrefs / savePrefs 未跑过时是默认值 "all"。 */
+export function steerBatchMode() {
+  return steerBatchModeCache;
+}
+
 export async function loadPrefs() {
+  let prefs;
   try {
-    return normalizePrefs(JSON.parse(await readFile(prefsPath, "utf-8")));
+    prefs = normalizePrefs(JSON.parse(await readFile(prefsPath, "utf-8")));
   } catch {
-    return normalizePrefs({});
+    prefs = normalizePrefs({});
   }
+  steerBatchModeCache = prefs.steerBatchMode;
+  return prefs;
 }
 export async function savePrefs(p) {
   const normalized = normalizePrefs(p);
   await mkdir(DATA_DIR, { recursive: true });
   await writeFile(prefsPath, JSON.stringify(normalized, null, 2), "utf-8");
+  steerBatchModeCache = normalized.steerBatchMode;
   return normalized;
 }

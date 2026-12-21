@@ -136,9 +136,10 @@ test("AC-1/AC-4：项目助理定义启用压缩 → 项目主会话按当前模
 // ── AC-3：全局 harness compaction.enabled 仍为 false；会话级 enabled:true 能越过 ──────────
 test("AC-3：全局 harness 的 settings.compaction.enabled 仍为 false；会话级 enabled:true 越过它", async () => {
   // 1) 源码层断言：createHarness 仍传 settings.compaction.enabled = false（票 #204 把 settings
-  //    收进 harnessSettings()，这里同步改匹配新接线；全局 compaction 开关不变）。
+  //    收进 harnessSettings()；票 #312 改为函数式传入让 steerBatchMode 即时生效，
+  //    接线意图不变：settings 仍出自 harnessSettings()；全局 compaction 开关不变）。
   const harnessSource = await readFile(new URL("../src/harness.mjs", import.meta.url), "utf-8");
-  assert.match(harnessSource, /settings:\s*harnessSettings\(\)/, "createHarness 应仍传 harnessSettings()");
+  assert.match(harnessSource, /settings:\s*\(\)\s*=>\s*harnessSettings\(\)/, "createHarness 应仍传 harnessSettings()（函数式）");
   assert.match(harnessSource, /compaction:\s*\{\s*enabled:\s*false/, "全局 harness 的 compaction.enabled 应仍为 false");
 
   // 2) 会话级 enabled:true 可持久化（configure 接受，读回来就是 enabled:true）。
