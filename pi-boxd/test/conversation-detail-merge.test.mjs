@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
@@ -44,7 +45,7 @@ function sliceFunction(source, name) {
   throw new Error(`函数 ${name} 的源码没切完（花括号不配平）`);
 }
 
-const source = await readFile(APP_JS, "utf8");
+const source = await loadFrontendSource();
 const mergeSrc = sliceFunction(source, "mergeConversationDetail");
 const fetchSrc = sliceFunction(source, "fetchConversationDetailPage");
 const loadSrc = sliceFunction(source, "loadConversationDetail");

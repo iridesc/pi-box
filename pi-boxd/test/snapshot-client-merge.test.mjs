@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
@@ -38,16 +39,16 @@ function sliceFunction(source, name) {
   throw new Error(`函数 ${name} 的源码没切完（花括号不配平）`);
 }
 
-const source = await readFile(APP_JS, "utf8");
+const source = await loadFrontendSource();
 // 票 #226：差量帧判定改为严格比对 SSE_DELTA_VERSION 常量，一并从源文件切出定义，
 // 保证测试注入的是真实常量值（app.js 改版本号时这里自动跟随，payload 里的
 // 硬编码 delta 值若不再匹配会直接暴露）。
-const deltaVersionDecl = source.match(/^const SSE_DELTA_VERSION = \d+;$/m);
+const deltaVersionDecl = source.match(/^(?:export )?(const SSE_DELTA_VERSION = \d+;)$/m);
 assert.ok(deltaVersionDecl, "web/app.js 里找不到 SSE_DELTA_VERSION 常量定义");
 // eslint-disable-next-line no-new-func
 // 票 #164：差量帧合并依赖 mergeConversationDelta，一并切出真实实现。
 const mergeSnapshotPayload = new Function(
-  `${deltaVersionDecl[0]}\n${sliceFunction(source, "mergeConversationDelta")}\n${sliceFunction(source, "mergeSnapshotPayload")}\n return mergeSnapshotPayload;`,
+  `${deltaVersionDecl[1]}\n${sliceFunction(source, "mergeConversationDelta")}\n${sliceFunction(source, "mergeSnapshotPayload")}\n return mergeSnapshotPayload;`,
 )();
 
 test("旧版全量快照原样透传（向后兼容）", () => {

@@ -9,9 +9,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
-const source = await readFile(join(dirname(_srcDir), "web", "app.js"), "utf8");
+const source = await loadFrontendSource();
 
 test("AC-8：SESSION_MODE_OPTIONS 是五选一下拉，标签与值口径正确", () => {
   const match = /const SESSION_MODE_OPTIONS = (\[[\s\S]*?\]);/.exec(source);

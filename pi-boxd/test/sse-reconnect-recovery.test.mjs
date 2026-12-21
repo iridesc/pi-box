@@ -15,10 +15,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
-const source = await readFile(APP_JS, "utf8");
+const source = await loadFrontendSource();
 
 /** 从 app.js 源文件里按 `function <name>(` 切出一个顶层函数的完整源码（花括号配平）。 */
 function sliceFunction(name) {
@@ -48,10 +49,10 @@ function sliceFunction(name) {
 
 /** 从源文件里切一个顶层 `const NAME = ...;` 声明。 */
 function sliceConst(name) {
-  const re = new RegExp(`^const ${name} = [^\\n]*?;`, "m");
+  const re = new RegExp(`^(?:export )?const ${name} = [^\\n]*?;`, "m");
   const match = re.exec(source);
   assert.ok(match, `web/app.js 里找不到常量 ${name}`);
-  return match[0];
+  return match[0].replace(/^export /, "");
 }
 
 /** 假时钟：手动推进，驱动 setTimeout/setInterval（不 sleep）。 */
@@ -140,7 +141,7 @@ function makeRuntime() {
     ${sliceConst("SSE_BACKOFF_MS")}
     ${sliceConst("SSE_DELTA_VERSION")}
     ${sliceConst("SSE_RECOVERY_FALLBACK_MS")}
-    ${["mergeConversationDelta", "mergeSnapshotPayload", "closeSse", "restartSse", "connectSse", "startSseWatchdog", "fullSnapshotFallback"].map(sliceFunction).join("\n")}
+    ${["mergeConversationDelta", "mergeSnapshotPayload", "adoptSnapshot", "applySnapshotFrame", "closeSse", "restartSse", "connectSse", "startSseWatchdog", "fullSnapshotFallback"].map(sliceFunction).join("\n")}
     return {
       connectSse, restartSse, closeSse, startSseWatchdog,
       getSource: () => sseSource,

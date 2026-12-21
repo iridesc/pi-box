@@ -7,10 +7,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
-const source = await readFile(APP_JS, "utf8");
+const source = await loadFrontendSource();
 
 function sliceFunction(name) {
   const anchor = source.indexOf(`function ${name}(`);

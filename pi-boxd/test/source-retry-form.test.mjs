@@ -6,10 +6,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadFrontendSource } from "./frontend-source.mjs";
 
 const WEB_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), "web");
 const html = await readFile(join(WEB_DIR, "index.html"), "utf8");
-const appJs = await readFile(join(WEB_DIR, "app.js"), "utf8");
+const appJs = await loadFrontendSource();
 
 /** AC-2 契约文案（冻结）：悬浮提示必须逐字一致。 */
 const TOOLTIP_TEXT =

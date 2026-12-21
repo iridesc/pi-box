@@ -182,6 +182,7 @@
   <input id="file-upload-input" type="file" multiple hidden>
 
   <script src="/vendor/hljs.js"></script>
-  <script src="/app.js"></script>
+  <!-- 票 #327：app.js 为 ES module 入口，按职责拆分出的 js/*.js 由浏览器原生加载（无构建）。 -->
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

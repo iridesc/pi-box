@@ -57,6 +57,15 @@ function resolveStaticFile(webDir, pathname) {
   // 报告阅读页（/reports?project=&group=&stamp=）是主应用里的一个视图，
   // 不是公开页：拿到 index.html 后由 app.js 的 parseReportRoute 接管。
   if (SPA_ENTRY_PATHS.has(pathname) || pathname.startsWith("/reports/")) return join(webDir, "index.html");
+  // 前端拆分模块（票 #327）：/js/<name>.js → web/js/<name>.js；目录穿越防护与 vendor 同口径。
+  if (pathname.startsWith("/js/")) {
+    const relative = decodeURIComponent(pathname.slice("/js/".length));
+    if (!relative || relative.includes("..") || relative.includes("\0") || !relative.endsWith(".js")) return null;
+    const jsRoot = join(webDir, "js");
+    const absolute = join(jsRoot, relative);
+    if (absolute !== jsRoot && !absolute.startsWith(jsRoot + sep)) return null;
+    return absolute;
+  }
   if (!pathname.startsWith("/vendor/")) return null;
   const relative = decodeURIComponent(pathname.slice("/vendor/".length));
   // 目录穿越防护：不允许 .. 与绝对路径。
