@@ -129,12 +129,25 @@ export function selectOlder(entries, beforeId, { conversationId = "0", maxEntrie
 
 /**
  * 向更新增量：按已知最新条目 id 取其后的新增条目，按时间正序返回。
- * 返回 { selected, hasMore }：hasMore 表示增量本身也超过了条数上限（还有更多待取）。
+ * 条数 ≤200 且体量 ≤512KB（与尾部/更早同一口径，先到者为准；票 #68 F-3）；
+ * 第一条新增永远带上（哪怕它自己就超限），绝不返回空批却报「还有更多」。
+ * 返回 { selected, hasMore }：hasMore 表示增量没取完（条数或体量闸门先到），用新锚点续取。
  */
-export function selectNewer(entries, afterId, { maxEntries = DETAIL_MAX_ENTRIES } = {}) {
+export function selectNewer(entries, afterId, { conversationId = "0", maxEntries = DETAIL_MAX_ENTRIES, maxBytes = DETAIL_MAX_BYTES } = {}) {
   const entryLimit = Math.min(maxEntries, DETAIL_MAX_ENTRIES);
   const newer = entries.filter((entry) => entry.id > afterId);
-  return { selected: newer.slice(0, entryLimit), hasMore: newer.length > entryLimit };
+  if (newer.length === 0) return { selected: [], hasMore: false };
+  const bytes = newer.map((entry) => entryBytes(entry, conversationId));
+  // 从最早的新增往正序累加：条数用尽或下一条会跨过字节上限就停（第一条自己永远带上）。
+  let count = 1;
+  let total = bytes[0];
+  while (count < newer.length && count < entryLimit) {
+    const next = total + bytes[count];
+    if (next > maxBytes) break;
+    total = next;
+    count += 1;
+  }
+  return { selected: newer.slice(0, count), hasMore: count < newer.length };
 }
 
 /** 把 durable 的 EntryRecord 映射成响应条目：剔除图片 base64，其余字段原样。 */
@@ -178,6 +191,8 @@ export function parseDetailCursor(params) {
 
 /**
  * 把一批 entry 封装成响应的末尾字段：条目列表 + 是否还有更早内容 + 继续翻页的游标 + 最新一条的 id。
+ * hasOlder 严格只表示「还有更早内容」（票 #68 F-4）：「增量还有新增没取完」由响应里的
+ * 独立字段 hasMore 表达（向更新增量方向），不再借用 hasOlder。
  */
 export function detailPage(conversationId, selected, { hasOlder = false, olderBefore = null } = {}) {
   const entries = selected.map((entry) => toDetailEntry(entry, conversationId));

@@ -48,7 +48,6 @@ import { guardCompression } from "./compress.mjs";
 import {
   DETAIL_MAX_BYTES,
   DETAIL_MAX_ENTRIES,
-  decodeCursor,
   detailPage,
   entryBytes,
   isTurnStart,
@@ -160,14 +159,23 @@ export async function loadConversationDetail(harness, id, context, query = {}) {
   if (!conversation) return undefined;
   const { before = null, after = null } = query;
   if (after !== null) {
-    // 向更新增量：锚点之后（minEntryId 含），时间正序。
-    const items = await readAscending(conversation, { minEntryId: after }, context);
+    // 向更新增量：锚点之后（minEntryId 含），时间正序。只读到「锚点 + 条数闸门
+    // 再多一条」为止（+2：锚点条目本身占一条；多读的一条用来判定 hasMore 是否
+    // 准确 —— 读到的新增多于闸门容量时 selectNewer 才能报「还有新增没取完」），
+    // 不把锚点之后的历史全拉出来。
+    const items = await readAscending(conversation, { minEntryId: after }, context, DETAIL_MAX_ENTRIES + 2);
     return pageOfEntries(id, items.filter((entry) => entry.id > after), { after });
   }
   if (before !== null) {
-    // 向更早翻页：锚点之前（maxEntryId 含），时间正序。
-    const items = await readAscending(conversation, { maxEntryId: before }, context);
-    return pageOfEntries(id, items.filter((entry) => entry.id < before), { before });
+    // 向更早翻页：从锚点往回倒序读「一页」的有界窗口（票 #68 F-2：不再从会话
+    // 最早一条扫起），反转成正序后交给 selectOlder 切批；再用一条探针确认窗口之外
+    // 还有没有更早的条目（hasOlder 由事实决定，不靠窗口猜）。
+    const newestFirst = await readOlderWindow(conversation, context, before);
+    const windowOldest = newestFirst.length > 0 ? newestFirst[newestFirst.length - 1].id : null;
+    const hasOlderOutside = windowOldest !== null
+      ? await hasEntryBefore(conversation, windowOldest, context)
+      : false;
+    return pageOfEntries(id, newestFirst.reverse(), { before }, { hasOlderOutside });
   }
   // 默认尾部：从最新往回读，直到够闸门（也把最后一个完整轮次的起点纳入）。
   // 窗口按降序读；再确认「窗口之外还有没有更早的条目」——hasOlder 由全量事实决定，不靠窗口猜。
@@ -179,16 +187,36 @@ export async function loadConversationDetail(harness, id, context, query = {}) {
   return pageOfEntries(id, newestFirst.reverse(), {}, { hasOlderOutside });
 }
 
-/** 升序读窗口内的全部条目（before/after 方向用）。 */
-async function readAscending(conversation, query, context) {
+/**
+ * 升序读窗口内的条目（after 方向用）。limit 限制最多读多少条（读够就停，
+ * 不把窗口之外的历史拉出来）；不传 limit 则读到尽头。
+ */
+async function readAscending(conversation, query, context, limit = Infinity) {
   const out = [];
   let cursor;
   do {
     const page = await conversation.entries({ order: "ascending", ...query }, CONVERSATION_SCAN_PAGE, cursor, context);
     for (const entry of page.items) out.push(rawEntry(entry));
     cursor = page.next;
+    if (out.length >= limit) break;
   } while (cursor);
-  return out;
+  return out.slice(0, limit);
+}
+
+/**
+ * 向更早翻页的有界窗口（票 #68 F-2）：从锚点（maxEntryId = before - 1，严格更早）
+ * 往回倒序读，读到条数够一页（selectOlder 最多用 DETAIL_MAX_ENTRIES 条）就停，
+ * 不把锚点之前的整段历史扫一遍。返回按 ID 降序（调用方反转成正序）。
+ */
+async function readOlderWindow(conversation, context, before) {
+  const out = [];
+  let cursor;
+  do {
+    const page = await conversation.entries({ order: "descending", maxEntryId: before - 1 }, CONVERSATION_SCAN_PAGE, cursor, context);
+    for (const entry of page.items) out.push(rawEntry(entry));
+    cursor = page.next;
+  } while (cursor && out.length < DETAIL_MAX_ENTRIES);
+  return out.slice(0, DETAIL_MAX_ENTRIES);
 }
 
 /**
@@ -228,13 +256,22 @@ async function hasEntryBefore(conversation, entryId, context) {
 export function pageOfEntries(conversationId, entries, query = {}, { hasOlderOutside = false } = {}) {
   const { before = null, after = null } = query;
   if (after !== null) {
-    const { selected, hasMore } = selectNewer(entries, after);
-    // 向更新增量：只取新增；超出条数上限时用 hasOlder 表达「还有新增没取完」。
-    return { id: String(conversationId), ...detailPage(conversationId, selected, { hasOlder: hasMore }) };
+    const { selected, hasMore } = selectNewer(entries, after, { conversationId: String(conversationId) });
+    // 向更新增量：「还有新增没取完」用独立字段 hasMore 表达（票 #68 F-4）；
+    // hasOlder 严格只表示「还有更早内容」，增量响应里为 false。
+    return { id: String(conversationId), ...detailPage(conversationId, selected), hasMore };
   }
   if (before !== null) {
     const { selected, hasOlder, olderBefore } = selectOlder(entries, before, { conversationId });
-    return { id: String(conversationId), ...detailPage(conversationId, selected, { hasOlder, olderBefore }) };
+    // 窗口只读到一页上限：hasOlder 合并窗口内事实与窗口外探针，不靠窗口猜。
+    const more = hasOlder || hasOlderOutside;
+    return {
+      id: String(conversationId),
+      ...detailPage(conversationId, selected, {
+        hasOlder: more,
+        olderBefore: more ? (olderBefore ?? selected[0]?.id ?? null) : null,
+      }),
+    };
   }
   const { selected, hasOlder, olderBefore } = selectTail(entries, { conversationId });
   const more = hasOlder || hasOlderOutside;
@@ -245,32 +282,6 @@ export function pageOfEntries(conversationId, entries, query = {}, { hasOlderOut
       olderBefore: more ? (olderBefore ?? selected[0]?.id ?? null) : null,
     }),
   };
-}
-
-/**
- * 翻页读到全量（测试/诊断用；线上读路径只用 loadConversationDetail 的一页）。
- * 按 ADR 0006 的协议：尾部页 → olderCursor 向更早翻，直到 hasOlder=false，最后按时间正序拼起来。
- */
-export async function loadAllDetailEntries(harness, id, context) {
-  const tail = await loadConversationDetail(harness, id, context, {});
-  if (!tail) return undefined;
-  const pages = [tail];
-  let page = tail;
-  while (page.hasOlder && page.olderCursor) {
-    const before = decodeCursor(page.olderCursor)?.id;
-    if (before === undefined || before === null) break;
-    page = await loadConversationDetail(harness, id, context, { before });
-    pages.unshift(page);
-  }
-  const entries = pages.flatMap((item) => item.entries);
-  const merged = [];
-  const seen = new Set();
-  for (const entry of entries) {
-    if (seen.has(entry.id)) continue;
-    seen.add(entry.id);
-    merged.push(entry);
-  }
-  return merged;
 }
 
 export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
