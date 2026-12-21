@@ -25,6 +25,8 @@ const root = await mkdtemp(join(tmpdir(), "pibox-runtime-guard-"));
 const platformData = join(root, "platform-data");
 const platformWorkspace = join(root, "platform-workspace");
 const platformMeta = join(root, "platform-meta");
+// 票 #292：平台注入的「生产前端目录」在测试里用一个假目录代替（只存在于 env，不会被读）。
+const platformWeb = join(root, "platform-web");
 const sandboxRoot = join(root, "sandboxes");
 await mkdir(platformData, { recursive: true });
 await mkdir(platformWorkspace, { recursive: true });
@@ -41,6 +43,8 @@ process.env.PI_BOX_SANDBOX_DIR = sandboxRoot;
 // 平台内部令牌（AC-1 的后半句）：子进程环境里不应该有它们。
 process.env.PI_BOX_AUTH_USERNAME = "platform-user";
 process.env.PI_BOX_AUTH_PASSWORD = "platform-secret-token";
+// 票 #292：生产前端目录同样不应出现在子进程环境里。
+process.env.PI_BOXD_WEB_DIR = platformWeb;
 
 const { runCommand } = await import("../src/exec.mjs");
 const {
@@ -126,8 +130,15 @@ test("AC-1：agent 的 shell 子进程里平台数据目录相关变量指向一
 });
 
 test("AC-1：平台内部令牌类变量不出现在子进程环境里", async () => {
+  // 前提：平台进程环境里确实有这些变量（才能证明「被摘掉」而不是「本来就没有」）。
+  const expectedOwn = {
+    PI_BOX_AUTH_USERNAME: "platform-user",
+    PI_BOX_AUTH_PASSWORD: "platform-secret-token",
+    PI_BOXD_WEB_DIR: platformWeb,
+  };
   for (const name of SANDBOX_SCRUBBED_VARS) {
-    assert.equal(process.env[name], name === "PI_BOX_AUTH_PASSWORD" ? "platform-secret-token" : "platform-user", "前提：平台进程自己有这些变量");
+    assert.ok(Object.hasOwn(expectedOwn, name), `新增摘除变量 ${name} 时需同步维护本测试的前提表`);
+    assert.ok(process.env[name], `前提：平台进程自己有 ${name}`);
   }
   const result = await runCommand({ command: dumpEnvCommand(), cwd: root, sandboxScope: "ac1-scrub" });
   const env = parseEnvDump(result.tail);
@@ -136,6 +147,22 @@ test("AC-1：平台内部令牌类变量不出现在子进程环境里", async (
   }
   // 对照：非令牌的普通变量仍照常继承（不是把整份环境清空）。
   assert.ok(env.has("PATH"), "PATH 等普通变量仍继承");
+});
+
+test("票 #292：PI_BOXD_WEB_DIR 被摘除，嵌套实例的 WEB_DIR 回落到仓库自带 web 目录", async () => {
+  // 1) sandboxEnv 直接断言：继承值不会带进子进程。
+  const sandbox = sandboxDirFor("t292-direct");
+  const env = sandboxEnv(sandbox, { ...process.env, PI_BOXD_WEB_DIR: platformWeb });
+  assert.equal(env.PI_BOXD_WEB_DIR, undefined, "sandboxEnv 应把 PI_BOXD_WEB_DIR 摘掉");
+
+  // 2) 端到端：子进程里真的 import paths.mjs，按环境变量自己算 WEB_DIR。
+  const expectedWebDir = join(SRC_DIR, "..", "web"); // 仓库自带的 pi-boxd/web
+  const probe = `node --input-type=module -e 'const m = await import(${JSON.stringify(PATHS_MJS)}); console.log(JSON.stringify({ webDir: m.WEB_DIR }));'`;
+  const result = await runCommand({ command: probe, cwd: root, sandboxScope: "ac5-web-dir" });
+  assert.equal(result.exitCode, 0, `嵌套实例应能启动：${result.tail}`);
+  const nested = JSON.parse(result.tail.trim());
+  assert.notEqual(nested.webDir, platformWeb, "WEB_DIR 不得是继承的生产前端目录");
+  assert.equal(nested.webDir, expectedWebDir, "WEB_DIR 应回落到仓库自带 pi-boxd/web");
 });
 
 // ── AC-2：平台自身进程环境不变 ───────────────────────────────────────────────

@@ -16,7 +16,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -131,6 +131,40 @@ test("AC-1/AC-2：一条命令起隔离实例，端口可服务，数据目录�
   const finalOutput = getOutput();
   assert.match(finalOutput, /已清理沙箱/);
   await assert.rejects(() => stat(sandboxRootLine), "退出后沙箱目录应已删除");
+});
+
+test("票 #292：继承生产前端目录变量时，实例仍直出本仓库 pi-boxd/web/ 而非继承目录", { timeout: 120_000 }, async () => {
+  // 复现场景：父进程环境里有 PI_BOXD_WEB_DIR（生产前端目录），dev-sandbox 子进程
+  // 不得继承它；GET /app.js 内容应与仓库 web/app.js 一致。
+  const platformWeb = join(root, "platform-web");
+  await mkdir(platformWeb, { recursive: true });
+  const fakeProduction = "// fake production frontend (ticket #292)\n";
+  await writeFile(join(platformWeb, "app.js"), fakeProduction);
+
+  const port = await pickFreePort();
+  const { proc, getOutput, exited } = launch(["--port", String(port)], {
+    ...childEnv(),
+    PI_BOXD_WEB_DIR: platformWeb,
+  });
+
+  const status = await pollHttp(port);
+  assert.equal(status, 200, `实例应能响应 GET /，实际: ${status}\n${getOutput()}`);
+
+  const response = await fetch(`http://127.0.0.1:${port}/app.js`, { signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200, `GET /app.js 应可服务，实际: ${response.status}`);
+  const served = await response.text();
+  const repoAppJs = await readFile(join(REPO_ROOT, "pi-boxd", "web", "app.js"), "utf8");
+  assert.equal(served, repoAppJs, "GET /app.js 应直出本仓库 pi-boxd/web/app.js，而非继承的生产前端目录");
+  assert.notEqual(served, fakeProduction, "绝不能是继承目录里的内容");
+
+  // 启动输出里声明了实例实际使用的前端目录（在本仓库内，不在继承目录里）。
+  const webLine = parseOutputField(getOutput(), "前端目录");
+  assert.equal(webLine, join(REPO_ROOT, "pi-boxd", "web"));
+  assert.notEqual(webLine, platformWeb);
+
+  proc.kill("SIGTERM");
+  const { code } = await exited;
+  assert.equal(code, 0, `SIGTERM 后应正常退出，实际退出码 ${code}\n${getOutput()}`);
 });
 
 test("AC-3：异常退出（端口被占）也有兜底清理", { timeout: 120_000 }, async () => {

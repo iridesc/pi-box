@@ -111,7 +111,8 @@ async function main() {
   const instanceSandboxRoot = join(sandboxDir, "sandbox-root");
   await mkdir(instanceSandboxRoot, { recursive: true });
 
-  // 与平台同一份变量清单：数据目录/工作区/元项目/MCP/skills 全部指向沙箱内，令牌摘掉。
+  // 与平台同一份变量清单：数据目录/工作区/元项目/MCP/skills 全部指向沙箱内，令牌与
+  // PI_BOXD_WEB_DIR（生产前端目录，票 #292）摘掉——实例默认直出本仓库 pi-boxd/web/。
   const env = sandboxEnv(sandboxDir);
   env.PORT = String(port);
   env.PI_BOX_SANDBOX_DIR = instanceSandboxRoot;
@@ -144,6 +145,8 @@ async function main() {
   console.log(`[dev-sandbox] 数据目录   : ${join(sandboxDir, "data")}`);
   console.log(`[dev-sandbox] 工作区     : ${join(sandboxDir, "workspace")}`);
   console.log(`[dev-sandbox] 日志文件   : ${logPath}`);
+  // 实例环境里 PI_BOXD_WEB_DIR 已被 sandboxEnv 摘除（票 #292），paths.mjs 回落到仓库自带 web 目录。
+  console.log(`[dev-sandbox] 前端目录   : ${join(REPO_ROOT, "pi-boxd", "web")}`);
   console.log(`[dev-sandbox] 平台数据目录（继承自环境，本实例未使用）: ${platformDataDir}`);
 
   let cleaned = false;
