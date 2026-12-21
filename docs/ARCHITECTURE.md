@@ -112,7 +112,7 @@ server.listen(PORT)
 | `io.mjs` | 配置读写 + HTTP body 工具 |
 | `mcp-bridge.mjs` | MCP server 连接与工具注入 |
 | `tool-guard-extension.mjs` | 工具白名单守卫：会话没启用的工具直接拒绝 |
-| `sse.mjs` | `/api/events` 心跳（15s 注释行），防代理层超时假死 |
+| `sse.mjs` | `/api/events` 心跳（15s 具名事件帧 `event: heartbeat`，`data: {"t":<Unix ms>}`），防代理层超时假死；客户端看门狗认心跳（注释行仅承担连接建立痕迹与代理保活） |
 
 ## 5. 前端结构
 
