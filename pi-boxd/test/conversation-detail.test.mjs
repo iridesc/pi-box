@@ -29,7 +29,9 @@ await writeFile(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
 
 const { initProvider } = await import("../src/model.mjs");
 const { createHarness } = await import("../src/harness.mjs");
-const { buildExtraRoutes, loadConversationDetail } = await import("../src/routes.mjs");
+const { buildExtraRoutes } = await import("../src/routes.mjs");
+// 分页读取层已搬出 routes.mjs（票 #322），取样点随新位置调整，断言不变。
+const { loadConversationDetail } = await import("../src/conversation-detail-read.mjs");
 const { DETAIL_MAX_BYTES, DETAIL_MAX_ENTRIES, entryBytes, stripImageData } = await import("../src/conversation-detail.mjs");
 
 await initProvider();
