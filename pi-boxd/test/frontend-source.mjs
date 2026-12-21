@@ -2,6 +2,7 @@
 // 既有「从源码按函数名/常量名切片」的测试需要从**全部前端文件**取拼接源码才能切到实现。
 // 这里只提供源码拼接，不改任何断言口径。
 import { readFile } from "node:fs/promises";
+import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -27,4 +28,30 @@ export async function loadFrontendSource() {
     parts.push(await readFile(join(WEB_DIR, rel), "utf8"));
   }
   return parts.join("\n");
+}
+
+/** 从拼接源码里按 `function <name>(` 切出一个顶层函数的完整源码（花括号配平）。 */
+export function sliceFunction(source, name) {
+  const anchor = source.indexOf(`function ${name}(`);
+  assert.ok(anchor >= 0, `前端源码里找不到函数 ${name}`);
+  let i = anchor + `function ${name}`.length;
+  let parens = 0;
+  for (; i < source.length; i += 1) {
+    if (source[i] === "(") parens += 1;
+    else if (source[i] === ")") {
+      parens -= 1;
+      if (parens === 0) break;
+    }
+  }
+  const bodyStart = source.indexOf("{", i);
+  assert.ok(bodyStart > 0, `函数 ${name} 没有函数体`);
+  let depth = 0;
+  for (let j = bodyStart; j < source.length; j += 1) {
+    if (source[j] === "{") depth += 1;
+    else if (source[j] === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(anchor, j + 1);
+    }
+  }
+  throw new Error(`函数 ${name} 的源码没切完（花括号不配平）`);
 }

@@ -12,37 +12,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { loadFrontendSource } from "./frontend-source.mjs";
+import { loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
 const STYLE_CSS = join(dirname(_srcDir), "web", "style.css");
-
-/** 从 app.js 源文件里按 `function <name>(` 切出一个顶层函数的完整源码（花括号配平）。 */
-function sliceFunction(source, name) {
-  const anchor = source.indexOf(`function ${name}(`);
-  assert.ok(anchor >= 0, `web/app.js 里找不到函数 ${name}`);
-  let i = anchor + `function ${name}`.length;
-  let parens = 0;
-  for (; i < source.length; i += 1) {
-    if (source[i] === "(") parens += 1;
-    else if (source[i] === ")") {
-      parens -= 1;
-      if (parens === 0) break;
-    }
-  }
-  const bodyStart = source.indexOf("{", i);
-  assert.ok(bodyStart > 0, `函数 ${name} 没有函数体`);
-  let depth = 0;
-  for (let j = bodyStart; j < source.length; j += 1) {
-    if (source[j] === "{") depth += 1;
-    else if (source[j] === "}") {
-      depth -= 1;
-      if (depth === 0) return source.slice(anchor, j + 1);
-    }
-  }
-  throw new Error(`函数 ${name} 的源码没切完（花括号不配平）`);
-}
 
 const source = await loadFrontendSource();
 const humanFacingSrc = sliceFunction(source, "isHumanFacingConversation");

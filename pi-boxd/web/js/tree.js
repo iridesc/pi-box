@@ -1,10 +1,21 @@
 // #327 拆分：项目树与实体图标——第一栏项目树渲染 + emoji 实体图标的读取 / 保存 / 选择器。
 
-import { agentStatusLabel, assistantDisplayNameFor, expandedProjects, openProjectSettings, render, saveExpandedProjects, selected, setMobilePanel, setSelected, unreadConversations } from "../app.js";
+import { actorStatusDotPresentation, assistantDisplayNameFor, expandedProjects, openProjectSettings, render, saveExpandedProjects, selected, setMobilePanel, setSelected, unreadConversations } from "../app.js";
 import { openProjectFiles } from "./files.js";
 import { openProjectReports } from "./reports.js";
 import { openAgentEditor, openAssistantEditor } from "./settings.js";
-import { agentsCache, el, isActiveConversationStatus, state } from "./snapshot.js";
+import { agentsCache, el, state } from "./snapshot.js";
+
+/** actor 行状态圆点元素（票 #329）：复用会话行三色样式（绿闪 / 蓝静 / 红静），
+ *  带 title 与 role="img" + aria-label；无形态时返回 null（不渲染元素）。 */
+function actorStatusDotNode(presentation) {
+  if (!presentation) return null;
+  const dot = el("span", `session-status-dot session-status-dot-${presentation.kind}`);
+  dot.setAttribute("role", "img");
+  dot.setAttribute("aria-label", presentation.label);
+  dot.title = presentation.label;
+  return dot;
+}
 
 // ─── 左：项目树 ─────────────────────────────────────────────────────────────
 export function renderTree() {
@@ -71,6 +82,9 @@ export function renderTree() {
     }, "entity-icon-assistant");
     aNode.appendChild(asstIcon);
     aNode.appendChild(el("span", "tree-label", assistantDisplayNameFor(proj)));
+    // 票 #329：状态用行尾圆点表达（与会话行同一套三色），⚙ 回归纯配置入口。
+    const assistantDot = actorStatusDotNode(actorStatusDotPresentation(state?.assistantStatus?.[proj], unreadConversations));
+    if (assistantDot) aNode.appendChild(assistantDot);
     const assistantSettings = el("button", "tree-settings", "⚙");
     assistantSettings.type = "button";
     assistantSettings.title = "助理设置";
@@ -79,19 +93,6 @@ export function renderTree() {
       ev.stopPropagation();
       openAssistantEditor(proj);
     };
-    // 和 Agent 同一套表达：在跑 → ⚙ 转起来；跑完且有未读结果 → ⚙ 蓝色闪烁。
-    // 助理会话不止主会话一个（手动新建、定时任务派生），所以看全量 conversationIds。
-    const assistantState = state?.assistantStatus?.[proj];
-    if (assistantState) {
-      const convIds = (assistantState.conversationIds ?? (assistantState.conversationId ? [assistantState.conversationId] : [])).map(String);
-      if (isActiveConversationStatus(assistantState.status)) {
-        assistantSettings.classList.add("tree-settings-busy");
-        assistantSettings.title = `${agentStatusLabel(assistantState.status)}（${convIds.length} 个会话）`;
-      } else if (convIds.some((id) => unreadConversations.has(id))) {
-        assistantSettings.classList.add("tree-settings-unread");
-        assistantSettings.title = "有新结果未查看，点开对应会话后消失";
-      }
-    }
     aNode.appendChild(assistantSettings);
     aNode.onclick = () => {
       setSelected({ type: "actor", project: proj, actorType: "assistant", actorName: "助理" });
@@ -171,26 +172,18 @@ export function renderTree() {
         n.appendChild(orphan);
       }
 
-      // 配置入口：name 后的 ⚙ 小按钮
+      // 票 #329：状态用行尾圆点表达（与会话行同一套三色）；行内顺序
+      // [箭头][头像][label][warn 标签][状态点][⚙]，圆点与 ⚙ 都在行尾区。
+      const agentState = state?.agentsStatus?.[proj]?.[a.path] ?? state?.agentsStatus?.[proj]?.[a.name];
+      const agentDot = actorStatusDotNode(actorStatusDotPresentation(agentState, unreadConversations));
+      if (agentDot) n.appendChild(agentDot);
+      // 配置入口：行尾 ⚙ 小按钮，纯配置入口不承载状态，仅行悬停 / 选中时显现（见 style.css）。
       const agentSettings = el("button", "tree-settings", a.locked ? "🔒" : "⚙");
       agentSettings.type = "button";
       agentSettings.title = a.locked
         ? "Agent 已锁定（locked=true），不可删除，可通过 tools:[] 软停用"
         : "Agent 配置";
       agentSettings.setAttribute("aria-label", `配置 Agent ${a.path}`);
-      // 状态用这个 ⚙ 表达，不再额外插入元素：
-      //   在跑 → 转起来；跑完且结果会回到助理/用户 → 蓝色闪烁；纯后台任务跑完 → 静止。
-      const agentState = state?.agentsStatus?.[proj]?.[a.path] ?? state?.agentsStatus?.[proj]?.[a.name];
-      if (agentState) {
-        const convIds = (agentState.conversationIds ?? (agentState.conversationId ? [agentState.conversationId] : [])).map(String);
-        if (isActiveConversationStatus(agentState.status)) {
-          agentSettings.classList.add("tree-settings-busy");
-          agentSettings.title = `${agentStatusLabel(agentState.status)}（${convIds.length} 个会话）`;
-        } else if (convIds.some((id) => unreadConversations.has(id))) {
-          agentSettings.classList.add("tree-settings-unread");
-          agentSettings.title = "有新结果未查看，点开对应会话后消失";
-        }
-      }
       if (!a.locked) {
         agentSettings.onclick = (ev) => {
           ev.stopPropagation();
@@ -198,12 +191,9 @@ export function renderTree() {
         };
       } else {
         agentSettings.disabled = true;
-        agentSettings.style.opacity = "0.4";
         agentSettings.style.cursor = "not-allowed";
       }
       n.appendChild(agentSettings);
-      const tag = a.scope === "meta" ? "元" : "项目";
-      n.appendChild(el("span", "tree-tag", tag));
 
       // 单击角色：第二栏展示该 Agent 的全部会话。
       n.onclick = () => {

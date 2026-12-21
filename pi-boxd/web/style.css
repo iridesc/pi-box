@@ -120,25 +120,6 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .session-item:hover .session-delete.session-delete-disabled, .session-item.selected .session-delete.session-delete-disabled { opacity: .45; }
 .session-item:hover { background: #161b22; border-color: #30363d; }
 .session-item.selected { background: rgba(31, 111, 235, .16); border-color: #1f6feb; }
-/* 左栏 Agent 的状态直接画在 ⚙ 上：运行中旋转，有新结果时蓝色闪烁。
-   不再额外插一个点，避免打乱行内间距。 */
-.tree-item .tree-settings.tree-settings-busy {
-  color: #3fb950;
-  animation: gear-spin 1.9s linear infinite;
-}
-/* 未读用「亮 → 更亮 + 光晕」脉冲，而不是复用 agent-pulse（那条是往暗处闪，看着像坏了） */
-.tree-item .tree-settings.tree-settings-unread {
-  color: #79c0ff;
-  animation: gear-blink 1.05s ease-in-out infinite;
-}
-@keyframes gear-blink {
-  0%, 100% { color: #79c0ff; text-shadow: 0 0 2px rgba(121, 192, 255, .35); }
-  50%      { color: #d6ecff; text-shadow: 0 0 9px rgba(121, 192, 255, .95); }
-}
-/* 锁定/不可编辑的 Agent 原本压到 0.4 透明，状态色会被冲淡，这里保住可读性。 */
-.tree-item .tree-settings.tree-settings-busy:disabled,
-.tree-item .tree-settings.tree-settings-unread:disabled { opacity: .85; }
-@keyframes gear-spin { to { transform: rotate(360deg); } }
 /* 票 #150：会话行三色状态点（绿闪＝在动、蓝静＝待读、红静＝出错；无点＝静默，不渲染元素）。
    位置在标题行末尾的操作按钮位，常驻可见（不参与 ✎/🗑 的悬停显隐）。 */
 .session-status-dot {
@@ -186,8 +167,19 @@ body:not(.mode-files) #panel-view { border-right: none; }
   border: 0; border-radius: 3px; background: transparent; color: #8b949e;
   cursor: pointer; font: inherit; line-height: 1.2;
 }
+/* 票 #329：⚙/🔒 是纯配置入口，默认不可见，仅在所属行悬停或选中时显现。
+   用 opacity 而非 display：按钮占位不塌陷，行不产生布局跳动。
+   锁定项（disabled）默认同样隐藏，显现时压暗但仍可读。 */
+.tree-item .tree-settings, .tree-project .tree-settings { opacity: 0; }
+.tree-item:hover .tree-settings, .tree-item.selected .tree-settings,
+.tree-project:hover .tree-settings, .tree-project.selected .tree-settings { opacity: 1; }
+.tree-item:hover .tree-settings:disabled, .tree-item.selected .tree-settings:disabled { opacity: .4; }
 .tree-settings:hover { background: #30363d; color: #58a6ff; }
 .tree-item.selected .tree-settings, .tree-project.selected .tree-settings { color: #fff; }
+/* 票 #329：actor 行状态圆点在行尾（label 之后、⚙ 之前）：
+   圆点用 auto 边距推到行尾，⚙ 跟随圆点时取消自己的推动，两者不互相覆盖。 */
+.tree-item .session-status-dot { margin-left: auto; }
+.tree-item .session-status-dot + .tree-settings { margin-left: 0; }
 .tree-tag { color: #8b949e; font-size: 10px; margin-left: 6px; }
 .tree-item.selected .tree-tag { color: #c9d1d9; }
 /* 上级定义文件丢失时给一个显眼但不能被当成项目根的标记。 */
