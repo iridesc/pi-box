@@ -376,6 +376,11 @@ body:not(.mode-files) #panel-view { border-right: none; }
   border-radius: 9px 9px 0 0;
 }
 .agent-response-running .agent-response-title { color: var(--warn-fg); }
+/* #273：运行中回复区的估算 token 速率徽章（title 里注明估算口径）。 */
+.agent-token-rate {
+  margin-left: 8px; padding: 1px 7px; border: 1px solid #30363d; border-radius: 999px;
+  color: #8b949e; font-size: 10px; font-weight: 500;
+}
 .agent-process { margin: 8px 10px; border: 1px solid #30363d; border-radius: 7px; background: #161b22; }
 .agent-process-summary, .agent-step-summary { cursor: pointer; user-select: none; list-style: none; flex-shrink: 0; }
 .agent-process-summary::-webkit-details-marker, .agent-step-summary::-webkit-details-marker { display: none; }
