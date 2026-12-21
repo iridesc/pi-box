@@ -170,6 +170,24 @@ _Avoid_: DOM 状态记忆、节点引用展开态
 运行中回复区展示的每秒 token 生成速度**估算值**：pi-box 的会话详情是轮询快照（约 500ms 一次）而非 token 级流，速率按「估算 token 增量 / 两次快照时间差」算出并标注为估算。估算口径：CJK 约 1 token/字，其余字符约 4 chars/token；无数据（首轮快照、无增量）时不显示。实现位置 `pi-boxd/web/app.js`（运行中回复区统计展示）。
 _Avoid_: 实测速率、真实 token/s
 
+### 引导队列与合并引导
+
+**引导（Steer）**:
+会话的 Agent 正在执行时，用户插话补充意图或纠偏的那条消息：它不打断 Agent 当前步骤，等 durable 在下一个阶段边界把它 placed 进会话流后，才成为会话流里的一条消息。决策过程见 `docs/adr/0027-steer-queue-overlay-and-batched-steer.md`。
+_Avoid_: 插断消息、中断（steer 不打断执行）、追问（follow-up 是另一概念，`followUp` 语义不在本词条范围）
+
+**引导队列（Steer Queue）**:
+引导在服务端 durable `pi.inbox` 中排队形成的队列，只含尚未 placed（状态 `queued`）的 steer：队列以服务端 durable 队列为**唯一真相**，前端不另造内存排队状态；条目从 `queued` 变 `placed`（durable 已把它 append 为会话流 entry，带 entryId）后不再属于队列。排队中的 steer 经服务端只读接口可见。
+_Avoid_: 前端内存队列、本地待发列表（真相在服务端，不在前端）
+
+**引导悬浮框（Steer Queue Popover）**:
+贴在输入区上边缘（非 modal）的悬浮列表，展示**引导队列**中尚未 placed 的 steer：每条带「引导」标识、内容摘要与撤回按钮；可继续写引导叠加在下面，输入区照常可用。某条从 `queued` 变 `placed` 时，其悬浮框播放「插入到会话流」的过渡动画并从队列移除。撤回只对有 `queued` 有效：撤回成功后内容放回输入框继续编辑；已 placed 的撤回返回 `already_placed`，照常播插入动画。
+_Avoid_: 弹窗 / modal（悬浮框贴输入区、不遮会话）、提示气泡（tooltip）
+
+**合并引导（Batched Steer）**:
+多条 steer 在同一阶段边界按 ID 序一次全部落进会话流的发出方式（durable `steeringMode: "all"`）：默认开启，可在系统设置经偏好 `steerBatchMode: "all" | "one-at-a-time"` 切换为逐条发出，运行期切换即时生效、无需重启。`followUpMode` 不受影响。
+_Avoid_: 逐条发出（那是可切换的另一档，不是默认语义）、消息合并（泛指的消息合并，不是 steer 的发出模式）
+
 ### 活跃 Agent 条与活跃会话弹窗
 
 **活跃 Agent**:
