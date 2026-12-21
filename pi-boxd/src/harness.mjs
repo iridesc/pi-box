@@ -33,10 +33,8 @@ import {
   resolveAssistantTools,
   resolveSessionToolsForAgent,
   compactionForModel,
-  setAssistantRequiredTools,
-  setMcpToolsByServer,
-  setToolCatalog,
 } from "./agents.mjs";
+import { setAssistantRequiredTools, setMcpToolsByServer, setToolCatalog } from "./tool-catalog.mjs";
 import { directParentAgentPath } from "./agent-parent.mjs";
 import { exclusionReason, pendingDestroyState } from "./project-destroy.mjs";
 import { AnchorTask, ConversationMeta, ScheduleTasks, Subagents, setConversationMeta, setPiBoxExtensionGetter } from "./extension.mjs";
@@ -155,7 +153,7 @@ export async function createHarness() {
   registry.install(codemodeExtension);
   registry.install(toolSearchExtension);
   setMcpToolsByServer(mcpBridge.toolsByServer, [codemodeExtension.tools[0], toolSearchExtension.tools[0]]);
-  // 把 registry 里除 MCP 之外的扩展工具注入 agents.mjs（它是纯逻辑模块，拿不到 registry）。
+  // 把 registry 里除 MCP 之外的扩展工具注入工具目录模块（它是纯逻辑模块，拿不到 registry）。
   // MCP 工具按 server 单独管理，不进 tools 白名单。
   setToolCatalog(registry.snapshot().tools());
 
