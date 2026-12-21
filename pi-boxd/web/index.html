@@ -78,42 +78,53 @@
                     <h3 id="source-form-title">提供商</h3>
                     <span id="source-form-kind" class="muted"></span>
                   </div>
-                  <div class="form-row"><label for="source-id">提供商 ID</label><input id="source-id" type="text" placeholder="小写字母开头，如 local-qwen；agent 里以 model: local-qwen/模型ID 引用" readonly></div>
-                  <div class="form-row"><label for="source-name">显示名称</label><input id="source-name" type="text" placeholder="可选，如 本地 Qwen3 35B"></div>
-                  <div class="form-row"><label for="source-baseurl">Base URL</label><input id="source-baseurl" type="text" placeholder="端点地址，如 http://192.168.1.10:8000/v1"></div>
-                  <div class="form-row" id="source-api-row">
-                    <label for="source-api">协议</label>
-                    <select id="source-api">
-                      <option value="openai-completions">OpenAI 兼容（/v1/chat/completions）</option>
-                      <option value="anthropic-messages">Anthropic 兼容（/v1/messages）</option>
-                    </select>
-                  </div>
-                  <div class="form-row">
-                    <label for="source-retry" title="模型请求失败（服务端过载 / 限流 / 网络中断等）后的自动重试次数。间隔从 1 秒开始指数递增、上限 60 秒，带 30% 抖动；不可重试的错误（配额/鉴权）不会重试。0 = 不重试。">重试次数</label>
-                    <input id="source-retry" type="number" min="0" max="100" step="1" placeholder="默认 8；0 = 不重试" title="模型请求失败（服务端过载 / 限流 / 网络中断等）后的自动重试次数。间隔从 1 秒开始指数递增、上限 60 秒，带 30% 抖动；不可重试的错误（配额/鉴权）不会重试。0 = 不重试。">
-                  </div>
-                  <div class="form-row"><label for="source-key">API Key</label><input id="source-key" type="password" placeholder="未改动时留空保留原 key"></div>
-                  <div id="source-key-hint" class="muted form-hint hidden"></div>
-                  <div class="form-row cfg-models-row">
-                    <label>模型</label>
-                    <div class="cfg-models">
-                      <div id="source-models-list" class="cfg-models-list"></div>
-                      <div class="cfg-models-add" id="source-model-add-row">
-                        <input id="source-model-add" type="text" placeholder="模型 ID，如 qwen3-35b-a3b" />
-                        <button id="source-model-add-btn" class="btn-secondary" type="button">添加模型</button>
-                      </div>
-                      <div class="cfg-models-catalog" id="source-catalog-row">
-                        <div class="cfg-models-catalog-head">
-                          <span class="muted">可用模型目录</span>
-                          <button id="fetch-models" class="btn-secondary" type="button">获取可用模型</button>
+                  <section class="form-section" id="source-provider-section">
+                    <div class="form-section-head">
+                      <h4>提供商配置</h4>
+                      <span class="muted form-section-hint">这个提供商怎么连：地址、协议与凭据；对其下所有模型生效</span>
+                    </div>
+                    <div class="form-row"><label for="source-id">提供商 ID</label><input id="source-id" type="text" placeholder="小写字母开头，如 local-qwen；agent 里以 model: local-qwen/模型ID 引用" readonly></div>
+                    <div class="form-row"><label for="source-name">显示名称</label><input id="source-name" type="text" placeholder="可选，如 本地 Qwen3 35B"></div>
+                    <div class="form-row"><label for="source-baseurl">Base URL</label><input id="source-baseurl" type="text" placeholder="端点地址，如 http://192.168.1.10:8000/v1"></div>
+                    <div class="form-row" id="source-api-row">
+                      <label for="source-api">协议</label>
+                      <select id="source-api">
+                        <option value="openai-completions">OpenAI 兼容（/v1/chat/completions）</option>
+                        <option value="anthropic-messages">Anthropic 兼容（/v1/messages）</option>
+                      </select>
+                    </div>
+                    <div class="form-row">
+                      <label for="source-retry" title="模型请求失败（服务端过载 / 限流 / 网络中断等）后的自动重试次数。间隔从 1 秒开始指数递增、上限 60 秒，带 30% 抖动；不可重试的错误（配额/鉴权）不会重试。0 = 不重试。">重试次数</label>
+                      <input id="source-retry" type="number" min="0" max="100" step="1" placeholder="默认 8；0 = 不重试" title="模型请求失败（服务端过载 / 限流 / 网络中断等）后的自动重试次数。间隔从 1 秒开始指数递增、上限 60 秒，带 30% 抖动；不可重试的错误（配额/鉴权）不会重试。0 = 不重试。">
+                    </div>
+                    <div class="form-row"><label for="source-key">API Key</label><input id="source-key" type="password" placeholder="未改动时留空保留原 key"></div>
+                    <div id="source-key-hint" class="muted form-hint hidden"></div>
+                  </section>
+                  <section class="form-section" id="source-models-section">
+                    <div class="form-section-head">
+                      <h4>模型</h4>
+                      <span class="muted form-section-hint">该提供商下的模型及各自能力（推理 / 图片 / 上下文 / 输出上限），不影响上面的连接配置</span>
+                    </div>
+                    <div class="form-row cfg-models-row">
+                      <div class="cfg-models">
+                        <div id="source-models-list" class="cfg-models-list"></div>
+                        <div class="cfg-models-add" id="source-model-add-row">
+                          <input id="source-model-add" type="text" placeholder="模型 ID，如 qwen3-35b-a3b" />
+                          <button id="source-model-add-btn" class="btn-secondary" type="button">添加模型</button>
                         </div>
-                        <select id="cfg-model-select" size="6"></select>
-                        <div class="cfg-models-catalog-actions">
-                          <button id="cfg-model-pick" class="btn-secondary" type="button">添加选中项</button>
+                        <div class="cfg-models-catalog" id="source-catalog-row">
+                          <div class="cfg-models-catalog-head">
+                            <span class="muted">可用模型目录</span>
+                            <button id="fetch-models" class="btn-secondary" type="button">获取可用模型</button>
+                          </div>
+                          <select id="cfg-model-select" size="6"></select>
+                          <div class="cfg-models-catalog-actions">
+                            <button id="cfg-model-pick" class="btn-secondary" type="button">添加选中项</button>
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
+                  </section>
                   <div id="source-status" class="form-status"></div>
                   <div class="form-actions">
                     <span class="modal-hint">ID 一旦创建不可修改：它被会话与 Agent 按 provider/模型ID 引用</span>
