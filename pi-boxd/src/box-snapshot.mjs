@@ -352,6 +352,13 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
       statusDetail: info.statusDetail ?? null,
     };
   });
+  // 票 #349：statusSinceLedger 只写不删会随历史会话数无界增长。每轮装配后按本轮
+  // 出现的会话 id 集合修剪：被删除（含物理销毁）或长期离开快照窗口的会话，其条目
+  // 在下一轮装配时被清掉；存活会话的 since 不受影响。
+  const aliveIds = new Set(conversations.map((c) => c.id));
+  for (const key of statusSinceLedger.keys()) {
+    if (!aliveIds.has(key)) statusSinceLedger.delete(key);
+  }
   const projects = await listProjects();
   // AC-1/AC-10：已删项目（含待销毁账里的会话）与孤儿会话立即从快照隐藏；
   // 库里行的物理清理由离线维护窗口执行（cleanDestroyedProjects），不在请求路径上做。
