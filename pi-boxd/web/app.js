@@ -1229,10 +1229,10 @@ function pollContextUntilIdle(id, attempt = 0) {
 
 
 
-// ─── 会话列表按时间分桶（票 #160 / 父 spec #159） ───
+// ─── 会话列表按时间分桶（票 #160 / 父 spec #159；票 #363 基准改为最后活跃时间） ───
 // 阈值为写死常量（spec 决策，本期不提供配置）：
-// 默认区 = 待读 ∪ 活跃 ∪ 3 小时内创建的普通会话；
-// 抽屉 = 一天以内（3 小时～1 天）、一周以内（1 天～7 天）、更早（> 7 天或无合法创建时间）。
+// 默认区 = 待读 ∪ 活跃 ∪ 3 小时内活跃的普通会话；
+// 抽屉 = 一天以内（3 小时～1 天）、一周以内（1 天～7 天）、更早（> 7 天或无合法时间）。
 const SESSION_BUCKET_FRESH_MS = 3 * 3600 * 1000;
 const SESSION_BUCKET_DAY_MS = 86400000;
 const SESSION_BUCKET_WEEK_MS = 7 * 86400000;
@@ -1243,19 +1243,20 @@ const SESSION_DRAWER_DEFS = [
   ["older", "更早"],
 ];
 
-/** 会话创建时间的毫秒时间戳；无合法创建时间返回 null（分组口径见 spec #159）。 */
-function conversationCreatedAtMs(conversation) {
-  const time = new Date(conversation.createdAt ?? 0).getTime();
+/** 会话最后活跃时间的毫秒时间戳；lastActivityAt 缺失回落 createdAt（票 #363），
+ *  均无合法时间返回 null（分组口径见 spec #159）。 */
+function conversationActivityMs(conversation) {
+  const time = new Date(conversation.lastActivityAt ?? conversation.createdAt ?? 0).getTime();
   return Number.isFinite(time) && time > 0 ? time : null;
 }
 
 /**
  * 把一组会话划分进「默认区 + 三个时间抽屉」（纯函数，当前时间可注入，测试不依赖墙钟）。
- * - 默认区顺序：待读 → 活跃 → 普通（3 小时内）；待读与活跃无论创建时间都常驻默认区，
+ * - 默认区顺序：待读 → 活跃 → 普通（最后活跃在 3 小时内）；待读与活跃无论时间都常驻默认区，
  *   同时满足待读与活跃的按待读处理；
- * - 抽屉按创建时间落入且仅落入一个：一天以内（3 小时～1 天）、一周以内（1 天～7 天）、
- *   更早（> 7 天）；无合法创建时间的普通会话归入「更早」；
- * - 各块内按创建时间倒序（创建时间相同的按 id 倒序，保证稳定）。
+ * - 抽屉按最后活跃时间（票 #363，原为创建时间）落入且仅落入一个：一天以内（3 小时～1 天）、
+ *   一周以内（1 天～7 天）、更早（> 7 天）；无合法时间的普通会话归入「更早」；
+ * - 各块内按最后活跃时间倒序（同刻按 id 倒序，保证稳定）。
  */
 function bucketSessions(conversations, { now = Date.now(), isUnread } = {}) {
   const unreadOf = isUnread ?? (() => false);
@@ -1263,23 +1264,23 @@ function bucketSessions(conversations, { now = Date.now(), isUnread } = {}) {
   for (const conversation of conversations ?? []) {
     if (unreadOf(conversation)) { groups.unread.push(conversation); continue; }
     if (isActiveConversationStatus(conversation.status)) { groups.active.push(conversation); continue; }
-    const createdAtMs = conversationCreatedAtMs(conversation);
-    if (createdAtMs === null) { groups.older.push(conversation); continue; }
-    const age = now - createdAtMs;
+    const activityMs = conversationActivityMs(conversation);
+    if (activityMs === null) { groups.older.push(conversation); continue; }
+    const age = now - activityMs;
     if (age > SESSION_BUCKET_WEEK_MS) groups.older.push(conversation);
     else if (age >= SESSION_BUCKET_DAY_MS) groups.withinWeek.push(conversation);
     else if (age >= SESSION_BUCKET_FRESH_MS) groups.withinDay.push(conversation);
     else groups.fresh.push(conversation);
   }
-  const byCreatedDesc = (a, b) => {
-    const ta = conversationCreatedAtMs(a) ?? 0;
-    const tb = conversationCreatedAtMs(b) ?? 0;
+  const byActivityDesc = (a, b) => {
+    const ta = conversationActivityMs(a) ?? 0;
+    const tb = conversationActivityMs(b) ?? 0;
     if (tb !== ta) return tb - ta;
     return String(b.id ?? "").localeCompare(String(a.id ?? ""));
   };
   return {
-    default: [...groups.unread.sort(byCreatedDesc), ...groups.active.sort(byCreatedDesc), ...groups.fresh.sort(byCreatedDesc)],
-    drawers: SESSION_DRAWER_DEFS.map(([key, label]) => ({ key, label, items: groups[key].sort(byCreatedDesc) })),
+    default: [...groups.unread.sort(byActivityDesc), ...groups.active.sort(byActivityDesc), ...groups.fresh.sort(byActivityDesc)],
+    drawers: SESSION_DRAWER_DEFS.map(([key, label]) => ({ key, label, items: groups[key].sort(byActivityDesc) })),
   };
 }
 
@@ -1500,7 +1501,9 @@ function patchSessionItemNode(entry, conversation) {
   }
   const title = conversationDisplayTitle(conversation);
   if (entry.titleText.textContent !== title) entry.titleText.textContent = title;
-  const metaText = `${sessionSourceLabel(conversation)} · #${conversation.id}${conversation.createdAt ? ` · ${formatDateTime(conversation.createdAt)}` : ""}`;
+  // 票 #363 AC-5：meta 行时间由创建时间改为最后活跃时间（缺失回落 createdAt）。
+  const activityAt = conversation.lastActivityAt ?? conversation.createdAt;
+  const metaText = `${sessionSourceLabel(conversation)} · #${conversation.id}${activityAt ? ` · ${formatDateTime(activityAt)}` : ""}`;
   if (entry.meta.textContent !== metaText) entry.meta.textContent = metaText;
   const itemClass = selected?.type === "conversation" && selected.id === conversation.id ? "session-item selected" : "session-item";
   if (entry.node.className !== itemClass) entry.node.className = itemClass;
