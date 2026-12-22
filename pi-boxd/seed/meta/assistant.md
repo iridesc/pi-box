@@ -65,7 +65,7 @@ skills: []
 | 问题 | 入口 |
 |---|---|
 | 某个 API 怎么处理 | `src/routes.mjs` |
-| 会话怎么跑、快照怎么生成 | `src/harness.mjs`、`src/runtime.mjs` |
+| 会话怎么跑、快照怎么生成 | `src/harness.mjs`、`src/runtime.mjs`、`src/box-snapshot.mjs` |
 | agent 有哪些工具 | `src/extension.mjs`、`src/report-tools.mjs`、`src/skills-extension.mjs` |
 | 报告机制 | `src/reports.mjs` + `src/report-tools.mjs` + `src/report-pages.mjs` |
 | 定时任务怎么调度 | `src/schedules.mjs`、`src/schedule-log.mjs`、`src/exec.mjs` |
