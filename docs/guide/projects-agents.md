@@ -21,12 +21,14 @@
 
 项目助理可以通过 `subagent` 工具启动持久子会话。项目 Agent 创建后始终可用；全局 Agent 需要在项目助理配置中显式启用。
 
-## 强制子会话模式（`spawnSession`，文件级）
+## 会话模式声明（`sessionMode`，被派发方定义，文件级）
 
-发起派发的一方（项目助理的 `assistant.md` 或某个上级 Agent 的 `.md`）可以在 frontmatter 里写 `spawnSession: reuse` 或 `spawnSession: new`，强制由它发出的每次 `spawn` 用哪种会话模式：
+被派发方（直属 Agent）在自己的 frontmatter 里写 `sessionMode` 声明自己的会话形态，取值为 `new`、`reuse`、`new!`、`reuse!`（`!` 后缀 = 强制）。声明会注入在派发方的层级提示词里，派发方 spawn 前可见：
 
-- 强制模式优先于调用时传的 `session` 参数；冲突时工具直接报错并指出应改用的模式（不改写调用方意图、不创建会话）。
-- 调用没声明 `session` 时按强制模式执行；没配置 `spawnSession` 时按现状回落（沿用当前会话，没有就新建）。
+- `subagent` 的 `session` 参数在 spawn 时必填（`new` 或 `reuse`），没有回落默认；缺省直接报错，不创建会话。
+- 强制声明（`new!` / `reuse!`）与本次 `session` 冲突 → 工具报错并写明声明值与应改用的 `session`，不创建会话、不改任何状态。
+- 倾向声明（`new` / `reuse`）与本次 `session` 相反 → 放行，按本次调用执行（上级有权违背，声明已在其提示词里）。
+- 旧字段 `spawnSession` 已直接删除，不做兼容与迁移；旧配置里残留的 `spawnSession` 键静默忽略。决策过程见 `docs/adr/0030-agent-session-mode-declared-on-self.md`。
 - 只是文件级配置（界面上没有选择器）；在页面上改其它字段不会把它冲掉。
 
 ## 遗传提示词（`heredity`，文件级）
