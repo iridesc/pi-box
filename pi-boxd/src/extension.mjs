@@ -18,7 +18,7 @@ import { ensureSandbox, releaseSandbox, sandboxDirFor } from "./runtime-guard.mj
 import { acquireScheduleLock, logLine, markOccurrence, openRunLog, releaseScheduleLock, releaseScheduleLockForOccurrence, writeSkippedLog } from "./schedule-log.mjs";
 import { scheduleOutcome, commandExitOutcome, shouldRunLlmAfterCommand, commandTerminalStatus, NOOP_EXIT_CODE } from "./schedule-outcome.mjs";
 import { AnchorTask, ReporterTask, Subagents } from "./subagent-extension.mjs";
-import { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
+import { ConversationMeta, setConversationMeta, refreshLastActivity } from "./conversation-meta.mjs";
 
 export { Subagents, makeSubagentTool, createSubagentExtension, AnchorTask, ReporterTask } from "./subagent-extension.mjs";
 export { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
@@ -60,6 +60,8 @@ export const ScheduleLlmTask = defineTask({
           { type: "input", content: prompt, requestId: `pibox-schedule-llm:${occurrenceId}` },
           ctx,
         );
+        // 票 #362 AC-2：定时任务提示词落库即产生新 entry → 刷新该会话的最后活跃时间。
+        await refreshLastActivity(runtime, conversationId, ctx);
         const settled = await submission.wait(ctx);
         let answer = "";
         if (settled.status === "done" && settled.type === "input") {
@@ -568,6 +570,8 @@ export const ScheduleCommandTask = defineTask({
                 { type: "input", content: `[定时任务 ${input.scheduleName}]\n${answer}`, whenBusy: "followUp" },
                 ctx,
               );
+              // 票 #362 AC-2：定时任务回流落库即产生新 entry → 刷新主会话的最后活跃时间。
+              await refreshLastActivity(runtime, input.mainConversationId, ctx);
               log.write(logLine("已回流项目主会话"));
             }
           } catch (error) {

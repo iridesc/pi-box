@@ -295,15 +295,16 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           });
         }
         // 票 #149 AC-2/AC-3：人类经「发送消息」入口提交成功 → 打上「人类介入过」标记。
-        // 只此一条路径打标；先读后写，已打标则跳过（重复发消息不改首次标记）。
-        // 打标失败不影响消息投递，只记日志。
+        // 只此一条路径打标；已打标则不重写（重复发消息不改首次标记）。
+        // 票 #362 AC-2：人类消息落库即产生新 entry → 每次成功发送都刷新最后活跃时间。
+        // 写入失败不影响消息投递，只记日志。
         const numericId = Number(conversation.id);
         const existingMeta = await harness.snapshot(ConversationMeta, numericId, context).catch(() => null);
-        if (!existingMeta?.humanIntervened) {
-          // 存储层 ownerId 要求 number（同 /api/conversation/rename 的口径）。
-          await harness.commit((tx) => setConversationMeta(tx, numericId, { humanIntervened: true }), context)
-            .catch((error) => console.error(`[send] 写人类介入标记失败：${error}`));
-        }
+        const metaPatch = { lastActivityAt: new Date().toISOString() };
+        if (!existingMeta?.humanIntervened) metaPatch.humanIntervened = true;
+        // 存储层 ownerId 要求 number（同 /api/conversation/rename 的口径）。
+        await harness.commit((tx) => setConversationMeta(tx, numericId, metaPatch), context)
+          .catch((error) => console.error(`[send] 写会话元数据（人类介入标记/最后活跃时间）失败：${error}`));
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true, submissionId: String(submission.id) }));
       },
