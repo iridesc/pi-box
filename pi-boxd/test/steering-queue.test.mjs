@@ -332,3 +332,49 @@ test("AC-6：followUp 行为不变——忙碌排队的 followUp 不进引导队
     return record.status === "done";
   }, "followUp 最终被消费（done）");
 });
+
+// 票 #333（follow-up #312/#331）N-1：只读接口不透传整个 UserInput ——
+// 带图片附件的 steer 存的是内容块数组（image 块内联 base64），
+// 队列视图的 text 应只提取文本块、响应里不出现 base64，附件走元数据。
+test("N-1(#333)：带图片附件的 steer → text 为纯字符串、响应不含 base64、附件元数据保留", async () => {
+  // 最小 PNG：1×1，够 detectImageMime 认出来。
+  const PNG_1X1 = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const { id, cwd } = await newConversation();
+  await mkdir(join(cwd, ".pi-box", "uploads"), { recursive: true });
+  await writeFile(join(cwd, ".pi-box", "uploads", "pic.png"), PNG_1X1);
+
+  const release = await occupyConversation(id, [
+    fauxAssistantMessage("第一段"),           // 占位运行
+    fauxAssistantMessage("图片 steer 消费完成"), // steer 运行（钉住，保持中间态）
+  ]);
+  const releaseSteerRun = holdNextRun();
+  const sid = await sendSteer(id, "看看这张图", [".pi-box/uploads/pic.png"]);
+
+  const queued = await getQueue(id);
+  assert.equal(queued.status, 200);
+  const row = queued.data.queue.find((item) => item.submissionId === sid);
+  assert.ok(row, "图片 steer 应排队");
+  assert.equal(typeof row.text, "string", "text 应为提取后的字符串，不是内容块数组");
+  assert.equal(row.text, "看看这张图", "text 只含文本块内容");
+  const serialized = JSON.stringify(queued.data);
+  assert.equal(serialized.includes('"type":"image"'), false, "不原样透传 image 块");
+  assert.equal(
+    serialized.includes(PNG_1X1.toString("base64").slice(0, 24)),
+    false,
+    "响应中不泄漏 base64 图片数据",
+  );
+  assert.equal(row.attachments?.[0]?.path, ".pi-box/uploads/pic.png", "附件元数据来自 entry.data");
+  assert.equal(row.attachments?.[0]?.inline, true);
+
+  release();
+  await waitFor(async () => {
+    const snap = await getQueue(id);
+    return snap.data.queue.find((item) => item.submissionId === sid)?.status === "placed";
+  }, "图片 steer 变为 placed");
+
+  releaseSteerRun();
+  await waitQueueEmpty(id, "N-1：图片 steer 消费完后队列清空");
+});
