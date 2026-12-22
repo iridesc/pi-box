@@ -1555,16 +1555,24 @@ export function renderSessions() {
       ? "嵌套 Agent 不能直接新建会话，必须由它的上级派发"
       : `为${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : ` Agent ${actor.actorName}`}新建独立会话`;
   if (!actor) {
+    // 票 #264：未选中 actor → 身份条隐藏（不删节点）；列表仍显示空提示。
+    const contextBar = document.getElementById("session-context");
+    if (contextBar) contextBar.hidden = true;
     body.replaceChildren(el("div", "session-empty", "请在第一栏选择一个助理或 Agent，这里会显示它的全部会话。"));
     sessionItemNodes.clear();
     sessionBucketNodes.clear();
     return;
   }
-  const heading = el("div", "session-context");
-  heading.appendChild(el("strong", "", `${actorIcon(actor.project, actor.actorType, actor.actorName)} ${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : actor.actorName}`));
-  heading.appendChild(el("span", "", actor.project));
-  if (nestedActor) heading.appendChild(el("span", "muted", "嵌套 Agent 只能由上级派发，不能直接建会话"));
-  body.replaceChildren(heading);
+  // 票 #264：身份条在 panel-head 里，只 patch 内容/显隐，不重建栏头。
+  const contextBar = document.getElementById("session-context");
+  if (contextBar) {
+    contextBar.hidden = false;
+    contextBar.replaceChildren(
+      el("strong", "", `${actorIcon(actor.project, actor.actorType, actor.actorName)} ${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : actor.actorName}`),
+      el("span", "", actor.project),
+    );
+    if (nestedActor) contextBar.appendChild(el("span", "muted", "嵌套 Agent 只能由上级派发，不能直接建会话"));
+  }
   const conversations = actorConversationList(actor);
   // 票 #385 AC-3：消费 convCoverage——快照标记为不完整子集（included < total）
   // 时才异步补拉该 actor 的历史会话，拉到后重绘（#167 AC-2）；
@@ -1577,10 +1585,15 @@ export function renderSessions() {
     });
   }
   if (conversations.length === 0) {
-    body.appendChild(el("div", "session-empty", actor.actorType === "agent" ? "这个 Agent 还没有会话；助理首次派发任务后会自动创建。" : "暂无会话。"));
+    // 票 #264 评审 F-1：切到零会话 actor 时旧会话行/抽屉不能残留——整体清空。
+    body.replaceChildren(el("div", "session-empty", actor.actorType === "agent" ? "这个 Agent 还没有会话；助理首次派发任务后会自动创建。" : "暂无会话。"));
     sessionItemNodes.clear();
     sessionBucketNodes.clear();
     return;
+  }
+  // 非空分支：先移除残留的空态占位，再增量渲染会话条目。
+  for (const child of [...body.children]) {
+    if (child.className === "session-empty") child.remove();
   }
   // 按创建时间分桶：默认区（待读 → 活跃 → 3 小时内普通）+ 三个时间抽屉（票 #160）。
   const grouped = bucketSessions(conversations, { isUnread: (conversation) => unreadConversations.has(String(conversation.id)) });
