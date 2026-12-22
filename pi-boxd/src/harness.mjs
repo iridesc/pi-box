@@ -13,6 +13,8 @@ import { AgentDoc } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { initAgentDefStore, migrateAgentDefinitionsFromFileLayer } from "./agent-def-store.mjs";
 import { MODEL_GATE } from "./model-gate-handle.mjs";
+import { TOOL_WATCHDOG } from "./tool-watchdog-handle.mjs";
+import { createToolWatchdogRunner } from "./tool-watchdog.mjs";
 import { scanAllConversations } from "./conversation-scan.mjs";
 import { createProjectConversation } from "./project-conversation.mjs";
 
@@ -189,6 +191,13 @@ export async function createHarness() {
   // 闸门心跳：对账 + 租约过期回收（AC-4 / AC-5）。harness 关闭时由 closeModelGate 停掉。
   modelGate.startHeartbeat();
 
+  // tool 任务 watchdog（票 #381）：周期扫描活跃运行的工具槽位，卡死的 tool task
+  // 被判定异常并中止（先 tool task、后升级会话），释放模型并发额度。
+  // 挂在 harness 上（symbol），快照 / 路由经 tool-watchdog-handle.mjs 读取。
+  const toolWatchdog = createToolWatchdogRunner({ harness, context });
+  Object.defineProperty(harness, TOOL_WATCHDOG, { value: toolWatchdog });
+  toolWatchdog.start();
+
   // Agent 定义的真相已切到数据库（票 #156 / spec #153）：绑定存储层，并执行
   // 旧文件层的一次性导入迁移（幂等：已导入的 key 跳过，只清理残留旧文件）。
   // 迁移失败时旧文件仍在磁盘上（原子导入），但此时数据库为空 —— 继续启动会让
@@ -203,12 +212,17 @@ export async function createHarness() {
     throw new Error(`Agent 定义文件层导入迁移失败（旧文件仍在磁盘上，可修复后重启）：${error.message}`, { cause: error });
   }
 
-  return { harness, context, PiBoxExtension: piBoxExt, SubagentExtension, mcpBridge, modelGate };
+  return { harness, context, PiBoxExtension: piBoxExt, SubagentExtension, mcpBridge, modelGate, toolWatchdog };
 }
 
 /** 停掉某个运行时里闸门的心跳（harness 关闭 / 运行时重建时调用；幂等）。 */
 export function closeModelGate(runtime) {
   try { runtime?.modelGate?.close(); } catch { /* 关停不抛 */ }
+}
+
+/** 停掉某个运行时里 tool watchdog 的扫描（harness 关闭 / 运行时重建时调用；幂等）。 */
+export function closeToolWatchdog(runtime) {
+  try { runtime?.toolWatchdog?.stop(); } catch { /* 关停不抛 */ }
 }
 
 /** 启动对账：扫一遍 ownerless 会话的文档（撞到坏会话就标降级并让 boot 重建 harness 重试），

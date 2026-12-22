@@ -9,7 +9,7 @@
 import { cleanDatabase, dueForAutoClean, loadCleanupConfig, pruneAllLogs } from "./cleanup.mjs";
 import { backupDatabase, dueForAutoBackup, loadBackupConfig } from "./backup.mjs";
 import { cleanDestroyedProjects, cleanOrphanConversations, loadPendingDestroy } from "./project-destroy.mjs";
-import { reconcileOnBoot, createHarness, syncAllConfig, closeModelGate } from "./harness.mjs";
+import { reconcileOnBoot, createHarness, syncAllConfig, closeModelGate, closeToolWatchdog } from "./harness.mjs";
 import { boxSnapshot, boxSnapshotParts } from "./box-snapshot.mjs";
 import { listProjects } from "./agents.mjs";
 import { startProjectScheduler } from "./schedules.mjs";
@@ -103,6 +103,7 @@ async function boot() {
       return rt;
     } catch (error) {
       closeModelGate(rt);
+      closeToolWatchdog(rt);
       await rt.harness.close(rt.context).catch(() => {});
       await rt.mcpBridge.close?.().catch?.(() => {});
       if (error?.code !== "CONVERSATION_DEGRADED" || attempt >= 2) throw error;
@@ -162,6 +163,7 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
     if (previous) {
       // 票 #209：闸门账本随运行时关闭而清空（内存账本），重建后的运行时按活跃运行重建。
       closeModelGate(previous);
+      closeToolWatchdog(previous);
       const closed = await Promise.race([
         previous.harness.close(previous.context).then(() => true),
         sleep(15000).then(() => false),
@@ -573,6 +575,8 @@ export function closeScheduler() {
   scheduler = null;
   // 票 #209：闸门账本只在内存 —— 进程退出即全部释放（这里一并停掉心跳）。
   closeModelGate(current);
+  // 票 #381：tool watchdog 扫描随运行时关闭而停。
+  closeToolWatchdog(current);
 }
 
 export function clearRuntime() {

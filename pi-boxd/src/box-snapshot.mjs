@@ -21,6 +21,8 @@ import { buildModelRuns } from "./model-runs.mjs";
 import { boundImages, imageBudgetLimits, sumInlineImages } from "./image-budget.mjs";
 import { listDegraded, markDegraded, requestRecovery, repairGuidance } from "./resilience.mjs";
 import { modelGateOf } from "./model-gate-handle.mjs";
+import { toolWatchdogOf } from "./tool-watchdog-handle.mjs";
+import { toolWatchdogSettings } from "./tool-watchdog.mjs";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -30,9 +32,13 @@ const context = BACKGROUND_CONTEXT;
  * 排队等额度（AC-10 / ADR 0015「排队中」一档）排在 running 之前：会话有活跃运行（`live.run`）
  * 但还没拿到模型并发额度 —— 它既不是运行中（尚未持有额度、还没真正开始），也不是
  * waiting-tool（还没跑到工具），也不是 idle。`queued` 这个值就是「排队中」的独立状态。
+ *
+ * 卡死（票 #381 AC-3）：watchdog 判定该会话有工具槽位长时间无进度 → `stuck`，
+ * 与 running（模型慢）/ queued（排队）区分开：用户在界面上能直接看出「工具卡死」。
  */
-export function deriveAgentStatus(live, { queued = false } = {}) {
+export function deriveAgentStatus(live, { queued = false, stuck = false } = {}) {
   if (queued) return "queued";
+  if (stuck) return "stuck";
   if (!live?.run) return "idle";
   const tools = live.tools ?? [];
   // 有工具正在跑（产生输出 / 等待 IO）→ running；其它工具都已结束但至少存在 → waiting-tool。
@@ -72,7 +78,7 @@ export function statusSinceOf(conversationId, status, now = Date.now()) {
 }
 
 /** 状态活跃度排序：取「最活跃的那个会话」代表一个 Agent / 助理（排队中高于 running）。 */
-const ACTOR_STATUS_RANK = { queued: 5, running: 4, "waiting-tool": 3, pending: 2, idle: 1 };
+const ACTOR_STATUS_RANK = { stuck: 6, queued: 5, running: 4, "waiting-tool": 3, pending: 2, idle: 1 };
 
 /**
  * 把某个项目的会话聚合成左栏要的两份状态：
@@ -250,6 +256,10 @@ function metaProjectOf(meta) {
 async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
   // AC-10：排队等额度的会话要有可判定的独立状态值（queued）。
   const gate = modelGateOf(harness);
+  // 票 #381 AC-3：watchdog 判定卡死的会话要有可判定的独立状态值（stuck）。
+  const watchdog = toolWatchdogOf(harness);
+  const stuckEntries = watchdog?.watchdog?.snapshot?.() ?? [];
+  const stuckIds = new Set(stuckEntries.map((entry) => String(entry.conversationId)));
   const scanned = await scanAllConversations(harness, context);
 
   // 1.5.0 移除了 harness.taskGraph()：改成取一次 watch 的当前值就停掉（旧代码从不 stop，本身就是泄漏）。
@@ -276,7 +286,8 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
         instructions: agent.instructions,
         meta,
         // AC-10：排队等额度的会话是独立一档状态（queued），与 running / waiting-tool / idle 区分开。
-        status: deriveAgentStatus(live, { queued: gate?.isQueued(id) === true }),
+        // 票 #381 AC-3：watchdog 判定卡死的会话是独立一档状态（stuck）。
+        status: deriveAgentStatus(live, { queued: gate?.isQueued(id) === true, stuck: stuckIds.has(id) }),
         // 票 #339 AC-3：等待细分（等子会话 vs 等工具）在 live 还在手上时算好。
         statusDetail: deriveStatusDetail(live),
         // 票 #211「模型运行」视图需要的字段：目标模型 / 活跃运行 / 活跃压缩 /
@@ -436,6 +447,12 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
     agentsStatus,
     assistantStatus,
     modelRuns,
+    // 票 #381 AC-3：tool watchdog 的卡死账本与阈值（会话详情可见：
+    // 哪个会话的哪个工具卡了多久、已执行过什么动作）。
+    toolWatchdog: {
+      stuckAfterMs: toolWatchdogSettings().stuckAfterMs,
+      stuck: stuckEntries,
+    },
   };
   // fullConversations：瘦身前的全量会话摘要（同一扫描/回填/销毁过滤口径），
   // 仅供 queryConversationSummaries 内部使用；boxSnapshotParts 会把它剥掉，
@@ -449,7 +466,7 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
 export const SNAPSHOT_CONV_RECENT_LIMIT = 60;
 
 /** 「活跃」状态集合：非 idle 的会话一律随快照下发（状态变化必须立即可见）。 */
-const ACTIVE_CONVERSATION_STATUSES = new Set(["running", "waiting-tool", "queued"]);
+const ACTIVE_CONVERSATION_STATUSES = new Set(["running", "waiting-tool", "queued", "stuck"]);
 
 /** createdAt 统一解析口径（票 #385）：落库的是 ISO 字符串（harness.mjs
  *  `new Date().toISOString()`），旧写法 `Number(createdAt)` 对它恒得 NaN，

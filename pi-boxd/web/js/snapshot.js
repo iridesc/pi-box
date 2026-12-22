@@ -103,9 +103,9 @@ export function diffSnapshot(prev, next) {
   return diff;
 }
 
-/** 会话是否处于「正在干活」状态（这类会话的内容会持续变化；排队中等额度也算）。 */
+/** 会话是否处于「正在干活」状态（这类会话的内容会持续变化；排队中等额度、工具卡死处置中也算）。 */
 export function isActiveConversationStatus(status) {
-  return status === "running" || status === "waiting-tool" || status === "queued";
+  return status === "running" || status === "waiting-tool" || status === "queued" || status === "stuck";
 }
 
 /**
