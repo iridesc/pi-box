@@ -319,6 +319,7 @@ Agent 的 frontmatter 写 `reports: [组名]` 才能发布到该组。没绑定�
 5. **静态优化的中间件顺序固定。** 装在 basicAuth 内侧；报告页装在 basicAuth 外侧。
 6. **SSE 每帧重绘会冲掉滚动位置和展开状态。** 有状态的列表要加 dirty 标记，别每帧重建。
 7. **元项目 `assistant.md` 是 444。** 直接 `write` 会失败，先想清楚走哪条流程。
+8. **codemode 里的同步忙等杀不掉。** QuickJS 的 busy loop（如 `while (Date.now() - t < ms) {}`）没有中断检查点，worker 线程会一直空转（2026-12-22 事故）。codemode 沙箱没有 timer，这是有意设计；等外部状态（CI checks pending 等）应返回结论由后续调度再查，或在外部 bash 用 `timeout <s> sleep <s>` 带超时等待。详见 `AGENTS.md` 「codemode 硬规则」。
 
 ## 11. 自检方法
 
