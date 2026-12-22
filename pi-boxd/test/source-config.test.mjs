@@ -117,6 +117,29 @@ test("validateSourceEntry：内置 id 与自建 id 的要求不同；id 不可�
   );
 });
 
+test("validateSourceEntry：thinkingLevel 统一 trim 口径（follow-up #413）：合法 trim、非法丢弃，与读取路径一致", async () => {
+  const entry = validateSourceEntry("mylocal", {
+    baseUrl: "http://x/v1",
+    api: "openai-completions",
+    models: [
+      { id: "a", reasoning: true, thinkingLevel: " high " },
+      { id: "b", reasoning: true, thinkingLevel: "bogus" },
+    ],
+  });
+  assert.equal(entry.models[0].thinkingLevel, "high", "保存路径必须 trim，不能带空格落盘");
+  assert.equal("thinkingLevel" in entry.models[1], false, "非法值丢弃（= 未设置）");
+
+  // 往返一致：保存路径产出经读取路径读回后逐字相同。
+  await saveConfig({
+    version: 4,
+    defaultModel: null,
+    providers: { mylocal: entry },
+  });
+  const cfg = await loadConfig();
+  assert.equal(cfg.providers.mylocal.models[0].thinkingLevel, "high");
+  assert.equal("thinkingLevel" in cfg.providers.mylocal.models[1], false);
+});
+
 test("resolveApiKey：$ENV 插值，字面量原样返回", () => {
   process.env.PI_BOX_TEST_KEY = "secret-from-env";
   assert.equal(resolveApiKey("$PI_BOX_TEST_KEY"), "secret-from-env");

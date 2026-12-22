@@ -10,6 +10,7 @@ import {
   isBuiltinProvider,
   builtinProvider,
 } from "./provider-catalog.mjs";
+import { isThinkingLevel } from "./io.mjs";
 
 export { PROVIDER_LIST, CUSTOM_API_LIST, isBuiltinProvider, builtinProvider };
 
@@ -78,7 +79,7 @@ function normalizeModelDef(raw) {
   const input = Array.isArray(raw?.input)
     ? [...new Set(raw.input.filter((x) => x === "text" || x === "image"))]
     : ["text"];
-  return {
+  const def = {
     ...(raw && typeof raw === "object" ? raw : {}),
     id,
     name: typeof raw?.name === "string" ? raw.name : "",
@@ -87,6 +88,15 @@ function normalizeModelDef(raw) {
     contextWindow: positiveInt(raw?.contextWindow, 128000),
     maxTokens: positiveInt(raw?.maxTokens, 16384),
   };
+  // thinkingLevel（follow-up #413）：保存路径与读取路径（io.mjs normalizeModelDef）
+  // 统一 trim 口径——合法枚举 trim 后保留，非法值丢弃（= 未设置）。
+  // 否则 " high " 会带空格落盘、读回时又被 trim，同一输入两条路径结果不同。
+  // 保存路径的严格校验（400 + 合法取值列表，agents.mjs normalizeThinkingLevel）在路由层。
+  if (def.thinkingLevel !== undefined) {
+    if (isThinkingLevel(def.thinkingLevel)) def.thinkingLevel = def.thinkingLevel.trim();
+    else delete def.thinkingLevel;
+  }
+  return def;
 }
 
 /**
