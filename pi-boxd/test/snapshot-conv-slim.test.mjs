@@ -21,7 +21,7 @@ const {
   queryConversationSummaries,
   selectSnapshotConversations,
   SNAPSHOT_CONV_RECENT_LIMIT,
-} = await import("../src/harness.mjs");
+} = await import("../src/box-snapshot.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { projectCwd } = await import("../src/paths.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");

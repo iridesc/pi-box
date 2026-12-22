@@ -13,7 +13,7 @@ process.env.PI_BOXD_DATA_DIR = join(root, "data");
 await mkdir(join(root, "workspace", "demo"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
 
-const { boxSnapshot } = await import("../src/harness.mjs");
+const { boxSnapshot } = await import("../src/box-snapshot.mjs");
 const { projectCwd } = await import("../src/paths.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");

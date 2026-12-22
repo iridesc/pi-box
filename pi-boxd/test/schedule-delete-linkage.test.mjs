@@ -39,7 +39,8 @@ assert.ok(!DATA_DIR.includes("/home/agent/.pi-boxd"), "绝不能指向生产数�
 
 const { initProvider } = await import("../src/model.mjs");
 const { saveAssistantFile, listProjects } = await import("../src/agents.mjs");
-const { boxSnapshot, createRoleConversation } = await import("../src/harness.mjs");
+const { createRoleConversation } = await import("../src/harness.mjs");
+const { boxSnapshot } = await import("../src/box-snapshot.mjs");
 const { bootRuntime, getRuntime } = await import("../src/runtime.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { isConversationPendingDestroy } = await import("../src/project-destroy.mjs");

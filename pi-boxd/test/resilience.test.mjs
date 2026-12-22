@@ -33,7 +33,8 @@ const DB_PATH = join(DATA_DIR, "session.sqlite");
 const WORKSPACE = join(root, "workspace");
 
 const { initProvider } = await import("../src/model.mjs");
-const { createHarness, boxSnapshot } = await import("../src/harness.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+const { boxSnapshot } = await import("../src/box-snapshot.mjs");
 const { bootRuntime, getRuntime, createSnapshotGetter, isMaintenance, requestRuntimeRecovery, getRecoveryState } =
   await import("../src/runtime.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");

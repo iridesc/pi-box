@@ -19,7 +19,7 @@ const {
   boxSnapshot,
   deriveStatusDetail,
   statusSinceOf,
-} = await import("../src/harness.mjs");
+} = await import("../src/box-snapshot.mjs");
 const { projectCwd } = await import("../src/paths.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");

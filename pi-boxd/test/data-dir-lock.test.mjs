@@ -207,7 +207,8 @@ test("AC-3：真实 harness 关闭后重建（维护窗口路径）不误判被�
   await rm(process.env.PI_BOXD_DATA_DIR, { recursive: true, force: true });
 
   const { initProvider } = await import("../src/model.mjs");
-  const { createHarness, boxSnapshot } = await import("../src/harness.mjs");
+  const { createHarness } = await import("../src/harness.mjs");
+const { boxSnapshot } = await import("../src/box-snapshot.mjs");
   await initProvider();
 
   const first = await createHarness();

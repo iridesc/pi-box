@@ -103,7 +103,7 @@ test("AC-1 command+llm 退出码 3：不进 LLM 段（不调模型、不回流�
 
   // 哨兵响应：若模型被调用，它会进入历史/回流主会话——据此断言「没调模型、没回流」。
   getFaux().appendResponses([() => fauxAssistantMessage("哨兵：LLM 段不应被调用")]);
-  const snap = await (await import("../src/harness.mjs")).boxSnapshot(harness);
+  const snap = await (await import("../src/box-snapshot.mjs")).boxSnapshot(harness);
   const main = snap.conversations.find((c) => c.project === project && !c.owner);
   assert.ok(main, "应有项目主会话");
   const before = await entriesCount(main.id);

@@ -35,7 +35,8 @@ if (!process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())
 const { initProvider, getFaux } = await import("../src/model.mjs");
 const { saveAgentFile, saveAssistantFile } = await import("../src/agents.mjs");
 const { saveSystemHeredity } = await import("../src/heredity.mjs");
-const { createHarness, boxSnapshot } = await import("../src/harness.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+const { boxSnapshot } = await import("../src/box-snapshot.mjs");
 const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai/providers/faux");
 
 const project = "hered-e2e";

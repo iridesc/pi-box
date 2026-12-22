@@ -9,7 +9,8 @@
 import { cleanDatabase, dueForAutoClean, loadCleanupConfig, pruneAllLogs } from "./cleanup.mjs";
 import { backupDatabase, dueForAutoBackup, loadBackupConfig } from "./backup.mjs";
 import { cleanDestroyedProjects, cleanOrphanConversations, loadPendingDestroy } from "./project-destroy.mjs";
-import { boxSnapshot, boxSnapshotParts, reconcileOnBoot, createHarness, syncAllConfig, closeModelGate } from "./harness.mjs";
+import { reconcileOnBoot, createHarness, syncAllConfig, closeModelGate } from "./harness.mjs";
+import { boxSnapshot, boxSnapshotParts } from "./box-snapshot.mjs";
 import { listProjects } from "./agents.mjs";
 import { startProjectScheduler } from "./schedules.mjs";
 import { listDegraded, loadDegraded, repairGuidance, setRecoveryTrigger } from "./resilience.mjs";

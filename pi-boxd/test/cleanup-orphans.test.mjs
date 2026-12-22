@@ -29,7 +29,8 @@ await mkdir(join(WORKSPACE, PROJECT), { recursive: true });
 
 const { initProvider, getFaux } = await import("../src/model.mjs");
 const { saveAssistantFile } = await import("../src/agents.mjs");
-const { boxSnapshot, createRoleConversation, reconcileOnBoot } = await import("../src/harness.mjs");
+const { createRoleConversation, reconcileOnBoot } = await import("../src/harness.mjs");
+const { boxSnapshot } = await import("../src/box-snapshot.mjs");
 const { createProjectConversation, ensureProjectConversation } = await import("../src/project-conversation.mjs");
 
 const { bootRuntime, getRuntime } = await import("../src/runtime.mjs");

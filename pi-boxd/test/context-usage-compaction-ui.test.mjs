@@ -26,7 +26,8 @@ import { loadFrontendSource } from "./frontend-source.mjs";
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
 const source = await loadFrontendSource();
-const HARNESS_JS = join(dirname(_srcDir), "src", "harness.mjs");
+// 票 #324：conversationContextSummary / contextCompactionOf 已搬到快照模块。
+const SNAPSHOT_JS = join(dirname(_srcDir), "src", "box-snapshot.mjs");
 
 /** 从 app.js 源文件里按 `function <name>(` 切出顶层函数的完整源码（花括号配平）。 */
 function sliceFunction(name) {
@@ -225,7 +226,7 @@ test("AC-3：换一套百分比，同一占用比的颜色随之不同（阈值�
 });
 
 test("AC-3（后端口径）：/api/context 的 compaction 字段来自会话 AgentDoc.compaction（durable 换算后的 token 数）", async () => {
-  const harnessSource = await readFile(HARNESS_JS, "utf8");
+  const harnessSource = await readFile(SNAPSHOT_JS, "utf8");
   assert.match(harnessSource, /compaction: contextCompactionOf\(agent\)/, "conversationContextSummary 应透出该会话的压缩策略");
   assert.match(harnessSource, /function contextCompactionOf\(agent\)[\s\S]*?const compaction = agent\?\.compaction;/, "取 AgentDoc.compaction（不另写百分比常量）");
   // 与 durable thresholdCompaction 同一口径：blocking = window − reserveTokens，background = blocking − backgroundTokens

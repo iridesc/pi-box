@@ -1,7 +1,7 @@
 // 左栏状态聚合：Agent 与助理两份状态，同名多会话取最活跃的那一个。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { aggregateActorStatus, backfillLegacySpawnedSessions } from "../src/harness.mjs";
+import { aggregateActorStatus, backfillLegacySpawnedSessions } from "../src/box-snapshot.mjs";
 import { directParentAgentPath } from "../src/agent-parent.mjs";
 
 const conv = (id, actorType, actorName, status, source = "subagent") => ({ id, actorType, actorName, status, source });

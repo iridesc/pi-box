@@ -27,8 +27,9 @@ const LEDGER_PATH = join(DATA_DIR, "pending-destroy.json");
 
 const { initProvider } = await import("../src/model.mjs");
 const { saveAssistantFile } = await import("../src/agents.mjs");
-const { boxSnapshot, createHarness, createRoleConversation, syncAfterConfigChange } =
+const { createHarness, createRoleConversation, syncAfterConfigChange } =
   await import("../src/harness.mjs");
+const { boxSnapshot } = await import("../src/box-snapshot.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { triggerSchedule, upsertSchedule } = await import("../src/schedules.mjs");
 const { killAllRunningCommands } = await import("../src/exec.mjs");

@@ -69,7 +69,7 @@ server.listen(PORT)
 
 ## 4. 后端模块表
 
-`src/` 下 54 个模块（下表列主要模块）。一句话职责，细节读文件头注释。
+`src/` 下 56 个模块（下表列主要模块）。一句话职责，细节读文件头注释。
 
 | 模块 | 职责 |
 |---|---|
@@ -80,7 +80,9 @@ server.listen(PORT)
 | `auth.mjs` | HTTP Basic Auth，支持 `exempt` 豁免回调 |
 | `static.mjs` | 静态资源：gzip + ETag + 缓存头 |
 | `compress.mjs` | API 响应压缩层：按 `Accept-Encoding` 对 JSON/文本 gzip（阈值默认 1KB，可配 `PI_BOX_API_COMPRESS_MIN_BYTES`）；SSE、已带 `Content-Encoding` 的响应、以及文件下载/流式响应（带 `Content-Disposition` 或 `Accept-Ranges`，如 `/api/files/raw`）不碰；`Vary` 与既有值合并（不覆盖） |
-| `harness.mjs` | Harness 创建、项目主会话管理、配置同步、`boxSnapshot`（前端首屏快照） |
+| `harness.mjs` | Harness 创建、项目主会话管理、配置同步 |
+| `box-snapshot.mjs` | 前端首屏快照：`boxSnapshot` / `boxSnapshotParts` 构造、活跃状态聚合、上下文占用摘要（票 #324 从 `harness.mjs` 拆出） |
+| `model-gate-handle.mjs` | 模型并发闸门的存放位置与读取（闸门 symbol 挂在 harness 上，快照与路由都要读它） |
 | `runtime.mjs` | 运行时装配与**同进程重建**：Harness / Context / MCP 桥 / 调度器 |
 | `data-dir-lock.mjs` | 平台数据目录的跨进程独占锁（`<数据目录>/data-dir.lock`）：第二个进程打开即失败并报出占用者 |
 | `model.mjs` | 全局模型状态，多来源加载，无可用来源退 faux |
@@ -297,7 +299,7 @@ Agent 的 frontmatter 写 `reports: [组名]` 才能发布到该组。没绑定�
 | 加一个 HTTP API | `routes.mjs`（+ 业务模块） |
 | 加一个目录 / 改路径 | `paths.mjs` |
 | 给 agent 加工具 | 新扩展文件，然后在 `runtime.mjs` 注册 |
-| 改首屏快照 | `harness.mjs` 的 `boxSnapshot`，同步改前端 `refresh()` |
+| 改首屏快照 | `box-snapshot.mjs` 的 `boxSnapshot`，同步改前端 `refresh()` |
 | 改前端某个界面 | `web/app.js` 里 grep 对应 `renderXxx`，样式在 `style.css` |
 | 改某个弹窗尺寸 | `style.css` 里的变体类，**必须同时写 `max-width`** |
 | 加定时任务规则 | `schedules.mjs` 的 `RULE_TYPES` + 前端对应表单 |

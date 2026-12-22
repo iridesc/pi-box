@@ -31,7 +31,8 @@ assert.ok(!process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd"), "Áªù‰∏
 
 const { initProvider, getFaux, models } = await import("../src/model.mjs");
 const { saveConfig } = await import("../src/io.mjs");
-const { boxSnapshot, modelGateOf } = await import("../src/harness.mjs");
+const { boxSnapshot } = await import("../src/box-snapshot.mjs");
+const { modelGateOf } = await import("../src/model-gate-handle.mjs");
 const { bootRuntime, getRuntime, closeScheduler, harness: proxyHarness, context } = await import("../src/runtime.mjs");
 const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
 

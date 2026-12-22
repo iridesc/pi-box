@@ -295,7 +295,7 @@ test("AC-7：压缩走同一闸门函数（beforeCompact 接在同一个 waitFor
 
 test("AC-10：状态快照能区分排队等额度的会话（queued）与 running / waiting-tool / idle", async () => {
   // 纯函数口径：queued 是独立的一档状态，优先级高于 running（它抢了「最活跃」的代表权）。
-  const { deriveAgentStatus, aggregateActorStatus } = await import("../src/harness.mjs");
+  const { deriveAgentStatus, aggregateActorStatus } = await import("../src/box-snapshot.mjs");
   assert.equal(deriveAgentStatus(undefined), "idle");
   assert.equal(deriveAgentStatus({ run: {} }), "running");
   assert.equal(deriveAgentStatus({ run: {}, tools: [{ status: "done" }] }), "waiting-tool");
@@ -313,7 +313,7 @@ test("AC-10：状态快照能区分排队等额度的会话（queued）与 runni
 
   // 端到端：真实快照里，排队等额度的会话 status === "queued"；拿到额度后回落 runnning→idle。
   await setLimits({ "faux/faux-1": { maxConcurrency: 1 } });
-  const { boxSnapshot } = await import("../src/harness.mjs");
+  const { boxSnapshot } = await import("../src/box-snapshot.mjs");
   const holderConv = await newConversation();
   const waiterConv = await newConversation();
   const hold = holdNext();

@@ -20,7 +20,8 @@ process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
 await mkdir(process.env.PI_BOX_WORKSPACE, { recursive: true });
 
 const { initProvider } = await import("../src/model.mjs");
-const { createHarness, boxSnapshotParts, queryConversationSummaries } = await import("../src/harness.mjs");
+const { createHarness } = await import("../src/harness.mjs");
+const { boxSnapshotParts, queryConversationSummaries } = await import("../src/box-snapshot.mjs");
 
 test.after(async () => { await rm(root, { recursive: true, force: true }); });
 
