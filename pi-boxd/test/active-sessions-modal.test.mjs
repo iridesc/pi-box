@@ -54,6 +54,7 @@ function sliceConst(name) {
 // 用真实源码搭最小求值环境（纯函数，不需要 DOM）。
 const deriveSrc = sliceFunction("deriveActiveSessionsModal");
 const labelSrc = sliceFunction("activeSessionStatusLabel");
+const signatureSrc = sliceFunction("activeSessionsModalSignature");
 const runtimeSource = `
   ${sliceConst("DEFAULT_ICONS")}
   let state = null; // conversationDisplayTitle 会读快照里的助理名
@@ -63,14 +64,17 @@ const runtimeSource = `
   ${sliceFunction("formatWaitedMs")}
   ${labelSrc}
   ${deriveSrc}
+  ${signatureSrc}
   return { DEFAULT_ICONS, assistantDisplayNameFor, isActiveConversationStatus,
     conversationDisplayTitle, formatWaitedMs, activeSessionStatusLabel, deriveActiveSessionsModal,
+    activeSessionsModalSignature,
     setState: (v) => { state = v; } };
 `;
 // eslint-disable-next-line no-new-func
 const {
   DEFAULT_ICONS, conversationDisplayTitle, formatWaitedMs,
-  activeSessionStatusLabel, deriveActiveSessionsModal, setState,
+  activeSessionStatusLabel, deriveActiveSessionsModal,
+  activeSessionsModalSignature, setState,
 } = new Function(runtimeSource)();
 
 /** 造一条 agent 会话（字段名与快照契约一致，含 #338 新增的三个短字段）。 */
@@ -419,6 +423,67 @@ test("#371 AC-3/AC-5：骨架祖先链 —— 骨架段标 skeleton，普通段�
   assert.deepEqual(skelNodes.map((n) => n.skeleton), [true, true, false]);
   assert.deepEqual(skelNodes[2].guides, ["skeleton", "skeleton"],
     "骨架子树下方同样有线（不悬空），且骨架段全部淡化");
+});
+
+// ─── 票 #107：内容签名含会话标题 / 节点 name / icon ───
+// 弹窗打开期间会话被重命名（只改 title，id/status/path 不变）时，签名必须
+// 变化并触发 DOM 重建，不能命中「签名未变 → 不动 DOM」停在旧标题上。
+// 签名含 statusSince 派生的持续时长，测试注入固定 now 钉住确定性。
+const SIG_NOW = 1_000_000;
+const signatureOf = (snapshot, bubble = null) => {
+  setState(snapshot); // assistantDisplayNameFor 读快照里的助理名
+  return activeSessionsModalSignature(deriveActiveSessionsModal(snapshot, SIG_NOW), bubble);
+};
+
+test("#107：title 变化 → 签名变化（重命名触发重建）", () => {
+  const base = { conversations: [agentConv({ id: 10, title: "旧标题" })] };
+  const renamed = { conversations: [agentConv({ id: 10, title: "新标题" })] };
+  assert.notEqual(signatureOf(renamed), signatureOf(base), "只有 title 变，签名也必须变");
+
+  // 缺省标题（回落 actorName）→ 显式设了 title 同样改变签名。
+  const defaulted = { conversations: [agentConv({ id: 10 })] };
+  assert.notEqual(signatureOf(defaulted), signatureOf(base));
+});
+
+test("#107：节点 name / icon 变化 → 签名变化", () => {
+  const base = {
+    conversations: [agentConv({ id: 11, agentPath: "team/worker", actorName: "worker" })],
+    agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", icon: "🧩" }] },
+  };
+  const nameChanged = {
+    conversations: [agentConv({ id: 11, agentPath: "team/worker", actorName: "改名后" })],
+    agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", icon: "🧩" }] },
+  };
+  assert.notEqual(signatureOf(nameChanged), signatureOf(base), "agent 名变 → 节点 name 变");
+
+  const iconChanged = {
+    conversations: [agentConv({ id: 11, agentPath: "team/worker", actorName: "worker" })],
+    agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", icon: "🚀" }] },
+  };
+  assert.notEqual(signatureOf(iconChanged), signatureOf(base), "agent 图标变 → 节点 icon 变");
+
+  // 助理会话：助理改名 / 换图标同样进签名（#370 口径，名字不读 actorName）。
+  const asstBase = {
+    conversations: [assistantConv({ id: 12 })],
+    assistantByProject: { "proj-a": { name: "小管家", icon: "🧑‍💼" } },
+  };
+  const asstRenamed = {
+    conversations: [assistantConv({ id: 12 })],
+    assistantByProject: { "proj-a": { name: "大管家", icon: "🧑‍💼" } },
+  };
+  assert.notEqual(signatureOf(asstRenamed), signatureOf(asstBase), "助理名变 → 节点 name 变");
+});
+
+test("#107：同快照同 now 签名稳定；气泡开关态参与签名", () => {
+  const snap = { conversations: [agentConv({ id: 13, title: "t" })] };
+  assert.equal(signatureOf(snap), signatureOf(snap), "内容没变 → 签名不变（跳过重建分支可信）");
+  assert.notEqual(signatureOf(snap, "13"), signatureOf(snap, null), "气泡开关态变化 → 签名变化");
+});
+
+test("#107：renderActiveSessionsModal 消费签名函数（非孤儿函数）", () => {
+  const renderSrc = sliceFunction("renderActiveSessionsModal");
+  assert.ok(renderSrc.includes("activeSessionsModalSignature("),
+    "渲染层必须经签名函数算签名，防止有人改回内联拼接漏掉字段");
 });
 
 test("#371 AC-6：guides 只是新增派生字段，既有节点字段与快照契约不变", () => {
