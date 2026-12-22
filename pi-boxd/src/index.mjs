@@ -6,7 +6,7 @@ import { ensureConfigMigrated } from "./io.mjs";
 import { buildExtraRoutes } from "./routes.mjs";
 import { join } from "node:path";
 import { bootRuntime, closeScheduler, context, createSnapshotGetter, createSnapshotPartsGetter, harness, mcpBridge, startBackupScheduler, startCleanupScheduler, startMcpWatchdog } from "./runtime.mjs";
-import { installBasicAuth } from "./auth.mjs";
+import { installSessionAuth } from "./auth.mjs";
 import { installStaticOptimizer } from "./static.mjs";
 import { installApiCompression } from "./compress.mjs";
 import { installReportPages, isPublicReportRequest } from "./report-pages.mjs";
@@ -87,12 +87,13 @@ installApiCompression(server);
 installSseHeartbeat(server, { getSnapshotParts: getSnapshotParts });
 
 // 报告阅读页（/reports）与公开报告（/r/<slug>）。
-// 必须在 basicAuth 之前安装，否则豁免后的请求还得再穿过一层。
+// 必须在会话认证之前安装，否则豁免后的请求还得再穿过一层。
 installReportPages(server, { webDir: WEB_DIR });
 
-// 公开报告（/r/*）豁免 Basic Auth：这是「拿到链接就能看」的入口。
+// 会话 cookie 认证（票 #376）：/api/* 未认证返 401 JSON，其余 302 到 /login?next=。
+// 公开报告（/r/*）豁免不变：这是「拿到链接就能看」的入口，
 // 只豁免 /r 前缀，且 slug 有效性由 report-pages 自己校验。
-const auth = installBasicAuth(server, { exempt: isPublicReportRequest });
+const auth = installSessionAuth(server, { exempt: isPublicReportRequest });
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`pi-boxd 已启动: http://localhost:${PORT}`);
@@ -100,7 +101,7 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log(`元项目目录: ${META_DIR}（项目名: ${META_PROJECT}）`);
   console.log(`存储: ${join(DATA_DIR, "session.sqlite")}`);
   console.log(`模型: ${getUseFaux() ? "faux（离线）" : `${currentModel.provider}/${currentModel.modelId}`}`);
-  console.log(`HTTP Basic Auth: ${auth.enabled ? `已启用（用户 ${auth.username}）` : "未启用"}`);
+  console.log(`会话认证: ${auth.enabled ? `已启用（用户 ${auth.username}）` : "未启用"}`);
 });
 
 // 进程级兜底：任何漏网的 Promise 拒绝都只记日志，不让服务整体退出。
