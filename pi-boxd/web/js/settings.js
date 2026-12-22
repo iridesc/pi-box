@@ -1996,6 +1996,52 @@ function skillReadLinkage(selectedSkills, selectedTools) {
  * 提示词单独占一个模块并铺满右侧，编辑长提示词时不用在小弹窗里挤。
  * 票 #158：scope=meta（元项目 Agent）与业务项目走同一编辑器，后端固定落元项目。
  */
+// ── 当前生效链预览（票 #390）───────────────────────────────────────────
+// 只读预览：数据来自 GET /api/agents/heredity-preview，后端就是运行时注入
+// 同源的 buildHeredityChain（agentPath = 该 Agent 路径），外→内有序。
+// 每次打开弹窗都重新拉取：保存后重新打开即反映最新内容（AC-4）。
+// 无任何输入控件，只展示（AC-4 只读）。
+const HEREDITY_PREVIEW_EMPTY = "暂无遗传提示词";
+
+/** 层标签（AC-1）：系统 / 项目助理 / 祖先（具体路径另列）/ 本 Agent。 */
+function heredityLayerLabel(layer) {
+  if (layer.self) return "本 Agent";
+  if (layer.source === "系统") return "系统";
+  if (layer.source === "项目助理") return "项目助理";
+  return "祖先";
+}
+
+async function appendHeredityPreview(container, { project, path }) {
+  container.appendChild(el("div", "muted agent-editor-section-desc",
+    "只读预览：派发会话实际注入的遗传提示词，按「系统 → 项目助理 → 祖先 → 自己」从外到内排列；没有条目的层不列出。"));
+  const box = el("div", "heredity-preview");
+  container.appendChild(box);
+  let chain;
+  try {
+    const response = await fetch(`/api/agents/heredity-preview?project=${encodeURIComponent(project)}&path=${encodeURIComponent(path)}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "加载失败");
+    chain = data.chain ?? [];
+  } catch (error) {
+    box.appendChild(el("div", "muted heredity-preview-error", `⚠ 预览加载失败：${error.message}`));
+    return;
+  }
+  // 整条链为空：明确空态文案，不是空白区（AC-2）。
+  if (chain.length === 0) {
+    box.appendChild(el("div", "muted heredity-preview-empty", HEREDITY_PREVIEW_EMPTY));
+    return;
+  }
+  for (const layer of chain) {
+    const row = el("div", "heredity-preview-layer");
+    row.appendChild(el("span", "tree-tag heredity-preview-tag", heredityLayerLabel(layer)));
+    row.appendChild(el("span", "muted heredity-preview-source", layer.source));
+    const list = el("ul", "heredity-preview-entries");
+    for (const entry of layer.entries) list.appendChild(el("li", "", entry));
+    row.appendChild(list);
+    box.appendChild(row);
+  }
+}
+
 export async function openAgentEditor({ scope, project = null, existing = null, parentPath = null, onSaved = null }) {
   if (existing?.locked) {
     alert("该 Agent 已锁定（locked=true），不可编辑。可通过 tools:[] 软停用。");
@@ -2217,6 +2263,19 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
       container.appendChild(promptEditor.count);
     },
   });
+  // 票 #390 AC-1：只读「当前生效链」tab。仅已落盘的 Agent 有确定路径可预览；
+  // 新建中的 Agent 尚未落盘，不展示该 tab。
+  // section id 必须唯一：openSectionedModal 用 id 做 Map 键切换 tab，
+  // 与票 #388 的遗传提示词编辑 tab 撞 id 会互相覆盖。
+  if (existing?.path) {
+    sections.push({
+      id: "heredity-preview",
+      label: "🔗 当前生效链",
+      async render(container) {
+        await appendHeredityPreview(container, { project, path: existing.path });
+      },
+    });
+  }
 
   const shell = openSectionedModal({
     title: isNew ? `新建${kind}` : `编辑${kind} · ${existing.name}`,

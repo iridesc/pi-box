@@ -1749,3 +1749,16 @@ body.tree-collapsed #panel-tree .panel-collapse-strip { display: flex; }
 body.sessions-collapsed #panel-sessions .panel-head,
 body.sessions-collapsed #panel-sessions .scroll { display: none; }
 body.sessions-collapsed #panel-sessions .panel-collapse-strip { display: flex; }
+
+/* ── 当前生效链预览（票 #390）：只读，无输入控件 ── */
+.heredity-preview { display: flex; flex-direction: column; gap: 8px; }
+.heredity-preview-layer {
+  padding: 6px 8px;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+}
+.heredity-preview-tag { margin-left: 0; margin-right: 6px; color: #58a6ff; }
+.heredity-preview-source { font-size: 11px; }
+.heredity-preview-entries { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
+.heredity-preview-empty,
+.heredity-preview-error { font-size: 12px; }
