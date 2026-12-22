@@ -186,21 +186,33 @@ test("AC-5 存在不响应中止的未结束任务时删除被拒（409），目
   assert.ok(busyMain, "busy 项目应有主会话");
   // 用真实定时任务链路挂一个长命令：shell 忽略 SIGTERM，中止后只能等 5s 宽限期后的 SIGKILL，
   // 远大于下面的等待预算 → 删除必须在预算内放弃并拒绝（无副作用）。
+  // 票 #102：命令启动时落一个 marker 文件。inspect 里任务进入非终态可能早于
+  // 命令真正启动，abort 会把尚未启动的任务直接抢占掉（立即变终态），删除就会
+  // 错误地放行；等 marker 出现才能确保删除面对的是一个正在运行、且已装好
+  // TERM trap 的命令（trap 必须先于 touch，否则窗口期内的 SIGTERM 会直接杀死 bash）。
+  const busyMarker = join(root, "busy-cmd-started");
   const schedule = await upsertSchedule(BUSY_PROJECT, {
     name: "慢命令",
-    command: { run: "trap '' TERM; end=$((SECONDS+30)); while [ $SECONDS -lt $end ]; do sleep 0.2; done", timeoutSec: 120 },
+    command: {
+      run: `trap '' TERM; touch ${busyMarker}; end=$((SECONDS+30)); while [ $SECONDS -lt $end ]; do sleep 0.2; done`,
+      timeoutSec: 120,
+    },
     cron: "0 9 * * *",
     timezone: "Asia/Shanghai",
     enabled: true,
   });
   await triggerSchedule(harness, context, BUSY_PROJECT, schedule, { scheduledAt: new Date().toISOString() });
-  // 等命令真正跑起来（任务进入 running）。
-  for (let i = 0; i < 50; i++) {
-    const inspection = await harness.inspect(context);
-    const live = (inspection?.tasks ?? []).filter((task) => task.status !== "terminal");
-    if (live.length > 0) break;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+  // 等命令真正跑起来（marker 落盘 = bash 已启动并装好 TERM trap）。
+  let markerReady = false;
+  for (let i = 0; i < 100 && !markerReady; i++) {
+    try {
+      await stat(busyMarker);
+      markerReady = true;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
+  assert.ok(markerReady, "busy 命令应在等待预算内启动（marker 未落盘）");
 
   process.env.PI_BOX_PROJECT_DELETE_IDLE_MS = "300";
   try {

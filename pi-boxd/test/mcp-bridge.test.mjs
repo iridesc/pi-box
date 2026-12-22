@@ -1,19 +1,19 @@
 // MCP 桥的可见性与自愈：连接状态目录、stderr 诊断、失败重连。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile, chmod } from "node:fs/promises";
+import { mkdir, rm, writeFile, chmod } from "node:fs/promises";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { createIsolatedTestEnv } from "./helpers/isolated-env.mjs";
 
-const root = await mkdtemp(join(tmpdir(), "pi-boxd-mcp-test-"));
-process.env.PI_BOX_WORKSPACE = join(root, "workspace");
-process.env.PI_BOXD_DATA_DIR = join(root, "data");
-// MCP 配置固定在 $HOME/.pi/agent/mcp.json —— 换 HOME 把它隔离到临时目录。
+// 票 #102：用共享 helper 在 import src/* 前摘除继承的 PI_BOX_*/PORT env 并统一指向
+// 临时目录。原写法只换 HOME 隔离 MCP 配置，但继承的 PI_BOX_MCP_CONFIG 优先级更高，
+// 会把配置路径拉回沙箱目录，导致连不上任何测试 server（容器内全量测试误判回归）。
+const root = createIsolatedTestEnv("pi-boxd-mcp-test-");
 process.env.HOME = join(root, "home");
-await mkdir(process.env.PI_BOX_WORKSPACE, { recursive: true });
-await mkdir(join(process.env.HOME, ".pi", "agent"), { recursive: true });
+await mkdir(process.env.HOME, { recursive: true });
 
-const mcpPath = join(process.env.HOME, ".pi", "agent", "mcp.json");
+// MCP 配置写在 helper 隔离出的临时路径上（PI_BOX_MCP_CONFIG）。
+const mcpPath = process.env.PI_BOX_MCP_CONFIG;
 const writeMcpConfig = async (mcpServers) => {
   await writeFile(mcpPath, JSON.stringify({ mcpServers }, null, 2), "utf-8");
 };
