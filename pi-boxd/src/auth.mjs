@@ -99,6 +99,8 @@ export function installSessionAuth(server, options = {}) {
   const exempt = typeof options.exempt === "function" ? options.exempt : null;
   const sessionsDir = options.sessionsDir ?? DATA_DIR;
   const ttlMs = options.ttlMs ?? SESSION_TTL_MS;
+  // 续期写盘节流阀（票 #406）：默认 60s；测试用 0 让每次续期都落盘。
+  const renewIntervalMs = options.renewIntervalMs;
   // 密码为空 = 认证关闭（票 #376 AC-8）：完全放行，不 302、不设 cookie，与现状一致。
   if (!password) return { enabled: false, username };
 
@@ -147,7 +149,7 @@ export function installSessionAuth(server, options = {}) {
     }
 
     const token = parseSessionCookie(req);
-    const session = token ? await validateSession(sessionsDir, token, { ttlMs }) : null;
+    const session = token ? await validateSession(sessionsDir, token, { ttlMs, renewIntervalMs }) : null;
 
     // 登出（票 #376 AC-7）：删服务端会话 + 清 cookie。未登录时走 AC-4 同一分流，
     // 不额外开豁免。
@@ -252,6 +254,7 @@ export function installLoginRoutes(server, options = {}) {
   const webDir = options.webDir;
   const sessionsDir = options.sessionsDir ?? DATA_DIR;
   const ttlMs = options.ttlMs ?? SESSION_TTL_MS;
+  const renewIntervalMs = options.renewIntervalMs;
   const handlers = server.listeners("request");
   server.removeAllListeners("request");
 
@@ -266,7 +269,7 @@ export function installLoginRoutes(server, options = {}) {
     // 认证关闭：没有登录这回事，直接回首页（AC-4）。
     if (!password) return redirect(res, "/");
     const token = parseSessionCookie(req);
-    const session = token ? await validateSession(sessionsDir, token, { ttlMs }) : null;
+    const session = token ? await validateSession(sessionsDir, token, { ttlMs, renewIntervalMs }) : null;
     // 已登录：不再显示登录页，直接去 next（非法回落 /）。
     if (session) return redirect(res, safeNext(url.searchParams.get("next") ?? ""));
     const template = await readFile(join(webDir, LOGIN_PAGE_FILE), "utf8");

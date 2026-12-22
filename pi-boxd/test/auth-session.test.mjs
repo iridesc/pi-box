@@ -21,6 +21,7 @@ if (process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd")) {
 
 const {
   SESSION_TTL_MS,
+  RENEW_WRITE_INTERVAL_MS,
   hashToken,
   loadSessions,
   createSession,
@@ -78,6 +79,56 @@ test("deleteSession 删除存在的会话并返回 true，不存在返回 false"
   assert.equal(await deleteSession(dir, token), false);
 });
 
+// ---------- 并发与续期节流（票 #406） ----------
+
+test("票 #406: 并发校验不会因临时文件撞名而报错", async () => {
+  const dir = join(root, "concurrent-validate");
+  const now = 1_000_000;
+  const { token } = await createSession(dir, { username: "pi", now: 0, ttlMs: 10_000_000 });
+  // 关键：renewIntervalMs=0 让 100 个并发请求全部跑到 saveSessions。
+  const results = await Promise.all(
+    Array.from({ length: 100 }, () =>
+      validateSession(dir, token, { now, ttlMs: 10_000_000, renewIntervalMs: 0 }),
+    ),
+  );
+  assert.ok(results.every((s) => s !== null && s.username === "pi"), "并发校验不得抛错或误判无效");
+  assert.equal(Object.keys(await loadSessions(dir)).length, 1, "会话条目不得丢失");
+});
+
+test("票 #406: 并发创建不互相覆盖（读-改-写串行化）", async () => {
+  const dir = join(root, "concurrent-create");
+  const created = await Promise.all(
+    Array.from({ length: 40 }, (_v, i) => createSession(dir, { username: `u${i}`, now: 1000 })),
+  );
+  const sessions = await loadSessions(dir);
+  assert.equal(Object.keys(sessions).length, 40, "40 个并发会话必须全部落盘");
+  for (const { token } of created) {
+    assert.ok(sessions[hashToken(token)], "每个刚创建的会话都应存在");
+  }
+});
+
+test("票 #406: 续期写盘节流 —— 间隔内只返回续期结果不写盘，超过阀值才落盘", async () => {
+  const dir = join(root, "renew-throttle");
+  const ttlMs = 10_000_000;
+  const { token } = await createSession(dir, { username: "pi", now: 0, ttlMs });
+  const key = hashToken(token);
+
+  // 间隔内（60s 阀值）：返回值已续期，但盘上仍是旧值。
+  const throttled = await validateSession(dir, token, { now: 1_000, ttlMs });
+  assert.equal(throttled.lastSeenAt, new Date(1_000).toISOString(), "返回值应已续期");
+  const onDisk = (await loadSessions(dir))[key];
+  assert.equal(onDisk.lastSeenAt, new Date(0).toISOString(), "节流窗口内不应落盘");
+
+  // 超过阀值：落盘生效。
+  const afterWindow = Date.parse(onDisk.lastSeenAt) + RENEW_WRITE_INTERVAL_MS;
+  await validateSession(dir, token, { now: afterWindow, ttlMs });
+  assert.equal(
+    (await loadSessions(dir))[key].lastSeenAt,
+    new Date(afterWindow).toISOString(),
+    "超过阀值应落盘续期",
+  );
+});
+
 // ---------- Cookie 属性（AC-3） ----------
 
 test("AC-3: cookie 属性默认无 Secure，PI_BOX_COOKIE_SECURE=1/true 时追加", () => {
@@ -122,6 +173,8 @@ async function withServer(sessionsDir, fn) {
     password: PASSWORD,
     sessionsDir,
     ttlMs: 60_000,
+    // 关掉续期写盘节流，让下面的 AC-2 端到端用例能断言续期确实落盘（票 #406）。
+    renewIntervalMs: 0,
     // 与 index.mjs 相同的豁免口径：极窄 /r/ 前缀。
     exempt: (req) => new URL(req.url, "http://auth.local").pathname.startsWith("/r/"),
   });
