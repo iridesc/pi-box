@@ -1,6 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { DATA_DIR } from "./paths.mjs";
-import { SESSION_TTL_MS, validateSession, deleteSession } from "./auth-sessions.mjs";
+import { SESSION_TTL_MS, validateSession, deleteSession, createSession } from "./auth-sessions.mjs";
 
 function safeEqual(actual, expected) {
   const left = Buffer.from(actual);
@@ -172,4 +174,144 @@ export function installSessionAuth(server, options = {}) {
   }
 
   return { enabled: true, username };
+}
+// ── 登录页与登录端点（票 #377） ──────────────────────────────────────────
+
+// 登录失败文案（AC-3）：不区分「用户名错」与「密码错」，两种失败渲染完全相同。
+export const LOGIN_ERROR_TEXT = "用户名或密码错误";
+
+const LOGIN_PAGE_FILE = "login.html";
+// 表单体只有三个短字段，超过这个体积的一定不是登录表单，不浪费内存。
+const LOGIN_BODY_MAX_BYTES = 16 * 1024;
+
+/** HTML 属性值转义：next 会被填进 hidden input 的 value，必须转义引号等。 */
+function escapeHtmlAttr(value) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/** 渲染登录页：填 next 隐藏字段值与错误提示占位。
+ * 服务端注入而不是页面脚本读取 URL —— POST 失败重渲染时浏览器停在
+ * /api/auth/login，URL 上没有 next，只有服务端回填才能保留原目标。 */
+function renderLoginPage(template, { next, error }) {
+  return template
+    .replace("<!--PI_BOX_LOGIN_NEXT-->", escapeHtmlAttr(next))
+    .replace(
+      "<!--PI_BOX_LOGIN_ERROR-->",
+      error ? `<div class="login-error" role="alert">${LOGIN_ERROR_TEXT}</div>` : "",
+    );
+}
+
+/** 读登录表单体（urlencoded 或 JSON），解析成 { username, password, next }；
+ * 超体积或非法 JSON 返回 null（调用方按「无有效提交」处理，不开洞也不 500）。 */
+async function readLoginBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > LOGIN_BODY_MAX_BYTES) return null;
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8");
+  let parsed;
+  try {
+    if ((req.headers["content-type"] ?? "").includes("application/json")) {
+      parsed = JSON.parse(raw);
+    } else {
+      parsed = Object.fromEntries(new URLSearchParams(raw));
+    }
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  return {
+    username: typeof parsed.username === "string" ? parsed.username : "",
+    password: typeof parsed.password === "string" ? parsed.password : "",
+    next: typeof parsed.next === "string" ? parsed.next : "",
+  };
+}
+
+/** 在认证层外侧安装登录页与登录端点（票 #377 AC-6）：必须装在
+ * installSessionAuth 之后（= 监听器最外层），否则未认证请求会先被
+ * 302/401 分流拦掉，永远到不了 /login。
+ *
+ * - GET /login：认证关闭 → 302 /；已有有效会话 → 302 next（safeNext 校验）；
+ *   否则返回登录页 200。
+ * - POST /api/auth/login：凭据正确 → 创建会话 + Set-Cookie + 302 next；
+ *   错误 → 返回带「用户名或密码错误」的登录页（不带 WWW-Authenticate）。
+ * - 其余路径原样交给内侧 handler。
+ *
+ * login.html 由本路由直接返回（AC-7 二选一），响应 no-store，不进静态缓存。
+ * username / password / sessionsDir / ttlMs 可注入（测试隔离）。 */
+export function installLoginRoutes(server, options = {}) {
+  const username = options.username ?? process.env.PI_BOX_AUTH_USERNAME ?? "pi";
+  const password = options.password ?? process.env.PI_BOX_AUTH_PASSWORD ?? "";
+  const webDir = options.webDir;
+  const sessionsDir = options.sessionsDir ?? DATA_DIR;
+  const ttlMs = options.ttlMs ?? SESSION_TTL_MS;
+  const handlers = server.listeners("request");
+  server.removeAllListeners("request");
+
+  const pageHeaders = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" };
+
+  function redirect(res, location) {
+    res.writeHead(302, { Location: location, "Cache-Control": "no-store" });
+    res.end();
+  }
+
+  async function handleLoginGet(req, res, url) {
+    // 认证关闭：没有登录这回事，直接回首页（AC-4）。
+    if (!password) return redirect(res, "/");
+    const token = parseSessionCookie(req);
+    const session = token ? await validateSession(sessionsDir, token, { ttlMs }) : null;
+    // 已登录：不再显示登录页，直接去 next（非法回落 /）。
+    if (session) return redirect(res, safeNext(url.searchParams.get("next") ?? ""));
+    const template = await readFile(join(webDir, LOGIN_PAGE_FILE), "utf8");
+    res.writeHead(200, pageHeaders);
+    res.end(renderLoginPage(template, { next: url.searchParams.get("next") ?? "/", error: false }));
+  }
+
+  async function handleLoginPost(req, res) {
+    const body = await readLoginBody(req);
+    // 认证关闭或请求体无效：无副作用，直接回首页（AC-4），不创建会话。
+    if (!password || !body) return redirect(res, "/");
+    // 用户名与密码都用恒时比较（与 #376 verifyBasicAuthorization 同口径）。
+    const ok = safeEqual(body.username, username) && safeEqual(body.password, password);
+    if (!ok) {
+      const template = await readFile(join(webDir, LOGIN_PAGE_FILE), "utf8");
+      res.writeHead(200, pageHeaders);
+      res.end(renderLoginPage(template, { next: body.next || "/", error: true }));
+      return;
+    }
+    const { token } = await createSession(sessionsDir, { username });
+    res.writeHead(302, {
+      Location: safeNext(body.next || "/"),
+      "Set-Cookie": sessionCookie(token, { maxAgeSeconds: Math.floor(ttlMs / 1000) }),
+      "Cache-Control": "no-store",
+    });
+    res.end();
+  }
+
+  server.on("request", async (req, res) => {
+    try {
+      const url = new URL(req.url, "http://auth.local");
+      if (req.method === "GET" && url.pathname === "/login") {
+        await handleLoginGet(req, res, url);
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/api/auth/login") {
+        await handleLoginPost(req, res);
+        return;
+      }
+    } catch (error) {
+      // 登录路由自身异常（如模板读取失败）：交给内侧 handler，不让请求挂死。
+      console.error("[login] 登录路由异常，交给内侧处理:", error?.message ?? error);
+    }
+    for (const handler of handlers) handler.call(server, req, res);
+  });
+
+  return { installed: true };
 }
