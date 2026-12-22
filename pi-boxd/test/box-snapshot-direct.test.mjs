@@ -209,6 +209,10 @@ const FIXTURE = {
       "queued": 0
     }
   },
+  "toolWatchdog": {
+    "stuckAfterMs": 1800000,
+    "stuck": []
+  },
   "degradedConversations": [],
   "repair": {
     "summary": "存在降级会话：它们已从正常会话列表隔离，平台其余部分保持可用。",

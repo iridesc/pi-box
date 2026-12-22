@@ -214,6 +214,10 @@ export function conversationStatusDotPresentation(conversation, { unread = false
   if (status === "running" || status === "waiting-tool") {
     return { kind: "running", label: "运行中" };
   }
+  // 票 #381 AC-3：watchdog 判定工具卡死的会话用错误色点，与「模型慢」区分开。
+  if (status === "stuck") {
+    return { kind: "error", label: "工具卡死（超时异常，已自动处置）" };
+  }
   if (status === "error") {
     return { kind: "error", label: "上次运行出错" };
   }
@@ -383,9 +387,9 @@ export async function savePrefsPatch(patch) {
   return r.json();
 }
 
-/** 会话是否正在处理中（有正在运行、等待工具或排队中等额度的任务）。 */
+/** 会话是否正在处理中（有正在运行、等待工具、排队中等额度或工具卡死处置中的任务）。 */
 function conversationBusy(conversation) {
-  return ["running", "waiting-tool", "queued"].includes(conversation?.status);
+  return ["running", "waiting-tool", "queued", "stuck"].includes(conversation?.status);
 }
 
 /** 票 #180：助理当前生效的名字——快照 assistantByProject[project].name，
@@ -510,6 +514,8 @@ export function agentStatusLabel(status) {
     "waiting-tool": "等待工具结果",
     // 票 #211 AC-5：排队中等额度是独立一档，与 running / waiting-tool / idle 区分开。
     queued: "排队中等额度",
+    // 票 #381 AC-3：watchdog 判定工具卡死是独立一档。
+    stuck: "工具卡死（超时异常）",
     error: "上次运行出错",
     unknown: "未启动",
   }[status] ?? status;
@@ -627,7 +633,7 @@ const ACTIVE_STRIP_MOBILE_MAX_VISIBLE = 3;
  *   每项 { project, agentPath, name, count, icon }；
  * - overflowCount：因 maxVisible 收起的头像数（options.maxVisible 缺省不限）；
  * - totalAgents / totalActiveConversations：聚合前后总数（弹窗占位文案用）。
- * 判据：只收 actorType === "agent" 且 status ∈ {running, waiting-tool, queued} 的会话；
+ * 判据：只收 actorType === "agent" 且 status ∈ {running, waiting-tool, queued, stuck} 的会话；
  * icon 与左栏同源：agentsByProject[project][path].icon，缺省 DEFAULT_ICONS.agent。 */
 function deriveActiveAgentStrip(snapshot, options = {}) {
   const conversations = Array.isArray(snapshot?.conversations) ? snapshot.conversations : [];
@@ -678,6 +684,8 @@ function activeSessionStatusLabel(status, statusDetail = null) {
     running: "运行中",
     "waiting-tool": "等待工具结果",
     queued: "排队中",
+    // 票 #381 AC-3：watchdog 判定工具卡死。
+    stuck: "工具卡死",
   }[status] ?? status;
 }
 
