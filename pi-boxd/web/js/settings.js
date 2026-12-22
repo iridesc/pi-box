@@ -1757,6 +1757,13 @@ function directAgentRow({ agent, tag, meta, readOnly, onEdit, onDelete, checkbox
   return row;
 }
 
+/** 票 #388（AC-3/AC-5）：遗传提示词文本框内容 → 提交条目数组。一行一条，
+ *  去首尾空白、忽略空行；全部为空 → 空数组（后端 normalizeHeredity 会把
+ *  空数组归为 null = 清空，不会提交 [""]）。 */
+function parseHeredityLines(text) {
+  return String(text ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
+}
+
 /** 启用了 skill 就必须有 read：返回联动函数，供 tools / skills 两个分组共用。 */
 function skillReadLinkage(selectedSkills, selectedTools) {
   const forced = () => selectedSkills.size > 0;
@@ -1769,7 +1776,7 @@ function skillReadLinkage(selectedSkills, selectedTools) {
 
 /**
  * Agent 编辑器：两栏弹窗（左侧模块导航 + 右侧内容），骨架复用系统设置。
- * 模块：基本信息 / 工具 / Skills / MCP / 报告组 / 提示词。
+ * 模块：基本信息 / 工具 / Skills / MCP / 报告组 / 遗传提示词 / 提示词。
  * 提示词单独占一个模块并铺满右侧，编辑长提示词时不用在小弹窗里挤。
  * 票 #158：scope=meta（元项目 Agent）与业务项目走同一编辑器，后端固定落元项目。
  */
@@ -1831,6 +1838,13 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
     value: existing?.instructions || `你是一个专注、可靠的${kind}。请根据收到的任务完成工作，并返回简洁、准确的结果。`,
   });
   const instructions = promptEditor.textarea;
+
+  // 票 #388（AC-2）：遗传提示词一行一条；existing.heredity 为 null/空 → 空文本框。
+  const heredityInput = document.createElement("textarea");
+  heredityInput.className = "cfg-textarea agent-heredity-input";
+  heredityInput.rows = 10;
+  heredityInput.placeholder = "一行一条遗传提示词，例如：回复用简体中文";
+  heredityInput.value = (existing?.heredity ?? []).join("\n");
 
   // 票 #330：改图标入口从左栏头像搬进本弹窗，仅已落盘的 Agent 有图标可改
   //（新建 Agent 尚未落盘，没有图标可改）。保存走既有 /api/entities/icon，
@@ -1960,6 +1974,15 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
       },
     });
   }
+  // 票 #388（AC-1）：遗传提示词 tab 与「💬 提示词」并列。
+  sections.push({
+    id: "heredity",
+    label: "🔗 遗传提示词",
+    render(container) {
+      container.appendChild(el("div", "muted agent-editor-section-desc", "遗传提示词（heredity）按层级被这个 Agent 与它的后代继承；一行一条，全部清空后保存会清除该 Agent 的遗传提示词。"));
+      container.appendChild(heredityInput);
+    },
+  });
   sections.push({
     id: "prompt",
     label: "💬 提示词",
@@ -2035,11 +2058,16 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
         reports: [...selectedReports],
         // 票 #284（AC-8）：未指定 = null（保存路径清空该声明）。
         sessionMode: sessionModeSelect.value || null,
+        // 票 #388（AC-3/AC-5）：遗传提示词一行一条随保存提交；文本框由
+        // existing.heredity 初始化，未编辑该 tab 时提交的就是原值（AC-6）。
+        heredity: parseHeredityLines(heredityInput.value),
         compaction: compactionPicked.compaction,
         instructions: prompt,
       }),
     });
     save.disabled = false;
+    // 票 #388（AC-4）：后端 400 + error 时把消息回显在状态位，弹窗不关闭、
+    // 各 tab 输入（含遗传提示词）原样保留，用户可修正后重试。
     if (!response.ok) {
       status.className = "form-status err";
       status.textContent = `❌ ${(await response.json()).error || "保存失败"}`;
