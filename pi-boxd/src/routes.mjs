@@ -14,7 +14,8 @@ import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProv
 // 票 #205：/api/settings 的 retry 读写校验复用票 #203 的单一事实源。
 import { parseMaxRetries, maxRetriesFromConfig } from "./retry-backoff.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, validateAgentCandidate, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeCompactionInput, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, validateAgentCandidate, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeCompactionInput, normalizeHeredity, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { loadSystemHeredity, saveSystemHeredity } from "./heredity.mjs";
 import { createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { conversationContextSummary, queryConversationSummaries } from "./box-snapshot.mjs";
 import { modelGateOf } from "./model-gate-handle.mjs";
@@ -1355,6 +1356,28 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         }
       },
     },
+    // 系统级遗传提示词（票 #387 AC-5）：独立于任何项目的平台配置。
+    // GET 返回条目数组（未设置时为空数组）；POST 保存，空数组/null 清空（删除文件）。
+    "/api/heredity": {
+      methods: ["GET", "POST"],
+      async handler(req, res) {
+        if (req.method === "GET") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ heredity: (await loadSystemHeredity()) ?? [] }));
+          return;
+        }
+        const { heredity } = await readBody(req);
+        try {
+          // saveSystemHeredity 内部同口径：undefined/null/空数组 = 清空。
+          const saved = await saveSystemHeredity(heredity);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, heredity: saved ?? [] }));
+        } catch (error) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error.message }));
+        }
+      },
+    },
     // 助理：GET 读 / POST 保存
     "/api/assistant": {
       methods: ["GET", "POST"],
@@ -1378,7 +1401,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           }));
           return;
         }
-        const { project, model: m, tools, mcps, mcpTools, skills, agents, reports, instructions, icon, compaction: rawCompaction } = await readBody(req);
+        const { project, model: m, tools, mcps, mcpTools, skills, agents, reports, instructions, icon, heredity: rawHeredity, compaction: rawCompaction } = await readBody(req);
         // 票 #284：spawnSession 已从助理定义删除；残留的 spawnSession / sessionMode 入参静默忽略。
         if (!project) {
           res.writeHead(400);
@@ -1393,6 +1416,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           validateAgentConfig({ tools, mcps, mcpTools, reports, skills, role: "assistant" });
           // 自动压缩配置（票 #113 AC-1）：开关 + 三个百分比，百分比必须是 1~99 的整数（端点 0/100 拒绝，与解析层同口径）。
           normalizeCompactionInput(rawCompaction);
+          // 遗传提示词（票 #387 AC-4）：非法输入在落盘前拒绝；undefined 透传保留旧值。
+          const heredity = normalizeHeredity(rawHeredity);
           const { skills: resolvedSkills, missing, invalid } = await resolveSkills(skills, project);
           if (missing.length > 0) {
             throw new Error(`未知 Skill：${missing.join(", ")}（请先在系统设置 → Skills 中上传）`);
@@ -1421,6 +1446,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
             agents: Array.isArray(agents) ? agents : [],
             reports: resolvedReports,
             icon: icon === undefined ? undefined : normalizeIcon(icon),
+            // 遗传提示词（票 #387）：undefined 保留旧值，null/空数组清空（合并语义由存储层实现）。
+            heredity,
             // 未传 compaction（undefined）= 保留现有配置（票 #113 AC-3）；显式 null = 清空。
             compaction: normalizeCompactionInput(rawCompaction),
             instructions,

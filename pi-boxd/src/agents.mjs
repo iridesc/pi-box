@@ -896,6 +896,7 @@ export async function validateAgentCandidate(raw) {
     instructions,
     icon,
     sessionMode: rawSessionMode,
+    heredity: rawHeredity,
     compaction: rawCompaction,
   } = raw ?? {};
 
@@ -937,6 +938,8 @@ export async function validateAgentCandidate(raw) {
   validateAgentConfig({ tools, mcps, mcpTools, reports, skills, role: "agent" });
   // 会话模式声明（票 #284）：非法取值当场报错并说明合法取值。
   const sessionMode = normalizeSessionMode(rawSessionMode);
+  // 遗传提示词（票 #387 AC-4）：非法输入当场报错；undefined 透传，由存储层保留旧值。
+  const heredity = normalizeHeredity(rawHeredity);
   // 自动压缩配置（票 #113 AC-1）：开关 + 三个百分比，百分比必须是 1~99 的整数。
   const compaction = normalizeCompactionInput(rawCompaction);
 
@@ -993,6 +996,7 @@ export async function validateAgentCandidate(raw) {
       reports: resolvedReports,
       icon: icon === undefined ? undefined : normalizeIcon(icon),
       sessionMode,
+      heredity,
       compaction,
       instructions,
     },
