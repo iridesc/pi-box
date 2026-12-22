@@ -23,7 +23,7 @@ import {
 } from "./agents.mjs";
 import { AgentPathError, assertDirectChild } from "./agent-paths.mjs";
 import { buildHeredityChain, renderAgentHeredityPrompt } from "./heredity.mjs";
-import { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
+import { ConversationMeta, setConversationMeta, refreshLastActivity } from "./conversation-meta.mjs";
 import { pendingDestroyState } from "./project-destroy.mjs";
 import { projectFromCwd } from "./paths.mjs";
 
@@ -119,6 +119,7 @@ export const AnchorTask = defineTask({
 });
 
 // Reporter：投递一条消息给Agent，等答案，把答案回流给主会话
+
 export const ReporterTask = defineTask({
   name: "pibox.reporter",
   version: 1,
@@ -129,6 +130,8 @@ export const ReporterTask = defineTask({
       const subagent = await runtime.conversation(conversationId, ctx);
       const request = { type: "input", content: message, whenBusy: followUp ? "followUp" : "steer" };
       const submission = await subagent.submit({ ...request, requestId: `pibox-reporter:${reporter.id}` }, ctx);
+      // 票 #362 AC-2：派发消息落库即产生新 entry → 刷新该子会话的最后活跃时间。
+      await refreshLastActivity(runtime, conversationId, ctx);
       const settled = await submission.wait(ctx);
       await runtime.commit(async (tx) => {
         const next = (report) => ({ status: "running", checkpoint: { phase: "report", report } });
@@ -155,6 +158,8 @@ export const ReporterTask = defineTask({
       if (report !== undefined) {
         const main = await runtime.conversation(runtime.conversationId, ctx);
         await main.submit({ type: "input", content: report, whenBusy: "followUp", requestId: `pibox-report:${reporter.id}` }, ctx);
+        // 票 #362 AC-2：子会话回复回流主会话落库 → 刷新主会话的最后活跃时间。
+        await refreshLastActivity(runtime, runtime.conversationId, ctx);
       }
       await runtime.commit(async (tx) => {
         const state = await tx.doc(Subagents, runtime.conversationId);

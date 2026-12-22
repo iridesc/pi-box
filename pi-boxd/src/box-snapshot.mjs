@@ -341,6 +341,9 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
       createdAt: meta.createdAt ?? null,
       // 票 #149 AC-4：「人类介入过」标记随快照下发；旧会话缺字段按 false（未介入）读。
       humanIntervened: meta.humanIntervened ?? false,
+      // 票 #362 AC-3：最后活跃时间随快照 / SSE 下发；老会话缺字段时回落到
+      // createdAt（再缺则 null），读取侧不会因缺字段显示异常或丢会话。
+      lastActivityAt: meta.lastActivityAt ?? meta.createdAt ?? null,
       status: info.status ?? "idle",
       // 票 #339 AC-1：模型（"provider/modelId" 或 null）与状态起始时刻 / 等待细分，
       // 供活跃会话弹窗气泡显示。statusSince 走内存账本（AC-2），每轮算完 status 后维护。

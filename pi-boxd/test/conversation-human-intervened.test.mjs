@@ -2,7 +2,8 @@
 //
 // 覆盖：
 // - AC-2：POST /api/send 提交成功后打标 humanIntervened=true；已打标的会话重复
-//         发消息不再重复写（首次标记不变）。
+//         发消息不改首次标记（票 #362 后重复发送仍会刷新 lastActivityAt，见
+//         conversation-last-activity.test.mjs）。
 // - AC-3：只有 /api/send 这一条路径打标——平台自身写入（/api/conversation/rename）、
 //         新建会话初始化（/api/projects 主会话 init）、旧会话缺字段都不打标；
 //         定时任务 / 上级派发的元数据写入不含 humanIntervened（见断言 3b/3c）。
@@ -129,7 +130,7 @@ test("AC-2：POST /api/send 提交成功后写入 humanIntervened=true", async (
   assert.equal(harness.state.submits.length, 1, "消息本身照常提交");
 });
 
-test("AC-2：已打标会话重复发消息不改首次标记（不再重复写元数据）", async () => {
+test("AC-2：已打标会话重复发消息不改首次标记", async () => {
   const harness = fakeHarness({ metas: { 8: { project: "demo", humanIntervened: true } } });
   const routes = buildExtraRoutes(harness, {}, null);
   const first = await call(routes["/api/send"], {
@@ -137,8 +138,12 @@ test("AC-2：已打标会话重复发消息不改首次标记（不再重复写�
     body: { conversationId: "8", content: "再来一条" },
   });
   assert.equal(first.status, 200, first.body);
-  assert.equal(harness.state.metas[8].humanIntervened, true);
-  assert.equal(harness.state.commits.length, 0, "已打标 → 重复发送不应再写元数据（首次标记保持）");
+  assert.equal(harness.state.metas[8].humanIntervened, true, "首次标记保持");
+  // 票 #362：每次成功发送都会刷新 lastActivityAt（因此仍有一次元数据写入），
+  // 但其中不重写 humanIntervened。
+  assert.equal(harness.state.commits.length, 1, "刷新最后活跃时间写入一次元数据");
+  assert.ok(harness.state.commits[0][8].lastActivityAt, "重复发送也刷新最后活跃时间");
+  assert.equal(harness.state.commits[0][8].humanIntervened, true, "已打标 → 提交内容保留首次标记");
   assert.equal(harness.state.submits.length, 1, "消息照常提交");
 });
 
