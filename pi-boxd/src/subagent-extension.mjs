@@ -190,7 +190,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       followUp: opt(bool({ description: "true=排在当前回答后；false=插话" })),
       // 注：opt() 只接受 schema 一个参数；描述必须挂在 union 上才会进入工具 schema（票 #85 / AC-7）。
       session: opt(union([lit("reuse"), lit("new")], {
-        description: "会话模式（spawn 必填；send / stop / status 不需要）：new=新建独立子会话（不排队、立即开工，可与既有会话并发）；reuse=沿用该 Agent 当前的会话（没有则新建）。目标 Agent 定义上的声明（见层级段）：强制声明（new! / reuse!）冲突时报错；倾向声明（new / reuse）冲突时放行，应先读声明再决定传什么。",
+        description: "会话模式（spawn 必填；send 携带 session 会报错——它仅在 spawn 时有意义；stop / status 不需要）：new=新建独立子会话（不排队、立即开工，可与既有会话并发）；reuse=沿用该 Agent 当前的会话（没有则新建）。目标 Agent 定义上的声明（见层级段）：强制声明（new! / reuse!）冲突时报错；倾向声明（new / reuse）冲突时放行，应先读声明再决定传什么。",
       })),
       conversation: opt(int({ description: "会话标识（数字，即回执/status/回流里的 #id）。spawn：仅在 session=reuse 时可选，指明复用哪一场会话（须为该 Agent 名下的既有会话；不传则用当前会话）；send：不传=该 Agent 的当前会话；stop：不传=级联停止该 Agent 名下全部会话及后代，传了只停这一场会话；status：不传=列出全部会话，传了只看这一场。" })),
     }),
@@ -331,9 +331,21 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
         }
         const targetIds = allSessionsOf(agent).map((session) => session.conversationId);
         for (const targetId of targetIds) await abortTree(targetId, true);
-        return reply(`已停止 ${directName}`, targetIds[0]);
+        // 票 #69（F-3）：结构化字段回该 Agent 的**当前会话**（与 #60 AC-1「不指定时作用于当前会话」
+        // 口径一致），不再取 sessions 里的第一场（对象键序与语义无关）。
+        return reply(`已停止 ${directName}`, currentSessionOf(agent).conversationId);
       }
       if (!message) return reply(`${action} 需要 message`);
+
+      // 票 #69（F-1）：send 携带 session 不再静默丢弃声明（ADR 0008「本次派发所声明的模式」；
+      // spec #58「不静默改写调用方的意图」）。明确报错并给出出路：要新建独立会话请用 spawn。
+      // 校验在 commit 之前：不发送消息、不创建任务、不改任何状态。
+      if (action === "send" && session !== undefined) {
+        return reply(
+          `session 仅在 spawn 时有意义，send 不支持声明会话模式（本次携带 session=${session}）。` +
+          `要新建独立会话请改用 spawn（session=${session}）；否则去掉 session 重新 send。未发送消息、未改动任何状态。`,
+        );
+      }
 
       // 票 #60：send 按会话标识寻址（不传 = 该 Agent 的当前会话）。
       // 这里先校验目标会话存在（不存在就不动状态直接报错，并列出可选会话）。

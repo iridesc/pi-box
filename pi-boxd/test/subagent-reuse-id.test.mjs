@@ -314,7 +314,9 @@ test("AC-7：工具 description 写明 spawn 必填 session 与强制/倾向声�
   const props = tool.parameters.properties;
   const sessionDesc = props.session.description;
   assert.match(sessionDesc, /spawn 必填/, "session 参数说明写明 spawn 必填");
-  assert.match(sessionDesc, /send \/ stop \/ status 不需要/, "session 参数说明写明其它 action 不需要");
+  // 票 #69（F-1）：send 携带 session 不再静默忽略，说明写明会报错；stop / status 仍不需要。
+  assert.match(sessionDesc, /send 携带 session 会报错/, "session 参数说明写明 send 携带会报错（票 #69）");
+  assert.match(sessionDesc, /stop \/ status 不需要/, "session 参数说明写明 stop / status 不需要");
   assert.match(sessionDesc, /冲突时报错/, "强制声明冲突报错");
   assert.match(sessionDesc, /放行/, "倾向声明冲突放行");
 
