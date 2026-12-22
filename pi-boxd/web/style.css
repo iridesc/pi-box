@@ -524,6 +524,8 @@ body:not(.mode-files) #panel-view { border-right: none; }
   color: #c9d1d9; padding: 8px 10px; font-family: inherit; font-size: 13px; resize: vertical;
 }
 .cfg-textarea:focus { outline: none; border-color: #58a6ff; }
+/* 票 #388（AC-2）：遗传提示词一行一条，行距放宽便于逐行扫读。 */
+.agent-heredity-input { min-height: 180px; line-height: 1.8; }
 .checkbox-box { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; }
 .checkbox-item { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; }
 .muted { color: #8b949e; font-size: 12px; }
