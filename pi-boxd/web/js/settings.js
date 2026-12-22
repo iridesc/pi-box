@@ -107,7 +107,8 @@ export async function openAssistantEditor(proj) {
   const mcpServers = await fetchMcpConfig();
 
   const modelSelect = document.createElement("select");
-  populateAgentModelSelect(modelSelect, asst.model ?? "");
+  // 票 #308：settings 快照同时供思考等级下拉推导模型支持等级（复用同一次拉取）。
+  const modelSettings = await populateAgentModelSelect(modelSelect, asst.model ?? "");
 
   // 显式模型：文件里没有 tools 就是零工具（不再默认全选），迁移脚本会把老配置补全。
   const toolCatalogData = await fetchToolCatalog("assistant", proj);
@@ -133,6 +134,7 @@ export async function openAssistantEditor(proj) {
   let mcpPicker = null;
   let compactionForm = null;
   let nameInput = null; // 票 #180：助理名字输入（save 时走只改名入口）
+  let thinkingLevelForm = null; // 票 #308：思考等级覆盖下拉（render 时创建）
   const sections = [
     {
       id: "basic",
@@ -150,6 +152,12 @@ export async function openAssistantEditor(proj) {
         container.appendChild(formRow("存放位置", el("div", "fixed-field", `项目专属（${proj}，不可移动或删除）`)));
         container.appendChild(formRow("模型", modelSelect));
         container.appendChild(el("div", "muted", "只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
+        // 票 #308 AC-4/AC-5：「模型」行下方的思考等级覆盖（未设置 = 跟随模型默认）。
+        thinkingLevelForm = appendThinkingLevelSection(container, {
+          modelSelect,
+          settings: modelSettings,
+          saved: asst.thinkingLevel,
+        });
         // 票 #114 AC-1：自动压缩开关 + 三个百分比（默认 90/80/30）。
         compactionForm = appendCompactionSection(container, { compaction: asst.compaction });
       },
@@ -262,6 +270,8 @@ export async function openAssistantEditor(proj) {
         agents: [...selectedGlobals],
         reports: [...selectedReports],
         compaction: compactionPicked.compaction,
+        // 票 #308 AC-5：思考等级随保存提交；「跟随模型默认」= null（清除 / 不设置）。
+        thinkingLevel: thinkingLevelForm ? thinkingLevelForm.value() : null,
         instructions: prompt,
       }),
     });
@@ -340,8 +350,11 @@ async function populateAgentModelSelect(select, selectedValue) {
       select.appendChild(keep);
     }
     select.value = selectedValue || "";
+    // 票 #308：把这份 settings 快照返回给调用方（思考等级下拉复用，不再重复拉取）。
+    return settings;
   } catch {
     loading.textContent = selectedValue || "模型列表加载失败";
+    return null;
   } finally {
     select.disabled = false;
   }
@@ -371,6 +384,101 @@ let cfgEditingModel = "";    // 正在编辑能力的模型 id
 let cfgNewSource = null;     // 新建中的来源草稿 {id,name,baseUrl,api,builtin}
 
 let cfgModelLimits = {};     // 票 #210：当前来源的并发上限输入（模型 id → 输入框原值；空 = 不限）
+
+let cfgModelThinkingLevels = {}; // 票 #308：当前来源内置模型的思考等级输入（模型 id → 等级；空 = 未设置）
+
+// ─── 思考等级（票 #308）────────────────────────────────────────────
+// 基础集与后端 pi-ai getSupportedThinkingLevels({reasoning:true}) 同形；
+// 模型专属的扩展等级（xhigh / max 等）由 GET /api/settings 的 models[] 条目
+// supportedThinkingLevels 给出（后端按运行时模型算好），前端只按这个集合派生。
+const THINKING_LEVEL_BASE = ["off", "minimal", "low", "medium", "high"];
+// 完整枚举（与后端 io.mjs THINKING_LEVELS 同口径）：判断已存值是否原样保留展示。
+const THINKING_LEVEL_ALL = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** 等级选项的展示文本：off 带「不思考」说明，其它用原名。 */
+function thinkingLevelOptionText(level) {
+  return level === "off" ? "off（不思考）" : level;
+}
+
+/** 票 #308 AC-1：模型能力编辑里「思考等级」下拉的选项。
+ *  非推理模型返回空数组 = 不渲染该下拉；
+ *  推理模型优先用 GET /api/settings 的 supportedThinkingLevels（含扩展等级），
+ *  未保存草稿没有该字段时按基础集推导。 */
+function thinkingLevelEditorOptions(model) {
+  if (!model?.reasoning) return [];
+  if (Array.isArray(model.supportedThinkingLevels) && model.supportedThinkingLevels.length > 0) {
+    return [...model.supportedThinkingLevels];
+  }
+  return [...THINKING_LEVEL_BASE];
+}
+
+/** 票 #308：由模型引用推导「该模型支持的等级」与「模型级默认」（客户端派生）：
+ *  - 自建来源模型：以 models[] 条目的 supportedThinkingLevels 为准（后端按运行时模型算）；
+ *  - 内置来源模型：前端看不到能力位，用基础集（解析层会钳位兜底）；
+ *  - 无法确定模型（未选 / 未配置 / settings 缺失）：只保证已知 off（AC-4 最低要求）。 */
+function thinkingLevelSupport(settings, modelRef) {
+  const ref = modelRef?.provider && modelRef?.modelId
+    ? `${modelRef.provider}/${modelRef.modelId}`
+    : (typeof modelRef === "string" && modelRef.includes("/") ? modelRef.trim() : "");
+  if (!settings || !ref) return { levels: ["off"], defaultLevel: null };
+  const slash = ref.indexOf("/");
+  const sourceId = ref.slice(0, slash);
+  const modelId = ref.slice(slash + 1);
+  const source = (settings.sources ?? []).find((s) => s.id === sourceId);
+  const def = source && !source.builtin
+    ? (source.models ?? []).find((m) => m.id === modelId)
+    : null;
+  const tableLevel = THINKING_LEVEL_ALL.includes(settings.modelThinkingLevels?.[ref])
+    ? settings.modelThinkingLevels[ref]
+    : null;
+  if (def) {
+    const levels = def.reasoning ? thinkingLevelEditorOptions(def) : ["off"];
+    // 「当前：X」= 模型级默认（与后端 modelDefaultThinkingLevel 同序：顶层表 → models[] 条目）。
+    const defaultLevel = tableLevel
+      ?? (THINKING_LEVEL_ALL.includes(def.thinkingLevel) ? def.thinkingLevel : null);
+    return { levels, defaultLevel };
+  }
+  // 内置来源 / 列表外的模型：基础集；表里存了集合外的值（如 xhigh）则保留展示。
+  const levels = [...THINKING_LEVEL_BASE];
+  if (tableLevel && !levels.includes(tableLevel)) levels.push(tableLevel);
+  return { levels, defaultLevel: tableLevel };
+}
+
+/** 票 #308 AC-4/AC-5：Agent / 助理配置页的「思考等级」覆盖下拉。
+ *  选项 = 跟随模型默认（当前：X）+ off + 该模型支持的其它等级；
+ *  所选模型未设置时按 settings.currentModel 推断当前模型；
+ *  「跟随模型默认」= 值 ""（保存时提交 null = 清除，即未设置）；
+ *  已保存的覆盖等级不在当前模型支持集内时保留为独立选项
+ *  （与模型下拉「保留当前值」同法：保存其它字段不静默抹掉已存值）。
+ *  切换模型后回到跟随（覆盖等级对新模型不再成立）。 */
+function appendThinkingLevelSection(container, { modelSelect, settings, saved }) {
+  const select = document.createElement("select");
+  select.className = "cfg-thinking-select";
+  let current = THINKING_LEVEL_ALL.includes(saved) ? saved : "";
+  const rebuild = () => {
+    const ref = modelSelect.value || settings?.currentModel || null;
+    const { levels, defaultLevel } = thinkingLevelSupport(settings, ref);
+    select.innerHTML = "";
+    const inherit = document.createElement("option");
+    inherit.value = "";
+    inherit.textContent = `跟随模型默认（当前：${defaultLevel ?? "off"}）`;
+    select.appendChild(inherit);
+    if (current && !levels.includes(current)) levels.push(current);
+    for (const level of levels) {
+      const opt = document.createElement("option");
+      opt.value = level;
+      opt.textContent = thinkingLevelOptionText(level);
+      select.appendChild(opt);
+    }
+    select.value = current;
+  };
+  modelSelect.onchange = () => { current = ""; rebuild(); };
+  select.onchange = () => { current = select.value; };
+  rebuild();
+  container.appendChild(formRow("思考等级", select));
+  container.appendChild(el("div", "muted", "「跟随模型默认」即不设置；实际等级在解析时钳到该模型支持的范围。"));
+  return { value: () => current || null };
+}
 
 function sourceById(id) {
   return cfgSources.find((s) => s.id === id) ?? null;
@@ -459,6 +567,48 @@ function collectModelLimits(modelIds) {
     limits[id] = raw;
   }
   return { limits };
+}
+
+/**
+ * 票 #308 AC-3：从已存配置（GET /api/settings 的 modelThinkingLevels）回填思考等级
+ * 输入（与 initModelLimits 同形）；键是 provider/modelId。返回 `{ 模型ID: 等级 }`；
+ * 未配置 / 非法值的模型为空（= 未设置）。
+ */
+function initModelThinkingLevels(source) {
+  const out = {};
+  if (!source) return out;
+  for (const id of sourceModelIds(source)) {
+    const level = cfgSettings?.modelThinkingLevels?.[`${source.id}/${id}`];
+    if (THINKING_LEVEL_ALL.includes(level)) out[id] = level;
+  }
+  return out;
+}
+
+/** 票 #308 AC-3：内置来源已启用模型的「思考等级」行——经顶层 modelThinkingLevels 表
+ * 提交（与 modelLimitRow 同形）；空 = 未设置 = 跟随模型自身默认；
+ * 选项 = 基础集 + 已存的集合外值（如 xhigh）原样保留。 */
+function modelThinkingLevelRow(modelId) {
+  const row = el("div", "cfg-model-thinking-row");
+  row.appendChild(el("label", "muted", "思考等级"));
+  const sel = el("select", "cfg-thinking-select");
+  const unset = document.createElement("option");
+  unset.value = "";
+  unset.textContent = "未设置";
+  sel.appendChild(unset);
+  const saved = cfgModelThinkingLevels[modelId];
+  const levels = THINKING_LEVEL_ALL.includes(saved) && !THINKING_LEVEL_BASE.includes(saved)
+    ? [...THINKING_LEVEL_BASE, saved]
+    : [...THINKING_LEVEL_BASE];
+  for (const level of levels) {
+    const opt = document.createElement("option");
+    opt.value = level;
+    opt.textContent = thinkingLevelOptionText(level);
+    sel.appendChild(opt);
+  }
+  sel.value = THINKING_LEVEL_ALL.includes(saved) ? saved : "";
+  sel.onchange = () => { cfgModelThinkingLevels[modelId] = sel.value; };
+  row.appendChild(sel);
+  return row;
 }
 
 /** 左侧来源树：来源为父节点，模型为子节点。 */
@@ -653,6 +803,8 @@ function renderSourceModels() {
     // 票 #210：内置来源的每个已勾选模型也有一行并发上限（AC-3：内置来源同样可配）。
     const limitSourceId = source?.id ?? cfgNewSource?.id ?? "";
     for (const id of cfgEnabledModels) box.appendChild(modelLimitRow(limitSourceId, id));
+    // 票 #308 AC-3：内置来源的每个已勾选模型也有一行思考等级（经顶层表提交）。
+    for (const id of cfgEnabledModels) box.appendChild(modelThinkingLevelRow(id));
     return;
   }
 
@@ -722,6 +874,25 @@ function modelCapabilityEditor(model) {
   vLabel.appendChild(document.createTextNode(" 支持图片输入"));
   wrap.appendChild(vLabel);
 
+  // 票 #308 AC-1：勾选推理模型时才渲染「思考等级」下拉（选项为空 = 不渲染）。
+  let thinkingSel = null;
+  const thinkingOptions = thinkingLevelEditorOptions(model);
+  if (thinkingOptions.length > 0) {
+    thinkingSel = el("select", "cfg-thinking-select");
+    for (const level of thinkingOptions) {
+      const opt = document.createElement("option");
+      opt.value = level;
+      opt.textContent = thinkingLevelOptionText(level);
+      thinkingSel.appendChild(opt);
+    }
+    // 已存等级回填；未设置 / 集合外的值选中 off（写回时总有显式取值，AC-2）。
+    thinkingSel.value = THINKING_LEVEL_ALL.includes(model.thinkingLevel) ? model.thinkingLevel : "off";
+    const tRow = el("label", "cfg-inline");
+    tRow.appendChild(el("span", "muted", " 思考等级"));
+    tRow.appendChild(thinkingSel);
+    wrap.appendChild(tRow);
+  }
+
   const ctx = el("input");
   ctx.type = "number";
   ctx.min = "1024";
@@ -753,6 +924,8 @@ function modelCapabilityEditor(model) {
       input,
       contextWindow: ctx.value || undefined,
       maxTokens: max.value || undefined,
+      // 票 #308 AC-2：思考等级写回模型定义；非推理模型不保留等级（清空）。
+      thinkingLevel: thinkingSel ? thinkingSel.value : null,
     };
     cfgSourceModels = cfgSourceModels.map((m) => (m.id === model.id ? { ...m, ...patch } : m));
     renderSourceModels();
@@ -811,6 +984,8 @@ function selectSource(id) {
   cfgSourceModels = source && !source.builtin ? (source.models ?? []).map((m) => ({ ...m })) : [];
   // 票 #210 F-1：上限输入从已存配置回填（不回填会把已存上限在下次保存时抹掉）。
   cfgModelLimits = initModelLimits(source);
+  // 票 #308 AC-3：思考等级同样从已存配置回填（不回填会在下次保存时抹掉已存值）。
+  cfgModelThinkingLevels = initModelThinkingLevels(source);
   cfgModelsCatalog = [];
   renderSourceTree();
   renderSourceForm();
@@ -838,6 +1013,9 @@ function sourceFormPayload() {
       input: m.input ?? ["text"],
       contextWindow: m.contextWindow || undefined,
       maxTokens: m.maxTokens || undefined,
+      // 票 #308 AC-2：自建模型的默认思考等级写在 models[] 条目上；
+      // 非推理模型不提交（= 未设置）。
+      thinkingLevel: m.reasoning && THINKING_LEVEL_ALL.includes(m.thinkingLevel) ? m.thinkingLevel : undefined,
     }));
     payload.enabledModels = cfgEnabledModels;
   } else {
@@ -852,6 +1030,17 @@ function sourceFormPayload() {
   const collected = collectModelLimits(visibleIds);
   payload.modelLimits = collected.limits ?? {};
   payload.modelLimitsError = collected.error ?? null;
+  // 票 #308 AC-3：内置来源已启用模型的思考等级经顶层 modelThinkingLevels 表提交
+  //（与 modelLimits 同形；空 = 未设置 = 不写）。自建来源没有该行 → 空表，
+  // 自建模型的默认在 models[] 条目的 thinkingLevel 上（后端合并按来源隔离）。
+  const thinkingLevels = {};
+  if (builtin) {
+    for (const id of cfgEnabledModels) {
+      const level = cfgModelThinkingLevels[id];
+      if (THINKING_LEVEL_ALL.includes(level)) thinkingLevels[id] = level;
+    }
+  }
+  payload.modelThinkingLevels = thinkingLevels;
   // 票 #206：重试次数——0 是合法值（不重试），必须原样提交；
   // 非法输入不发起保存，由界面展示错误（AC-4）。
   const retry = parseSourceRetryInput(document.getElementById("source-retry").value);
@@ -1807,7 +1996,8 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
   nameInput.placeholder = "Agent 名（支持中文、字母、数字、-、_）";
   nameInput.value = existing?.name ?? "";
   const modelSelect = document.createElement("select");
-  populateAgentModelSelect(modelSelect, existing?.model ?? "");
+  // 票 #308：settings 快照同时供思考等级下拉推导模型支持等级（复用同一次拉取）。
+  const modelSettings = await populateAgentModelSelect(modelSelect, existing?.model ?? "");
 
   // 会话模式声明（票 #284 AC-8）：五选一下拉；未指定 = 空串 → 保存时落 null。
   const sessionModeSelect = document.createElement("select");
@@ -1889,6 +2079,7 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
   let toolsGroup = null;
   let mcpPicker = null;
   let compactionForm = null;
+  let thinkingLevelForm = null; // 票 #308：思考等级覆盖下拉（render 时创建）
   const sections = [
     {
       id: "basic",
@@ -1916,6 +2107,12 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
         )));
         container.appendChild(formRow("模型", modelSelect));
         container.appendChild(el("div", "muted", "只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
+        // 票 #308 AC-4/AC-5：「模型」行下方的思考等级覆盖（未设置 = 跟随模型默认）。
+        thinkingLevelForm = appendThinkingLevelSection(container, {
+          modelSelect,
+          settings: modelSettings,
+          saved: existing?.thinkingLevel,
+        });
         // 票 #284（AC-8）：会话模式声明——派发给这个 Agent 时该用新会话还是旧会话。
         container.appendChild(formRow("会话模式", sessionModeSelect));
         container.appendChild(el("div", "muted", "派发时必须显式声明 session；强制声明（带 !）与调用冲突会报错，倾向声明冲突放行。"));
@@ -2070,6 +2267,8 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
         // existing.heredity 初始化，未编辑该 tab 时提交的就是原值（AC-6）。
         heredity: parseHeredityLines(heredityInput.value),
         compaction: compactionPicked.compaction,
+        // 票 #308 AC-5：思考等级随保存提交；「跟随模型默认」= null（清除 / 不设置）。
+        thinkingLevel: thinkingLevelForm ? thinkingLevelForm.value() : null,
         instructions: prompt,
       }),
     });

@@ -1005,6 +1005,10 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 .cfg-model-limit-row label { font-size: 12px; }
 .cfg-model-limit-input { width: 72px; }
 .cfg-model-limit-stats { font-size: 12px; }
+/* 票 #308：思考等级（内置来源模型行 / 模型能力编辑 / Agent·助理配置页）。 */
+.cfg-model-thinking-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.cfg-model-thinking-row label { font-size: 12px; }
+.cfg-thinking-select { min-width: 160px; }
 .cfg-model-id { font-family: ui-monospace, monospace; font-size: 12px; color: #c9d1d9; }
 .cfg-model-tags { display: flex; align-items: center; gap: 6px; flex: 1; font-size: 11px; white-space: nowrap; overflow: hidden; }
 .cfg-model-detail {
