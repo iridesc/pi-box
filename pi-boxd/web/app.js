@@ -697,10 +697,13 @@ function formatWaitedMs(ms) {
  * - sections：每个有活跃会话的项目一段（按项目名排序），{ project, nodes }；
  *   项目分区头（项目图标 + 项目名）即树根（AC-1，渲染层负责）；
  * - 节点 = 会话：{ id, title, name, icon, depth, skeleton, status, statusDetail,
- *   statusSince, sinceLabel, model }。父子关系取会话的 parentConversationId；
+ *   statusSince, sinceLabel, model, guides }。父子关系取会话的 parentConversationId；
  *   只画活跃会话（判据 isActiveConversationStatus，含 queued）及其祖先链；
  *   祖先不在活跃集合时以骨架节点入树（skeleton=true）；找不到父按根层处理，
  *   不丢节点；同级按会话 id 排序，根层 depth 从 1 起。
+ * - guides（票 #371 竖向层级引导线）：长度 depth-1 的平铺数组，下标 i ↔ 深度 i+1
+ *   的祖先，值 "live" / "skeleton"。渲染层按「祖先深度*16px」画该祖先的子树段竖线：
+ *   兄弟线连成一段（含中间嵌套行），子树结束即断开，骨架祖先的段淡化（AC-2/AC-3）。
  * - empty：一整窗没有活跃会话才为空态（空态文案由渲染层沿用）。
  * now 只影响状态持续时长 sinceLabel 的现算值（1s ticker 驱动）。 */
 function deriveActiveSessionsModal(snapshot, now = Date.now()) {
@@ -793,15 +796,17 @@ function deriveActiveSessionsModal(snapshot, now = Date.now()) {
   const sections = [];
   for (const project of [...projectSet].sort(byName)) {
     const nodes = [];
-    const walk = (node, depth) => {
+    // guides 按祖先链派生（票 #371）：每个祖先贡献一段竖线，骨架祖先的段取 "skeleton"。
+    const walk = (node, depth, ancestors) => {
       node.depth = depth;
+      node.guides = ancestors.map((anc) => (anc.skeleton ? "skeleton" : "live"));
       nodes.push(node);
       for (const child of [...node.children].sort((a, b) => byId(a.id, b.id))) {
-        walk(child, depth + 1);
+        walk(child, depth + 1, [...ancestors, node]);
       }
     };
     for (const root of [...(rootsByProject.get(project) ?? [])].sort((a, b) => byId(a.id, b.id))) {
-      walk(root, 1);
+      walk(root, 1, []);
     }
     sections.push({ project, nodes: nodes.map(({ children: _children, ...node }) => node) });
   }
@@ -3350,6 +3355,14 @@ export function renderActiveSessionsModal() {
     for (const node of section.nodes) {
       const nodeEl = el("div", `active-agent-node${node.skeleton ? " active-agent-node-skeleton" : " active-agent-node-live"}`);
       nodeEl.style.paddingLeft = `${(node.depth - 1) * 16}px`;
+      // 竖向层级引导线（票 #371）：guides 每项画一条 1px 竖线，列位 = 祖先深度*16px，
+      // 绝对定位不占布局、不动 paddingLeft（AC-4）。
+      node.guides.forEach((guide, i) => {
+        const line = el("span",
+          `active-agent-guide${guide === "skeleton" ? " active-agent-guide-skeleton" : ""}`);
+        line.style.left = `${(i + 1) * 16}px`;
+        nodeEl.appendChild(line);
+      });
       nodeEl.appendChild(el("span", "active-agent-node-icon", node.icon));
       nodeEl.appendChild(el("span", "active-agent-node-name", node.name));
       if (!node.skeleton) {

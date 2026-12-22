@@ -1643,6 +1643,13 @@ body.mode-reports #file-upload-btn { display: none; }
   padding: 3px 4px; font-size: 12px; min-width: 0;
 }
 .active-agent-node-icon { flex: 0 0 auto; }
+/* 会话树竖向层级引导线（票 #371）：绝对定位不占布局，列位由渲染层
+   按祖先深度*16px 写入 left；骨架祖先的子树段线淡化（AC-3）。 */
+.active-agent-guide {
+  position: absolute; top: 0; bottom: 0; width: 1px;
+  background: #30363d; pointer-events: none;
+}
+.active-agent-guide-skeleton { opacity: 0.55; }
 .active-agent-node-name { color: #c9d1d9; flex: 0 0 auto; }
 /* 仅作结构骨架的祖先节点（AC-2）：变淡、无状态圆点、不参与点击。 */
 .active-agent-node-skeleton { opacity: 0.55; }

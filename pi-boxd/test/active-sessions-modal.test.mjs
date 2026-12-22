@@ -337,3 +337,94 @@ test("AC-8（沿用）：模型运行弹窗与顶栏按钮已从页面与脚本�
   assert.ok(html.includes("active-sessions-modal"));
   assert.ok(source.includes("activeSessionsTicker"));
 });
+// ─── 票 #371：竖向层级引导线的派生字段 guides（AC-1 / AC-2 / AC-3 / AC-5） ───
+// 语义：guides 下标 i ↔ 深度 i+1 的祖先，值 "live"/"skeleton"；渲染层按
+// 祖先深度*16px 画该祖先的子树段竖线。兄弟线连成一段（含中间嵌套行），
+// 子树结束即断开，不贯穿到兄弟父的子树；骨架祖先的段淡化。
+
+test("#371 AC-1/AC-5：单子 —— depth 1 无 guides，子节点 1 条（自身列 = 父段列）", () => {
+  const nodes = nodesOf({
+    conversations: [
+      agentConv({ id: 100 }),
+      agentConv({ id: 101, parentConversationId: "100" }),
+    ],
+  });
+  assert.deepEqual(nodes.map((n) => n.guides), [[], ["live"]],
+    "根层不画引导线；唯一子节点的竖线落在 (depth-1)*16px 处");
+});
+
+test("#371 AC-1/AC-5：多子 —— 兄弟行 guides 对齐（同深度同列，连成一段）", () => {
+  const nodes = nodesOf({
+    conversations: [
+      agentConv({ id: 100 }),
+      agentConv({ id: 101, parentConversationId: "100" }),
+      agentConv({ id: 102, parentConversationId: "100" }),
+    ],
+  });
+  assert.deepEqual(nodes.map((n) => n.guides), [[], ["live"], ["live"]]);
+  assert.equal(nodes[1].depth, nodes[2].depth, "兄弟同深度 → 竖线同一水平位置对齐");
+});
+
+test("#371 AC-1/AC-5：多层嵌套 —— guides 长度随深度增长，每层祖先各贡献一段", () => {
+  const nodes = nodesOf({
+    conversations: [
+      agentConv({ id: 100 }),
+      agentConv({ id: 101, parentConversationId: "100" }),
+      agentConv({ id: 102, parentConversationId: "101" }),
+      agentConv({ id: 103, parentConversationId: "102" }),
+    ],
+  });
+  assert.deepEqual(nodes.map((n) => n.guides.length), [0, 1, 2, 3],
+    "引导线条数 = depth-1，随嵌套层级递增");
+  assert.deepEqual(nodes[3].guides, ["live", "live", "live"],
+    "深度 4 的节点画出 16/32/48px 三条段线，含自身 (depth-1)*16px 那条");
+});
+
+test("#371 AC-2/AC-5：换父 —— 子树结束即断开，不贯穿到兄弟父的子树", () => {
+  // 100 → 101 → 103（101 的子树）；102 是 100 的另一子（在 101 子树之后）。
+  const nodes = nodesOf({
+    conversations: [
+      agentConv({ id: 100 }),
+      agentConv({ id: 101, parentConversationId: "100" }),
+      agentConv({ id: 102, parentConversationId: "100" }),
+      agentConv({ id: 103, parentConversationId: "101" }),
+    ],
+  });
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  assert.deepEqual(byId.get(103).guides, ["live", "live"], "103 行画出根段与 101 子树段");
+  assert.deepEqual(byId.get(102).guides, ["live"],
+    "101 的子树结束后，102 只带根段 —— 101 的段线不贯穿进 102 的子树");
+});
+
+test("#371 AC-3/AC-5：骨架祖先链 —— 骨架段标 skeleton，普通段仍为 live", () => {
+  // 200（idle 根，骨架）→ 201（running）→ 202（running）。
+  const nodes = nodesOf({
+    conversations: [
+      agentConv({ id: 200, status: "idle" }),
+      agentConv({ id: 201, status: "running", parentConversationId: "200" }),
+      agentConv({ id: 202, status: "running", parentConversationId: "201" }),
+    ],
+  });
+  assert.deepEqual(nodes.map((n) => n.guides), [[], ["skeleton"], ["skeleton", "live"]],
+    "骨架祖先那一段线淡化，普通节点段不受影响");
+
+  // 两级骨架：210（idle 根）、211（idle 中间层）都是骨架。
+  const skelNodes = nodesOf({
+    conversations: [
+      agentConv({ id: 210, status: "idle" }),
+      agentConv({ id: 211, status: "idle", parentConversationId: "210" }),
+      agentConv({ id: 212, status: "running", parentConversationId: "211" }),
+    ],
+  });
+  assert.deepEqual(skelNodes.map((n) => n.skeleton), [true, true, false]);
+  assert.deepEqual(skelNodes[2].guides, ["skeleton", "skeleton"],
+    "骨架子树下方同样有线（不悬空），且骨架段全部淡化");
+});
+
+test("#371 AC-6：guides 只是新增派生字段，既有节点字段与快照契约不变", () => {
+  const nodes = nodesOf({ conversations: [agentConv({ id: 100 })] });
+  assert.deepEqual(Object.keys(nodes[0]).sort(),
+    ["depth", "guides", "icon", "id", "model", "name", "sinceLabel", "skeleton",
+      "status", "statusDetail", "statusSince", "title"],
+    "节点字段只新增 guides，无删改");
+});
