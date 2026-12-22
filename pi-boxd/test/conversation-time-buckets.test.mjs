@@ -178,6 +178,8 @@ const SLICED_FUNCTIONS = [
   "patchSessionItemNode",
   "renderSessionItemsInto",
   // 票 #167：renderSessions 依赖历史会话按需拉取的一组函数。
+  // 票 #385：补拉触发点由 convSnapshotIncomplete 门控，seam 必须一并切出。
+  "convSnapshotIncomplete",
   "actorConvCacheKey",
   "convMatchesActor",
   "actorConversationList",
