@@ -821,6 +821,16 @@ function deriveActiveSessionsModal(snapshot, now = Date.now()) {
   return { sections, empty: sections.length === 0 };
 }
 
+/** 弹窗内容签名（票 #107）：派生结构全量 JSON 序列化 + 气泡开关态。
+ *  全量序列化让会话标题、节点 name/icon 天然进签名：会话重命名
+ *  （renameConversation 只改 title，id/status 不变）必然改变签名并触发
+ *  DOM 重建，弹窗不会停留在旧标题上。抽成独立纯函数是为单测留 seam：
+ *  单测注入固定 now（派生里的时长由 now 现算）钉住「title/name/icon
+ *  变化 → 签名变化、同快照 → 签名不变」的契约。 */
+function activeSessionsModalSignature(derived, bubbleConvId) {
+  return JSON.stringify({ derived, bubble: bubbleConvId });
+}
+
 
 
 
@@ -3401,7 +3411,7 @@ export function renderActiveSessionsModal() {
   const derived = deriveActiveSessionsModal(state);
   // 签名含状态持续时长（now 派生）：时长跳动时每秒重建一次，
   // 其余情况内容没变就不动 DOM（AC-9）。
-  const signature = JSON.stringify({ derived, bubble: activeSessionsBubbleConvId });
+  const signature = activeSessionsModalSignature(derived, activeSessionsBubbleConvId);
   if (body.dataset.signature === signature) return;
   const prevScroll = scroll.scrollTop;
   body.dataset.signature = signature;
