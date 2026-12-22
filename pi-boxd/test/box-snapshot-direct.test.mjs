@@ -251,6 +251,7 @@ const FIXTURE = {
       "skills": null,
       "agents": [],
       "reports": null,
+      "thinkingLevel": null,
       "heredity": null,
       "compaction": {},
       "icon": null,
@@ -270,6 +271,7 @@ const FIXTURE = {
       "skills": null,
       "agents": [],
       "reports": null,
+      "thinkingLevel": null,
       "heredity": null,
       "compaction": {},
       "icon": null,
@@ -324,7 +326,7 @@ const FIXTURE = {
   "mcpCatalog": [],
   "staticVersions": {
     "agents": "db935ef1390df1fa",
-    "assistants": "fdca7465db822372",
+    "assistants": "027262b40ad49283",
     "icons": "5d12e3e569e4d2a8",
     "schedules": "edfe813e2fdc6634",
     "tools": "38a8cca846986e36"

@@ -3,18 +3,19 @@ import { mkdir, readFile, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { AgentDoc, configure } from "@earendil-works/pi-durable";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 // 票 #176：提示词只读接口用平台自己的回放口径（pi-ai transcript replay），不另造拼接规则。
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
-import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, loadMcpConfigCached, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_MIME, mergeSourceModelLimits, dropSourceModelLimits } from "./io.mjs";
+import { readBody, loadConfig, saveConfig, enabledModelIds, loadMcpConfig, loadMcpConfigCached, saveMcpConfig, loadPrefs, savePrefs, APP_ICON_MIME, mergeSourceModelLimits, dropSourceModelLimits, mergeSourceModelThinkingLevels, dropSourceModelThinkingLevels, isThinkingLevel } from "./io.mjs";
 import { limitGainedKeys } from "./model-gate.mjs";
 import { scanSkills, setSkillEnabled, installSkill, removeSkill, skillUsage, resolveSkills, projectSkillsDir, USER_SKILLS_DIR, BUILTIN_SKILLS_DIR } from "./skills.mjs";
 import { PROJECTS_DIR, DATA_DIR, META_PROJECT, WEB_DIR, BRANDING_DIR, projectCwd } from "./paths.mjs";
-import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection } from "./model.mjs";
+import { refreshProvider, currentModel, testProviderConnection, testCustomProviderConnection, models } from "./model.mjs";
 import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProvider, apiKeyEnvName, CUSTOM_API_LIST } from "./providers.mjs";
 // 票 #205：/api/settings 的 retry 读写校验复用票 #203 的单一事实源。
 import { parseMaxRetries, maxRetriesFromConfig } from "./retry-backoff.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
-import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, validateAgentCandidate, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeCompactionInput, normalizeHeredity, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, validateAgentCandidate, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeCompactionInput, normalizeHeredity, normalizeThinkingLevel, resolveThinkingLevel, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { loadSystemHeredity, saveSystemHeredity } from "./heredity.mjs";
 import { createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { conversationContextSummary, queryConversationSummaries } from "./box-snapshot.mjs";
@@ -645,6 +646,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         const mainModel = resolveAgentModel(assistant.model);
         // 票 #112 AC-1：新建项目的主会话同样按助理定义 + 目标模型窗口换算压缩配置（未启用 → 不写）。
         const mainCompaction = compactionForModel(assistant, mainModel);
+        // 票 #307：主会话创建时写入解析后的思考等级（定义 → 模型默认 → off，并钳位）。
+        const mainThinkingLevel = await resolveThinkingLevel(assistant, mainModel);
         const conv = await harness.createConversation(
           {
             ownership: { kind: "ownerless" },
@@ -653,6 +656,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
               instructions: await assistantInstructions(name, assistant, agents),
               tools: resolveAssistantTools(assistant.tools, assistant.mcps),
               cwd,
+              thinkingLevel: mainThinkingLevel,
               ...(mainCompaction ? { compaction: mainCompaction } : {}),
             },
             init: (tx, conversationId) => setConversationMeta(tx, conversationId, {
@@ -1057,10 +1061,19 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
             api: value.api ?? "",
             hasKey: !!value.apiKey,
             keyFromEnv: apiKeyEnvName(value.apiKey),
-            models: (value.models ?? []).map((m) => ({
-              id: m.id, name: m.name ?? "", reasoning: !!m.reasoning,
-              input: m.input ?? ["text"], contextWindow: m.contextWindow, maxTokens: m.maxTokens,
-            })),
+            models: (value.models ?? []).map((m) => {
+              // 票 #307 AC-6：可用等级列表——优先运行时模型对象（带 thinkingLevelMap），
+              // 未加载时按配置能力位（reasoning）推导。
+              let runtimeModel = null;
+              try { runtimeModel = models.getModel(id, m.id); } catch { runtimeModel = null; }
+              return {
+                id: m.id, name: m.name ?? "", reasoning: !!m.reasoning,
+                input: m.input ?? ["text"], contextWindow: m.contextWindow, maxTokens: m.maxTokens,
+                // 票 #307 AC-1/AC-6：该模型的默认思考等级（未配置 → null）+ 可用等级。
+                thinkingLevel: isThinkingLevel(m.thinkingLevel) ? m.thinkingLevel : null,
+                supportedThinkingLevels: getSupportedThinkingLevels(runtimeModel ?? { reasoning: !!m.reasoning }),
+              };
+            }),
             enabledModels: enabledModelIds(cfg, id),
             // retry（票 #205 AC-2/AC-4）：读回当前生效的额外重试次数；
             // 未配置/非法值按缺省 8（maxRetriesFromConfig 口径，0 按 0）。
@@ -1076,6 +1089,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
             apis: CUSTOM_API_LIST,
             // 票 #210：并发上限配置 + 每个已配上限模型的实时占用/排队数（闸门账本）。
             modelLimits: cfg.modelLimits ?? {},
+            // 票 #307：内置来源启用模型的默认思考等级表（与 modelLimits 同形）。
+            modelThinkingLevels: cfg.modelThinkingLevels ?? {},
             gateStats: Object.fromEntries(Object.keys(cfg.modelLimits ?? {}).map((key) => {
               const snap = modelGateOf(harness)?.gate?.snapshot?.(key);
               return [key, { holders: snap?.holders?.length ?? 0, queued: snap?.queued?.length ?? 0 }];
@@ -1087,6 +1102,19 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         const id = String(input.id ?? input.provider ?? "").trim();
         const old = await loadConfig();
         const existing = old.providers?.[id] ?? null;
+        // 思考等级（票 #307 AC-1）：严格校验——非法值返回 400 并列出合法取值；
+        // 空 / 未传 = 未设置（合法）。models[] 条目与 modelThinkingLevels 表都验。
+        try {
+          for (const m of Array.isArray(input.models) ? input.models : []) {
+            if (m && typeof m === "object") normalizeThinkingLevel(m.thinkingLevel ?? null);
+          }
+          for (const value of Object.values(input.modelThinkingLevels ?? {})) {
+            normalizeThinkingLevel(value ?? null);
+          }
+        } catch (error) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: error.message }));
+        }
         // retry（票 #205 AC-1/AC-3）：严格校验——非法（负数/小数/非数字/>100）
         // 返回 400 并说明原因；未传 retry（旧客户端）保留已有配置不抹掉。
         let retryInput;
@@ -1121,6 +1149,14 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           entry.retry = { ...(existing?.retry ?? {}), ...retryInput };
           if (Object.keys(entry.retry).length === 0) delete entry.retry;
         }
+        // 该来源最终可见的模型列表：自建来源存 models[] 定义，内置来源不存
+        // （normalizeSourceEntry 给内置条目补 models:[] 空数组）→ 用 enabledModels。
+        // 判据：不能用 `entry.models?.map(...) ?? entry.enabledModels` 回落——
+        // 空数组不是 nullish，?? 不回落，第二次保存时可见列表会被误判为空，
+        // 把该来源的 modelLimits / modelThinkingLevels 既有条目清空（#307 返工）。
+        const modelIds = entry.models?.length
+          ? entry.models.map((m) => m.id)
+          : (entry.enabledModels ?? []);
         const next = {
           version: 4,
           defaultModel: old.defaultModel ?? null,
@@ -1130,8 +1166,16 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           modelLimits: mergeSourceModelLimits(
             old.modelLimits,
             id,
-            entry.models?.map((m) => m.id) ?? entry.enabledModels ?? [],
+            modelIds,
             input.modelLimits,
+          ),
+          // 思考等级默认（票 #307）：与 modelLimits 同形合并；
+          // 保存后 syncAllConfig 会把新解析值刷进已有会话（AC-5）。
+          modelThinkingLevels: mergeSourceModelThinkingLevels(
+            old.modelThinkingLevels,
+            id,
+            modelIds,
+            input.modelThinkingLevels,
           ),
         };
         // 设为全局默认：模型优先取表单指定，其次该来源第一个可用模型。
@@ -1158,7 +1202,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({
           ok: true, hasKey: newHasKey, id,
-          models: entry.models?.map((m) => m.id) ?? entry.enabledModels ?? [],
+          models: modelIds,
           baseUrl: entry.baseUrl,
           defaultModel: next.defaultModel, effectiveProvider: currentModel.provider,
         }));
@@ -1197,6 +1241,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         if (next.defaultModel?.provider === provider) next.defaultModel = null;
         // 票 #210 AC-5：删除来源后，它的并发上限配置不残留。
         next.modelLimits = dropSourceModelLimits(old.modelLimits, provider);
+        // 票 #307：删除来源后，它的思考等级默认也不残留。
+        next.modelThinkingLevels = dropSourceModelThinkingLevels(old.modelThinkingLevels, provider);
         await saveConfig(next);
         await refreshProvider();
         await syncAllConfig(harness);
@@ -1225,6 +1271,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         }
         // 候选校验的单一入口在 agents 模块（票 #323）：路由层不内联规则，
         // 只把抛出的错误映射成 400 + JSON 错误消息；校验全部通过后才落盘。
+        // 思考等级校验（票 #307 AC-2）在 validateAgentCandidate 内统一执行。
         let candidate;
         try {
           candidate = await validateAgentCandidate(await readBody(req));
@@ -1401,7 +1448,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           }));
           return;
         }
-        const { project, model: m, tools, mcps, mcpTools, skills, agents, reports, instructions, icon, heredity: rawHeredity, compaction: rawCompaction } = await readBody(req);
+        const { project, model: m, tools, mcps, mcpTools, skills, agents, reports, instructions, icon, heredity: rawHeredity, thinkingLevel: rawThinkingLevel, compaction: rawCompaction } = await readBody(req);
         // 票 #284：spawnSession 已从助理定义删除；残留的 spawnSession / sessionMode 入参静默忽略。
         if (!project) {
           res.writeHead(400);
@@ -1418,6 +1465,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           normalizeCompactionInput(rawCompaction);
           // 遗传提示词（票 #387 AC-4）：非法输入在落盘前拒绝；undefined 透传保留旧值。
           const heredity = normalizeHeredity(rawHeredity);
+          // 思考等级（票 #307 AC-2）：非法取值当场报错并列出合法取值。
+          normalizeThinkingLevel(rawThinkingLevel);
           const { skills: resolvedSkills, missing, invalid } = await resolveSkills(skills, project);
           if (missing.length > 0) {
             throw new Error(`未知 Skill：${missing.join(", ")}（请先在系统设置 → Skills 中上传）`);
@@ -1450,6 +1499,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
             heredity,
             // 未传 compaction（undefined）= 保留现有配置（票 #113 AC-3）；显式 null = 清空。
             compaction: normalizeCompactionInput(rawCompaction),
+            // 思考等级（票 #307 AC-2）：undefined = 保留原值；null / 空串 = 清除。
+            thinkingLevel: normalizeThinkingLevel(rawThinkingLevel),
             instructions,
           });
           await syncAfterConfigChange(harness, { scope: "project", projectName: project, agentName: null });

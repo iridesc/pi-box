@@ -11,6 +11,7 @@ import {
   resolveAgentTools,
   resolveAssistantTools,
   compactionForModel,
+  resolveThinkingLevel,
 } from "./agents.mjs";
 import { runCommand } from "./exec.mjs";
 import { ensureSandbox, releaseSandbox, sandboxDirFor } from "./runtime-guard.mjs";
@@ -148,6 +149,8 @@ export async function resolveScheduleRole(project, agentRef) {
     const assistantModel = resolveAgentModel(assistant.model);
     // 票 #112 AC-1：定时任务会话的压缩配置按助理定义 + 目标模型窗口换算（未启用 → null，不写）。
     const assistantCompaction = compactionForModel(assistant, assistantModel);
+    // 票 #307：定时任务角色会话写入解析后的思考等级。
+    const assistantThinkingLevel = await resolveThinkingLevel(assistant, assistantModel);
     return {
       actorType: "assistant",
       // 票 #179 AC-7：定时任务助理会话的 actorName 取助理当前名字。
@@ -157,6 +160,7 @@ export async function resolveScheduleRole(project, agentRef) {
       config: {
         model: assistantModel,
         instructions: await assistantInstructions(project, assistant, agents),
+        thinkingLevel: assistantThinkingLevel,
         ...(assistantCompaction ? { compaction: assistantCompaction } : {}),
         tools: resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools),
       },
@@ -169,6 +173,8 @@ export async function resolveScheduleRole(project, agentRef) {
   const agentModel = resolveAgentModel(def.model);
   // 票 #112 AC-1：Agent 角色同理。
   const agentCompaction = compactionForModel(def, agentModel);
+  // 票 #307：Agent 角色同理，写入解析后的思考等级。
+  const agentThinkingLevel = await resolveThinkingLevel(def, agentModel);
   return {
     actorType: "agent",
     actorName: def.name,
@@ -177,6 +183,7 @@ export async function resolveScheduleRole(project, agentRef) {
     config: {
       model: agentModel,
       instructions: def.instructions,
+      thinkingLevel: agentThinkingLevel,
       ...(agentCompaction ? { compaction: agentCompaction } : {}),
       tools: resolveAgentTools(def.tools, def.mcps, def.mcpTools, { role: "agent" })
         .filter((tool) => tool.name !== "subagent"),
