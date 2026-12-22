@@ -1270,11 +1270,24 @@ function bucketSessions(conversations, { now = Date.now(), isUnread } = {}) {
 // 其余历史会话按当前选中 actor 用游标接口 /api/conversations/query 分页拉全，
 // 缓存在 convHistoryCache，渲染时与快照通道合并（同 id 以快照字段为准，快照更新鲜）。
 // AC-2：分页拉到底才标记 done，列表在任意会话数下都完整呈现，不静默少显示。
+// 票 #385：补拉由 dynamic.convCoverage 驱动（convSnapshotIncomplete），不再无条件打接口。
 const CONV_HISTORY_TTL_MS = 60_000;
 const CONV_HISTORY_PAGE_SIZE = 200;
 // actorKey -> { items: Map<id, conv>, done: boolean, fetchedAt: number }
 export const convHistoryCache = new Map();
 let convHistoryInflight = null;
+
+/** 快照会话列表是否为不完整子集（票 #385 AC-3：消费 convCoverage）。
+ *  服务端随瘦身列表下发 { total, included, rule }；included < total 时
+ *  列表缺历史会话，客户端必须按 actor 补拉。convCoverage 缺失或字段非法
+ *  视为完整（不补拉）：服务端契约保证瘦身列表必带该标记。 */
+function convSnapshotIncomplete(snapshot) {
+  const coverage = snapshot?.convCoverage;
+  if (!coverage || typeof coverage !== "object") return false;
+  return typeof coverage.included === "number"
+    && typeof coverage.total === "number"
+    && coverage.included < coverage.total;
+}
 
 /** actor 缓存键：项目 + 类型 + 身份，与端点过滤条件一一对应（AC-3 口径一致）。 */
 function actorConvCacheKey(actor) {
@@ -1493,12 +1506,16 @@ export function renderSessions() {
   if (nestedActor) heading.appendChild(el("span", "muted", "嵌套 Agent 只能由上级派发，不能直接建会话"));
   body.replaceChildren(heading);
   const conversations = actorConversationList(actor);
-  // 快照只带瘦身后的子集；异步补拉该 actor 的历史会话，拉到后重绘（AC-2）。
-  void ensureConvHistory(actor).then((refreshed) => {
-    if (!refreshed) return;
-    const current = actorFromSelection();
-    if (current && actorConvCacheKey(current) === actorConvCacheKey(actor)) renderSessions();
-  });
+  // 票 #385 AC-3：消费 convCoverage——快照标记为不完整子集（included < total）
+  // 时才异步补拉该 actor 的历史会话，拉到后重绘（#167 AC-2）；
+  // TTL 内 done 缓存由 ensureConvHistory 复用，不重复打接口。
+  if (convSnapshotIncomplete(state)) {
+    void ensureConvHistory(actor).then((refreshed) => {
+      if (!refreshed) return;
+      const current = actorFromSelection();
+      if (current && actorConvCacheKey(current) === actorConvCacheKey(actor)) renderSessions();
+    });
+  }
   if (conversations.length === 0) {
     body.appendChild(el("div", "session-empty", actor.actorType === "agent" ? "这个 Agent 还没有会话；助理首次派发任务后会自动创建。" : "暂无会话。"));
     sessionItemNodes.clear();

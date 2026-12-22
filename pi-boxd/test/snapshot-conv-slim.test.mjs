@@ -223,3 +223,60 @@ test("#167：GET /api/conversations/query 路由可用且按过滤条件分页�
   assert.ok(payload.nextCursor, "首页应有下一页游标");
   assert.ok(payload.conversations.every((c) => c.project === "demo" && c.actorType === "agent" && c.agentPath === "worker"));
 });
+
+// ---- 票 #385：createdAt ISO 解析口径（AC-1/AC-2）----
+// 落库的 createdAt 是 ISO 字符串（harness.mjs toISOString）；旧写法
+// Number(ISO) 恒为 NaN → 排序退化为按 id。这里用「时间与 id 反序」的
+// 数据锁住：退化写法会选错批次。
+
+test("#385 AC-1：ISO 字符串 createdAt 按真实时间降序选「最近 N 条」，不退化为按 id", () => {
+  const base = Date.UTC(2026, 0, 1);
+  const list = [];
+  for (let i = 1; i <= 200; i += 1) {
+    list.push({
+      id: String(i),
+      status: "idle",
+      // 时间与 id 反序：id 1 最新、id 200 最旧。
+      createdAt: new Date(base + (200 - i) * 1000).toISOString(),
+    });
+  }
+  const selected = selectSnapshotConversations(list, { recentLimit: 60 });
+  const ids = new Set(selected.map((c) => c.id));
+  assert.equal(selected.length, 60);
+  for (let i = 1; i <= 60; i += 1) {
+    assert.ok(ids.has(String(i)), `id ${i} 时间最新，必须携带`);
+  }
+  assert.ok(!ids.has("141"), "id 141 时间最旧一批，不得因 id 最大而被携带（旧 bug 症状）");
+});
+
+test("#385 AC-1：ISO 字符串与毫秒数混排时同一口径排序", () => {
+  const list = [
+    { id: "1", status: "idle", createdAt: new Date("2026-06-01T00:00:00Z").getTime() }, // 最新
+    { id: "2", status: "idle", createdAt: "2026-01-01T00:00:00.000Z" }, // 最旧
+    { id: "3", status: "idle", createdAt: "2026-03-01T00:00:00.000Z" },
+  ];
+  const selected = selectSnapshotConversations(list, { recentLimit: 2 });
+  assert.deepEqual(selected.map((c) => c.id), ["1", "3"], "选时间最新两条，保持入参扫描序");
+});
+
+test("#385 AC-2：query 游标对 ISO 字符串按时间升序，翻页不重不漏", async () => {
+  const base = Date.UTC(2026, 0, 1);
+  const harness = fakeHarness(7, (i) => ({
+    project: "demo",
+    actorType: "assistant",
+    actorName: "助理",
+    title: `t${i}`,
+    // 时间与 id 反序：游标升序应为 id 7 → 1。
+    createdAt: new Date(base + (8 - i) * 60_000).toISOString(),
+  }));
+  const seen = [];
+  let cursor = null;
+  for (;;) {
+    const page = await queryConversationSummaries(harness, { limit: 3, cursor });
+    seen.push(...page.conversations.map((c) => c.id));
+    if (page.nextCursor === null) break;
+    cursor = page.nextCursor;
+    assert.ok(seen.length < 20, "翻页应有穷终止");
+  }
+  assert.deepEqual(seen.map(Number), [7, 6, 5, 4, 3, 2, 1], "按 createdAt 时间升序（时间与 id 反序）");
+});

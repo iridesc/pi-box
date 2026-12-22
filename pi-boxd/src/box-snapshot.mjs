@@ -451,6 +451,16 @@ export const SNAPSHOT_CONV_RECENT_LIMIT = 60;
 /** 「活跃」状态集合：非 idle 的会话一律随快照下发（状态变化必须立即可见）。 */
 const ACTIVE_CONVERSATION_STATUSES = new Set(["running", "waiting-tool", "queued"]);
 
+/** createdAt 统一解析口径（票 #385）：落库的是 ISO 字符串（harness.mjs
+ *  `new Date().toISOString()`），旧写法 `Number(createdAt)` 对它恒得 NaN，
+ *  「最近 N 条」退化为按 id 比较。这里 ISO 字符串与毫秒数都解析成毫秒
+ *  时间戳，缺失/非法 → 0（视为最旧）；与前端 conversationCreatedAtMs
+ *  （web/app.js，同为 new Date(...).getTime()）口径一致，保证两端选中同一批。 */
+function conversationCreatedAtMs(value) {
+  const time = new Date(value ?? 0).getTime();
+  return Number.isFinite(time) ? time : 0;
+}
+
 /**
  * 从全量会话摘要里选出随快照下发的子集：活跃会话 ∪ 最近 recentLimit 条。
  * 排序口径与前端分桶一致（createdAt 降序，缺失视为最旧；同刻按 id 降序），
@@ -461,7 +471,7 @@ export function selectSnapshotConversations(conversations, { recentLimit = SNAPS
   for (const c of conversations) {
     if (ACTIVE_CONVERSATION_STATUSES.has(c.status)) keep.add(String(c.id));
   }
-  const createdAtOf = (c) => (Number.isFinite(Number(c.createdAt)) ? Number(c.createdAt) : 0);
+  const createdAtOf = (c) => conversationCreatedAtMs(c?.createdAt);
   const ranked = [...conversations].sort((a, b) =>
     createdAtOf(b) - createdAtOf(a) || String(b.id ?? "").localeCompare(String(a.id ?? "")));
   for (const c of ranked.slice(0, recentLimit)) keep.add(String(c.id));
@@ -495,7 +505,7 @@ export async function queryConversationSummaries(harness, {
   if (project) list = list.filter((c) => c.project === project);
   if (actorType) list = list.filter((c) => c.actorType === actorType);
   if (agentPath) list = list.filter((c) => (c.agentPath ?? c.actorName) === agentPath);
-  const createdAtOf = (c) => (Number.isFinite(Number(c.createdAt)) ? Number(c.createdAt) : 0);
+  const createdAtOf = (c) => conversationCreatedAtMs(c?.createdAt);
   const idOf = (c) => {
     const n = Number(c.id);
     return Number.isSafeInteger(n) ? n : Number.MAX_SAFE_INTEGER;
