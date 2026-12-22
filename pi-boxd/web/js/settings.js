@@ -98,7 +98,7 @@ function appendCompactionSection(container, { compaction, readOnly = false } = {
 
 /**
  * 项目助理编辑器：与Agent 编辑器同一套两栏弹窗（左侧模块导航 + 右侧内容）。
- * 模块：基本信息 / 工具 / Skills / MCP / Agent / 报告组 / 提示词。
+ * 模块：基本信息 / 工具 / Skills / MCP / Agent / 报告组 / 遗传提示词 / 提示词。
  */
 export async function openAssistantEditor(proj) {
   const asst = state.assistantByProject?.[proj] ?? { agents: [], instructions: "", model: null };
@@ -128,6 +128,13 @@ export async function openAssistantEditor(proj) {
     value: asst.instructions || `你是项目「${proj}」的助理。理解用户意图，必要时将任务派发给合适的直属 Agent，并汇总结果。`,
   });
   const instructions = promptEditor.textarea;
+
+  // 票 #389（AC-1）：遗传提示词一行一条；asst.heredity 为 null/空 → 空文本框。
+  const heredityInput = document.createElement("textarea");
+  heredityInput.className = "cfg-textarea agent-heredity-input";
+  heredityInput.rows = 10;
+  heredityInput.placeholder = "一行一条遗传提示词，例如：回复用简体中文";
+  heredityInput.value = (asst.heredity ?? []).join("\n");
   // toolsGroup / mcpPicker 由各模块的 render 回调填充；Skills 模块依赖 toolsGroup.refresh()，
   // 因此模块顺序必须保持 工具 → Skills。
   let toolsGroup = null;
@@ -216,6 +223,14 @@ export async function openAssistantEditor(proj) {
       },
     },
     {
+      id: "heredity",
+      label: "🔗 遗传提示词",
+      render(container) {
+        container.appendChild(el("div", "muted agent-editor-section-desc", "遗传提示词（heredity）是项目根层（助理层）约定，被该助理与全部直属 Agent 继承；一行一条，全部清空后保存会清除该助理的遗传提示词。"));
+        container.appendChild(heredityInput);
+      },
+    },
+    {
       id: "prompt",
       label: "💬 提示词",
       render(container) {
@@ -269,12 +284,16 @@ export async function openAssistantEditor(proj) {
         skills: [...selectedSkills],
         agents: [...selectedGlobals],
         reports: [...selectedReports],
+        // 票 #389（AC-2）：遗传提示词一行一条随保存提交；文本框由 asst.heredity
+        // 初始化，未编辑该 tab 时提交的就是原值。全部清空 → 空数组 = 清空语义。
+        heredity: parseHeredityLines(heredityInput.value),
         compaction: compactionPicked.compaction,
         // 票 #308 AC-5：思考等级随保存提交；「跟随模型默认」= null（清除 / 不设置）。
         thinkingLevel: thinkingLevelForm ? thinkingLevelForm.value() : null,
         instructions: prompt,
       }),
     });
+    // 票 #389（AC-5）：后端 400 + error 时回显在状态位，弹窗不关、输入不丢。
     if (!res.ok) {
       save.disabled = false;
       status.className = "form-status err";
@@ -1954,7 +1973,7 @@ function directAgentRow({ agent, tag, meta, readOnly, onEdit, onDelete, checkbox
   return row;
 }
 
-/** 票 #388（AC-3/AC-5）：遗传提示词文本框内容 → 提交条目数组。一行一条，
+/** 票 #388（AC-3/AC-5）/#389（AC-1/AC-2）：遗传提示词文本框内容 → 提交条目数组。一行一条，
  *  去首尾空白、忽略空行；全部为空 → 空数组（后端 normalizeHeredity 会把
  *  空数组归为 null = 清空，不会提交 [""]）。 */
 function parseHeredityLines(text) {
@@ -3441,6 +3460,59 @@ async function renderDrawerSystem(panel) {
   brandActions.appendChild(saveBrand);
   sec5.appendChild(brandActions);
   panel.appendChild(sec5);
+
+  // 票 #389（AC-3/AC-4/AC-5）：系统级遗传提示词（DATA_DIR/heredity.json，
+  // 平台配置）——链拼接的最外层，对所有项目的 Agent 生效。一行一条；
+  // 全部清空后保存 = 不再参与拼接（后端删除 heredity.json）。
+  // 放在「⚙ 系统」tab 内作小节：低频平台配置，与偏好/品牌同类，
+  // 复用本 tab 既有加载链路与 form-status 状态位，不新增顶级导航项。
+  const secHeredity = el("div", "drawer-section");
+  secHeredity.appendChild(el("h3", "", "🔗 系统级遗传提示词"));
+  secHeredity.appendChild(el("div", "muted", "平台级约定：位于遗传链最外层，对所有项目的所有 Agent 生效。一行一条；全部清空后保存将不再参与拼接。"));
+  const heredityTextarea = document.createElement("textarea");
+  heredityTextarea.className = "cfg-textarea agent-heredity-input";
+  heredityTextarea.rows = 6;
+  heredityTextarea.placeholder = "一行一条约定，例如：所有回复使用简体中文";
+  const heredityStatus = el("div", "form-status");
+  const hereditySave = el("button", "", "保存");
+  hereditySave.type = "button";
+  hereditySave.onclick = async () => {
+    hereditySave.disabled = true;
+    heredityStatus.className = "form-status";
+    heredityStatus.textContent = "保存中…";
+    try {
+      const r = await fetch("/api/heredity", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ heredity: parseHeredityLines(heredityTextarea.value) }),
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "保存失败");
+      heredityStatus.className = "form-status ok";
+      heredityStatus.textContent = (data.heredity ?? []).length > 0
+        ? "✅ 已保存"
+        : "✅ 已清空，不再参与链拼接";
+    } catch (error) {
+      // 票 #389（AC-5）：后端 400 + error 回显，不静默失败。
+      heredityStatus.className = "form-status err";
+      heredityStatus.textContent = `❌ ${error.message}`;
+    } finally {
+      hereditySave.disabled = false;
+    }
+  };
+  const heredityActions = el("div", "form-actions");
+  heredityActions.append(heredityStatus, hereditySave);
+  secHeredity.append(heredityTextarea, heredityActions);
+  panel.appendChild(secHeredity);
+  // 读回当前条目；读失败只在本小节内报错，不阻断系统 tab 其它小节（AC-6）。
+  fetch("/api/heredity").then(async (r) => {
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || "读取失败");
+    heredityTextarea.value = (data.heredity ?? []).join("\n");
+  }).catch((error) => {
+    heredityStatus.className = "form-status err";
+    heredityStatus.textContent = `❌ 遗传提示词读取失败：${error.message}`;
+  });
 
   syncIconMode();
   // 应用偏好（标题 / 图标 / 主题 / 密度）
