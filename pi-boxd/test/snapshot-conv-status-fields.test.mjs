@@ -115,6 +115,26 @@ test("#339 AC-2：账本无记录时回落 now；同状态跨轮沿用；跃迁�
   assert.equal(statusSinceOf(id, "idle", t1), t1);
 });
 
+// ---- 票 #349：账本按快照活跃集合修剪（无界增长 follow-up）----
+
+test("#349：被删会话的账本条目被修剪，存活会话不受影响", async () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+  // 首轮：会话 349 入快照，账本记下它的 statusSince。
+  const first = await boxSnapshot(fakeHarness({ id: 349 }));
+  const since349 = first.conversations[0].statusSince;
+
+  // 模拟会话 349 被删除（scan 里不再出现），只剩会话 450 走一轮装配。
+  await tick();
+  const second = await boxSnapshot(fakeHarness({ id: 450 }));
+  const since450 = second.conversations[0].statusSince;
+
+  // 被删会话的条目已被修剪：再取值回落 now，而不是沿用旧值。
+  const t = since450 + 60_000;
+  assert.equal(statusSinceOf("349", "idle", t), t, "被删会话的账本条目应被修剪，回落 now");
+  // 存活会话的条目不受修剪影响。
+  assert.equal(statusSinceOf("450", "idle", t), since450, "存活会话的账本条目保留原 since");
+});
+
 // ---- AC-1 / AC-2 / AC-4：快照装配处的字段下发 ----
 
 test("#339 AC-1/AC-4：会话摘要带 model / statusSince / statusDetail，类型正确（含 null 退化）", async () => {
