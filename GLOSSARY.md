@@ -207,7 +207,7 @@ _Avoid_: 在线 Agent、忙的 Agent
 _Avoid_: 任务栏、托盘、头像栏
 
 **活跃会话弹窗（Active Sessions Modal）**:
-点击**活跃 Agent 条**任意头像后弹出的窗口，也是唯一的「此刻在跑什么」视图：按项目分区，每个项目区域的树根是**项目**（项目图标 + 项目名）；**节点是会话**——父子关系取会话的父会话链（`parentConversationId`），只画活跃会话及其祖先链，仅作结构占位的祖先节点（骨架节点）弱化显示、不参与点击。助理会话节点（`actorType === "assistant"`）显示**当前助理名**（ADR 0017，`docs/adr/0017-assistant-has-a-single-name.md`），不显示会话元数据里的旧名，也不使用「助理」兜底字样。树用**层级引导线**表示层级（见下条）。不再有独立的「模型运行」弹窗与顶栏模型运行入口（已并入本弹窗），也不设「系统任务」分区。决策过程见 ADR 0026（`docs/adr/0026-active-sessions-modal-absorbs-model-runs-view.md`）。
+点击**活跃 Agent 条**任意头像后弹出的窗口，也是唯一的「此刻在跑什么」视图：按项目分区，每个项目区域的树根是**项目**（项目图标 + 项目名）；**节点是会话**——父子关系取会话的父会话链（`parentConversationId`），只画活跃会话及其祖先链，仅作结构占位的祖先节点（骨架节点）弱化显示、不参与点击。助理会话节点（`actorType === "assistant"`）显示**当前助理名**（ADR 0017，`docs/adr/0017-assistant-has-a-single-name.md`），不显示会话元数据里的旧名，也不使用「助理」兜底字样。树用**层级引导线**表示层级（见下条）。弹窗只画会话树，**不消费 `modelRuns.runs[]`**：上下文压缩与定时任务 LLM 段不进弹窗（票 #340 会话树形态，见 ADR 0026 文末修订注记）。不再有独立的「模型运行」弹窗与顶栏模型运行入口，也不设「系统任务」分区。单弹窗决策与当时的形态见 ADR 0026（`docs/adr/0026-active-sessions-modal-absorbs-model-runs-view.md`）。
 _Avoid_: 任务面板、会话总览、模型运行弹窗（独立弹窗与顶栏入口已移除，不再作为单独入口存在）
 
 **层级引导线（Tree Guide Line）**:
