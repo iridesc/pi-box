@@ -1,0 +1,23 @@
+pi-boxd/test/settings-cfg-settings-binding.test.mjs
+  s_3e57e717915ec0::t_33c07ca8cd905b 1-18
+pi-boxd/web/app.js
+  s_3e57e717915ec0::t_39691dd7b4c028 301-304
+pi-boxd/web/js/settings.js
+  s_3e57e717915ec0::t_b66b55b10782cc 3,960
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dd51af0d1cba3762fb341817badb338ee32cb206",
+  "prompts": {},
+  "sessions": {
+    "s_3e57e717915ec0": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a29838-a1fc-7641-9d70-0eb393a40157",
+        "model": "deepseek-flash"
+      },
+      "human_author": "iridesc <iridesc@users.noreply.github.com>"
+    }
+  }
+}
