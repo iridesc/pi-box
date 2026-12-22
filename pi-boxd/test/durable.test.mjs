@@ -1,24 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile, stat } from "node:fs/promises";
+import { mkdir, rm, writeFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { createIsolatedTestEnv } from "./helpers/isolated-env.mjs";
 
-const root = await mkdtemp(join(tmpdir(), "pi-boxd-test-"));
-process.env.PI_BOX_WORKSPACE = join(root, "workspace");
-// 票 #156：迁移会扫描项目/元项目目录并导入旧定义 —— 必须显式隔离，
-// 不依赖继承来的沙箱环境变量。
-process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
-process.env.PI_BOX_META_DIR = join(root, "meta");
-process.env.PI_BOXD_DATA_DIR = join(root, "data");
-await mkdir(join(root, "meta"), { recursive: true });
-// 技能库隔离到临时目录（避免测试碰到镜像内置库或宿主 ~/.pi）
-process.env.PI_BOX_USER_SKILLS_DIR = join(root, "skills-user");
-process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(root, "skills-builtin");
-// MCP 配置隔离到空文件：createHarness 会加载真实 ~/.pi/agent/mcp.json 并连接线上 server，
-// 遗留的 HTTP 流/子进程会让测试进程无法退出。
-process.env.PI_BOX_MCP_CONFIG = join(root, "mcp.json");
-await mkdir(process.env.PI_BOX_WORKSPACE, { recursive: true });
+// 票 #102：先摘除继承的 PI_BOX_*/PI_BOXD_*/PORT 平台 env，再统一指向临时目录，
+// 之后才允许动态 import src/*（paths.mjs 在 import 时固化 env 常量）。
+const root = createIsolatedTestEnv("pi-boxd-test-");
 
 const { initProvider } = await import("../src/model.mjs");
 const { loadConfig, saveConfig } = await import("../src/io.mjs");

@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -142,9 +143,13 @@ test("杀进程组：孙子进程不残留", async () => {
   const pid = Number((await readFile(marker, "utf8")).trim());
   assert.ok(pid > 0, "应记录到孙子进程 pid");
   await new Promise((r) => setTimeout(r, 300));
+  // 票 #102：僵尸进程算已死——kill(pid,0) 对僵尸也返回成功；容器里 PID 1
+  // 不一定回收孤儿，死掉的 sleep 会以 Z 状态残留，不能误判为存活。
   let alive = true;
   try {
     process.kill(pid, 0);
+    const state = readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]?.split(" ")[0];
+    alive = state !== "Z";
   } catch {
     alive = false;
   }

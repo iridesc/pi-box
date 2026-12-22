@@ -51,8 +51,11 @@ function speakerOf(context) {
   return "assistant";
 }
 
+// 票 #102：队列容量必须远大于真实流程的消耗。实测（容器内 6 进程并行负载）
+// 一轮完整两级派发会消耗 34~52 条响应（助理/lead/worker 多轮 + 工具回合），
+// 原来只排 20 条，负载下会在回流完成前耗尽（"No more faux responses queued"）。
 faux.appendResponses(
-  Array(20).fill((context) => {
+  Array(200).fill((context) => {
     const who = speakerOf(context);
     const all = JSON.stringify(context.messages);
     const last = context.messages[context.messages.length - 1];
