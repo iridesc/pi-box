@@ -32,32 +32,55 @@ function updateSseIndicator(state, reason) {
 
 // ─── SSE ────────────────────────────────────────────────────────────────────
 /**
- * 按需重拉选中会话的详情（P0-2）。
+ * 按需重拉会话的详情（P0-2）。
  * 之前每条 SSE 都会 force 重拉完整会话（400 轮 ≈ 299KB），即使内容毫无变化。
- * 现在：状态发生跃迁（空闲 ↔ 运行中）时立即拉；运行中按 DETAIL_POLL_ACTIVE_MS
- * 节流；空闲会话不做任何轮询（内容不会变）。
+ * 现在：状态跃迁（空闲 ↔ 运行中）或被标 stale（票 #316：用户切走期间
+ * 发生过的跃迁）时立即拉；运行中按 DETAIL_POLL_ACTIVE_MS 节流；
+ * 空闲且未标 stale 的会话零后台请求。
  */
 export function maybeRefreshConversationDetail(conv) {
   const key = String(conv.id);
-  // 详情还没加载过：交给 renderConversation 的首次加载分支处理。
+  // 详情还没加载过：交给 renderConversation 的首次加载分支处理
+  // （首载成功后经 noteConversationDetailLoaded 建立已知状态基线，票 #316 AC-2）。
   if (!conversationDetailCache.has(key)) return;
-  const record = detailRefreshState.get(key) ?? { lastFetch: 0, status: conv.status };
+  // 没有基线时按「未知」处理，不再缺省把当前 status 当已知（票 #316 AC-2）。
+  const record = detailRefreshState.get(key) ?? { lastFetch: 0 };
   const active = isActiveConversationStatus(conv.status);
   const wasActive = isActiveConversationStatus(record.status);
   const now = Date.now();
-  // 状态跃迁：会话刚开始干活或刚干完活，内容一定变了，立即拉。
-  if (active !== wasActive) {
+  // 状态跃迁或已被标 stale：内容一定变了，立即拉并重置基线。
+  if (active !== wasActive || record.stale) {
     refreshConversationDetail(conv, now);
     return;
   }
-  if (!active) return; // 空闲会话内容不变，不做无效轮询。
+  if (!active) return; // 空闲且未标 stale：内容不变，零后台请求。
   if (now - record.lastFetch < DETAIL_POLL_ACTIVE_MS) return;
   refreshConversationDetail(conv, now);
 }
 
+/** 票 #316 AC-1/AC-3：观察 SSE 帧里**任意会话**（含未选中的）的运行态 ↔ 空闲态
+ *  跃迁，把发生过跃迁的会话标为「详情可能过期（stale）」。只改状态机、
+ *  不发任何请求；stale 的消费在 maybeRefreshConversationDetail（选中/渲染时）。
+ *  没有基线的会话跳过：详情还没加载过，首载本身会拿到最新内容（AC-2）。 */
+export function observeConversationDetailStaleness(nextState, diff) {
+  for (const id of diff.conversations) {
+    const conv = nextState.conversations.find((c) => String(c.id) === id);
+    const record = conv && detailRefreshState.get(id);
+    if (!conv || !record) continue;
+    if (isActiveConversationStatus(conv.status) === isActiveConversationStatus(record.status)) continue;
+    detailRefreshState.set(id, { ...record, status: conv.status, stale: true });
+  }
+}
+
+/** 票 #316 AC-2：详情首载成功后建立「已知状态」基线。
+ *  状态机只在这之后开始判 stale；此前一律按未知处理，不把当前 status 缺省当已知。 */
+export function noteConversationDetailLoaded(key, status) {
+  detailRefreshState.set(String(key), { lastFetch: Date.now(), status, stale: false });
+}
+
 export function refreshConversationDetail(conv, now) {
   const key = String(conv.id);
-  detailRefreshState.set(key, { lastFetch: now, status: conv.status });
+  detailRefreshState.set(key, { lastFetch: now, status: conv.status, stale: false });
   // 上下文占用跟着一起刷：运行中 token 会涨，用户要能看到它涨到哪儿了。
   loadContextSummary(key, { force: true }).then(() => {
     if (selected?.type === "conversation" && String(selected.id) === key) renderView();
