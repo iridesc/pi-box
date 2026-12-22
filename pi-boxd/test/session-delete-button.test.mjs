@@ -168,6 +168,8 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
     const sessionItemNodes = new Map();
     // 票 #167：历史会话缓存（删除后摘除陈旧条目）。
     const convHistoryCache = new Map();
+    // 票 #384：新建会话乐观占位（dropConversationFromHistoryCaches 会一并摘除）。
+    const pendingConversations = new Map();
     ${sliceDecl("deletingConversations")}
     ${sliceFunction("conversationBusy")}
     ${sliceFunction("conversationDisplayTitle")}

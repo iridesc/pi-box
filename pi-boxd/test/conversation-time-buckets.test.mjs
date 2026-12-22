@@ -232,6 +232,8 @@ function makeRuntime({ conversations = [], selected = null, unread = new Set() }
     const deletingConversations = new Set();
     // 票 #167：历史会话按需拉取的容器与常量。
     const convHistoryCache = new Map();
+    // 票 #384：新建会话乐观占位。
+    const pendingConversations = new Map();
     let convHistoryInflight = null;
     ${["CONV_HISTORY_TTL_MS", "CONV_HISTORY_PAGE_SIZE"].map((n) => source.match(new RegExp(`^(?:export )?const ${n} = [^\\n]*;`, "m"))[0]).join("\n")}
     ${runtimeSource}

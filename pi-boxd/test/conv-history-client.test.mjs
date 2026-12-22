@@ -56,7 +56,7 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 async function makeRuntime(initialState, cache, fakeFetch) {
   // eslint-disable-next-line no-new-func
   const factory = new AsyncFunction(
-    "state", "convHistoryCache", "fetch",
+    "state", "convHistoryCache", "pendingConversations", "fetch",
     `
     let convHistoryInflight = null;
     ${sliceConst("CONV_HISTORY_TTL_MS")}
@@ -66,7 +66,7 @@ async function makeRuntime(initialState, cache, fakeFetch) {
     return { actorConversationList, dropConversationFromHistoryCaches, actorConvCacheKey, convMatchesActor, ensureConvHistory };
     `,
   );
-  return factory(initialState, cache ?? new Map(), fakeFetch ?? (async () => ({ ok: false })));
+  return factory(initialState, cache ?? new Map(), new Map(), fakeFetch ?? (async () => ({ ok: false })));
 }
 
 const conv = (id, extra = {}) => ({

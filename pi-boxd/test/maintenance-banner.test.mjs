@@ -231,6 +231,8 @@ function buildRefresh(fetchStub, initialState) {
     let renderCount = 0;
     const saveExpandedProjects = () => {};
     const rememberStaticVersions = (s) => s;
+    // 票 #384：adoptSnapshot 里的乐观占位剪枝，本沙箱无新建占位，空操作即可。
+    const prunePendingConversations = () => {};
     ${sliceFunction(source, "adoptSnapshot")}
     function render() { renderCount += 1; }
     const fetch = arguments[1];

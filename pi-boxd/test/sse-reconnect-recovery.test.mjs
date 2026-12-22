@@ -123,7 +123,7 @@ function makeRuntime() {
     "EventSource", "Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval",
     "updateSseIndicator", "resyncSnapshot", "diffSnapshot",
     "trackUnreadConversations", "notifyConversationFinished", "applySnapshotDiff",
-    "preserveSnapshotUnderMaintenance",
+    "preserveSnapshotUnderMaintenance", "prunePendingConversations",
     `
     let sseSource = null;
     let sseWatchdog = null;
@@ -161,6 +161,8 @@ function makeRuntime() {
     () => {},
     // 上游 #188 引入的维护态保留纯函数：本沙箱数据无维护标记，透传即可。
     (prev, next) => next,
+    // 票 #384：adoptSnapshot 里的乐观占位剪枝，本沙箱无新建占位，空操作即可。
+    () => {},
   );
   return { ...runtime, clock, instances, resyncCalls, indicatorCalls, diffCalls };
 }
