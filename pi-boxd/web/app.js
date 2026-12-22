@@ -6,7 +6,7 @@ import { ensureFileBrowser, fileBrowser, isFileDrag, loadFileDir, openFilePrevie
 import { bootReportView, parseReportRoute, renderReportsPanels, setReportsChrome } from "./js/reports.js";
 import { cleanupStepLabel, formatBytes } from "./js/settings.js";
 import { adoptSnapshot, agentsCache, el, isActiveConversationStatus, preserveSnapshotUnderMaintenance, rememberStaticVersions, schedulesCache, state } from "./js/snapshot.js";
-import { maybeRefreshConversationDetail, noteConversationDetailLoaded, refreshConversationDetail, startEventStream } from "./js/sse.js";
+import { noteConversationDetailLoaded, refreshConversationDetail, startEventStream } from "./js/sse.js";
 import { DEFAULT_ICONS, actorIcon, iconOf, renderTree } from "./js/tree.js";
 
 // selected = { type: "conversation"|"assistant"|"agent", project, id?, name? }
@@ -15,6 +15,25 @@ export let selected = null;
 /** selected 的写入口（票 #327 拆分）：tree / files / reports 模块经此更新选中项。 */
 export function setSelected(next) {
   selected = next;
+}
+
+/**
+ * 「点开一个会话」的唯一前端入口（票 #317 AC-3）：会话列表条目点击、
+ * 活跃会话弹窗跳转、桌面通知点击都走这里，保证三个入口行为一致。
+ * 设置 selected 并重绘之后强制拉一次该会话的增量详情（AC-1/AC-2：
+ * 已有详情缓存时按 after 游标只取已知之后的新增，没有缓存时取尾部一批
+ * 首载——两条路都不是整段历史全量，ADR 0006 接口形态不变）；同时重置
+ * 状态机基线并清掉 stale（AC-4：选中 stale 会话必拉并清除；重复点同一条
+ * 会话时，在途请求由 conversationDetailRequests 合并去重，不堆积）。
+ * 这次拉取只由「用户选中」动作触发，不给空闲会话引入后台轮询（AC-5）。
+ */
+function selectConversation(project, conversation) {
+  // 会话对象以最新快照/历史缓存为准：通知里捕获的 conv 可能已经陈旧。
+  const conv = findConversationById(conversation.id) ?? conversation;
+  selected = { type: "conversation", project: conv.project ?? project, id: String(conv.id) };
+  setMobilePanel("view");
+  render();
+  refreshConversationDetail(conv, Date.now());
 }
 
 const EXPANDED_PROJECTS_STORAGE_KEY = "pi-box.expanded-projects.v1";
@@ -942,13 +961,11 @@ export async function notifyConversationFinished(conv) {
   }
 }
 
-/** 点通知回到该会话：项目要展开，并把它选中。 */
+/** 点通知回到该会话：项目要展开，并走统一选中入口（票 #317 AC-3）。 */
 function openConversationFromNotification(conv) {
   if (!conv?.project) return;
   expandedProjects.add(conv.project);
-  selected = { type: "conversation", id: String(conv.id) };
-  render();
-  maybeRefreshConversationDetail(conv);
+  selectConversation(conv.project, conv);
 }
 
 
@@ -1375,9 +1392,7 @@ function createSessionItemNode(conversation) {
     deleteConversation(entry.conv, entry.deleteBtn);
   };
   item.onclick = () => {
-    selected = { type: "conversation", project: entry.conv.project, id: entry.conv.id };
-    setMobilePanel("view");
-    render();
+    selectConversation(entry.conv.project, entry.conv);
   };
   return entry;
 }
@@ -3422,16 +3437,15 @@ export function closeActiveSessionsModal() {
 }
 
 /** 活跃会话弹窗气泡里的会话 id → 跳转到对应会话（票 #340 AC-5，
- *  沿用票 #277 的既有跳转路径；会话已不在快照里的情况不报错）。 */
+ *  沿用票 #277 的既有跳转路径；会话已不在快照里的情况不报错）；
+ *  选中走统一入口（票 #317 AC-3）。 */
 function jumpToActiveSessionRow(conversationId, project) {
   if (conversationId == null) return;
   const conv = (state?.conversations ?? []).find((c) => String(c.id) === String(conversationId));
   if (!conv) return;
   expandedProjects.add(conv.project ?? project ?? "");
-  selected = { type: "conversation", project: conv.project ?? project ?? "", id: String(conversationId) };
-  setMobilePanel("view");
   closeActiveSessionsModal();
-  render();
+  selectConversation(conv.project ?? project ?? "", conv);
 }
 document.getElementById("close-active-sessions").onclick = closeActiveSessionsModal;
 document.getElementById("active-sessions-modal").onclick = (ev) => {
