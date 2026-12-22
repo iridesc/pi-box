@@ -64,6 +64,19 @@ flowchart TD
 会话与任务的完整历史落在 `agent-home/.pi-boxd` 的 SQLite 中；生产环境只需备份
 `workspace/` 与 `agent-home/` 两个目录（见[运维操作](docs/guide/operations.md)）。
 
+## 环境变量（认证相关）
+
+- `PI_BOX_AUTH_USERNAME` / `PI_BOX_AUTH_PASSWORD`：管理台凭据；密码为空时认证关闭（不出现登录页，请求直接放行）。
+- `PI_BOX_COOKIE_SECURE`：`1` / `true` 时给登录下发的会话 cookie（`pisid`）加 `Secure` 属性；**默认不加**，便于本机 `http://127.0.0.1` 直连调试。
+
+完整变量清单见[运维操作 · 环境变量](docs/guide/operations.md)。
+
+## 安全建议
+
+- 认证已从 HTTP Basic 弹框改为**登录页 + 服务端会话 cookie**：访问管理台未登录会跳到 `/login`，登录态由 `pisid` cookie 承载（30 天滑动 TTL），页面内提供退出登录入口。
+- 公开报告 `/r/<slug>/...` 仍是**匿名可达**（拿到链接就能看），发布公开组前请自行确认内容可出网。
+- **本机直连不要暴露公网**：http 下凭据与会话 cookie 均为明文传输；确需经 HTTPS 反代对外服务时设置 `PI_BOX_COOKIE_SECURE=1`。
+
 ## 文档索引
 
 全部手册已按主题下沉到 `docs/guide/`，入口索引见 **[docs/README.md](docs/README.md)**：
