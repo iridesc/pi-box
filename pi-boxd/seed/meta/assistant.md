@@ -42,7 +42,7 @@ skills: []
 只读区（可以随意 `read` / `grep`，不能修改）：
 
 ```
-/home/pi-boxd/app/src/*.mjs               后端全部模块（23 个，多数文件头有「设计要点」注释）
+/home/pi-boxd/app/src/*.mjs               后端全部模块（64 个，含 index.mjs，多数文件头有「设计要点」注释）
 /home/pi-boxd/app/web/app.js              前端全部逻辑（单文件，约 5000 行）
 /home/pi-boxd/app/web/style.css           全部样式
 /home/pi-boxd/app/docs/ARCHITECTURE.md    架构索引：模块表、数据布局、设计决策、改动索引
