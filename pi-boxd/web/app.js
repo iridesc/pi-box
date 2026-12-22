@@ -725,15 +725,11 @@ function deriveActiveSessionsModal(snapshot, now = Date.now()) {
   const byId = (a, b) => (Number(a) || 0) - (Number(b) || 0);
   const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-  /** 节点显示名 = agent 名（AC-3）：agent 会话取 actorName / agentPath 末段；
-   *  助理会话回落 assistantByProject 的名字 / 「助理」。 */
+  /** 节点显示名：agent 会话取 actorName / agentPath 末段（AC-3）；
+   *  助理会话恒取当前助理名 assistantDisplayNameFor(project)，不读 actorName
+   *  （#370 / ADR 0017：助理有且仅有一个名字）。 */
   const nodeName = (conv) => {
-    const project = conv.project ?? "";
-    if (conv.actorType === "assistant") {
-      if (conv.actorName) return conv.actorName;
-      const meta = assistantByProject[project];
-      return typeof meta?.name === "string" && meta.name.trim() ? meta.name.trim() : "助理";
-    }
+    if (conv.actorType === "assistant") return assistantDisplayNameFor(conv.project ?? "");
     return conv.actorName || conv.agentPath?.split("/").pop() || conv.agentPath || `会话 #${conv.id}`;
   };
   /** 节点头像 = agent 图标；助理会话取 assistantByProject 的图标 / 缺省助理图标。 */

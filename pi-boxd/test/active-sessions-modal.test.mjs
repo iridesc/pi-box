@@ -64,12 +64,13 @@ const runtimeSource = `
   ${labelSrc}
   ${deriveSrc}
   return { DEFAULT_ICONS, assistantDisplayNameFor, isActiveConversationStatus,
-    conversationDisplayTitle, formatWaitedMs, activeSessionStatusLabel, deriveActiveSessionsModal };
+    conversationDisplayTitle, formatWaitedMs, activeSessionStatusLabel, deriveActiveSessionsModal,
+    setState: (v) => { state = v; } };
 `;
 // eslint-disable-next-line no-new-func
 const {
   DEFAULT_ICONS, conversationDisplayTitle, formatWaitedMs,
-  activeSessionStatusLabel, deriveActiveSessionsModal,
+  activeSessionStatusLabel, deriveActiveSessionsModal, setState,
 } = new Function(runtimeSource)();
 
 /** 造一条 agent 会话（字段名与快照契约一致，含 #338 新增的三个短字段）。 */
@@ -105,8 +106,12 @@ function assistantConv(over = {}) {
   };
 }
 
-const nodesOf = (snapshot, now) =>
-  deriveActiveSessionsModal(snapshot, now).sections[0].nodes;
+// 生产调用是 deriveActiveSessionsModal(state)（同一份快照），
+// 测试先 setState 再派生，assistantDisplayNameFor 才能读到快照里的助理名。
+const nodesOf = (snapshot, now) => {
+  setState(snapshot ?? null);
+  return deriveActiveSessionsModal(snapshot, now).sections[0].nodes;
+};
 
 test("AC-2：节点=会话，父子关系取 parentConversationId（根层 depth 从 1 起）", () => {
   const nodes = nodesOf({
@@ -213,9 +218,10 @@ test("AC-2/AC-3：节点字段收紧 —— 名字取 agent 名、图标取 agen
   assert.equal(orphanNodes[0].name, "path");
   assert.equal(orphanNodes[0].icon, DEFAULT_ICONS.agent);
 
-  // 助理会话：actorName 缺省时回落 assistantByProject 的名字 / 「助理」。
+  // 助理会话（#370）：名字恒取当前助理名（快照 assistantByProject），不读 actorName；
+  // 快照缺省时回落「助理」。
   const asstNodes = nodesOf({
-    conversations: [assistantConv({ id: 72, actorName: null })],
+    conversations: [assistantConv({ id: 72, actorName: "旧助理" })],
     assistantByProject: { "proj-a": { name: "小管家", icon: "🧑‍💼" } },
   });
   assert.equal(asstNodes[0].name, "小管家");
@@ -223,6 +229,41 @@ test("AC-2/AC-3：节点字段收紧 —— 名字取 agent 名、图标取 agen
   const asstFallback = nodesOf({ conversations: [assistantConv({ id: 73, actorName: null })] });
   assert.equal(asstFallback[0].name, "助理");
   assert.equal(asstFallback[0].icon, DEFAULT_ICONS.assistant);
+});
+
+test("#370 AC-1/AC-2：助理会话节点恒显当前助理名，actorName 旧名/空串/null 都不生效", () => {
+  // actorName 是旧名（非空）→ 仍显当前助理名，不出现「actorName 非空但仍显示 actorName」的路径。
+  const nodes = nodesOf({
+    conversations: [assistantConv({ id: 90, actorName: "旧助理" })],
+    assistantByProject: { "proj-a": { name: "小管家" } },
+  });
+  assert.equal(nodes[0].name, "小管家");
+
+  // actorName 为空串 / null → 同样是当前助理名。
+  const emptyNodes = nodesOf({
+    conversations: [
+      assistantConv({ id: 91, actorName: "" }),
+      assistantConv({ id: 92, actorName: null }),
+    ],
+    assistantByProject: { "proj-a": { name: "小管家" } },
+  });
+  assert.deepEqual(emptyNodes.map((n) => n.name), ["小管家", "小管家"]);
+
+  // assistantByProject 缺省 → 回落「助理」（assistantDisplayNameFor 既有行为，与左栏/会话标题一致）。
+  const fallback = nodesOf({ conversations: [assistantConv({ id: 93, actorName: "旧助理" })] });
+  assert.equal(fallback[0].name, "助理", "无快照助理名时回落「助理」，actorName 不生效");
+});
+
+test("#370 AC-3：同项目多个活跃助理会话同名、不合并节点（每会话一个，按 id 排序）", () => {
+  const nodes = nodesOf({
+    conversations: [
+      assistantConv({ id: 95, actorName: "助理" }),
+      assistantConv({ id: 94, actorName: "旧助理" }),
+    ],
+    assistantByProject: { "proj-a": { name: "小管家" } },
+  });
+  assert.deepEqual(nodes.map((n) => n.id), [94, 95], "每会话一个节点，同级按 id 排序，不合并");
+  assert.deepEqual(nodes.map((n) => n.name), ["小管家", "小管家"], "同名是预期结果");
 });
 
 test("AC-4：statusSince → 持续时长现算（now 注入）；model 透传", () => {
