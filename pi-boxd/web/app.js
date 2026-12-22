@@ -1285,6 +1285,13 @@ const CONV_HISTORY_PAGE_SIZE = 200;
 export const convHistoryCache = new Map();
 let convHistoryInflight = null;
 
+// 新建会话的乐观并入（票 #384 AC-1/AC-2）：POST /api/role-conversations 已在服务端落库，
+// 但 /api/state 走 staticFresh 重建要 1-2 秒，在途期间的旧快照/SSE 帧里没有新会话，
+// renderSessions/renderConversation 会把刚选中的会话误报成「会话已不存在」。
+// 创建成功后先并入占位会话，快照带出同 id 的真实会话时由 prunePendingConversations 移除。
+// id -> 占位会话（只带渲染所需字段）。
+export const pendingConversations = new Map();
+
 /** 快照会话列表是否为不完整子集（票 #385 AC-3：消费 convCoverage）。
  *  服务端随瘦身列表下发 { total, included, rule }；included < total 时
  *  列表缺历史会话，客户端必须按 actor 补拉。convCoverage 缺失或字段非法
@@ -1311,7 +1318,7 @@ function convMatchesActor(conv, actor) {
   return true;
 }
 
-/** 合并后的 actor 会话列表：历史缓存 ∪ 快照通道（同 id 快照字段优先）。 */
+/** 合并后的 actor 会话列表：历史缓存 ∪ 快照通道 ∪ 新建占位（同 id 快照字段优先）。 */
 function actorConversationList(actor) {
   const byId = new Map();
   const cached = convHistoryCache.get(actorConvCacheKey(actor));
@@ -1321,11 +1328,17 @@ function actorConversationList(actor) {
   for (const conv of state?.conversations ?? []) {
     if (convMatchesActor(conv, actor)) byId.set(String(conv.id), conv);
   }
+  // 票 #384：新建占位立即参与列表（条目带 data-conv-id）；同 id 已有真实会话时以真实数据为准。
+  for (const [id, pending] of pendingConversations) {
+    if (byId.has(id) || !convMatchesActor(pending, actor)) continue;
+    byId.set(id, pending);
+  }
   return [...byId.values()];
 }
 
 /** 会话查找兜底（票 #167）：快照通道优先，再查历史缓存——
- *  选中的会话可能在瘦身窗口之外（历史会话被点开时快照里没有它）。 */
+ *  选中的会话可能在瘦身窗口之外（历史会话被点开时快照里没有它）。
+ *  最后兜底查新建占位（票 #384）：真实数据到达前不误报「会话已不存在」。 */
 function findConversationById(id) {
   const key = String(id);
   const inState = (state?.conversations ?? []).find((c) => String(c.id) === key);
@@ -1334,13 +1347,42 @@ function findConversationById(id) {
     const hit = entry.items.get(key);
     if (hit) return hit;
   }
-  return null;
+  return pendingConversations.get(key) ?? null;
 }
 
-/** 从全部历史缓存里摘掉一个会话（删除成功后的前端清理，票 #123 AC-5 延伸）。 */
+/** 票 #384：新建会话成功后乐观并入占位会话，并失效当前 actor 的历史缓存
+ *  （AC-3：否则 60s TTL 内的 done 条目不触发重拉，列表看不到新会话）。 */
+function trackPendingConversation(actor, id) {
+  const key = String(id);
+  const identity = actor.agentPath ?? actor.actorName;
+  pendingConversations.set(key, {
+    id: key,
+    project: actor.project,
+    actorType: actor.actorType,
+    actorName: identity,
+    agentPath: actor.actorType === "agent" ? identity : null,
+    agentDepth: actor.actorType === "agent" ? (actor.agentDepth ?? 1) : null,
+    status: "idle",
+    source: "manual",
+    createdAt: new Date().toISOString(),
+  });
+  convHistoryCache.delete(actorConvCacheKey(actor));
+}
+
+/** 票 #384：快照带出同 id 的真实会话后移除占位（真实数据优先；adoptSnapshot 调用，幂等）。 */
+export function prunePendingConversations(snapshot) {
+  if (pendingConversations.size === 0) return;
+  for (const conv of snapshot?.conversations ?? []) {
+    pendingConversations.delete(String(conv.id));
+  }
+}
+
+/** 从全部历史缓存里摘掉一个会话（删除成功后的前端清理，票 #123 AC-5 延伸）。
+ *  新建占位一并摘掉（票 #384）：会话已被删除，占位不应继续冒充存在的会话。 */
 function dropConversationFromHistoryCaches(id) {
   const key = String(id);
   for (const entry of convHistoryCache.values()) entry.items.delete(key);
+  pendingConversations.delete(key);
 }
 
 /**
@@ -1597,6 +1639,10 @@ document.getElementById("new-conversation").onclick = async () => {
     if (!response.ok) throw new Error(result.error || "创建会话失败");
     selected = { type: "conversation", project: actor.project, id: String(result.conversationId) };
     setMobilePanel("view");
+    // 票 #384 AC-1/AC-2：乐观并入新会话 + 失效历史缓存后立即本地渲染——
+    // 第二栏马上出现新条目、第三栏马上显示空对话区，不等待 /api/state（staticFresh 重建 1-2 秒）。
+    trackPendingConversation(actor, result.conversationId);
+    render();
     await refresh();
   } catch (error) {
     alert(error.message);

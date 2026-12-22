@@ -173,6 +173,8 @@ function makeRuntime({ server }) {
     "render", "renderView", "loadContextSummary", "closeActiveSessionsModal", "setMobilePanel",
     `
     const DETAIL_PROTOCOL_VERSION = 2;
+    // 票 #384：新建会话乐观占位（findConversationById 兜底查它）。
+    const pendingConversations = new Map();
     const conversationDetailCache = new Map();
     const conversationDetailRequests = new Map();
     const detailRefreshState = new Map();
