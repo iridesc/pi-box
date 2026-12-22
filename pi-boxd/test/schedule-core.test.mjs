@@ -133,27 +133,44 @@ test("输出超过上限时截断", async () => {
   assert.ok(result.bytes <= 1000, `bytes=${result.bytes}`);
 });
 
+// 票 #347：固定 300ms 等待 + 单次检查对调度延迟零容忍，容器拥挤时会把
+// 「kill 已发出但进程尚未退出」误判为残留。改为轮询退出 + 上限：上限 9s
+// 覆盖 exec.mjs 的完整终止路径（SIGTERM → 5s 宽限 → SIGKILL，约 spawn+6s），
+// 超过上限仍存活才是真残留。容器里 PID 1 不一定回收孤儿，Z 状态算已死（票 #102）。
 test("杀进程组：孙子进程不残留", async () => {
+  // /proc 状态字符；读不到＝进程已不存在。
+  const procState = (pid) => {
+    try {
+      return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]?.split(" ")[0] ?? null;
+    } catch {
+      return null;
+    }
+  };
   const marker = join(root, "grandchild.pid");
-  await runCommand({
+  const result = await runCommand({
     command: `bash -c 'sleep 30 & echo $! > ${marker}; wait'`,
     cwd: root,
     timeoutSec: 1,
   });
-  const pid = Number((await readFile(marker, "utf8")).trim());
-  assert.ok(pid > 0, "应记录到孙子进程 pid");
-  await new Promise((r) => setTimeout(r, 300));
-  // 票 #102：僵尸进程算已死——kill(pid,0) 对僵尸也返回成功；容器里 PID 1
-  // 不一定回收孤儿，死掉的 sleep 会以 Z 状态残留，不能误判为存活。
-  let alive = true;
-  try {
-    process.kill(pid, 0);
-    const state = readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]?.split(" ")[0];
-    alive = state !== "Z";
-  } catch {
-    alive = false;
+  assert.equal(result.timedOut, true, "前提：命令应被 1s 超时终止");
+  // marker 写入与超时 kill 存在竞争（kill 落在 echo 之前则文件缺席）：短轮询容忍。
+  let pid = 0;
+  for (let i = 0; i < 10 && !(pid > 0); i++) {
+    try {
+      pid = Number((await readFile(marker, "utf8")).trim());
+    } catch {
+      pid = 0;
+    }
+    if (!(pid > 0)) await new Promise((r) => setTimeout(r, 100));
   }
-  assert.equal(alive, false, `孙子进程 ${pid} 仍存活`);
+  assert.ok(pid > 0, "应记录到孙子进程 pid");
+  const deadline = Date.now() + 9000;
+  let state = procState(pid);
+  while (state !== null && state !== "Z" && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 100));
+    state = procState(pid);
+  }
+  assert.ok(state === null || state === "Z", `孙子进程 ${pid} 仍存活（最终状态 ${state ?? "不存在"}）`);
 });
 
 // ── 日志 / 锁 / 幂等 ──────────────────────────────────────────────────
