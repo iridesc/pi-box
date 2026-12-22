@@ -35,7 +35,7 @@ test("AC-2：右侧面板有「提供商配置」与「模型」两个带标题 
 
 test("AC-1：左侧树模型节点有从属标识（source-row model），CSS 给引导线 + 缩进 + 更弱字号/颜色", () => {
   assert.match(appJs, /el\("div", "source-row model"\)/, "模型节点应带 source-row model 类");
-  // 桌面规则带引导线（移动端同名规则只收窄缩进，文件里更靠前）。
+  // 桌面规则带引导线（移动端同名覆盖规则只收窄缩进，位于桌面规则之后，见票 #290）。
   const rowRules = css.match(/\.source-row\.model \{[^}]*\}/g) ?? [];
   const desktop = rowRules.find((r) => /border-left/.test(r));
   assert.ok(desktop, `桌面 .source-row.model 应有引导线，实际规则: ${rowRules.join(" | ")}`);
@@ -71,4 +71,43 @@ test("AC-5：移动端（≤760px）保留层级可读性（引导线缩进收�
   assert.ok(media, "应有 ≤760px 媒体查询");
   assert.match(media[0], /\.source-row\.model \{[^}]*margin-left/, "移动端应保留模型节点缩进规则");
   assert.match(media[0], /\.provider-form \.form-section/, "移动端应有 form-section 适配");
+});
+
+// 票 #290（#267 follow-up）：与桌面规则特异性相同的移动端覆盖规则，
+// 层叠由文件顺序决胜——覆盖规则写在桌面规则之前即为死代码。
+test("AC-5（#290）：移动端覆盖规则位于同名桌面规则之后且包在 ≤760px 媒体块内", () => {
+  const overrides = [
+    { selector: ".source-row.model", mobile: "margin-left: 8px", desktop: "margin-left: 16px" },
+    { selector: ".provider-form .form-section + .form-section", mobile: "margin-top: 10px", desktop: "margin-top: 14px" },
+    { selector: ".provider-form .form-section-head", mobile: "margin-bottom: 6px", desktop: "margin-bottom: 10px" },
+  ];
+  /** 找出选择器在文件里的全部规则块（按 `selector {` 到最近 `}` 截取）。 */
+  const rulesOf = (selector) => {
+    const found = [];
+    let i = 0;
+    for (;;) {
+      const start = css.indexOf(selector + " {", i);
+      if (start === -1) break;
+      const end = css.indexOf("}", start);
+      found.push({ start, end, body: css.slice(start, end + 1) });
+      i = end + 1;
+    }
+    return found;
+  };
+  for (const { selector, mobile, desktop } of overrides) {
+    const rules = rulesOf(selector);
+    const d = rules.find((r) => r.body.includes(desktop));
+    const m = rules.find((r) => r.body.includes(mobile));
+    assert.ok(d, `${selector} 应有含 ${desktop} 的桌面规则`);
+    assert.ok(m, `${selector} 应有含 ${mobile} 的移动端覆盖规则`);
+    assert.ok(m.start > d.start,
+      `${selector} 移动端覆盖规则必须在桌面规则之后（位置 ${d.start} → ${m.start}），否则层叠失效`);
+    // 移动端规则必须包在桌面规则之后开始的 ≤760px 媒体块里（最近媒体起点 + 花括号深度 ≥ 1）。
+    const mediaStart = css.lastIndexOf("@media (max-width: 760px) {", m.start);
+    assert.ok(mediaStart > d.start,
+      `${selector} 移动端覆盖规则应位于桌面规则之后的 ≤760px 媒体块内（媒体块起点 ${mediaStart}）`);
+    const between = css.slice(mediaStart, m.start);
+    const depth = (between.match(/\{/g)?.length ?? 0) - (between.match(/\}/g)?.length ?? 0);
+    assert.ok(depth >= 1, `${selector} 移动端覆盖值应仍在媒体块花括号内`);
+  }
 });

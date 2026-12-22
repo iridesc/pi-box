@@ -739,10 +739,6 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
   .provider-layout { flex-direction: column; }
   .provider-nav { width: 100%; position: static; }
   .provider-tabs { flex-direction: row; flex-wrap: wrap; max-height: none; }
-  /* 票 #267 AC-5：移动端沿用纵向堆叠规则，引导线缩进收窄保持可读。 */
-  .source-row.model { margin-left: 8px; padding-left: 4px; }
-  .provider-form .form-section + .form-section { margin-top: 10px; padding-top: 10px; }
-  .provider-form .form-section-head { margin-bottom: 6px; }
   .provider-add-panel { max-height: 200px; }
   .drawer-row { align-items: flex-start; flex-direction: column; gap: 8px; }
   .drawer-row-actions { margin-left: 0; }
@@ -979,6 +975,15 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 }
 .provider-form .form-section-head h4 { margin: 0; font-size: 13px; color: #c9d1d9; }
 .provider-form .form-section-hint { font-size: 11px; }
+
+/* 票 #290（#267 follow-up）：移动端覆盖规则必须位于同名桌面规则之后。
+   三条选择器特异性与桌面规则相同，层叠靠文件顺序决胜，放前面即为死代码。
+   意图（票 #267 AC-5）：≤760px 时只收窄缩进/间距，保持层级可读。 */
+@media (max-width: 760px) {
+  .source-row.model { margin-left: 8px; padding-left: 4px; }
+  .provider-form .form-section + .form-section { margin-top: 10px; padding-top: 10px; }
+  .provider-form .form-section-head { margin-bottom: 6px; }
+}
 
 /* 票 #269：模型条目上的「设为默认」勾选控件（取代旧的顶部默认模型下拉）。
    勾选态 = 全局默认模型；已勾选时点击不取消（行为在 app.js defaultModelCheck）。 */
