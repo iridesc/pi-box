@@ -8,7 +8,7 @@ import { createCodingTools } from "@earendil-works/pi-durable/tools";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
-import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { CodemodeSandboxWithDefaultTimeout } from "./codemode-sandbox.mjs";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { initAgentDefStore, migrateAgentDefinitionsFromFileLayer } from "./agent-def-store.mjs";
@@ -137,7 +137,9 @@ export async function createHarness() {
   // bridge 以 pending namespace 声明）；codemode/tool_search 使用 Durable 的嵌套工具机制调用它们。
   const mcpBridge = new McpDurableBridge(registry);
   await mcpBridge.reload();
-  const codemodeExtension = createCodemodeExtension({ sandbox: new CodemodeSandbox() });
+  // 票 #380：用带默认超时的沙箱——生产 codemode 走 start() 确定性路径，上游对
+  // 未声明 timeout_ms 的脚本没有超时，busy loop 会让 worker 无限空转、额度不释放。
+  const codemodeExtension = createCodemodeExtension({ sandbox: new CodemodeSandboxWithDefaultTimeout() });
   const toolSearchExtension = createToolSearchExtension();
   registry.install(codemodeExtension);
   registry.install(toolSearchExtension);
