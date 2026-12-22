@@ -1,6 +1,6 @@
 // #327 拆分：系统设置弹窗（各 Tab）与两栏弹窗骨架、助理/Agent 编辑弹窗（含自动压缩表单）。
 
-import { APP_ICON_MODES, DEFAULT_APP_TITLE, MASKED_API_KEY, appIconHref, appPrefs, applyBranding, cfgSettings, closeActiveSessionsModal, formRow, formatDateTime, refresh, render, requestNotifyPermission, savePrefsPatch, selected, setAppPrefs } from "../app.js";
+import { APP_ICON_MODES, DEFAULT_APP_TITLE, MASKED_API_KEY, appIconHref, appPrefs, applyBranding, cfgSettings, setCfgSettings, closeActiveSessionsModal, formRow, formatDateTime, refresh, render, requestNotifyPermission, savePrefsPatch, selected, setAppPrefs } from "../app.js";
 import { agentsCache, el, state } from "./snapshot.js";
 import { DEFAULT_ICONS, iconButton, openIconPicker, saveEntityIcon } from "./tree.js";
 
@@ -957,7 +957,7 @@ function renderAddSourcePanel() {
 
 /** 重新拉取模型设置数据（保存/删除后调用）。 */
 async function reloadModelSettings(selectId) {
-  cfgSettings = await (await fetch("/api/settings")).json();
+  setCfgSettings(await (await fetch("/api/settings")).json());
   cfgSources = cfgSettings.sources ?? [];
   cfgCatalog = cfgSettings.catalog ?? [];
   cfgApis = cfgSettings.apis ?? [];

@@ -298,6 +298,10 @@ export const DETAIL_POLL_ACTIVE_MS = 500;
 const DETAIL_POLL_IDLE_MS = 2000;
 
 export let cfgSettings = { version: 4, defaultModel: null, currentModel: null, sources: [], catalog: [], apis: [] };
+/** 更新全局设置快照（供拆分出的 js/settings.js 调用；ESM 导入绑定本身不可重新赋值）。 */
+export function setCfgSettings(next) {
+  cfgSettings = next;
+}
 export const MASKED_API_KEY = "********";
 const MOBILE_PANELS = new Set(["tree", "sessions", "view", "tasks"]);
 let activeMobilePanel = "tree";
