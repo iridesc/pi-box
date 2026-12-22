@@ -11,7 +11,7 @@
 | [MCP 与外部服务](guide/mcp.md) | pi-box 不内置 MCP 服务；如何部署外部服务并在管理台接入 |
 | [Skill 管理](guide/skills.md) | 技能库位置、角色级启用、read 硬依赖、注入机制与上传 API |
 | [项目定时任务](guide/schedules.md) | 定时任务的三类形态（命令/模型/命令+模型）、运行日志与兼容性 |
-| [项目与 Agent](guide/projects-agents.md) | `/workspace` 项目结构、项目助理与 Agent 层级、`spawnSession` 与 `heredity` |
+| [项目与 Agent](guide/projects-agents.md) | `/workspace` 项目结构、项目助理与 Agent 层级、`sessionMode` 与 `heredity` |
 | [项目文件浏览](guide/file-browser.md) | 文件树的浏览/预览/下载/上传能力、安全边界与接口 |
 | [元项目（pi-box-expert）](guide/meta-project.md) | 平台级管理员项目的定位、能力边界与宿主机修改方式 |
 | [数据清理](guide/data-cleanup.md) | 日志与数据库保留策略、维护窗口与清理安全边界 |
@@ -33,7 +33,7 @@
 | 模型配置（来源与模型） | [model-providers.md](guide/model-providers.md) |
 | 大图处理（切块与缩放） | [image-handling.md](guide/image-handling.md) |
 | 品牌（标签页标题与图标） | [branding.md](guide/branding.md) |
-| 项目数据（含 spawnSession / heredity / Agent 层级 / 直属 Agent 管理 / 删除项目） | [projects-agents.md](guide/projects-agents.md) |
+| 项目数据（含 sessionMode / heredity / Agent 层级 / 直属 Agent 管理 / 删除项目） | [projects-agents.md](guide/projects-agents.md) |
 | 项目文件浏览 | [file-browser.md](guide/file-browser.md) |
 | 元项目（pi-box-expert）（含各小节：区别 / 工具 / 能做什么 / 使用 / 改提示词 / 加 Agent） | [meta-project.md](guide/meta-project.md) |
 | Skill 管理（含各小节：技能库 / 谁在用 / read 硬依赖 / 注入机制 / 上传与管理） | [skills.md](guide/skills.md) |
