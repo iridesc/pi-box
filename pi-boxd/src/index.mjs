@@ -6,7 +6,7 @@ import { ensureConfigMigrated } from "./io.mjs";
 import { buildExtraRoutes } from "./routes.mjs";
 import { join } from "node:path";
 import { bootRuntime, closeScheduler, context, createSnapshotGetter, createSnapshotPartsGetter, harness, mcpBridge, startBackupScheduler, startCleanupScheduler, startMcpWatchdog } from "./runtime.mjs";
-import { installSessionAuth } from "./auth.mjs";
+import { installSessionAuth, installLoginRoutes } from "./auth.mjs";
 import { installStaticOptimizer } from "./static.mjs";
 import { installApiCompression } from "./compress.mjs";
 import { installReportPages, isPublicReportRequest } from "./report-pages.mjs";
@@ -94,6 +94,10 @@ installReportPages(server, { webDir: WEB_DIR });
 // 公开报告（/r/*）豁免不变：这是「拿到链接就能看」的入口，
 // 只豁免 /r 前缀，且 slug 有效性由 report-pages 自己校验。
 const auth = installSessionAuth(server, { exempt: isPublicReportRequest });
+
+// 登录页与登录端点（票 #377）：装在认证最外侧 —— 未登录请求必须先经过这一层
+// 才能到达 /login 与 POST /api/auth/login，否则会被上面的 302/401 分流拦掉。
+installLoginRoutes(server, { webDir: WEB_DIR });
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`pi-boxd 已启动: http://localhost:${PORT}`);

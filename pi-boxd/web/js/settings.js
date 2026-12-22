@@ -985,6 +985,14 @@ document.getElementById("open-settings").onclick = openSettings;
 
 document.getElementById("close-settings").onclick = closeSettings;
 
+// 退出登录（票 #377 AC-5）：POST /api/auth/logout 由服务端删会话 + 清 cookie；
+// 成功后跳 /login（登录页在认证外侧）；失败不跳，后续请求会被认证层自然分流到登录页。
+async function logout() {
+  const res = await fetch("/api/auth/logout", { method: "POST" });
+  if (res.ok) location.href = "/login";
+}
+document.getElementById("logout-btn").onclick = logout;
+
 document.getElementById("settings-modal").onclick = (ev) => {
   if (ev.target.id === "settings-modal") closeSettings();
 };

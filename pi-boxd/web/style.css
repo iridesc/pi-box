@@ -42,12 +42,13 @@ header {
 header h1 { font-size: 15px; margin: 0; color: #58a6ff; }
 .status { color: #8b949e; font-size: 12px; }
 .mobile-nav { display: none; }
-#open-settings {
-  margin-left: auto;
+#open-settings, #logout-btn {
   background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
   border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer;
 }
-#open-settings:hover { background: #30363d; }
+/* ⚙ 设置靠右；退出登录（票 #377 AC-5）紧跟其后，与设置按钮同款样式。 */
+#open-settings { margin-left: auto; }
+#open-settings:hover, #logout-btn:hover { background: #30363d; }
 
 main {
   flex: 1;
@@ -671,7 +672,7 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
     flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
     font-size: 10px;
   }
-  #open-settings { margin-left: 0; padding: 5px 8px; }
+  #open-settings, #logout-btn { margin-left: 0; padding: 5px 8px; }
   .sse-indicator { margin-right: 0; }
 
   .mobile-nav {
