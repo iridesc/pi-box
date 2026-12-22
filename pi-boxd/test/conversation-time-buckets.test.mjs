@@ -172,7 +172,8 @@ const SLICED_FUNCTIONS = [
   // seam 必须一并切出，否则渲染路径 ReferenceError（票 #255）。
   "isHumanFacingConversation",
   "conversationStatusDotPresentation",
-  "conversationCreatedAtMs",
+  // 票 #363：分桶/排序基准由 createdAt 改为 lastActivityAt（缺失回落 createdAt）。
+  "conversationActivityMs",
   "bucketSessions",
   "createSessionItemNode",
   "patchSessionItemNode",
@@ -195,7 +196,7 @@ const runtimeSource = `
   ${SLICED_ARRAYS.map(sliceArrayConst).join("\n")}
   ${SLICED_FUNCTIONS.map(sliceFunction).join("\n")}
   return {
-    bucketSessions, conversationCreatedAtMs, renderSessions,
+    bucketSessions, conversationActivityMs, renderSessions,
     sessionItemNodes, sessionBucketNodes, sessionBucketOpen,
   };
 `;
@@ -258,10 +259,11 @@ const H = 3600 * 1000;
 const D = 24 * H;
 const W = 7 * D;
 
-function makeConv(id, { createdAt = null, status = "idle" } = {}) {
+function makeConv(id, { createdAt = null, status = "idle", lastActivityAt = null } = {}) {
   return {
     id: String(id), project: "proj-1", actorType: "assistant", actorName: "助理甲",
     status, createdAt: createdAt === null ? undefined : createdAt, source: "direct",
+    lastActivityAt: lastActivityAt === null ? undefined : lastActivityAt,
   };
 }
 const ago = (ms) => new Date(NOW - ms).toISOString();
@@ -337,7 +339,7 @@ test("AC-3：3h/1d/7d 边界分桶正确，其余会话落入且仅落入一个�
   ], "三个抽屉自上而下顺序正确，组内创建时间倒序");
 });
 
-test("AC-3：更早抽屉内按创建时间倒序，组内顺序稳定", () => {
+test("AC-3：更早抽屉内按时间基准倒序，组内顺序稳定", () => {
   const rt = makeRuntime();
   const convs = [
     makeConv("o-old", { createdAt: ago(30 * D) }),
@@ -464,6 +466,56 @@ test("AC-6：选中会话后来落入某个折叠抽屉时，该抽屉自动展�
   rt.renderSessions();
   assert.equal(week.open, true, "选中项自动展开");
   assert.equal(week.querySelector(".session-history-list").children.length, 1);
+});
+
+// ── 票 #363（AC-1/AC-2/AC-4/AC-5）：时间基准改为最后活跃时间 ─────────────────
+
+test("AC-4（#363）：7 天前创建、昨天有新活跃的会话落「一天以内」抽屉而非「更早」", () => {
+  const rt = makeRuntime();
+  const convs = [
+    // 创建 7 天前，昨天（23h59m 前）有新活跃 → 按最后活跃时间落「一天以内」。
+    makeConv("revived", { createdAt: ago(7 * D), lastActivityAt: ago(D - 60 * 1000) }),
+  ];
+  const grouped = rt.bucketSessions(convs, { now: NOW, isUnread: () => false });
+  assert.deepEqual(grouped.default.map((c) => c.id), []);
+  assert.deepEqual(grouped.drawers.map((d) => [d.key, d.items.map((c) => c.id)]), [
+    ["withinDay", ["revived"]],
+    ["withinWeek", []],
+    ["older", []],
+  ], "若仍按创建时间基准会误落「更早」（age 恰好 7 天边界），必须按最后活跃时间");
+});
+
+test("AC-4（#363）：刚创建但无 lastActivityAt 的会话回落 createdAt，仍落默认区", () => {
+  const rt = makeRuntime();
+  const convs = [makeConv("brand-new", { createdAt: ago(30 * 60 * 1000) })];
+  const grouped = rt.bucketSessions(convs, { now: NOW, isUnread: () => false });
+  assert.deepEqual(grouped.default.map((c) => c.id), ["brand-new"]);
+  assert.ok(grouped.drawers.every((d) => d.items.length === 0));
+});
+
+test("AC-2（#363）：块内按最后活跃时间倒序，同刻按 id 倒序保证稳定", () => {
+  const rt = makeRuntime();
+  // 三条最后活跃都在 3h~1d 之间 → 全进「一天以内」抽屉；创建时间与活跃顺序刻意相反。
+  const convs = [
+    makeConv("s1", { createdAt: ago(5 * D), lastActivityAt: ago(4 * H) }),
+    makeConv("s2", { createdAt: ago(2 * H), lastActivityAt: ago(5 * H) }), // 创建最新、活跃最旧
+    makeConv("s3", { createdAt: ago(10 * H), lastActivityAt: ago(4 * H) }), // 与 s1 同刻 → id 倒序在前
+  ];
+  const grouped = rt.bucketSessions(convs, { now: NOW, isUnread: () => false });
+  assert.deepEqual(grouped.drawers.find((d) => d.key === "withinDay").items.map((c) => c.id), ["s3", "s1", "s2"]);
+});
+
+test("AC-5（#363）：条目 meta 行显示最后活跃时间，缺失时回落 createdAt", () => {
+  const rt = makeRuntime({
+    conversations: [
+      makeConv("m1", { createdAt: ago(7 * D), lastActivityAt: ago(1 * H) }), // 活跃 1h 前 → 默认区
+      makeConv("m2", { createdAt: ago(2 * H) }), // 无 lastActivityAt → 回落 createdAt，仍在默认区
+    ],
+  });
+  rt.renderSessions();
+  const metaOf = (id) => rt.sessionItemNodes.get(id).node.querySelector(".session-meta").textContent;
+  assert.ok(metaOf("m1").endsWith(`T(${ago(1 * H)})`), `meta 显示最后活跃时间，实际：${metaOf("m1")}`);
+  assert.ok(metaOf("m2").endsWith(`T(${ago(2 * H)})`), `无 lastActivityAt 回落 createdAt，实际：${metaOf("m2")}`);
 });
 
 // ── AC-7：默认区无标题 + 抽屉挂在列表上（分隔线由 .session-history-group 样式承担） ──
