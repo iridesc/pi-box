@@ -5,8 +5,8 @@
 // 所以这里用和 static.mjs 相同的手法前置拦截请求。
 //
 // 认证布局（index.mjs 里的安装顺序）：
-//   core → staticOptimizer → reportPages → basicAuth（最外层）
-// 所以 basicAuth 必须在豁免 /r/* 之前判断，reportPages 才能收到请求。
+//   core → staticOptimizer → reportPages → sessionAuth（最外层）
+// 所以 sessionAuth 必须在豁免 /r/* 之前判断，reportPages 才能收到请求。
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { listReports, readReport, resolvePublicGroup } from "./reports.mjs";
