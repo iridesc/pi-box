@@ -173,7 +173,7 @@ _Avoid_: 实测速率、真实 token/s
 ### 引导队列与合并引导
 
 **引导（Steer）**:
-会话的 Agent 正在执行时，用户插话补充意图或纠偏的那条消息：它不打断 Agent 当前步骤，等 durable 在下一个阶段边界把它 placed 进会话流后，才成为会话流里的一条消息。决策过程见 `docs/adr/0027-steer-queue-overlay-and-batched-steer.md`。
+会话的 Agent 正在执行时，用户插话补充意图或纠偏的那条消息：它不打断 Agent 当前步骤，等 durable 在下一个阶段边界把它 placed 进会话流后，才成为会话流里的一条消息。决策过程见 `docs/adr/0029-steer-queue-overlay-and-batched-steer.md`。
 _Avoid_: 插断消息、中断（steer 不打断执行）、追问（follow-up 是另一概念，`followUp` 语义不在本词条范围）
 
 **引导队列（Steer Queue）**:
