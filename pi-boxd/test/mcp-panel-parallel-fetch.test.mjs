@@ -251,6 +251,8 @@ function buildEditorRuntime() {
     refresh: async () => {},
     settingsLoadedTabs: new Set(),
     openMcpForm: () => {},
+    // #433：说明文本改挂帮助气泡；本票只验 MCP 拉取去重，气泡行为由 help-tip.test.mjs 覆盖。
+    helpTip: () => dom.makeNode("span"),
     fetch: async (url, options) => {
       calls.push([url, options?.method ?? "GET", options?.body]);
       return { ok: true, status: 200, json: async () => responses(url) };
@@ -512,6 +514,8 @@ test("AC-2/AC-4：fetchMcpConfig 只发一次请求并在流程内复用同一�
       }));
     },
     console,
+    // #433：appendMcpPicker 的说明文本改挂帮助气泡（行为由 help-tip.test.mjs 覆盖）。
+    helpTip: () => dom.makeNode("span"),
   };
   const runtime = `
   (() => {

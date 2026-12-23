@@ -17,6 +17,7 @@ export const FRONTEND_SCRIPT_FILES = [
   "js/files.js",
   "js/reports.js",
   "js/conversation-body.js",
+  "js/help-tip.js",
   "js/settings.js",
   "js/sse.js",
 ];

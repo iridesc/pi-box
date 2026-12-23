@@ -3,6 +3,7 @@
 import { APP_ICON_MODES, DEFAULT_APP_TITLE, MASKED_API_KEY, appIconHref, appPrefs, applyBranding, cfgSettings, setCfgSettings, closeActiveSessionsModal, formRow, formatDateTime, refresh, render, requestNotifyPermission, savePrefsPatch, selected, setAppPrefs, updateTitleBadge } from "../app.js";
 import { agentsCache, el, state } from "./snapshot.js";
 import { DEFAULT_ICONS, iconButton, openIconPicker, saveEntityIcon } from "./tree.js";
+import { helpTip } from "./help-tip.js";
 
 // ── 会话模式声明（票 #284 / AC-8）：Agent 编辑弹窗的五选一下拉 ────────────────
 // 值是 Agent 定义 frontmatter 的 sessionMode；未指定 = 空串，保存时落 null。
@@ -49,8 +50,9 @@ function readCompactionPercent(raw, label) {
 function appendCompactionSection(container, { compaction, readOnly = false } = {}) {
   const initial = deriveCompactionForm(compaction);
   const section = el("section", "agent-editor-section compaction-section");
-  section.appendChild(el("div", "agent-editor-section-title", "🗜 自动压缩"));
-  section.appendChild(el("div", "muted agent-editor-section-desc", "上下文占到窗口的百分比时由后台/请求边界自动压缩（durable 的阈值压缩）。未开启时只能用会话页顶部的手动「压缩上下文」。"));
+  const title = el("div", "agent-editor-section-title", "🗜 自动压缩");
+  title.appendChild(helpTip("上下文占到窗口的百分比时由后台/请求边界自动压缩（durable 的阈值压缩）。未开启时只能用会话页顶部的手动「压缩上下文」。"));
+  section.appendChild(title);
 
   const enabledWrap = el("label", "checkbox-item");
   const enabledInput = document.createElement("input");
@@ -61,7 +63,7 @@ function appendCompactionSection(container, { compaction, readOnly = false } = {
   container.appendChild(section);
   section.appendChild(enabledWrap);
 
-  const field = (label, value, placeholder) => {
+  const field = (label, value, placeholder, helpText) => {
     const input = document.createElement("input");
     input.type = "number";
     input.min = String(COMPACTION_PERCENT_RANGE.min);
@@ -71,13 +73,16 @@ function appendCompactionSection(container, { compaction, readOnly = false } = {
     input.placeholder = placeholder;
     input.disabled = readOnly;
     input.className = "compaction-percent-input";
-    section.appendChild(formRow(label, input));
+    const row = formRow(label, input);
+    // 帮助气泡（#433）：❓ 挂在被说明字段的标签文字后。
+    if (helpText) row.firstChild.appendChild(helpTip(helpText));
+    section.appendChild(row);
     return input;
   };
   const thresholdInput = field("压缩阈值（%）", initial.threshold, "默认 90");
   const backgroundInput = field("后台压缩起点（%）", initial.backgroundStart, "默认 80");
-  const keepInput = field("压缩保留比例（%）", initial.keepRatio, "默认 30");
-  section.appendChild(el("div", "muted", "保留比例 = 摘要后原样保留的最近上下文占窗口的百分比；起点 ≥ 阈值时不启用后台压缩（只在请求边界阻塞压缩）。"));
+  const keepInput = field("压缩保留比例（%）", initial.keepRatio, "默认 30",
+    "保留比例 = 摘要后原样保留的最近上下文占窗口的百分比；起点 ≥ 阈值时不启用后台压缩（只在请求边界阻塞压缩）。");
 
   /** 读出 { compaction } 或 { error }。留空的百分比按默认值提交（不写空值让后端报错）。 */
   function collect() {
@@ -158,8 +163,9 @@ export async function openAssistantEditor(proj) {
         nameInput.placeholder = "留空 = 默认名";
         container.appendChild(formRow("名称", nameInput));
         container.appendChild(formRow("存放位置", el("div", "fixed-field", `项目专属（${proj}，不可移动或删除）`)));
-        container.appendChild(formRow("模型", modelSelect));
-        container.appendChild(el("div", "muted", "只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
+        const modelRow = formRow("模型", modelSelect);
+        modelRow.firstChild.appendChild(helpTip("只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
+        container.appendChild(modelRow);
         // 票 #308 AC-4/AC-5：「模型」行下方的思考等级覆盖（未设置 = 跟随模型默认）。
         thinkingLevelForm = appendThinkingLevelSection(container, {
           modelSelect,
@@ -233,9 +239,9 @@ export async function openAssistantEditor(proj) {
       async render(container) {
         container.classList.add("agent-prompt-tab");
         await appendUpstreamHeredityBox(container, { project: proj, path: null, excludeSelf: true });
-        container.appendChild(el("div", "muted agent-editor-section-desc", "下级传播提示词（heredity）是项目根层（助理层）约定，被该助理与全部直属 Agent 继承；一行一条，全部清空后保存会清除该助理的遗传提示词。"));
+        container.appendChild(helpTip("下级传播提示词（heredity）是项目根层（助理层）约定，被该助理与全部直属 Agent 继承；一行一条，全部清空后保存会清除该助理的遗传提示词。"));
         container.appendChild(heredityInput);
-        container.appendChild(el("div", "muted agent-editor-section-desc", "角色提示词（instructions）会写进助理定义文件，作为该角色的系统提示。"));
+        container.appendChild(helpTip("角色提示词（instructions）会写进助理定义文件，作为该角色的系统提示。"));
         container.appendChild(promptEditor.wrapper);
         container.appendChild(promptEditor.count);
       },
@@ -494,8 +500,9 @@ function appendThinkingLevelSection(container, { modelSelect, settings, saved })
   modelSelect.onchange = () => { current = ""; rebuild(); };
   select.onchange = () => { current = select.value; };
   rebuild();
-  container.appendChild(formRow("思考等级", select));
-  container.appendChild(el("div", "muted", "「跟随模型默认」即不设置；实际等级在解析时钳到该模型支持的范围。"));
+  const thinkingRow = formRow("思考等级", select);
+  thinkingRow.firstChild.appendChild(helpTip("「跟随模型默认」即不设置；实际等级在解析时钳到该模型支持的范围。"));
+  container.appendChild(thinkingRow);
   return { value: () => current || null };
 }
 
@@ -1388,8 +1395,9 @@ async function renderDrawerAgents(panel) {
   panel.innerHTML = "";
   const head = el("div", "drawer-section-head");
   const titleBox = el("div");
-  titleBox.appendChild(el("h3", "", "🔧 元项目 Agents"));
-  titleBox.appendChild(el("div", "muted", `属于元项目「${metaName}」，业务项目助理看不到这里的直属 Agent；助理本身在左栏元项目助理的 ⚙ 里编辑。`));
+  const metaTitle = el("h3", "", "🔧 元项目 Agents");
+  metaTitle.appendChild(helpTip(`属于元项目「${metaName}」，业务项目助理看不到这里的直属 Agent；助理本身在左栏元项目助理的 ⚙ 里编辑。`));
+  titleBox.appendChild(metaTitle);
   head.appendChild(titleBox);
   const add = el("button", "btn-secondary", "＋ 新建元项目 Agent");
   add.type = "button";
@@ -1484,8 +1492,9 @@ function appendAgentCheckboxGroup(container, {
   onChange = () => {},
 }) {
   const section = el("section", "agent-editor-section");
-  section.appendChild(el("div", "agent-editor-section-title", title));
-  section.appendChild(el("div", "muted agent-editor-section-desc", description));
+  const titleEl = el("div", "agent-editor-section-title", title);
+  titleEl.appendChild(helpTip(description));
+  section.appendChild(titleEl);
   const grid = el("div", "agent-option-grid");
   if (choices.length === 0) grid.appendChild(el("div", "muted", "（暂无可选项）"));
   const items = [];
@@ -1578,9 +1587,9 @@ async function fetchToolCatalog(role = "agent", project = null, agentPath = null
  *  不可用项置灰并显示原因，锁定项显示 🔒（例如助理的 subagent）。 */
 function appendToolGroups(container, { catalog, selected, onChange = () => {} }) {
   const section = el("section", "agent-editor-section");
-  section.appendChild(el("div", "agent-editor-section-title", "工具"));
-  section.appendChild(el("div", "muted agent-editor-section-desc",
-    "勾选即启用，没勾就是没有（不会自动继承）。灰掉的是当前角色不可用项。"));
+  const toolsTitle = el("div", "agent-editor-section-title", "工具");
+  toolsTitle.appendChild(helpTip("勾选即启用，没勾就是没有（不会自动继承）。灰掉的是当前角色不可用项。"));
+  section.appendChild(toolsTitle);
   const items = [];
   for (const group of catalog.groups ?? []) {
     const block = el("div", "tool-group");
@@ -1634,9 +1643,9 @@ function appendToolGroups(container, { catalog, selected, onChange = () => {} })
  *  而不是只看到 productdb 一个，怀疑自己是不是配错了。 */
 function appendMcpPicker(container, { catalog, status = [], selectedServers, selectedTools, isEnabled }) {
   const section = el("section", "agent-editor-section");
-  section.appendChild(el("div", "agent-editor-section-title", "MCP 工具"));
-  section.appendChild(el("div", "muted agent-editor-section-desc",
-    "勾「整组」= 该服务全部工具；只勾部分工具则按勾选收窄。未连接或已停用的服务不可选。"));
+  const mcpTitle = el("div", "agent-editor-section-title", "MCP 工具");
+  mcpTitle.appendChild(helpTip("勾「整组」= 该服务全部工具；只勾部分工具则按勾选收窄。未连接或已停用的服务不可选。"));
+  section.appendChild(mcpTitle);
   const state = new Map();
   const rows = [];
 
@@ -1815,9 +1824,11 @@ async function appendDirectAgentsSection(container, {
   readOnly = false,
 }) {
   const section = el("section", "agent-editor-section direct-agents-section");
-  section.appendChild(el("div", "agent-editor-section-title", "直属 Agent"));
-  const desc = el("div", "muted agent-editor-section-desc", "");
-  section.appendChild(desc);
+  const directTitle = el("div", "agent-editor-section-title", "直属 Agent");
+  // 帮助气泡挂在标题后，内容由 reload 按层级填充（#433：说明文案本身不变）。
+  const tipHost = el("span");
+  directTitle.appendChild(tipHost);
+  section.appendChild(directTitle);
   const list = el("div", "direct-agents-list");
   section.appendChild(list);
   container.appendChild(section);
@@ -1865,7 +1876,7 @@ async function appendDirectAgentsSection(container, {
     // 票 #158：元项目与业务项目同一套管理入口；后端按 scope 落库，元项目固定 scope=meta。
     const rowScope = project === state?.metaProject ? "meta" : "project";
     if (level === "assistant") {
-      desc.textContent = "直属 Agent 恒定启用，保存即生效。";
+      tipHost.replaceChildren(helpTip("直属 Agent 恒定启用，保存即生效。"));
       let projectNodes = [];
       try {
         const res = await fetch(`/api/agents/catalog?project=${encodeURIComponent(project)}`);
@@ -1899,7 +1910,7 @@ async function appendDirectAgentsSection(container, {
     }
 
     // level === "agent"：只列它的直属 Agent 一层。
-    desc.textContent = "这里只列这个 Agent 的直属 Agent；更深一层在各自的配置弹窗里管理。";
+    tipHost.replaceChildren(helpTip("这里只列这个 Agent 的直属 Agent；更深一层在各自的配置弹窗里管理。"));
     let tree = agentsCache?.[project];
     if (!Array.isArray(tree)) {
       try {
@@ -1925,7 +1936,7 @@ async function appendDirectAgentsSection(container, {
     for (const agent of children) list.appendChild(projectAgentRow(agent, reload));
 
     if (children.length === 0) {
-      list.appendChild(el("div", "muted", "这个 Agent 现在没有直属 Agent，因此不会装配 subagent 派发工具。"));
+      list.appendChild(helpTip("这个 Agent 现在没有直属 Agent，因此不会装配 subagent 派发工具。"));
     }
   };
 
@@ -2029,8 +2040,7 @@ function formatUpstreamHeredityText(chain) {
  *        助理时排除；新建 Agent 尚未落盘，取其上级路径的链时整条都是上级，不排除。
  */
 async function appendUpstreamHeredityBox(container, { project, path, excludeSelf = true }) {
-  container.appendChild(el("div", "muted agent-editor-section-desc",
-    "上级遗传提示词（只读）：上级层按「系统 → 项目助理 → 祖先」从外到内继承，不含本层；一行一条，前缀 [来源]。"));
+  container.appendChild(helpTip("上级遗传提示词（只读）：上级层按「系统 → 项目助理 → 祖先」从外到内继承，不含本层；一行一条，前缀 [来源]。"));
   let chain;
   try {
     const query = path ? `&path=${encodeURIComponent(path)}` : "";
@@ -2135,7 +2145,7 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
     iconRowControl = el("div", "agent-icon-row", "");
     iconRowControl.appendChild(iconPreview);
     if (isMeta) {
-      iconRowControl.appendChild(el("span", "muted agent-icon-hint", "只读展示；元项目 Agent 的图标请在系统设置 → 元项目 Agents 里修改。"));
+      iconRowControl.appendChild(helpTip("只读展示；元项目 Agent 的图标请在系统设置 → 元项目 Agents 里修改。"));
     } else {
       const changeIcon = el("button", "btn-secondary", "修改图标…");
       changeIcon.type = "button";
@@ -2173,19 +2183,21 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
           const parentWrap = el("div", "agent-parent-wrap");
           parentWrap.appendChild(el("div", "fixed-field", currentParent || "项目助理（根层）"));
           if (parentMissing) {
+            // 失效告警是状态型文案（随上级定义是否存在变化），保持平铺（#433 AC-6）。
             parentWrap.appendChild(el("div", "muted agent-parent-hint", "⚠ 上级定义已失效（上级定义不在了）。请先恢复上级定义后再保存。"));
-          } else {
-            parentWrap.appendChild(el("div", "muted", "上级由创建入口决定；本期不支持在界面里移动 Agent。"));
           }
-          container.appendChild(formRow("上级", parentWrap));
+          const parentRow = formRow("上级", parentWrap);
+          if (!parentMissing) parentRow.firstChild.appendChild(helpTip("上级由创建入口决定；本期不支持在界面里移动 Agent。"));
+          container.appendChild(parentRow);
         }
         container.appendChild(formRow("存放位置", el(
           "div",
           "fixed-field",
           `${isMeta ? "元项目" : "项目"}专属（${project}${currentParent ? `，上级 ${currentParent}` : "，直属助理"}）`,
         )));
-        container.appendChild(formRow("模型", modelSelect));
-        container.appendChild(el("div", "muted", "只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
+        const modelRow = formRow("模型", modelSelect);
+        modelRow.firstChild.appendChild(helpTip("只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。"));
+        container.appendChild(modelRow);
         // 票 #308 AC-4/AC-5：「模型」行下方的思考等级覆盖（未设置 = 跟随模型默认）。
         thinkingLevelForm = appendThinkingLevelSection(container, {
           modelSelect,
@@ -2193,8 +2205,9 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
           saved: existing?.thinkingLevel,
         });
         // 票 #284（AC-8）：会话模式声明——派发给这个 Agent 时该用新会话还是旧会话。
-        container.appendChild(formRow("会话模式", sessionModeSelect));
-        container.appendChild(el("div", "muted", "派发时必须显式声明 session；强制声明（带 !）与调用冲突会报错，倾向声明冲突放行。"));
+        const sessionModeRow = formRow("会话模式", sessionModeSelect);
+        sessionModeRow.firstChild.appendChild(helpTip("派发时必须显式声明 session；强制声明（带 !）与调用冲突会报错，倾向声明冲突放行。"));
+        container.appendChild(sessionModeRow);
         // 票 #114 AC-1：自动压缩开关 + 三个百分比（默认 90/80/30）。
         compactionForm = appendCompactionSection(container, { compaction: existing?.compaction });
       },
@@ -2275,9 +2288,9 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
     async render(container) {
       container.classList.add("agent-prompt-tab");
       await appendUpstreamHeredityBox(container, { project, ...upstreamChain });
-      container.appendChild(el("div", "muted agent-editor-section-desc", "下级传播提示词（heredity）：一行一条，按层级被这个 Agent 与它的后代继承；全部清空后保存会清除该 Agent 的遗传提示词。"));
+      container.appendChild(helpTip("下级传播提示词（heredity）：一行一条，按层级被这个 Agent 与它的后代继承；全部清空后保存会清除该 Agent 的遗传提示词。"));
       container.appendChild(heredityInput);
-      container.appendChild(el("div", "muted agent-editor-section-desc", "角色提示词（instructions）会写进 Agent 定义文件，作为该角色的系统提示。"));
+      container.appendChild(helpTip("角色提示词（instructions）会写进 Agent 定义文件，作为该角色的系统提示。"));
       container.appendChild(promptEditor.wrapper);
       container.appendChild(promptEditor.count);
     },
@@ -2390,7 +2403,7 @@ async function renderDrawerSkills(panel) {
     upload.onclick = () => openSkillUpload(() => render());
     bar.appendChild(upload);
     panel.appendChild(bar);
-    panel.appendChild(el("div", "muted drawer-hint", "启用哪个 Skill 由各 Agent / 助理在自己的配置页里决定；这里的开关是整个库的全局闸门，关掉后任何角色都无法使用。"));
+    panel.appendChild(helpTip("启用哪个 Skill 由各 Agent / 助理在自己的配置页里决定；这里的开关是整个库的全局闸门，关掉后任何角色都无法使用。"));
     if (data.dirs) {
       panel.appendChild(el("div", "muted drawer-hint", `用户库：${data.dirs.user}`));
     }
@@ -2889,7 +2902,9 @@ async function renderDrawerCleanup(panel, flash) {
 
   // ① 占用概览
   const sec1 = el("div", "drawer-section");
-  sec1.appendChild(el("h3", "", "📊 占用概览"));
+  const overviewTitle = el("h3", "", "📊 占用概览");
+  overviewTitle.appendChild(helpTip("运行中的数据主要在 WAL 里，服务正常关闭时会合并进主库；「清理并压缩」后才会真正缩小文件。"));
+  sec1.appendChild(overviewTitle);
   const table = el("table", "kv-table");
   const rows = [
     ["数据库文件", formatBytes(database.sqlite)],
@@ -2904,7 +2919,6 @@ async function renderDrawerCleanup(panel, flash) {
     table.appendChild(tr);
   }
   sec1.appendChild(table);
-  sec1.appendChild(el("div", "muted", "运行中的数据主要在 WAL 里，服务正常关闭时会合并进主库；「清理并压缩」后才会真正缩小文件。"));
   const refresh = el("button", "btn-secondary", "刷新");
   refresh.onclick = () => renderDrawerCleanup(panel);
   sec1.appendChild(refresh);
@@ -2936,8 +2950,9 @@ async function renderDrawerCleanup(panel, flash) {
   logDays.max = "365";
   logDays.value = String(config.logs.retentionDays);
   logDays.onchange = () => save({ logs: { retentionDays: Number(logDays.value) } });
-  sec2.appendChild(formRow("默认保留天数", logDays));
-  sec2.appendChild(el("div", "muted", "0 = 不自动删除。单个定时任务可在任务里单独设置保留天数，优先生效。"));
+  const logRow = formRow("默认保留天数", logDays);
+  logRow.firstChild.appendChild(helpTip("0 = 不自动删除。单个定时任务可在任务里单独设置保留天数，优先生效。"));
+  sec2.appendChild(logRow);
 
   const maxMb = document.createElement("input");
   maxMb.type = "number";
@@ -2945,8 +2960,9 @@ async function renderDrawerCleanup(panel, flash) {
   maxMb.max = "1024";
   maxMb.value = String(Math.round(config.logs.maxRunBytes / 1024 / 1024));
   maxMb.onchange = () => save({ logs: { maxRunBytes: Number(maxMb.value) * 1024 * 1024 } });
-  sec2.appendChild(formRow("单次输出上限", maxMb));
-  sec2.appendChild(el("div", "muted", "单位 MB。命令输出超过该值后截断，避免单个任务撑爆磁盘。"));
+  const maxMbRow = formRow("单次输出上限", maxMb);
+  maxMbRow.firstChild.appendChild(helpTip("单位 MB。命令输出超过该值后截断，避免单个任务撑爆磁盘。"));
+  sec2.appendChild(maxMbRow);
 
   const autoPrune = document.createElement("input");
   autoPrune.type = "checkbox";
@@ -2987,8 +3003,9 @@ async function renderDrawerCleanup(panel, flash) {
   dbDays.max = "3650";
   dbDays.value = String(config.database.retentionDays);
   dbDays.onchange = () => save({ database: { retentionDays: Number(dbDays.value) } });
-  sec3.appendChild(formRow("保留天数", dbDays));
-  sec3.appendChild(el("div", "muted", "删除早于该天数的已结束任务，以及它们拥有的独立会话（日志里的一次运行一个会话）。0 = 不删除。"));
+  const dbDaysRow = formRow("保留天数", dbDays);
+  dbDaysRow.firstChild.appendChild(helpTip("删除早于该天数的已结束任务，以及它们拥有的独立会话（日志里的一次运行一个会话）。0 = 不删除。"));
+  sec3.appendChild(dbDaysRow);
 
   const vacuum = document.createElement("input");
   vacuum.type = "checkbox";
@@ -3051,8 +3068,9 @@ async function renderDrawerCleanup(panel, flash) {
 
   // ④ 孤儿会话清理（票 #42）：人工确认触发，删除走维护窗口；系统不做启动自动对账删库。
   const secOrphan = el("div", "drawer-section");
-  secOrphan.appendChild(el("h3", "", "🧹 孤儿会话清理"));
-  secOrphan.appendChild(el("div", "muted", "孤儿会话：会话元数据中的项目名指向已不存在项目的会话。勾选并二次确认后才会物理删除（不可恢复），删除期间服务短暂不可用、结束后自动恢复。系统不会在启动时自动对账删库。"));
+  const orphanTitle = el("h3", "", "🧹 孤儿会话清理");
+  orphanTitle.appendChild(helpTip("孤儿会话：会话元数据中的项目名指向已不存在项目的会话。勾选并二次确认后才会物理删除（不可恢复），删除期间服务短暂不可用、结束后自动恢复。系统不会在启动时自动对账删库。"));
+  secOrphan.appendChild(orphanTitle);
   const orphanList = el("div", "orphan-list");
   orphanList.appendChild(el("div", "muted", "正在加载…"));
   secOrphan.appendChild(orphanList);
@@ -3143,8 +3161,9 @@ async function renderDrawerCleanup(panel, flash) {
   maxRuns.max = "5000";
   maxRuns.value = String(config.runs.maxEntries);
   maxRuns.onchange = () => save({ runs: { maxEntries: Number(maxRuns.value) } });
-  sec4.appendChild(formRow("运行记录条数", maxRuns));
-  sec4.appendChild(el("div", "muted", "每个定时任务在 schedules.json 里保留的最近运行记录数量。"));
+  const maxRunsRow = formRow("运行记录条数", maxRuns);
+  maxRunsRow.firstChild.appendChild(helpTip("每个定时任务在 schedules.json 里保留的最近运行记录数量。"));
+  sec4.appendChild(maxRunsRow);
   panel.appendChild(sec4);
 
   // ⑥ 上次执行
@@ -3391,8 +3410,9 @@ async function renderDrawerSystem(panel) {
 
   // 品牌：浏览器标签页标题 + 图标（品牌名 h1 不可修改）
   const sec5 = el("div", "drawer-section");
-  sec5.appendChild(el("h3", "", "🏷 品牌"));
-  sec5.appendChild(el("div", "muted", "只影响浏览器标签页的标题与图标；页面左上角品牌名固定为 pi-box。"));
+  const brandTitle = el("h3", "", "🏷 品牌");
+  brandTitle.appendChild(helpTip("只影响浏览器标签页的标题与图标；页面左上角品牌名固定为 pi-box。"));
+  sec5.appendChild(brandTitle);
 
   const titleRow = el("div", "form-row");
   titleRow.appendChild(el("label", "", "页面标题"));
@@ -3555,8 +3575,9 @@ async function renderDrawerSystem(panel) {
   // 放在「⚙ 系统」tab 内作小节：低频平台配置，与偏好/品牌同类，
   // 复用本 tab 既有加载链路与 form-status 状态位，不新增顶级导航项。
   const secHeredity = el("div", "drawer-section");
-  secHeredity.appendChild(el("h3", "", "🔗 系统级遗传提示词"));
-  secHeredity.appendChild(el("div", "muted", "平台级约定：位于遗传链最外层，对所有项目的所有 Agent 生效。一行一条；全部清空后保存将不再参与拼接。"));
+  const sysHeredityTitle = el("h3", "", "🔗 系统级遗传提示词");
+  sysHeredityTitle.appendChild(helpTip("平台级约定：位于遗传链最外层，对所有项目的所有 Agent 生效。一行一条；全部清空后保存将不再参与拼接。"));
+  secHeredity.appendChild(sysHeredityTitle);
   const heredityTextarea = document.createElement("textarea");
   heredityTextarea.className = "cfg-textarea agent-heredity-input";
   heredityTextarea.rows = 6;

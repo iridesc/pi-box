@@ -1,0 +1,68 @@
+// 帮助气泡组件（票 #433）：小 ❓ 按钮 + 点击弹出气泡显示说明文本。
+// 纯 DOM、零依赖；交互（AC-2）：点击 ❓ 打开，点击气泡外部 / 按 ESC 关闭，
+// hover 不弹出（不挂任何 mouse 悬停监听，保证触屏可用）。
+// 全站同一时刻只开一个气泡：模块级单例 active，开新气泡前先关旧的。
+
+// 当前打开的气泡（null = 没有气泡打开）；null 是唯一事实来源，不另存布尔。
+let active = null;
+let popSeq = 0;
+
+function closeActiveTip() {
+  if (!active) return;
+  const { btn, pop, onDocClick, onDocKeydown } = active;
+  active = null;
+  pop.hidden = true;
+  btn.setAttribute("aria-expanded", "false");
+  document.removeEventListener("click", onDocClick, true);
+  document.removeEventListener("keydown", onDocKeydown, true);
+}
+
+/**
+ * 生成一个「❓ + 点击气泡」帮助提示节点。
+ * @param {string} text 说明文本；以纯文本展示（textContent，换行由 CSS
+ *        white-space: pre-line 保留，不做 markdown 渲染）。
+ * @returns {HTMLSpanElement} <span class="help-tip">：❓ 按钮 + 隐藏气泡。
+ */
+export function helpTip(text) {
+  popSeq += 1;
+  const popId = `help-tip-pop-${popSeq}`;
+  const wrap = document.createElement("span");
+  wrap.className = "help-tip";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "help-tip-btn";
+  btn.textContent = "❓";
+  btn.setAttribute("aria-expanded", "false");
+  btn.setAttribute("aria-controls", popId);
+  const pop = document.createElement("span");
+  pop.className = "help-tip-pop";
+  pop.id = popId;
+  pop.hidden = true;
+  pop.textContent = text;
+  wrap.append(btn, pop);
+
+  const state = { wrap, btn, pop };
+  // 文档级监听只在气泡打开期间挂载（捕获阶段）。
+  const onDocClick = (event) => {
+    if (active !== state) return;
+    if (event.target === wrap || wrap.contains(event.target)) return;
+    closeActiveTip();
+  };
+  const onDocKeydown = (event) => {
+    if (event.key === "Escape") closeActiveTip();
+  };
+  state.onDocClick = onDocClick;
+  state.onDocKeydown = onDocKeydown;
+
+  btn.addEventListener("click", () => {
+    const wasOpen = active === state;
+    closeActiveTip(); // 先关旧的（可能是自己 = 收起，也可能是别的气泡）。
+    if (wasOpen) return;
+    active = state;
+    pop.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    document.addEventListener("click", onDocClick, true);
+    document.addEventListener("keydown", onDocKeydown, true);
+  });
+  return wrap;
+}
