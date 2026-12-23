@@ -84,11 +84,11 @@ test("AC-4：勾选控件调用现有 POST /api/settings/default（provider + mo
 });
 
 test("AC-2/AC-5：内置来源的已启用模型与自建来源的模型条目都挂上勾选控件", () => {
-  // 内置来源：chip 前挂控件。
+  // 内置来源：模型条目（票 #441 起不再用 chip）的槽位里挂控件。
   assert.match(
     appJs,
-    /if \(source\) chip\.appendChild\(defaultModelCheck\(source\.id, id\)\)/,
-    "内置来源 chip 应挂默认勾选控件",
+    /if \(source\) defaultSlot\.appendChild\(defaultModelCheck\(source\.id, id\)\)/,
+    "内置来源的模型条目应挂默认勾选控件",
   );
   // 自建来源：#267 预留槽位里放控件本体。
   assert.match(

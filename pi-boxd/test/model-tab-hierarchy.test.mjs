@@ -33,17 +33,12 @@ test("AC-2：右侧面板有「提供商配置」与「模型」两个带标题 
   assert.ok(iProvider < iModels, "提供商 section 应在模型 section 之前");
 });
 
-test("AC-1：左侧树模型节点有从属标识（source-row model），CSS 给引导线 + 缩进 + 更弱字号/颜色", () => {
-  assert.match(appJs, /el\("div", "source-row model"\)/, "模型节点应带 source-row model 类");
-  // 桌面规则带引导线（移动端同名覆盖规则只收窄缩进，位于桌面规则之后，见票 #290）。
-  const rowRules = css.match(/\.source-row\.model \{[^}]*\}/g) ?? [];
-  const desktop = rowRules.find((r) => /border-left/.test(r));
-  assert.ok(desktop, `桌面 .source-row.model 应有引导线，实际规则: ${rowRules.join(" | ")}`);
-  assert.match(desktop, /margin-left:\s*\d+px/, "模型节点应有缩进");
-  const tabModel = css.match(/\.provider-tab\.model \{[^}]*\}/);
-  assert.ok(tabModel, "应有 .provider-tab.model 规则");
-  assert.match(tabModel[0], /font-size: 12px/, "模型节点字号应更小（12px < 提供商 13px）");
-  assert.match(tabModel[0], /color: #6e7681/, "模型节点颜色应更弱（#6e7681 muted）");
+test("AC-1（票 #441）：左侧列表只渲染提供商，不再有模型子行（source-row model / provider-tab.model 已删）", () => {
+  assert.doesNotMatch(appJs, /el\("div", "source-row model"\)/, "左侧不应再渲染模型子行");
+  assert.doesNotMatch(appJs, /el\("button", "provider-tab model/, "左侧不应再有模型节点按钮");
+  assert.doesNotMatch(appJs, /cfgExpanded/, "展开来源的机制应整体废除（不留死代码）");
+  assert.doesNotMatch(css, /\.source-row\.model\s*\{/, "CSS 不应再有 .source-row.model 规则");
+  assert.doesNotMatch(css, /\.provider-tab\.model\s*\{/, "CSS 不应再有 .provider-tab.model 规则");
 });
 
 test("AC-2/AC-3：section 间有分隔线；能力编辑有归属引导线", () => {
@@ -66,10 +61,9 @@ test("AC-4：模型条目行的操作入口收进独立容器，默认勾选控�
   assert.ok(idRule && /flex-shrink: 0/.test(idRule[0]), "模型 ID 不应被挤压");
 });
 
-test("AC-5：移动端（≤760px）保留层级可读性（引导线缩进收窄）", () => {
+test("AC-5：移动端（≤760px）保留层级可读性（section 间距收窄）", () => {
   const media = css.match(/@media \(max-width: 760px\) \{[\s\S]*\n\}/);
   assert.ok(media, "应有 ≤760px 媒体查询");
-  assert.match(media[0], /\.source-row\.model \{[^}]*margin-left/, "移动端应保留模型节点缩进规则");
   assert.match(media[0], /\.provider-form \.form-section/, "移动端应有 form-section 适配");
 });
 
@@ -77,7 +71,6 @@ test("AC-5：移动端（≤760px）保留层级可读性（引导线缩进收�
 // 层叠由文件顺序决胜——覆盖规则写在桌面规则之前即为死代码。
 test("AC-5（#290）：移动端覆盖规则位于同名桌面规则之后且包在 ≤760px 媒体块内", () => {
   const overrides = [
-    { selector: ".source-row.model", mobile: "margin-left: 8px", desktop: "margin-left: 16px" },
     { selector: ".provider-form .form-section + .form-section", mobile: "margin-top: 10px", desktop: "margin-top: 14px" },
     { selector: ".provider-form .form-section-head", mobile: "margin-bottom: 6px", desktop: "margin-bottom: 10px" },
   ];

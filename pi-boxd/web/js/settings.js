@@ -396,8 +396,6 @@ let cfgApis = [];            // 自建来源支持的协议
 
 let cfgCurrentSource = "";   // 当前选中的来源 id
 
-let cfgExpanded = new Set(); // 展开的来源 id
-
 let cfgSourceModels = [];    // 当前来源的模型定义 [{id,name,reasoning,input,contextWindow,maxTokens}]
 
 let cfgEnabledModels = [];   // 当前来源启用的模型 id
@@ -526,7 +524,10 @@ function sourceModelIds(source) {
 function sourceModelDefs(source) {
   if (!source) return [];
   if (source.builtin) {
-    return (source.enabledModels ?? []).map((id) => ({ id, builtin: true }));
+    // 票 #441 AC-2：内置来源也按模型折叠展示，收起时显示能力徽标；
+    // 能力位来自配置里的 models[] 条目（内置来源通常为空 → 不显示徽标）。
+    const defs = new Map((source.models ?? []).map((m) => [m.id, m]));
+    return (source.enabledModels ?? []).map((id) => ({ ...(defs.get(id) ?? {}), id, builtin: true }));
   }
   return (source.models ?? []).map((m) => ({ ...m, builtin: false }));
 }
@@ -637,7 +638,8 @@ function modelThinkingLevelRow(modelId) {
   return row;
 }
 
-/** 左侧来源树：来源为父节点，模型为子节点。 */
+/** 左侧来源列表（票 #441 AC-1）：纯提供商列表——不渲染模型子行、不展开子模型。
+ *  点击提供商只切到它的配置页；模型一律在右侧配置页里配置。 */
 function renderSourceTree() {
   const nav = document.getElementById("provider-tabs");
   nav.innerHTML = "";
@@ -652,27 +654,6 @@ function renderSourceTree() {
     btn.onclick = () => selectSource(source.id);
     row.appendChild(btn);
     nav.appendChild(row);
-
-    if (!cfgExpanded.has(source.id)) continue;
-    for (const m of sourceModelDefs(source)) {
-      const mrow = el("div", "source-row model");
-      const mbtn = el("button", "provider-tab model" + (m.id === cfgEditingModel ? " active" : ""));
-      mbtn.type = "button";
-      mbtn.appendChild(el("span", "provider-tab-name", m.id));
-      if (m.reasoning) mbtn.appendChild(el("span", "provider-tab-badge", "推理"));
-      if ((m.input ?? []).includes("image")) mbtn.appendChild(el("span", "provider-tab-badge", "图片"));
-      mbtn.onclick = () => {
-        selectSource(source.id);
-        // 自建来源：点模型节点直接展开该模型的能力编辑。
-        if (!source.builtin) {
-          cfgEditingModel = m.id;
-          renderSourceTree();
-          renderSourceModels();
-        }
-      };
-      mrow.appendChild(mbtn);
-      nav.appendChild(mrow);
-    }
   }
   if (cfgSources.length === 0) {
     nav.appendChild(el("div", "muted", "还没有配置任何提供商"));
@@ -796,7 +777,29 @@ function renderSourceForm() {
   renderSourceModels();
 }
 
-/** 模型区：内置来源是「勾选目录」，自建来源是「模型定义 + 能力」。 */
+/** 票 #441 AC-2：模型条目的展开/收起（内置与自建来源同一套语义；
+ *  同一时刻只展开一个（沿用 cfgEditingModel 单值语义），收起即清空。 */
+function toggleModelExpanded(modelId) {
+  cfgEditingModel = cfgEditingModel === modelId ? "" : modelId;
+  renderSourceModels();
+}
+
+/** 票 #441 AC-2：模型条目头部（可点 → 展开/收起配置区）。
+ *  头部里的按钮/输入不触发展开（点勾选、点移除只做它们自己的事）。 */
+function modelItemHead(modelId, { tags, actions }) {
+  const head = el("div", "cfg-model-head");
+  head.appendChild(el("span", "cfg-model-id", modelId));
+  if (tags) head.appendChild(tags);
+  if (actions) head.appendChild(actions);
+  head.onclick = (ev) => {
+    if (ev.target.closest("button, input, select, label")) return;
+    toggleModelExpanded(modelId);
+  };
+  return head;
+}
+
+/** 模型区（票 #441 AC-2）：已启用模型一行一个，点击条目展开/收起该模型的配置区；
+ *  内置来源与自建来源共用同一套折叠结构。 */
 function renderSourceModels() {
   const box = document.getElementById("source-models-list");
   box.innerHTML = "";
@@ -807,30 +810,41 @@ function renderSourceModels() {
     if (cfgEnabledModels.length === 0) {
       box.appendChild(el("div", "muted", "（还没有勾选模型；从下方目录添加）"));
     }
-    const wrap = el("div", "cfg-chips-wrap");
-    // 票 #269 AC-5：内置来源的已启用模型也能通过条目勾选设为默认
-    //（仅对已保存的来源；未保存的新建草稿没有服务端模型，不提供勾选）。
-    cfgEnabledModels.forEach((id) => {
-      const chip = el("span", "cfg-chip");
-      if (source) chip.appendChild(defaultModelCheck(source.id, id));
-      chip.appendChild(el("span", "", id));
+    // 票 #210：内置来源的每个已勾选模型也有一行并发上限（AC-3：内置来源同样可配）。
+    // 票 #308 AC-3：内置来源的每个已勾选模型也有一行思考等级（经顶层表提交）。
+    // 票 #441 AC-2：这两行收进「展开后的配置区」，收起时只留模型 id 与能力徽标。
+    const limitSourceId = source?.id ?? cfgNewSource?.id ?? "";
+    const defs = new Map((source ? sourceModelDefs(source) : cfgEnabledModels.map((id) => ({ id })))
+      .map((d) => [d.id, d]));
+    for (const id of cfgEnabledModels) {
+      const def = defs.get(id) ?? { id };
+      const item = el("div", "cfg-model-item");
+      const tags = el("span", "cfg-model-tags");
+      if (def.reasoning) tags.appendChild(el("span", "provider-tab-badge", "推理"));
+      if ((def.input ?? []).includes("image")) tags.appendChild(el("span", "provider-tab-badge", "图片"));
+      // 票 #269 AC-5：内置来源的已启用模型也能通过条目勾选设为默认
+      //（仅对已保存的来源；未保存的新建草稿没有服务端模型，不提供勾选）。
+      const actions = el("div", "cfg-model-actions");
+      const defaultSlot = el("span", "cfg-model-default-slot");
+      if (source) defaultSlot.appendChild(defaultModelCheck(source.id, id));
+      actions.appendChild(defaultSlot);
       const rm = el("button", "cfg-chip-remove", "×");
       rm.type = "button";
       rm.title = "移除";
       rm.onclick = () => {
         cfgEnabledModels = cfgEnabledModels.filter((m) => m !== id);
+        if (cfgEditingModel === id) cfgEditingModel = "";
         renderSourceModels();
         fillModelCatalog();
       };
-      chip.appendChild(rm);
-      wrap.appendChild(chip);
-    });
-    box.appendChild(wrap);
-    // 票 #210：内置来源的每个已勾选模型也有一行并发上限（AC-3：内置来源同样可配）。
-    const limitSourceId = source?.id ?? cfgNewSource?.id ?? "";
-    for (const id of cfgEnabledModels) box.appendChild(modelLimitRow(limitSourceId, id));
-    // 票 #308 AC-3：内置来源的每个已勾选模型也有一行思考等级（经顶层表提交）。
-    for (const id of cfgEnabledModels) box.appendChild(modelThinkingLevelRow(id));
+      actions.appendChild(rm);
+      item.appendChild(modelItemHead(id, { tags, actions }));
+      if (cfgEditingModel === id) {
+        item.appendChild(modelLimitRow(limitSourceId, id));
+        item.appendChild(modelThinkingLevelRow(id));
+      }
+      box.appendChild(item);
+    }
     return;
   }
 
@@ -839,13 +853,10 @@ function renderSourceModels() {
   }
   for (const m of cfgSourceModels) {
     const item = el("div", "cfg-model-item");
-    const head = el("div", "cfg-model-head");
-    head.appendChild(el("span", "cfg-model-id", m.id));
     const tags = el("span", "cfg-model-tags");
     if (m.reasoning) tags.appendChild(el("span", "provider-tab-badge", "推理"));
     if ((m.input ?? []).includes("image")) tags.appendChild(el("span", "provider-tab-badge", "图片"));
     tags.appendChild(el("span", "muted", `${m.contextWindow ?? 128000} / ${m.maxTokens ?? 16384}`));
-    head.appendChild(tags);
     // 票 #267 AC-4：操作入口收进独立容器，与 ID/徽标不挤在一层；
     // 默认勾选控件的预留槽位（控件本体由默认模型票提供，这里只占位）。
     const actions = el("div", "cfg-model-actions");
@@ -854,14 +865,6 @@ function renderSourceModels() {
     const defaultSlot = el("span", "cfg-model-default-slot");
     if (source) defaultSlot.appendChild(defaultModelCheck(source.id, m.id));
     actions.appendChild(defaultSlot);
-    const edit = el("button", "cfg-chip-remove", "⚙");
-    edit.type = "button";
-    edit.title = "编辑能力";
-    edit.onclick = () => {
-      cfgEditingModel = cfgEditingModel === m.id ? "" : m.id;
-      renderSourceTree();
-      renderSourceModels();
-    };
     const rm = el("button", "cfg-chip-remove", "×");
     rm.type = "button";
     rm.title = "移除";
@@ -870,12 +873,11 @@ function renderSourceModels() {
       if (cfgEditingModel === m.id) cfgEditingModel = "";
       renderSourceModels();
     };
-    actions.appendChild(edit);
     actions.appendChild(rm);
-    head.appendChild(actions);
-    item.appendChild(head);
+    item.appendChild(modelItemHead(m.id, { tags, actions }));
     // 票 #210：每个模型一行并发上限（AC-1）+ 占用/上限/排队展示（AC-2）。
     item.appendChild(modelLimitRow(source.id, m.id));
+    // 票 #441 AC-2：能力编辑由「点条目本身」展开（入口不再是 ⚙ 按钮）。
     if (cfgEditingModel === m.id) item.appendChild(modelCapabilityEditor(m));
     box.appendChild(item);
   }
@@ -963,17 +965,26 @@ function modelCapabilityEditor(model) {
   return wrap;
 }
 
-/** 目录下拉：过滤掉已选模型。 */
+/** 模型目录（票 #441 AC-3）：逐项列表，每项后面一个 ➕ 按钮；已添加的项不再列出。 */
 function fillModelCatalog() {
-  const sel = document.getElementById("cfg-model-select");
-  sel.innerHTML = "";
+  const box = document.getElementById("cfg-model-catalog-list");
+  if (!box) return;
+  box.innerHTML = "";
   const chosen = new Set(cfgEnabledModels.concat(cfgSourceModels.map((m) => m.id)));
-  for (const m of cfgModelsCatalog) {
-    if (chosen.has(m)) continue;
-    const o = document.createElement("option");
-    o.value = m;
-    o.textContent = m;
-    sel.appendChild(o);
+  const list = cfgModelsCatalog.filter((m) => !chosen.has(m));
+  if (list.length === 0) {
+    box.appendChild(el("div", "muted", "（没有可添加的模型）"));
+    return;
+  }
+  for (const id of list) {
+    const row = el("div", "cfg-model-catalog-item");
+    row.appendChild(el("span", "cfg-model-catalog-id", id));
+    const add = el("button", "cfg-model-catalog-add", "➕");
+    add.type = "button";
+    add.title = `添加模型 ${id}`;
+    add.onclick = () => addModel(id);
+    row.appendChild(add);
+    box.appendChild(row);
   }
 }
 
@@ -999,11 +1010,10 @@ function addModel(modelId) {
   fillModelCatalog();
 }
 
-/** 选中一个来源：填表单 + 展开它的模型。 */
+/** 选中一个来源：填表单（模型配置全在右侧配置页里，左栏不再展开子模型）。 */
 function selectSource(id) {
   cfgCurrentSource = id;
   cfgNewSource = null;
-  cfgExpanded.add(id);
   cfgEditingModel = "";
   const source = sourceById(id);
   cfgEnabledModels = source ? [...sourceModelIds(source)] : [];
@@ -3672,11 +3682,6 @@ document.getElementById("source-model-add-btn").onclick = () => addModel(documen
 
 document.getElementById("source-model-add").onkeydown = (ev) => {
   if (ev.key === "Enter") { ev.preventDefault(); addModel(ev.target.value); }
-};
-
-document.getElementById("cfg-model-pick").onclick = () => {
-  const sel = document.getElementById("cfg-model-select");
-  addModel(sel.value);
 };
 
 document.getElementById("fetch-models").onclick = fetchModelCatalog;
