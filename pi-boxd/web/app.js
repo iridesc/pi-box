@@ -264,8 +264,8 @@ export function trackUnreadConversations(conversations) {
       // 切到后台时即便它还选中着，也应该标未读并提醒。
       const viewing = pageVisible && selected?.type === "conversation" && String(selected.id) === id;
       // 票 #150 AC-4 / 票 #152：待读只对「面向人类的会话」成立（唯一判据 humanIntervened）——
-      // 非人类写入覆盖写 false 后跑完不标未读（三者都不触发：桌面通知、标题角标、
-      // 左栏 ⚙ 蓝闪都由这份未读集合驱动）。
+      // 非人类写入覆盖写 false 后跑完不标未读（提醒全都不触发：完成时声音、
+      // 系统弹窗、标题角标、左栏 ⚙ 蓝闪都由这份未读集合驱动，票 #424 AC-4）。
       if (!viewing && isHumanFacingConversation(conv) && !unreadConversations.has(id)) {
         unreadConversations.add(id);
         finished.push(conv);
@@ -878,11 +878,15 @@ function activeSessionsModalSignature(derived, bubbleConvId) {
 
 
 // ── agent 回复后的提醒 ────────────────────────────────────────────────
-// 两条路并行，谁可用用谁：
-//   1) 系统通知（Notification API）：只在 HTTPS 或 localhost 下可用，
-//      内网 http://<ip>:<port> 属于非安全上下文，Chrome 直接禁用；
-//   2) 标签页标题计数（(3) 前缀）：任何环境都能用，通知不可用时靠它兜底。
-export let appPrefs = { browserNotify: "hidden" };
+// 三项独立开关（票 #424），全部由 trackUnreadConversations 的 finished 列表
+//（刚跑完且进入未读）触发，互不干扰（AC-4 / AC-5）：
+//   1) 完成时声音：WebAudio 现场合成一声「叮」（playCompletionSound）；
+//   2) 标签页未读数字：document.title 前缀 (N)（updateTitleBadge）；
+//   3) 系统弹窗（Notification API）：只在 HTTPS 或 localhost 下可用，
+//      内网 http://<ip>:<port> 属于非安全上下文，Chrome 直接禁用，
+//      不可用时靠前两项兜底。
+// 字段默认值与服务端 DEFAULT_PREFS（io.mjs）一致；浏览器通知已是二态 off|always。
+export let appPrefs = { browserNotify: "always", completionSound: true, unreadTitleBadge: true };
 
 /** appPrefs 的写入口（票 #327 拆分）：设置弹窗（系统 Tab）经此更新偏好。 */
 export function setAppPrefs(next) {
@@ -890,8 +894,10 @@ export function setAppPrefs(next) {
 }
 let notifyPermissionAsked = false;
 
+/** 二态读取（票 #424 AC-3）：只有 "off" | "always"；旧值 "hidden" 由服务端
+ *  normalizePrefs 归一化为 "off"，前端不再区分前后台。 */
 function browserNotifyMode() {
-  return appPrefs?.browserNotify ?? "hidden";
+  return appPrefs?.browserNotify === "off" ? "off" : "always";
 }
 
 /** 系统通知是否真的能发：开关不是 off、权限已授予、API 存在。 */
@@ -916,12 +922,35 @@ export async function requestNotifyPermission() {
   return { ok: false, reason: "未授予通知权限" };
 }
 
-/** 标题前缀显示未读条数；没有未读就还原成偏好的标题。 */
-function updateTitleBadge() {
+/** 标题前缀显示未读条数；没有未读就还原成偏好的标题。
+ *  票 #424 AC-2：开关关闭时标题文本保留，只是不加数字前缀。
+ *  导出给设置页（票 #424）：切换开关后立即重刷标题，不等下一次状态跃迁。 */
+export function updateTitleBadge() {
   const base = appPrefs?.appTitle || DEFAULT_APP_TITLE;
-  const count = unreadConversations.size;
+  const count = appPrefs?.unreadTitleBadge !== false ? unreadConversations.size : 0;
   const next = count > 0 ? `(${count}) ${base}` : base;
   if (document.title !== next) document.title = next;
+}
+
+/** 票 #424 AC-1：WebAudio 现场合成一声「叮」，不引入音频文件/依赖。
+ *  AudioContext 不可用或被自动播放策略拦截时静默跳过，不影响另两项提醒。 */
+function playCompletionSound() {
+  try {
+    const ctx = new AudioContext();
+    const oscillator = ctx.createOscillator();
+    const gain = ctx.createGain();
+    oscillator.type = "sine";
+    oscillator.frequency.value = 880;
+    gain.gain.setValueAtTime(0.2, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35);
+    oscillator.connect(gain);
+    gain.connect(ctx.destination);
+    oscillator.start();
+    oscillator.stop(ctx.currentTime + 0.35);
+    oscillator.onended = () => ctx.close();
+  } catch {
+    // 不可用 / 被自动播放策略拦截：静默跳过，见函数注释。
+  }
 }
 
 /** 会话标题：项目 / 助理或 Agent 名；没有就用会话标题。票 #180：助理取当前名字（老会话也显示新名字）。 */
@@ -956,12 +985,12 @@ async function conversationSummary(conv) {
   return "已回复，点开查看结果";
 }
 
-/** Agent 跑完了：按偏好弹通知，并把未读计数刷到标题上。 */
+/** Agent 跑完了（刚跑完且进入未读，AC-4）：按三项偏好开关分别触发
+ *  声音 / 标题数字 / 系统通知，三个开关互不干扰（票 #424 AC-5）。 */
 export async function notifyConversationFinished(conv) {
   updateTitleBadge();
-  const mode = browserNotifyMode();
-  if (mode === "off") return;
-  if (mode === "hidden" && document.visibilityState === "visible") return;
+  if (appPrefs?.completionSound !== false) playCompletionSound();
+  if (browserNotifyMode() === "off") return;
   if (!canUseSystemNotification()) return;
   const title = conversationNotifyTitle(conv);
   const body = await conversationSummary(conv);
