@@ -197,7 +197,11 @@ const FILE_TREE = {
   },
 };
 
-function makeFileRuntime({ selected = { type: "files", project: "demo" }, fbOverrides = {} } = {}) {
+// 票 #444 返工（F-3）：夹具**不注入** selected（默认 null，就是真实用户刚打开页面时的状态），
+// `setSelected` 也不再用空桩，而是把写入记到 calls.setSelected 里。
+// 这样任何「靠夹具注入 selected 才能通过」的假绿都会被暴露（真实链路端到端用例另见
+// inline-panel-real-chain.test.mjs，那个测试直接 import 整个前端模块图）。
+function makeFileRuntime({ fbOverrides = {}, collapsedInit = true } = {}) {
   const dom = makeDom();
   const fb = {
     project: "demo",
@@ -219,29 +223,41 @@ function makeFileRuntime({ selected = { type: "files", project: "demo" }, fbOver
     uploading: null,
     ...fbOverrides,
   };
-  const calls = { render: 0, openFilePreview: [] };
+  const calls = { render: 0, openFilePreview: [], setSelected: [], setMobilePanel: [] };
+  // fileTreeCollapsed / selected 在真实模块里都是可变 module-level 状态：夹具里同样让它们可变
+  // （不是常量、也不是注入的假 selected），toggle 的展开↔收起往返才是真的。
+  const state = { collapsed: collapsedInit, selected: null };
   globalThis.document = dom.document;
   globalThis.localStorage = { getItem: () => null, setItem() {} };
+  // selected 在真实模块里是 live binding（export let selected）；夹具用模块作用域变量 +
+  // setSelected 写入来复刻，而不是把一份快照当参数注入（注入快照正是上一版掩盖 F-1 的做法）。
   const runtime = new Function(
-    "document", "selected", "fileBrowser", "fileTreeCollapsed", "formatDateTime", "formatBytes",
-    "render", "setMobilePanel", "setSelected", "setFileTreeCollapsed", "openFilePreview",
+    "document", "fileBrowser", "formatDateTime", "formatBytes",
+    "render", "setMobilePanel", "openFilePreview",
     "pickFilesFor", "startMkdir", "startRename", "submitRename", "submitMkdir",
     "deleteFileEntry", "loadFileDir", "ensureFileBrowser", "confirm", "toggleFileBrowserDir",
-    "markdownBlock", "el",
-    filesRuntime,
+    "markdownBlock", "el", "state", "recordSetSelected",
+    `
+    let fileTreeCollapsed = state.collapsed;
+    function setFileTreeCollapsed(next) { fileTreeCollapsed = next; state.collapsed = next; }
+    let selected = state.selected;
+    function setSelected(next) { selected = next; state.selected = next; recordSetSelected(next); }
+    ${filesRuntime}
+    `,
   )(
-    dom.document, selected, fb, false, (v) => (v ? new Date(v).toISOString().slice(0, 10) : "—"), (b) => `${b} B`,
+    dom.document, fb, (v) => (v ? new Date(v).toISOString().slice(0, 10) : "—"), (b) => `${b} B`,
     () => { calls.render += 1; },
-    () => {}, () => {},
-    () => {}, (browser, path) => calls.openFilePreview.push([browser, path]),
+    (panel) => calls.setMobilePanel.push(panel),
+    (browser, path) => calls.openFilePreview.push([browser, path]),
     () => {}, () => {}, () => {}, () => {}, () => {},
     () => {}, () => {}, () => {}, () => true,
     (browser, path) => {
       if (browser.expanded.has(path)) browser.expanded.delete(path); else browser.expanded.add(path);
     },
     (text) => makeNode("div"), (tag, cls, text) => { const n = makeNode(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; },
+    state, (next) => calls.setSelected.push(next),
   );
-  return { runtime, fb, dom, calls };
+  return { runtime, fb, dom, calls, state };
 }
 
 const REPORT_GROUPS = {
@@ -263,12 +279,14 @@ const REPORT_ITEMS = {
   },
 };
 
-function makeReportRuntime({ selected = { type: "reports", project: "demo" }, selectedReport = null } = {}) {
+// 票 #444 返工（F-3）：同 makeFileRuntime —— 夹具不注入 selected（默认 null），
+// 只切片渲染函数；真实 selected 写入链路由 inline-panel-real-chain.test.mjs 端到端覆盖。
+function makeReportRuntime({ selectedReport = null } = {}) {
   const dom = makeDom();
   const reportGroupsCache = { demo: { at: Date.now(), groups: REPORT_GROUPS.groups } };
   const reportItemsCache = { "demo/daily-audit": REPORT_ITEMS["demo/daily-audit"] };
   const expanded = new Set(["demo/daily-audit"]);
-  const calls = { render: 0, openReportGroupEditor: [], selected: [] };
+  const calls = { render: 0, openReportGroupEditor: [] };
   globalThis.document = dom.document;
   globalThis.window = { open: () => {} };
   globalThis.localStorage = { getItem: () => null, setItem() {} };
@@ -285,7 +303,7 @@ function makeReportRuntime({ selected = { type: "reports", project: "demo" }, se
         "el",
         reportsRuntime,
       )(
-        dom.document, selected, reportGroupsCache, reportItemsCache, expanded,
+        dom.document, null, reportGroupsCache, reportItemsCache, expanded,
         true, false, { project: "demo" }, api.state.selectedReport,
         () => {}, () => {}, (opts) => calls.openReportGroupEditor.push(opts), () => { calls.render += 1; }, globalThis.window,
         (tag, cls, text) => { const n = makeNode(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; },
@@ -299,7 +317,7 @@ function makeReportRuntime({ selected = { type: "reports", project: "demo" }, se
         "el",
         reportsRuntime,
       )(
-        dom.document, selected, reportGroupsCache, reportItemsCache, expanded,
+        dom.document, null, reportGroupsCache, reportItemsCache, expanded,
         true, false, { project: "demo" }, api.state.selectedReport,
         () => {}, () => {}, (opts) => calls.openReportGroupEditor.push(opts), () => { calls.render += 1; }, globalThis.window,
         (tag, cls, text) => { const n = makeNode(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; },
@@ -356,6 +374,38 @@ test("AC-1：展开 / 收起由 fileTreeCollapsed 控制，根行箭头据此渲
 });
 
 // ── AC-2 ──────────────────────────────────────────────────────────────────────
+
+// 票 #444 返工（F-1）：真实链路里 toggle 必须把 selected 写成 {type:"files", project}（= 票前的
+// openProjectFiles 的语义），否则 render()/renderFilePanels 的 files 分支进不去。
+// 夹具不注入 selected（默认 null），只看 toggle 自己写不写。
+test("F-1：toggleInlineFileTree 展开写 selected={type:'files'}、收起还回项目行（夹具不注入 selected）", () => {
+  // 默认 collapsedInit=true（收起，真实默认态）。第一次 toggle = 展开。
+  const { runtime, calls, state } = makeFileRuntime();
+  assert.equal(state.selected, null, "起点未选中任何东西（夹具不注入 selected）");
+  runtime.toggleInlineFileTree("demo");
+  assert.deepEqual(calls.setSelected, [{ type: "files", project: "demo" }], "展开就写 selected=files（进门禁）");
+  assert.equal(state.collapsed, false, "展开：fileTreeCollapsed 翻成 false");
+  assert.deepEqual(calls.setMobilePanel, ["sessions"], "展开：切到第二栏");
+
+  // 第二次 toggle = 收起：把 selected 交回项目行，不把 files 留在原地。
+  runtime.toggleInlineFileTree("demo");
+  assert.equal(state.collapsed, true, "收起：fileTreeCollapsed 翻回 true");
+  assert.deepEqual(calls.setSelected.at(-1), { type: "project", project: "demo" }, "收起：回到项目行");
+});
+
+test("F-1/F-2：面板门禁 = 面板打开态（内联树未收起 + 选中项属于当前项目），不再看 selected.type", () => {
+  assert.match(filesSrc, /export function filePanelOpen\(\)/, "有文件面板打开态函数");
+  assert.match(reportsSrc, /export function reportPanelOpen\(\)/, "有报告面板打开态函数");
+  // render() 的分支改成看这两个函数（而不是 selected.type === "files"/"reports"）。
+  assert.match(source, /const filesMode = filePanelOpen\(\);/, "render() 用 filePanelOpen 判定文件模式");
+  assert.match(source, /const reportsMode = !filesMode && reportPanelOpen\(\);/, "render() 用 reportPanelOpen 判定报告模式");
+  // snapshot 的 SSE 早退分支同步改。
+  assert.match(source, /const filesPanel = filePanelOpen\(\);/, "applySnapshotDiff 用 filePanelOpen");
+  assert.doesNotMatch(source, /if \(selected\?\.type === "files" \|\| selected\?\.type === "reports"\)/, "不再用 selected.type 分流面板");
+  // 报告树的 selectReport 也必须写 selected=reports（点报告即进报告面板）。
+  assert.match(reportsSrc, /function selectReport\(project, group, item\)[\s\S]*?setSelected\(\{ type: "reports", project \}\)/, "selectReport 写 selected=reports");
+  assert.match(reportsSrc, /if \(selected\?\.type !== "reports" \|\| selected\.project !== project\) setSelected\(\{ type: "reports", project \}\)/, "toggleInlineReportTree 展开写 selected=reports");
+});
 
 test("AC-2：目录行 ⬆ ＋ ✕ / 文件行 ⬇ ✕ 全部保留；受保护目录没有 ✕", () => {
   const { runtime, fb } = makeFileRuntime();
@@ -585,7 +635,13 @@ test("AC-1/AC-4：renderFilePanels 不再把文件树画进 #session-list，只�
   assert.doesNotMatch(filesSrc, /function renderFileTree\(/, "原 renderFileTree（画进第二栏）已删除");
   // 报告面板：renderReportsPanels 走元信息 + 引导，不再把报告组列表画进第二栏。
   assert.match(reportsSrc, /renderReportMetaPanel\(listBody, project\);/, "第二栏渲染选中报告元信息");
-  assert.match(reportsSrc, /if \(selected\?\.type !== "reports"\) \{\s*reportPanelsDirty = false;\s*return;\s*\}/, "非报告模式时不动其他模式的栏");
+  // 票 #444 返工（F-2）：门禁改用面板打开态（内联树展开 + 选中项在当前项目），
+  // 不再看 selected.type（内联展开的树根本不写 selected.type 的旧语义）。
+  assert.match(reportsSrc, /if \(!reportPanelOpen\(\)\) \{\s*reportPanelsDirty = false;\s*return;\s*\}/, "非报告面板时不动其他模式的栏");
+  assert.doesNotMatch(reportsSrc, /if \(selected\?\.type !== "reports"\)/, "renderReportsPanels 不再用 selected.type 门禁");
+  assert.doesNotMatch(filesSrc, /if \(!fb \|\| selected\?\.type !== "files" \|\| selected\.project !== fb\.project\) return;/, "renderFilePanels 不再用 selected.type 门禁");
+  assert.match(filesSrc, /export function filePanelOpen\(\)/, "文件面板打开态函数存在（render/renderFilePanels 共用）");
+  assert.match(reportsSrc, /export function reportPanelOpen\(\)/, "报告面板打开态函数存在");
   assert.doesNotMatch(reportsSrc, /function renderReportsPanels\(\)[\s\S]{0,1200}for \(const group of entry\.groups\)/, "第二栏不再渲染报告组列表");
   // chrome 不再改第二栏标题。
   assert.doesNotMatch(filesSrc, /sessionsTitle\.textContent !== "文件"/, "文件模式不再改第二栏标题");

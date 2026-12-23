@@ -1,6 +1,6 @@
 // #327 拆分：报告组——左栏内联报告树（票 #444）+ 第二栏选中项元信息 + 报告阅读页（/reports）+ 报告组数据与编辑弹窗。
 
-import { REPORT_CACHE_TTL, expandedReportGroups, render, reportGroupsCache, reportItemsCache, selected } from "../app.js";
+import { REPORT_CACHE_TTL, expandedReportGroups, render, reportGroupsCache, reportItemsCache, selected, setMobilePanel, setSelected } from "../app.js";
 import { markdownBlock } from "./conversation-body.js";
 import { appendTreeGuides, treeRowPadding } from "./files.js";
 import { el, state } from "./snapshot.js";
@@ -34,12 +34,22 @@ export let selectedReport = null;
 // 和文件模式一样用 dirty 标记，只有数据/交互变化时才整块重画。
 let reportPanelsDirty = true;
 
-/** 点 `📊 报告` 根行：展开 / 收起左栏内联报告树（票 #444 AC-3）。 */
+/** 点 `📊 报告` 根行：展开 / 收起左栏内联报告树（票 #444 AC-3）。
+ *  展开即进报告面板（= 票前 openProjectReports 的语义：selected 写成 {type:"reports", project}），
+ *  否则 render()/renderReportsPanels 的 reports 分支进不去，第二栏元信息面板不会绘制；
+ *  收起则把 selected 交回项目行。 */
 export function toggleInlineReportTree(project) {
   reportBrowser.project = project;
   setReportTreeCollapsed(!reportTreeCollapsed);
-  // 收起时选中项没了落脚点，一并清掉；展开时若还选着旧的报告，保持（就是那句话）。
-  if (reportTreeCollapsed) selectedReport = null;
+  if (reportTreeCollapsed) {
+    // 收起：选中项没了落脚点，清掉；若报告面板正开着就退出回项目行。
+    selectedReport = null;
+    if (selected?.type === "reports" && selected.project === project) setSelected({ type: "project", project });
+  } else {
+    if (selected?.type !== "reports" || selected.project !== project) setSelected({ type: "reports", project });
+    setMobilePanel("sessions");
+    reportPanelsDirty = true;
+  }
   if (!reportGroupsCache[project]) loadReportGroups(project);
   for (const key of expandedReportGroups) {
     if (key.startsWith(`${project}/`) && !reportItemsCache[key]) {
@@ -80,9 +90,19 @@ export function setReportsChrome(on) {
 // 左栏只做「报告组 → 报告列表」的精简呈现：⚙ 设置 / 公开徽标保留（悬停显现，见 style.css）。
 // 缩进 / 引导线与文件树、Agent 树共用同一套（appendTreeGuides + treeRowPadding），不各做一套。
 
+/** 报告面板（左栏内联报告树 + 第二栏元信息 + 第三栏引导）当前是否在展示。
+ *  票 #444：不再靠 selected.type 门禁 —— 报告树展开且选中项属于该项目即开。 */
+export function reportPanelOpen() {
+  if (reportTreeCollapsed || !reportBrowser.project) return false;
+  return selected?.project === reportBrowser.project;
+}
+
 /** 选中某份报告（第二栏元信息面板据此显示）。 */
 function selectReport(project, group, item) {
   selectedReport = { project, group, item };
+  // 票 #444：点报告即进入报告面板（不等于双击看报告），否则第二栏元信息不绘制。
+  if (selected?.type !== "reports" || selected.project !== project) setSelected({ type: "reports", project });
+  setMobilePanel("sessions");
   reportPanelsDirty = true;
   render();
 }
@@ -240,16 +260,17 @@ function renderReportMetaPanel(listBody, project) {
 }
 
 export function renderReportsPanels() {
-  // 报告模式已经退出：只剩脏标记（loadReportGroups / loadReportItems 完成时置位）→ 不碰其他模式的栏。
-  if (selected?.type !== "reports") {
+  // 报告面板已经退出：只剩脏标记（loadReportGroups / loadReportItems 完成时置位）→ 不碰其他模式的栏。
+  if (!reportPanelOpen()) {
     reportPanelsDirty = false;
     return;
   }
   reportPanelsDirty = false;
-  const project = selected.project;
+  const project = reportBrowser.project;
+  // 换项目（换报告树）：上一份选中报告不再属于当前项目 → 归零，否则渲染会被旧选中项挡住。
+  if (selectedReport && selectedReport.project !== project) selectedReport = null;
   const listBody = document.getElementById("session-list");
   const view = document.getElementById("view");
-  if (!project) return;
 
   // ── 第二栏：选中报告元信息（票 #444 AC-4；文件树 / 报告列表已内联到左栏） ──
   renderReportMetaPanel(listBody, project);

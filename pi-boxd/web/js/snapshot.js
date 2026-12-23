@@ -2,8 +2,8 @@
 // 全局快照状态（state / agentsCache / schedulesCache）也住在这里：写入口收敛为 adoptSnapshot / applySnapshotFrame / applyResyncedSnapshot。
 
 import { SSE_DELTA_VERSION, convHistoryCache, notifyConversationFinished, prunePendingConversations, renderActiveAgentStrip, renderActiveSessionsModal, renderSessions, renderStatus, renderView, selected, trackUnreadConversations } from "../app.js";
-import { ensureFileBrowser, renderFilePanels } from "./files.js";
-import { refreshReportCachesIfStale, renderReportsPanels } from "./reports.js";
+import { ensureFileBrowser, fileBrowser, filePanelOpen, renderFilePanels } from "./files.js";
+import { refreshReportCachesIfStale, renderReportsPanels, reportPanelOpen } from "./reports.js";
 import { maybeRefreshConversationDetail, observeConversationDetailStaleness } from "./sse.js";
 import { renderTree } from "./tree.js";
 
@@ -122,17 +122,19 @@ export function applySnapshotDiff(prev, diff) {
   // 要被观察到；observe 只写 detailRefreshState、不渲染 DOM、不发请求
   // （AC-3），放在前面无副作用。
   observeConversationDetailStaleness(state, diff);
-  // 文件 / 报告视图的第二、第四栏由文件浏览器、报告面板接管：#session-list 与 #task-graph
-  // 里放的是文件树和文件预览。不能继续走下面的会话列表重绘，
-  // 否则 agent 一跑起来 SSE 每隔几秒推一次，正在看的文件就被顶掉了。
-  if (selected?.type === "files" || selected?.type === "reports") {
+  // 文件 / 报告面板（票 #444：内联展开的树 + 第二栏元信息 + 第四栏预览）自己接管
+  // #session-list 与 #task-graph；不能继续走下面的会话列表重绘，否则 agent 一跑起来
+  // SSE 每隔几秒推一次，正在看的文件就被顶掉了。是否接管由面板打开态决定（同 render()）。
+  const filesPanel = filePanelOpen();
+  const reportsPanel = !filesPanel && reportPanelOpen();
+  if (filesPanel || reportsPanel) {
     if (diff.status) renderStatus();
     if (diff.projects || diff.agents || diff.assistants || diff.reports) renderTree();
     if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
     renderActiveSessionsModal(); // 票 #96/#277：SSE 驱动弹窗实时更新
     if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
-    if (selected.type === "files") {
-      ensureFileBrowser(selected.project);
+    if (filesPanel) {
+      ensureFileBrowser(fileBrowser.project);
       renderFilePanels();
     } else {
       renderReportsPanels();

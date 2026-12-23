@@ -2,8 +2,8 @@
 // 票 #327：入口模块。全局可变状态（selected / appPrefs / 展开记忆等）与主界面渲染住这里；
 // 快照与增量渲染、项目树、文件浏览、会话正文、设置弹窗、SSE、报告组已拆到 js/ 下各职责文件。
 import { ATTACH_MAX_COUNT, conversationDetailCache, conversationRenderCache, fileExtLabel, loadConversationDetail, messageText, renderConversationBody, stickProcessLists, updateStreamingTokenRate } from "./js/conversation-body.js";
-import { ensureFileBrowser, fileBrowser, isFileDrag, loadFileDir, openFilePreview, pendingUploadDir, renderFilePanels, setFilesChrome, uploadFiles } from "./js/files.js";
-import { bootReportView, parseReportRoute, renderReportsPanels, setReportsChrome } from "./js/reports.js";
+import { ensureFileBrowser, fileBrowser, filePanelOpen, isFileDrag, loadFileDir, openFilePreview, pendingUploadDir, renderFilePanels, setFilesChrome, uploadFiles } from "./js/files.js";
+import { bootReportView, parseReportRoute, renderReportsPanels, reportPanelOpen, setReportsChrome } from "./js/reports.js";
 import { maintenanceStepLabel, formatBytes } from "./js/settings.js";
 import { adoptSnapshot, agentsCache, el, isActiveConversationStatus, preserveSnapshotUnderMaintenance, rememberStaticVersions, schedulesCache, state } from "./js/snapshot.js";
 import { noteConversationDetailLoaded, refreshConversationDetail, startEventStream } from "./js/sse.js";
@@ -559,8 +559,10 @@ export function render() {
     saveUnread();
     updateTitleBadge();
   }
-  const filesMode = selected?.type === "files";
-  const reportsMode = selected?.type === "reports";
+  // 票 #444：文件 / 报告面板不再靠 selected.type 门禁（内联展开的树根本身就是入口），
+  // 看“面板是否开着”的状态函数（树未收起 + 选中项在当前项目）。
+  const filesMode = filePanelOpen();
+  const reportsMode = !filesMode && reportPanelOpen();
   setFilesChrome(filesMode);
   setReportsChrome(reportsMode);
   renderStatus();
@@ -570,8 +572,8 @@ export function render() {
   if (filesMode) {
     // 文件模式（票 #444）：文件树已内联到左栏（renderTree 内画）；这里只由
     // renderFilePanels 管第二栏元信息 + 第四栏预览。SSE 周期刷新不重绘整树，
-    // 避免丢滚动位置和图片重载。
-    ensureFileBrowser(selected.project);
+    // 避免丢滚动位置和图片重载。ensureFileBrowser 幂等（fileBrowser 已为该项目的实例）。
+    ensureFileBrowser(fileBrowser.project);
     renderFilePanels();
     return;
   }

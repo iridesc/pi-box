@@ -1,7 +1,7 @@
 // #327 拆分：文件浏览与预览——第二栏文件树 / 第四栏预览、上传（含拖拽）。
 // 从 web/app.js 原样搬出（票 #327 纯搬家），逻辑不变。
 
-import { formatDateTime, render, selected, setMobilePanel } from "../app.js";
+import { formatDateTime, render, selected, setMobilePanel, setSelected } from "../app.js";
 import { markdownBlock } from "./conversation-body.js";
 import { formatBytes } from "./settings.js";
 import { el } from "./snapshot.js";
@@ -173,6 +173,8 @@ export function toggleFileBrowserDir(fb, path) {
 
 export async function openFilePreview(fb, path) {
   setMobilePanel("tasks");
+  // 票 #444：点文件要能进文件面板（如从刷新按钮 / 重试进来时 selected 还没指向 files）。
+  if (selected?.type !== "files" || selected.project !== fb.project) setSelected({ type: "files", project: fb.project });
   fb.selected = path;
   fb.currentDir = parentDirOf(path);
   fb.preview = null;
@@ -263,9 +265,17 @@ export function setFilesChrome(on) {
   download.href = fileBrowser?.selected ? rawFileUrl(fileBrowser.project, fileBrowser.selected, true) : "#";
 }
 
+/** 文件面板（左栏内联文件树 + 第二栏元信息 + 第四栏预览）当前是否在展示。
+ *  票 #444：内联树根就是入口，不再靠 selected.type 门禁 —— 树展开且当前选中项属于本项目即开。 */
+export function filePanelOpen() {
+  const fb = fileBrowser;
+  if (!fb || fileTreeCollapsed) return false;
+  return selected?.project === fb.project;
+}
+
 export function renderFilePanels() {
   const fb = fileBrowser;
-  if (!fb || selected?.type !== "files" || selected.project !== fb.project) return;
+  if (!filePanelOpen()) return;
   // 左栏文件树由 renderTree（tree.js）内联重画；这里只管第四栏预览 + 第二栏元信息。
   // treeDirty 时不能直接调 render()（render → renderFilePanels 会重入），用一次微任务调度。
   if (fb.treeDirty) {
@@ -360,11 +370,18 @@ export function fileTreeRootOps(fb, project) {
   return ops;
 }
 
-/** 点 `🗄️ 文件` 行：展开 / 收起左栏内联文件树（票 #444 AC-1）。 */
+/** 点 `🗄️ 文件` 行：展开 / 收起左栏内联文件树（票 #444 AC-1）。
+ *  展开即进文件面板（= 票前 openProjectFiles 的语义：selected 写成 {type:"files", project}），
+ *  否则 render()/renderFilePanels 的 files 分支进不去，第二栏元信息与第四栏预览不会绘制；
+ *  收起则把 selected 交回项目行（View 回空态，不再画文件预览）。 */
 export function toggleInlineFileTree(project) {
   const fb = fileBrowser?.project === project ? fileBrowser : ensureFileBrowser(project);
   setFileTreeCollapsed(!fileTreeCollapsed);
-  if (!fileTreeCollapsed) {
+  if (fileTreeCollapsed) {
+    if (selected?.type === "files" && selected.project === project) setSelected({ type: "project", project });
+  } else {
+    if (selected?.type !== "files" || selected.project !== project) setSelected({ type: "files", project });
+    setMobilePanel("sessions");
     fb.treeDirty = true;
     fb.metaDirty = true;
   }
