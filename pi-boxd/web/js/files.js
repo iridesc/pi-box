@@ -35,6 +35,13 @@ export let fileBrowser = null;
 // 再次进入必须强制重画一次，否则 dirty 标记为 false 会导致面板空白。
 let filesModeMounted = false;
 
+// 展开左栏内联树时的互斥回调（票 #444 返工 F-5）：tree.js 是唯一同时 import files.js 与
+// reports.js 的模块，互斥由它注册，files.js 不 import reports.js（避免循环依赖）。
+let onTreeExpand = null;
+export function setTreeExpandHook(hook) {
+  onTreeExpand = hook;
+}
+
 // 左栏内联文件树当前是否处于展开态（票 #444：跨刷新记住，同 expandedProjects）。
 const FILE_TREE_STORAGE_KEY = "pi-box.file-tree-expanded.v1";
 function loadFileTreeCollapsed() {
@@ -266,11 +273,15 @@ export function setFilesChrome(on) {
 }
 
 /** 文件面板（左栏内联文件树 + 第二栏元信息 + 第四栏预览）当前是否在展示。
- *  票 #444：内联树根就是入口，不再靠 selected.type 门禁 —— 树展开且当前选中项属于本项目即开。 */
+ *  票 #444 返工（verifier F-4/F-5）：门禁以 selected.type 为准（回到 base 语义）——
+ *  只有选中项是当前项目的 files 时才占第二/第四栏；点助理 / Agent / 会话行（selected 换成
+ *  actor / conversation）立刻退出文件面板，不再把用户卡在 mode-files 里；
+ *  两棵内联树同时展开时也由 selected.type 决定第二栏画哪份元信息（不再互相压制）。
+ *  树展开态只控制左栏内联子行，不决定渲染哪个面板。 */
 export function filePanelOpen() {
   const fb = fileBrowser;
-  if (!fb || fileTreeCollapsed) return false;
-  return selected?.project === fb.project;
+  if (!fb || selected?.type !== "files") return false;
+  return selected.project === fb.project;
 }
 
 export function renderFilePanels() {
@@ -380,6 +391,8 @@ export function toggleInlineFileTree(project) {
   if (fileTreeCollapsed) {
     if (selected?.type === "files" && selected.project === project) setSelected({ type: "project", project });
   } else {
+    // 票 #444 返工（F-5）：两棵内联树互斥 —— 展开文件树即收起报告树（onTreeExpand 由 tree.js 注册）。
+    onTreeExpand?.();
     if (selected?.type !== "files" || selected.project !== project) setSelected({ type: "files", project });
     setMobilePanel("sessions");
     fb.treeDirty = true;

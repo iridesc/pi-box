@@ -359,3 +359,95 @@ test("F-2：真实链路 —— 点 `📊 报告` 行展开内联报告树，点
   assert.equal(reports.reportTreeCollapsed, true, "再点收起");
   assert.equal(app.selected?.type, "project", "收起后回到项目视图");
 });
+
+test("F-4：树展开时点助理 / Agent 行 → 退出文件（报告）面板，会话列表与正文可见", async () => {
+  // 展开文件树（进入文件面板）。
+  clickNode(findAll(dom.getElementById("tree"), "tree-files")[0]);
+  await wait(60);
+  assert.equal(app.selected?.type, "files", "起点在文件面板");
+  assert.equal(files.filePanelOpen(), true, "filePanelOpen() 为真");
+
+  // 点「助理」行（tree.js: aNode.onclick 只 setSelected({type:actor})，不收起树）。
+  const assistantRow = findAll(dom.getElementById("tree"), "tree-assistant")[0];
+  assert.ok(assistantRow, "左栏渲染了助理行");
+  clickNode(assistantRow);
+  await wait(60);
+
+  assert.equal(app.selected?.type, "actor", "selected 换成 actor（助理）");
+  // 面板门禁以 selected.type 为准（base 语义）：文件面板必须退出。
+  assert.equal(files.filePanelOpen(), false, "点助理行后文件面板退出（门禁看 selected.type）");
+  assert.equal(dom.body.classList.contains("mode-files"), false, "body 不再带 mode-files（#panel-view 不被藏）");
+  // 文件树展开态仍保留在左栏（树展开只控制子行，不决定渲染哪个面板）。
+  assert.equal(files.fileTreeCollapsed, false, "左栏内联树保持展开");
+  // 第二栏回到会话列表（而不是文件元信息面板）；第三栏是 actor 视图。
+  const sessionsPanel = dom.getElementById("session-list");
+  assert.equal(findAll(sessionsPanel, "file-meta-panel").length, 0, "第二栏不再是文件元信息面板");
+  const view = dom.getElementById("view");
+  assert.notEqual(view.className, "view-report", "第三栏不是报告引导页");
+  assert.equal(view.textContent, "选择一个会话", "第三栏回到 actor 视图（可见会话列表等待选）");
+
+  // 报告树展开后点助理行同理：退出报告面板。
+  clickNode(findAll(dom.getElementById("tree"), "tree-reports")[0]);
+  await wait(60);
+  assert.equal(app.selected?.type, "reports", "点 📊 报告 进入报告面板");
+  assert.equal(reports.reportPanelOpen(), true);
+  clickNode(findAll(dom.getElementById("tree"), "tree-assistant")[0]);
+  await wait(60);
+  assert.equal(reports.reportPanelOpen(), false, "点助理行后报告面板退出");
+  assert.equal(dom.body.classList.contains("mode-reports"), false, "body 不再带 mode-reports");
+  assert.notEqual(dom.getElementById("view").className, "view-report", "第三栏不再是报告引导页");
+
+  // 清尾：把两棵树收起，回到项目视图。
+  if (!reports.reportTreeCollapsed) {
+    clickNode(findAll(dom.getElementById("tree"), "tree-reports")[0]);
+    await wait(60);
+  }
+  if (!files.fileTreeCollapsed) {
+    clickNode(findAll(dom.getElementById("tree"), "tree-files")[0]);
+    await wait(60);
+  }
+  app.setSelected({ type: "project", project: "demo" });
+  app.render();
+});
+
+test("F-5：两棵内联树互斥 —— 展开报告树收起文件树；点报告第二栏是报告元信息", async () => {
+  app.setSelected({ type: "project", project: "demo" });
+  app.render();
+  // 先展开文件树，再展开报告树。
+  clickNode(findAll(dom.getElementById("tree"), "tree-files")[0]);
+  await wait(60);
+  assert.equal(files.fileTreeCollapsed, false, "文件树已展开");
+  clickNode(findAll(dom.getElementById("tree"), "tree-reports")[0]);
+  await wait(60);
+  assert.equal(files.fileTreeCollapsed, true, "展开报告树 → 文件树互斥收起");
+  assert.equal(reports.reportTreeCollapsed, false, "报告树已展开");
+
+  // 展开报告组 → 点报告 → 第二栏必须是报告元信息（不是文件元信息空态）。
+  // 前面用例可能已把该组留在展开态（expandedReportGroups 是模块级状态）：未展开才点。
+  if (findAll(dom.getElementById("tree"), "report-item-row").length === 0) {
+    clickNode(findAll(dom.getElementById("tree"), "report-group-row")[0]);
+    await wait(60);
+  }
+  clickNode(findAll(dom.getElementById("tree"), "report-item-row")[0]);
+  await wait(60);
+  assert.equal(files.filePanelOpen(), false, "报告选中时文件面板不开");
+  assert.equal(reports.reportPanelOpen(), true, "报告面板开着");
+  const panel = dom.getElementById("session-list").children[0];
+  assert.ok(panel?.className.includes("report-meta-panel"), "第二栏是报告元信息面板（不是 file-meta-panel）");
+  assert.equal(findAll(dom.getElementById("session-list"), "file-meta-panel").length, 0, "无文件元信息面板");
+  assert.equal(panel.children[0].textContent, "12-20 审计", "标题是选中报告名");
+
+  // 反向：展开文件树 → 报告树互斥收起。
+  clickNode(findAll(dom.getElementById("tree"), "tree-files")[0]);
+  await wait(60);
+  assert.equal(reports.reportTreeCollapsed, true, "展开文件树 → 报告树互斥收起");
+  assert.equal(files.fileTreeCollapsed, false, "文件树已展开");
+  assert.equal(app.selected?.type, "files", "选中项换成 files");
+  assert.ok(dom.getElementById("session-list").children[0]?.className.includes("file-meta-panel"), "第二栏是文件元信息面板");
+
+  // 清尾。
+  clickNode(findAll(dom.getElementById("tree"), "tree-files")[0]);
+  await wait(60);
+  app.setSelected({ type: "project", project: "demo" });
+  app.render();
+});

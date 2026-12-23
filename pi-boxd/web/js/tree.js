@@ -1,10 +1,19 @@
 // #327 拆分：项目树与实体图标——第一栏项目树渲染 + emoji 实体图标的读取 / 保存 / 选择器。
 
 import { actorStatusDotPresentation, assistantDisplayNameFor, expandedProjects, openProjectSettings, render, saveExpandedProjects, selected, setMobilePanel, setSelected, unreadConversations } from "../app.js";
-import { appendTreeGuides, fileBrowser, fileTreeCollapsed, fileTreeRootOps, renderFileTreeInline, toggleInlineFileTree, treeRowPadding } from "./files.js";
-import { reportBrowser, renderReportTreeInline, reportTreeCollapsed, toggleInlineReportTree } from "./reports.js";
+import { appendTreeGuides, fileBrowser, fileTreeCollapsed, fileTreeRootOps, renderFileTreeInline, setFileTreeCollapsed, setTreeExpandHook as setFileTreeExpandHook, toggleInlineFileTree, treeRowPadding } from "./files.js";
+import { reportBrowser, renderReportTreeInline, reportTreeCollapsed, setReportTreeCollapsed, setTreeExpandHook as setReportTreeExpandHook, toggleInlineReportTree } from "./reports.js";
 import { openAgentEditor, openAssistantEditor } from "./settings.js";
 import { agentsCache, el, state } from "./snapshot.js";
+
+// 票 #444 返工（F-5）：左栏两棵内联树互斥 —— 展开其中一棵就收起另一棵。
+// 本模块是唯一同时 import files.js 与 reports.js 的地方，互斥钩子在这里注册。
+setFileTreeExpandHook(() => {
+  if (!reportTreeCollapsed) setReportTreeCollapsed(true);
+});
+setReportTreeExpandHook(() => {
+  if (!fileTreeCollapsed) setFileTreeCollapsed(true);
+});
 
 /** actor 行状态圆点元素（票 #329）：复用会话行三色样式（绿闪 / 蓝静 / 红静），
  *  带 title 与 role="img" + aria-label；无形态时返回 null（不渲染元素）。 */

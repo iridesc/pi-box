@@ -5,6 +5,12 @@ import { markdownBlock } from "./conversation-body.js";
 import { appendTreeGuides, treeRowPadding } from "./files.js";
 import { el, state } from "./snapshot.js";
 
+// 展开左栏内联树时的互斥回调（票 #444 返工 F-5）：与 files.js 同形，注册方在 tree.js。
+let onTreeExpand = null;
+export function setTreeExpandHook(hook) {
+  onTreeExpand = hook;
+}
+
 // 左栏内联报告树当前是否处于展开态（票 #444：跨刷新记住，同 expandedProjects）。
 const REPORT_TREE_STORAGE_KEY = "pi-box.report-tree-expanded.v1";
 function loadReportTreeCollapsed() {
@@ -36,8 +42,9 @@ let reportPanelsDirty = true;
 
 /** 点 `📊 报告` 根行：展开 / 收起左栏内联报告树（票 #444 AC-3）。
  *  展开即进报告面板（= 票前 openProjectReports 的语义：selected 写成 {type:"reports", project}），
- *  否则 render()/renderReportsPanels 的 reports 分支进不去，第二栏元信息面板不会绘制；
- *  收起则把 selected 交回项目行。 */
+ *  收起则把 selected 交回项目行。
+ *  票 #444 返工（F-5）：两棵内联树互斥 —— 展开报告树即收起文件树（树展开态只控制
+ *  左栏子行；第二栏画哪份元信息由 selected.type 决定）。 */
 export function toggleInlineReportTree(project) {
   reportBrowser.project = project;
   setReportTreeCollapsed(!reportTreeCollapsed);
@@ -46,6 +53,8 @@ export function toggleInlineReportTree(project) {
     selectedReport = null;
     if (selected?.type === "reports" && selected.project === project) setSelected({ type: "project", project });
   } else {
+    // 两棵内联树互斥：展开报告树即收起文件树（onTreeExpand 由 tree.js 注册）。
+    onTreeExpand?.();
     if (selected?.type !== "reports" || selected.project !== project) setSelected({ type: "reports", project });
     setMobilePanel("sessions");
     reportPanelsDirty = true;
@@ -91,10 +100,11 @@ export function setReportsChrome(on) {
 // 缩进 / 引导线与文件树、Agent 树共用同一套（appendTreeGuides + treeRowPadding），不各做一套。
 
 /** 报告面板（左栏内联报告树 + 第二栏元信息 + 第三栏引导）当前是否在展示。
- *  票 #444：不再靠 selected.type 门禁 —— 报告树展开且选中项属于该项目即开。 */
+ *  票 #444 返工（F-4/F-5）：门禁以 selected.type 为准（回到 base 语义）——
+ *  只有选中项是当前项目的 reports 时才占第二/第三栏；点助理 / Agent / 会话行立刻退出报告面板。 */
 export function reportPanelOpen() {
-  if (reportTreeCollapsed || !reportBrowser.project) return false;
-  return selected?.project === reportBrowser.project;
+  if (selected?.type !== "reports" || !reportBrowser.project) return false;
+  return selected.project === reportBrowser.project;
 }
 
 /** 选中某份报告（第二栏元信息面板据此显示）。 */

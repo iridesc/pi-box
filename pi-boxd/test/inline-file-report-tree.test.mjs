@@ -16,6 +16,7 @@
 // 沿用既有前端单测 seam：从源码按函数/常量名切出真实实现 + 最小假 DOM，不引入浏览器。
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { readFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -152,6 +153,7 @@ const filesRuntime = `
   ${fn("makeFileOp")}
   ${fn("fileTreeRootOps")}
   ${fn("toggleInlineFileTree")}
+  ${fn("filePanelOpen")}
   ${fn("fileRowOps")}
   ${fn("attachDirDropTarget")}
   ${fn("inlineFileInput")}
@@ -160,7 +162,7 @@ const filesRuntime = `
   ${fn("renderFileTreeInline")}
   ${fn("renderFileMetaPanel")}
   ${fn("renderFilePreview")}
-  return { fileMetaRows, fileEntryInfo, appendTreeGuides, fileRowOps, fileTreeRootOps, renderFileTreeInline, renderFileMetaPanel, toggleInlineFileTree, renderFilePreview };
+  return { fileMetaRows, fileEntryInfo, appendTreeGuides, fileRowOps, fileTreeRootOps, renderFileTreeInline, renderFileMetaPanel, toggleInlineFileTree, filePanelOpen, renderFilePreview };
 `;
 
 const reportsRuntime = `
@@ -240,8 +242,10 @@ function makeFileRuntime({ fbOverrides = {}, collapsedInit = true } = {}) {
     `
     let fileTreeCollapsed = state.collapsed;
     function setFileTreeCollapsed(next) { fileTreeCollapsed = next; state.collapsed = next; }
+    let onTreeExpand = state.onExpand ?? null;
     let selected = state.selected;
     function setSelected(next) { selected = next; state.selected = next; recordSetSelected(next); }
+    state.setSelected = setSelected;
     ${filesRuntime}
     `,
   )(
@@ -393,10 +397,13 @@ test("F-1：toggleInlineFileTree 展开写 selected={type:'files'}、收起还�
   assert.deepEqual(calls.setSelected.at(-1), { type: "project", project: "demo" }, "收起：回到项目行");
 });
 
-test("F-1/F-2：面板门禁 = 面板打开态（内联树未收起 + 选中项属于当前项目），不再看 selected.type", () => {
+test("F-1/F-2：面板门禁 = selected.type（回到 base 语义）+ 项目匹配；render/renderFilePanels 共用这两个函数", () => {
   assert.match(filesSrc, /export function filePanelOpen\(\)/, "有文件面板打开态函数");
   assert.match(reportsSrc, /export function reportPanelOpen\(\)/, "有报告面板打开态函数");
-  // render() 的分支改成看这两个函数（而不是 selected.type === "files"/"reports"）。
+  // 票 #444 返工（F-4/F-5）：门禁以 selected.type 为准（人已澄清）。
+  assert.match(filesSrc, /export function filePanelOpen\(\)\s*\{\s*const fb = fileBrowser;\s*if \(!fb \|\| selected\?\.type !== "files"\) return false;\s*return selected\.project === fb\.project;/, "filePanelOpen 以 selected.type===files 为准");
+  assert.match(reportsSrc, /export function reportPanelOpen\(\)\s*\{\s*if \(selected\?\.type !== "reports" \|\| !reportBrowser\.project\) return false;\s*return selected\.project === reportBrowser\.project;/, "reportPanelOpen 以 selected.type===reports 为准");
+  // render() 的分支改成看这两个函数（而不是内联写 selected.type === "files"/"reports"）。
   assert.match(source, /const filesMode = filePanelOpen\(\);/, "render() 用 filePanelOpen 判定文件模式");
   assert.match(source, /const reportsMode = !filesMode && reportPanelOpen\(\);/, "render() 用 reportPanelOpen 判定报告模式");
   // snapshot 的 SSE 早退分支同步改。
@@ -635,11 +642,10 @@ test("AC-1/AC-4：renderFilePanels 不再把文件树画进 #session-list，只�
   assert.doesNotMatch(filesSrc, /function renderFileTree\(/, "原 renderFileTree（画进第二栏）已删除");
   // 报告面板：renderReportsPanels 走元信息 + 引导，不再把报告组列表画进第二栏。
   assert.match(reportsSrc, /renderReportMetaPanel\(listBody, project\);/, "第二栏渲染选中报告元信息");
-  // 票 #444 返工（F-2）：门禁改用面板打开态（内联树展开 + 选中项在当前项目），
-  // 不再看 selected.type（内联展开的树根本不写 selected.type 的旧语义）。
+  // 票 #444 返工（F-2）：门禁改用面板打开态函数（内部以 selected.type 为准，见上一条断言）。
   assert.match(reportsSrc, /if \(!reportPanelOpen\(\)\) \{\s*reportPanelsDirty = false;\s*return;\s*\}/, "非报告面板时不动其他模式的栏");
-  assert.doesNotMatch(reportsSrc, /if \(selected\?\.type !== "reports"\)/, "renderReportsPanels 不再用 selected.type 门禁");
-  assert.doesNotMatch(filesSrc, /if \(!fb \|\| selected\?\.type !== "files" \|\| selected\.project !== fb\.project\) return;/, "renderFilePanels 不再用 selected.type 门禁");
+  assert.doesNotMatch(reportsSrc, /if \(selected\?\.type !== "reports"\)/, "renderReportsPanels 内联 selected.type 门禁已抽成 reportPanelOpen()");
+  assert.doesNotMatch(filesSrc, /if \(!fb \|\| selected\?\.type !== "files" \|\| selected\.project !== fb\.project\) return;/, "renderFilePanels 内联 selected.type 门禁已抽成 filePanelOpen()");
   assert.match(filesSrc, /export function filePanelOpen\(\)/, "文件面板打开态函数存在（render/renderFilePanels 共用）");
   assert.match(reportsSrc, /export function reportPanelOpen\(\)/, "报告面板打开态函数存在");
   assert.doesNotMatch(reportsSrc, /function renderReportsPanels\(\)[\s\S]{0,1200}for \(const group of entry\.groups\)/, "第二栏不再渲染报告组列表");
@@ -684,4 +690,42 @@ test("AC-4/AC-8：birthtime=0 / 无效值回退 null（不显示 1970）", () =>
   const { runtime } = makeFileRuntime();
   assert.equal(runtime.fileMetaRows({ dirs: new Map([["", { items: [{ name: "x", path: "x", type: "file", size: 1, mtime: null, birthtime: null }] }]]), preview: null }, "x")
     .find(([k]) => k === "创建时间")[1], "—", "null birthtime → 「—」");
+});
+
+// ── 返工 r3（verifier F-4/F-5） ───────────────────────────────────────────────
+
+// F-4：面板门禁以 selected.type 为准（人已澄清）—— 树展开但 selected 换成 actor/conversation
+// 时面板立刻退出（会话列表与对话正文可见），树展开态只控制左栏子行。
+test("F-4：文件/报告面板门禁看 selected.type —— 树展开但点助理/会话行时面板退出", () => {
+  const { runtime, state } = makeFileRuntime();
+  // 展开文件树（selected 写成 files）→ 面板开着。
+  runtime.toggleInlineFileTree("demo");
+  assert.equal(runtime.filePanelOpen(), true, "选中 files 时文件面板开着");
+  // 点助理行：selected 换成 actor（树不收起）。selected 是模块级 live binding，
+  // 用夹具自己的 setSelected 写（与真实 setSelected 同形）。
+  const setSel = state.setSelected;
+  setSel({ type: "actor", project: "demo", actorType: "assistant", actorName: "助理" });
+  assert.equal(state.collapsed, false, "树仍展开");
+  assert.equal(runtime.filePanelOpen(), false, "selected 换成 actor → 文件面板退出（不再卡在 mode-files）");
+  // 点会话条目同理。
+  setSel({ type: "conversation", project: "demo", id: "1" });
+  assert.equal(runtime.filePanelOpen(), false, "selected 换成 conversation → 文件面板退出");
+  // 换项目：selected 属于别的项目 → 不开。
+  setSel({ type: "files", project: "other" });
+  assert.equal(runtime.filePanelOpen(), false, "别的项目的 files 不开本项目面板");
+
+  assert.match(reportsSrc, /export function reportPanelOpen\(\)\s*\{\s*if \(selected\?\.type !== "reports" \|\| !reportBrowser\.project\) return false;/, "reportPanelOpen 同样以 selected.type 为准");
+});
+
+// F-5：两棵内联树互斥 —— 展开其中一棵即收起另一棵（互斥钩子在 tree.js 注册，
+// 注册代码 + 两棵树各自调用 onTreeExpand 都从真实源码切片/正则验证）。
+test("F-5：两棵内联树互斥 —— tree.js 注册互斥钩子，toggle 展开时调用 onTreeExpand", () => {
+  const treeSrc = readFileSync(join(WEB_DIR, "js", "tree.js"), "utf8");
+  assert.ok(treeSrc.length > 0);
+  assert.match(treeSrc, /setFileTreeExpandHook\(\(\) => \{\s*if \(!reportTreeCollapsed\) setReportTreeCollapsed\(true\);\s*\}\);/, "展开文件树 → 收起报告树");
+  assert.match(treeSrc, /setReportTreeExpandHook\(\(\) => \{\s*if \(!fileTreeCollapsed\) setFileTreeCollapsed\(true\);\s*\}\);/, "展开报告树 → 收起文件树");
+  assert.match(filesSrc, /onTreeExpand\?\.\(\);/, "toggleInlineFileTree 展开时调用互斥钩子");
+  assert.match(reportsSrc, /onTreeExpand\?\.\(\);/, "toggleInlineReportTree 展开时调用互斥钩子");
+  // files.js 不 import reports.js（避免循环依赖）。
+  assert.doesNotMatch(filesSrc, /from "\.\/reports\.js"/, "files.js 不反向 import reports.js");
 });
