@@ -12,6 +12,7 @@ import {
   listProjects,
   listAgentTree,
   loadProjectIcon,
+  loadProjectReportsEnabled,
   loadAssistant,
   availableToolNames,
   toolCatalog,
@@ -49,6 +50,8 @@ export async function buildStaticBlocks() {
   const agentsByProject = {};
   const assistantByProject = {};
   const projectIcons = {};
+  // 票 #452：报告开关随静态块下发（只下发 true，缺省即关）。
+  const projectReportsEnabled = {};
   const schedulesByProject = {};
   const runsByProject = {};
   for (const p of projects) {
@@ -56,6 +59,7 @@ export async function buildStaticBlocks() {
     agentsByProject[p] = await listAgentTree(p);
     const icon = await loadProjectIcon(p);
     if (icon) projectIcons[p] = icon;
+    if (await loadProjectReportsEnabled(p)) projectReportsEnabled[p] = true;
     assistantByProject[p] = await loadAssistant(p);
     const scheduleState = await listSchedules(p);
     schedulesByProject[p] = scheduleState.schedules;
@@ -68,7 +72,7 @@ export async function buildStaticBlocks() {
       metaAgents: await listAgentTree(META_PROJECT),
     },
     assistants: { assistantByProject },
-    icons: { projectIcons },
+    icons: { projectIcons, projectReportsEnabled },
     schedules: { schedulesByProject },
     tools: {
       availableTools: availableToolNames(),

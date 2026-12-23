@@ -182,6 +182,8 @@ test("AC-9：自定义 instructions 时提示词同样带名字；默认文案�
 });
 
 test("AC-8：报告的 actor 取助理名（不再是字面量「助理」）", async () => {
+  // 票 #452：报告工具调用时检查项目开关，这里先启用。
+  await agents.saveProjectReportsEnabled("actor-proj", true);
   // 桩 api：actorOf 只读 ConversationMeta 与助理定义。
   const stubApi = {
     conversationId: 1,

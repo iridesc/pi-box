@@ -113,15 +113,17 @@ export function renderTree() {
     filesNode.onclick = () => openProjectFiles(proj);
     root.appendChild(filesNode);
 
-    // 报告入口：和「助理 / 文件」同构 —— 左栏一行，点开在第二栏展示报告组
-    const reportsNode = el("div", "tree-item tree-reports");
-    reportsNode.classList.add("tree-level-1");
-    reportsNode.appendChild(el("span", "tree-arrow", ""));
-    reportsNode.appendChild(el("span", "tree-label", "📊 报告"));
-    if (selected?.type === "reports" && selected.project === proj) reportsNode.classList.add("selected");
-    reportsNode.onclick = () => openProjectReports(proj);
-    root.appendChild(reportsNode);
-
+    // 报告入口：和「助理 / 文件」同构 —— 左栏一行，点开在第二栏展示报告组。
+    // 票 #452：仅当项目启用了报告功能才渲染（默认关，无空占位）。
+    if (state?.projectReportsEnabled?.[proj] === true) {
+      const reportsNode = el("div", "tree-item tree-reports");
+      reportsNode.classList.add("tree-level-1");
+      reportsNode.appendChild(el("span", "tree-arrow", ""));
+      reportsNode.appendChild(el("span", "tree-label", "📊 报告"));
+      if (selected?.type === "reports" && selected.project === proj) reportsNode.classList.add("selected");
+      reportsNode.onclick = () => openProjectReports(proj);
+      root.appendChild(reportsNode);
+    }
 
     // Agent（助理的直属 + 更深层级）：按父子树缩进展示。
     // 身份用 path（相对助理根的路径）：根层 path === name，所以存量行为不变；

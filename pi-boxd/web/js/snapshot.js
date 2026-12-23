@@ -35,7 +35,7 @@ export function preserveSnapshotUnderMaintenance(prev, next) {
   for (const key of [
     "projects", "conversations",
     "agentsByProject", "metaAgents",
-    "assistantByProject", "projectIcons", "schedulesByProject", "availableTools",
+    "assistantByProject", "projectIcons", "projectReportsEnabled", "schedulesByProject", "availableTools",
   ]) {
     if (isEmptyShape(next[key]) && hasLocal(prev[key])) merged[key] = prev[key];
   }
@@ -60,6 +60,7 @@ export function diffSnapshot(prev, next) {
     status: false,
     conversations: new Set(), // 字段发生变化的会话 id
     conversationList: false, // 会话增删（会影响第二栏的列表结构）
+    reports: false, // 票 #452：报告开关变了要重绘左栏（📊 报告入口显隐）
   };
   if (!prev) {
     diff.projects = true;
@@ -76,6 +77,8 @@ export function diffSnapshot(prev, next) {
   if (!sameJson(prev.agentsByProject, next.agentsByProject)) diff.agents = true;
   // 票 #180 AC-7：助理定义（含名字）变了也要重绘树/会话列表/会话头部（改名后自动刷新）。
   if (!sameJson(prev.assistantByProject, next.assistantByProject)) diff.assistants = true;
+  // 票 #452：报告开关变化只影响左栏「📊 报告」入口的显隐。
+  if (!sameJson(prev.projectReportsEnabled, next.projectReportsEnabled)) diff.reports = true;
   // Agent / 助理运行状态变了也要重绘左栏（⚙ 转速/闪烁）
   if (!sameJson(prev.agentsStatus, next.agentsStatus)) diff.agents = true;
   if (!sameJson(prev.assistantStatus, next.assistantStatus)) diff.agents = true;
@@ -124,7 +127,7 @@ export function applySnapshotDiff(prev, diff) {
   // 否则 agent 一跑起来 SSE 每隔几秒推一次，正在看的文件就被顶掉了。
   if (selected?.type === "files" || selected?.type === "reports") {
     if (diff.status) renderStatus();
-    if (diff.projects || diff.agents || diff.assistants) renderTree();
+    if (diff.projects || diff.agents || diff.assistants || diff.reports) renderTree();
     if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
     renderActiveSessionsModal(); // 票 #96/#277：SSE 驱动弹窗实时更新
     if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
@@ -137,7 +140,7 @@ export function applySnapshotDiff(prev, diff) {
     return;
   }
   if (diff.status) renderStatus();
-  if (diff.projects || diff.agents || diff.assistants) renderTree();
+  if (diff.projects || diff.agents || diff.assistants || diff.reports) renderTree();
   if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
   renderActiveSessionsModal(); // 票 #96/#277：SSE 驱动弹窗实时更新
   // 报告数据不在快照里，靠 TTL 自己刷新（agent 刚发完报告能很快看到）。

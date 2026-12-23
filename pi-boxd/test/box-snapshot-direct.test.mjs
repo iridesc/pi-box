@@ -237,6 +237,7 @@ const FIXTURE = {
     "demo": []
   },
   "projectIcons": {},
+  "projectReportsEnabled": {},
   "metaAgents": [],
   "assistantByProject": {
     "meta": {
@@ -329,7 +330,7 @@ const FIXTURE = {
   "staticVersions": {
     "agents": "dd6bfe751df870dc",
     "assistants": "027262b40ad49283",
-    "icons": "5d12e3e569e4d2a8",
+    "icons": "bc914570578ce696",
     "schedules": "edfe813e2fdc6634",
     "tools": "38a8cca846986e36"
   }

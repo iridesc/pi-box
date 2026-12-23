@@ -2374,6 +2374,34 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
   bar.appendChild(status);
   form.appendChild(bar);
 
+  // 票 #452：报告功能开关（默认关）。改动立即保存，左栏入口与报告 API 随之生效。
+  const reportsToggle = document.createElement("input");
+  reportsToggle.type = "checkbox";
+  reportsToggle.checked = state?.projectReportsEnabled?.[oldName] === true;
+  const reportsHint = el("span", "muted", "关闭时隐藏左栏「📊 报告」入口并停用报告接口；已有报告数据保留。");
+  reportsToggle.onchange = async () => {
+    reportsToggle.disabled = true;
+    reportsHint.textContent = "正在保存…";
+    try {
+      const response = await fetch("/api/projects/reports-enabled", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project: oldName, reportsEnabled: reportsToggle.checked }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "保存失败");
+      reportsHint.textContent = "已保存，左栏报告入口随之更新。";
+      await refresh();
+    } catch (error) {
+      reportsToggle.checked = state?.projectReportsEnabled?.[oldName] === true;
+      reportsHint.textContent = `❌ ${error.message}`;
+    } finally {
+      reportsToggle.disabled = false;
+    }
+  };
+  form.appendChild(formRow("启用报告功能", reportsToggle));
+  form.appendChild(reportsHint);
+
   const scheduleSection = el("details", "project-schedules");
   scheduleSection.open = expandedProjectSchedules.has(oldName);
   scheduleSection.ontoggle = () => {
