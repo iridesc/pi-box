@@ -12,9 +12,10 @@
 // - 输出文件落 `MCP_OUTPUT_DIR`（= WORKSPACE 下，不在 DATA_DIR）——Agent 的 read 工具在业务项目
 //   会话里读 DATA_DIR 会被路径守卫拒绝（tool-path-guard.mjs），工作区内的文件则直接可读（AC-2）。
 // - 不超限时原样返回 `toLlmContent(result)`，不写文件、不改文案（AC-3）。
-// - 与 #466（outputLimits）的关系（AC-5）：outputLimits 是「可以配大」的常规上限，本模块的
-//   全局 maxOutputBytes 是兜底，两者取更严格者——这里的阈值永远夹在 pi-durable 上限以内，
-//   所以即使 outputLimits 配得更大，结果也先被本模块判超限并落盘。
+// - 与 #466（outputLimits）的关系（两票共存口径）：工具显式配了 outputLimits.maxBytes 时，
+//   该工具的兜底阈值就是 maxBytes 本身——没到配置上限不触发兜底（#466 AC-3：完整内联返回），
+//   超过时仍先写文件，避免 pi-durable 在 maxBytes 处静默截断丢全文；没配 outputLimits 的工具
+//   维持全局兜底（默认 32KB，夹在 pi-durable 默认上限以内）。
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -46,12 +47,14 @@ export function utf8Bytes(text) {
 
 /**
  * 归一化全局阈值（AC-1）：非法值（非数字 / <=0 / 非有限）回落默认（不让坏配置把兜底关掉或变成 0 字节全截）；
- * 再夹到 (0, MAX_MCP_OUTPUT_BYTES_CAP]：配置写得再大也不能超过 pi-durable 的上限（AC-5）。
+ * 再夹到 (0, cap]：默认 cap = MAX_MCP_OUTPUT_BYTES_CAP（pi-durable 默认上限减一）。
+ * 票 #466：工具显式配了 outputLimits.maxBytes 时，调用方传该工具的上限作 cap——
+ * 此时 pi-durable 的生效上限就是它，阈值不该再被默认上限夹小。
  */
-export function normalizeMcpMaxOutputBytes(value) {
+export function normalizeMcpMaxOutputBytes(value, cap = MAX_MCP_OUTPUT_BYTES_CAP) {
   const number = Number(value);
   if (!Number.isFinite(number) || number <= 0) return DEFAULT_MCP_MAX_OUTPUT_BYTES;
-  return Math.min(Math.round(number), MAX_MCP_OUTPUT_BYTES_CAP);
+  return Math.min(Math.round(number), cap);
 }
 
 /**
@@ -98,8 +101,8 @@ export async function writeMcpOutputFile({ server, tool, text, dir = MCP_OUTPUT_
  * - truncated=false 时 content 就是传入的 content（同一个数组，不做任何改写）；
  * - truncated=true 时 content 是单条 text 块，path 为完整输出文件（写入失败时为 null）。
  */
-export async function applyMcpOutputLimit({ content, server, tool, maxBytes, dir = MCP_OUTPUT_DIR }) {
-  const limit = normalizeMcpMaxOutputBytes(maxBytes);
+export async function applyMcpOutputLimit({ content, server, tool, maxBytes, dir = MCP_OUTPUT_DIR, maxBytesCap = MAX_MCP_OUTPUT_BYTES_CAP }) {
+  const limit = normalizeMcpMaxOutputBytes(maxBytes, maxBytesCap);
   const { text, bytes } = mcpContentText(content);
   if (bytes <= limit) return { content, truncated: false, bytes, maxBytes: limit };
   let path;
