@@ -1730,7 +1730,9 @@ export function renderView() {
   // 增量渲染：属于当前会话的正文节点保留在 DOM 里，不摘除再挂回——
   // 摘除/挂回会丢失滚动位置，并且额外触发一次布局。
   const preserve = convKey && oldBody && oldBody.dataset.convId === convKey ? oldBody : null;
-  for (const child of [...view.children]) {
+  // 必须遍历 childNodes 而不是 children：children 只含 Element，
+  // 会漏掉 view.textContent = ... 写入的文本节点（#430 残留「选择一个会话」等）。
+  for (const child of [...view.childNodes]) {
     if (child !== keep && child !== preserve) child.remove();
   }
   if (!selected) {
