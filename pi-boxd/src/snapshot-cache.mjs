@@ -19,7 +19,6 @@ import {
   mcpCatalog,
 } from "./agents.mjs";
 import { listSchedules } from "./schedules.mjs";
-import { META_PROJECT } from "./paths.mjs";
 
 const DEFAULT_TTL_MS = 2000;
 
@@ -69,7 +68,6 @@ export async function buildStaticBlocks() {
   const blocks = {
     agents: {
       agentsByProject,
-      metaAgents: await listAgentTree(META_PROJECT),
     },
     assistants: { assistantByProject },
     icons: { projectIcons, projectReportsEnabled },

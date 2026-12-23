@@ -8,7 +8,7 @@
 //   基本信息区有「图标」行，且仅对已落盘 Agent 渲染；
 // - AC-2：renderAgentNode 的头像不再是图标编辑入口（不挂 openIconPicker，
 //   title 不写「点击修改图标」）；
-// - AC-3：元项目 Agent（scope==="meta"）在本弹窗只读展示图标，不挂可写动作；
+// - AC-3：元项目 Agent（scope==="meta"）在本弹窗也可改图标（票 #451 起与项目 Agent 同一条路径）；
 // - AC-4（前端侧）：/api/agents 保存 payload 不带 icon，不会把已自定义图标冲掉。
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -52,12 +52,13 @@ test("AC-2：renderAgentNode 的头像不再以 openIconPicker 为点击动作�
   assert.match(treeSrc, /openIconPicker\(\{[\s\S]*?title: `助理图标/, "助理图标入口保留在左栏");
 });
 
-test("AC-3：元项目 Agent 在本弹窗只读展示图标，不挂可写图标动作", () => {
-  const metaBranch = /if \(isMeta\) \{[\s\S]*?只读展示[\s\S]*?\} else \{[\s\S]*?openIconPicker/.exec(editorSrc);
-  assert.ok(metaBranch, "元项目分支只读展示，openIconPicker 仅在项目分支");
-  // 可写的 openIconPicker 调用只出现一次，且在项目（非 meta）分支里。
+test("AC-3：元项目 Agent 的图标入口在本弹窗（票 #451 起「🌐 Agents」tab 已删除）", () => {
+  // 票 #451：系统设置里的「🌐 Agents」tab 已删除，元项目 Agent 的图标改入口
+  // 与项目 Agent 统一到本弹窗（后端 /api/entities/icon 支持 scope=meta）。
+  assert.doesNotMatch(editorSrc, /if \(isMeta\) \{[\s\S]*?只读展示/, "元项目 Agent 不再只读展示图标");
+  assert.doesNotMatch(editorSrc, /系统设置 → 元项目 Agents/, "不得再指向已删除的 tab");
   const pickerCalls = editorSrc.match(/openIconPicker\(/g) ?? [];
-  assert.equal(pickerCalls.length, 1, "弹窗内只有项目分支挂图标选择器");
+  assert.equal(pickerCalls.length, 1, "弹窗内只有一个图标选择器入口（元项目与项目共用）");
 });
 
 test("AC-4（前端侧）：/api/agents 保存 payload 不带 icon，改其它字段不会冲掉图标", () => {

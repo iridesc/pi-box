@@ -2,7 +2,7 @@
 
 import { APP_ICON_MODES, DEFAULT_APP_TITLE, MASKED_API_KEY, appIconHref, appPrefs, applyBranding, cfgSettings, setCfgSettings, closeActiveSessionsModal, formRow, formatDateTime, refresh, render, requestNotifyPermission, savePrefsPatch, selected, setAppPrefs, updateTitleBadge } from "../app.js";
 import { agentsCache, el, state } from "./snapshot.js";
-import { DEFAULT_ICONS, iconButton, openIconPicker, saveEntityIcon } from "./tree.js";
+import { DEFAULT_ICONS, openIconPicker, saveEntityIcon } from "./tree.js";
 import { helpTip } from "./help-tip.js";
 
 // ── 会话模式声明（票 #284 / AC-8）：Agent 编辑弹窗的五选一下拉 ────────────────
@@ -1238,14 +1238,13 @@ async function switchSettingsTab(tab) {
   for (const btn of document.querySelectorAll(".drawer-nav-item")) {
     btn.classList.toggle("active", btn.dataset.tab === tab);
   }
-  for (const id of ["tab-models", "tab-agents", "tab-skills", "tab-mcp", "tab-maintenance", "tab-system"]) {
+  for (const id of ["tab-models", "tab-skills", "tab-mcp", "tab-maintenance", "tab-system"]) {
     document.getElementById(id).classList.toggle("hidden", id !== `tab-${tab}`);
   }
   if (tab === "models") return;
   const panel = document.getElementById(`tab-${tab}`);
   if (!settingsLoadedTabs.has(tab)) {
     settingsLoadedTabs.add(tab);
-    if (tab === "agents") await renderDrawerAgents(panel);
     if (tab === "skills") await renderDrawerSkills(panel);
     if (tab === "mcp") await renderDrawerMcp(panel);
     if (tab === "maintenance") await renderDrawerMaintenance(panel);
@@ -1387,87 +1386,6 @@ function createPromptEditor({ value }) {
   paint();
   updateCount();
   return { wrapper, count, textarea };
-}
-
-// ── 元项目 Agents Tab ──
-// 票 #158：全局 Agent 库已废除（spec #153），这里是元项目直属 Agent 的管理入口；
-// 元项目助理本身在左栏元项目的助理 ⚙ 里编辑。
-async function renderDrawerAgents(panel) {
-  panel.innerHTML = `<div class="drawer-loading">加载中…</div>`;
-  // 票 #188 AC-4：状态请求先判状态码，非 2xx 不把响应体当状态。
-  const stateRes = await fetch("/api/state").then((r) => (r.ok ? r.json() : {}));
-  const metaAgents = stateRes.metaAgents ?? [];
-  const metaName = stateRes.metaProject ?? "meta";
-  const rerender = () => renderDrawerAgents(panel);
-  panel.innerHTML = "";
-  const head = el("div", "drawer-section-head");
-  const titleBox = el("div");
-  const metaTitle = el("h3", "", "🔧 元项目 Agents");
-  metaTitle.appendChild(helpTip(`属于元项目「${metaName}」，业务项目助理看不到这里的直属 Agent；助理本身在左栏元项目助理的 ⚙ 里编辑。`));
-  titleBox.appendChild(metaTitle);
-  head.appendChild(titleBox);
-  const add = el("button", "btn-secondary", "＋ 新建元项目 Agent");
-  add.type = "button";
-  add.onclick = () => openAgentEditor({ scope: "meta", onSaved: rerender });
-  head.appendChild(add);
-  panel.appendChild(head);
-  if (metaAgents.length === 0) {
-    panel.appendChild(el("div", "muted drawer-empty", "（还没有元项目 Agent）"));
-    return;
-  }
-  const metaByPath = new Map(metaAgents.map((agent) => [agent.path, agent]));
-  const renderedMeta = new Set();
-  const renderMetaAgent = (agent, depth) => {
-    renderedMeta.add(agent.path);
-    const row = el("div", "drawer-row");
-    const left = el("div", "drawer-row-main");
-    if (depth > 1) left.style.paddingLeft = `${(depth - 1) * 16}px`;
-    const rowTitle = el("div", "drawer-row-title");
-    rowTitle.appendChild(iconButton(agent.icon || DEFAULT_ICONS.agent, "元项目 Agent · 点击修改图标", () => {
-      openIconPicker({
-        title: `元项目 Agent 图标 · ${agent.name}`,
-        current: agent.icon ?? null,
-        onPick: async (icon) => {
-          await saveEntityIcon({ kind: "agent", project: metaName, name: agent.path, scope: "meta", icon });
-          await rerender();
-        },
-      });
-    }, "agent-avatar agent-avatar-meta entity-icon-avatar"));
-    rowTitle.appendChild(el("span", "", agent.path ?? agent.name));
-    if (agent.locked) rowTitle.appendChild(el("span", "tree-tag", "🔒锁"));
-    left.appendChild(rowTitle);
-    left.appendChild(el("div", "muted drawer-row-desc", agent.instructions || "（无描述）"));
-    row.appendChild(left);
-    const actions = el("div", "drawer-row-actions");
-    const edit = el("button", "tree-settings", "✎");
-    edit.type = "button";
-    edit.title = `编辑元项目 Agent ${agent.path ?? agent.name}`;
-    edit.onclick = () => openAgentEditor({ scope: "meta", project: metaName, existing: agent, onSaved: rerender });
-    actions.appendChild(edit);
-    const del = el("button", "tree-settings drawer-danger", "🗑");
-    del.type = "button";
-    del.disabled = Boolean(agent.locked);
-    del.title = agent.locked ? "已锁定（locked=true），不可删除" : `删除元项目 Agent ${agent.path ?? agent.name}`;
-    del.onclick = async () => {
-      if (!confirm(`确认删除元项目 Agent「${agent.path ?? agent.name}」？`)) return;
-      const result = await deleteAgentWithSubtreeConfirm({ project: metaName, name: agent.name, path: agent.path, scope: "meta" });
-      if (result.error) return alert(result.error);
-      if (result.cancelled) return;
-      await refresh();
-      await rerender();
-    };
-    actions.appendChild(del);
-    row.appendChild(actions);
-    panel.appendChild(row);
-    for (const childPath of agent.children ?? []) {
-      const child = metaByPath.get(childPath);
-      if (child) renderMetaAgent(child, depth + 1);
-    }
-  };
-  for (const agent of metaAgents.filter((item) => item.parentPath === null)) renderMetaAgent(agent, 1);
-  for (const agent of metaAgents.filter((item) => !renderedMeta.has(item.path))) {
-    renderMetaAgent(agent, Math.max(1, String(agent.path ?? "").split("/").length));
-  }
 }
 
 /** 报告组多选（助理编辑器与 agent 编辑器共用）。拉不到组列表时给出引导文案，不阻塞编辑。 */
@@ -2143,31 +2061,27 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
   // 票 #330：改图标入口从左栏头像搬进本弹窗，仅已落盘的 Agent 有图标可改
   //（新建 Agent 尚未落盘，没有图标可改）。保存走既有 /api/entities/icon，
   // 不碰其它字段；保存其它字段时后端未传 icon 保留现有值，两边互不覆盖。
-  // 元项目 Agent 在本弹窗里只读展示图标（AC-3）：修改入口仍在
-  // 系统设置 → 元项目 Agents 列表（renderDrawerAgents）。
+  // 票 #451：系统设置里的「🌐 Agents」tab 已删除，元项目 Agent 的图标改入口
+  // 统一放在本弹窗（与项目 Agent 同一条路径），避免能力随 tab 一起消失。
   let iconRowControl = null;
   if (!isNew) {
     const iconTarget = existing.path ?? existing.name;
     const iconPreview = el("span", `agent-avatar agent-avatar-${scope}`, existing.icon || DEFAULT_ICONS.agent);
     iconRowControl = el("div", "agent-icon-row", "");
     iconRowControl.appendChild(iconPreview);
-    if (isMeta) {
-      iconRowControl.appendChild(helpTip("只读展示；元项目 Agent 的图标请在系统设置 → 元项目 Agents 里修改。"));
-    } else {
-      const changeIcon = el("button", "btn-secondary", "修改图标…");
-      changeIcon.type = "button";
-      changeIcon.onclick = () => {
-        openIconPicker({
-          title: `Agent 图标 · ${iconTarget}`,
-          current: existing.icon ?? null,
-          onPick: async (icon) => {
-            await saveEntityIcon({ kind: "agent", project, name: iconTarget, scope, icon });
-            iconPreview.textContent = icon || DEFAULT_ICONS.agent;
-          },
-        });
-      };
-      iconRowControl.appendChild(changeIcon);
-    }
+    const changeIcon = el("button", "btn-secondary", "修改图标…");
+    changeIcon.type = "button";
+    changeIcon.onclick = () => {
+      openIconPicker({
+        title: `Agent 图标 · ${iconTarget}`,
+        current: existing.icon ?? null,
+        onPick: async (icon) => {
+          await saveEntityIcon({ kind: "agent", project, name: iconTarget, scope, icon });
+          iconPreview.textContent = icon || DEFAULT_ICONS.agent;
+        },
+      });
+    };
+    iconRowControl.appendChild(changeIcon);
   }
 
   // toolsGroup / mcpPicker 由各模块的 render 回调填充；Skills 模块依赖 toolsGroup.refresh()，

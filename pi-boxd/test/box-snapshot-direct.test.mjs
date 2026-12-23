@@ -238,7 +238,6 @@ const FIXTURE = {
   },
   "projectIcons": {},
   "projectReportsEnabled": {},
-  "metaAgents": [],
   "assistantByProject": {
     "meta": {
       "name": null,
@@ -328,7 +327,7 @@ const FIXTURE = {
   ],
   "mcpCatalog": [],
   "staticVersions": {
-    "agents": "dd6bfe751df870dc",
+    "agents": "13f3932db91097c1",
     "assistants": "027262b40ad49283",
     "icons": "bc914570578ce696",
     "schedules": "edfe813e2fdc6634",

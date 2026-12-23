@@ -610,7 +610,6 @@ export async function boxSnapshot(harness, { staticFresh = false } = {}) {
     agentsByProject: agents.agentsByProject,
     projectIcons: icons.projectIcons,
     projectReportsEnabled: icons.projectReportsEnabled,
-    metaAgents: agents.metaAgents,
     assistantByProject: assistants.assistantByProject,
     schedulesByProject: schedules.schedulesByProject,
     availableTools: tools.availableTools,
