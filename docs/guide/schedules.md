@@ -18,4 +18,4 @@
 - 运行日志：`<项目>/.pi/schedule-logs/<任务 id>/<YYYYmmdd-HHMMSS>.log`（含命令输出与模型回答，`latest.log` 指向最近一次），单次输出上限可配（默认 20 MB）。
 - 任务定义与最近运行记录保存在 `<项目>/.pi/schedules.json`，Durable 执行状态与完整会话历史保存在 SQLite 中。没有 `command` / `llm` 字段的旧任务（只有 `prompt`）继续按「纯模型」执行，以保持兼容。
 
-任务与数据库的保留策略见 [数据清理](./data-cleanup.md)。
+任务与数据库的保留策略见 [系统维护](./data-cleanup.md)。

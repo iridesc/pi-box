@@ -189,28 +189,36 @@ test("AC-1/AC-5 端到端：注入一个坏会话 → 状态快照仍成功、�
 
 // ── AC-4：会话库定期备份（在线备份语义；可配置时间与保留期；可列出可打开）──
 
-test("AC-4：备份配置可配时间与保留期（归一化 + 到点判定）", async () => {
+test("AC-4：备份配置可配保留期（归一化 + 到点判定，时间点用系统维护的时间点）", async () => {
   const defaults = normalizeBackupConfig({});
   assert.equal(defaults.enabled, true);
-  assert.equal(defaults.autoBackupAt, "02:00");
   assert.equal(defaults.retentionDays, 7);
+  assert.equal(defaults.autoBackupAt, undefined, "备份不再自带时间点字段（票 #449）");
 
   const clamped = normalizeBackupConfig({ autoBackupAt: "99:99", retentionDays: 99999 });
-  assert.equal(clamped.autoBackupAt, "02:00", "非法时间回落默认值");
+  assert.equal(clamped.autoBackupAt, undefined, "旧 autoBackupAt 被忽略（不再使用）");
   assert.equal(clamped.retentionDays, 3650, "保留期夹紧上限");
 
-  // 到点才触发，且每天只触发一次。
-  const config = { enabled: true, autoBackupAt: "02:00" };
-  assert.equal(dueForAutoBackup(config, null, new Date("2026-05-01T01:00:00")), false);
-  assert.equal(dueForAutoBackup(config, null, new Date("2026-05-01T03:00:00")), true);
-  assert.equal(dueForAutoBackup(config, { at: new Date("2026-05-01T02:10:00").toISOString() }, new Date("2026-05-01T03:00:00")), false);
-  assert.equal(dueForAutoBackup({ enabled: false }, null, new Date("2026-05-01T03:00:00")), false);
+  // 到点才触发，且每天只触发一次；时间点唯一来源是系统维护配置。
+  const maintenance = { database: { autoMaintenance: true, autoMaintenanceAt: "02:00" } };
+  assert.equal(dueForAutoBackup({ enabled: true }, maintenance, null, new Date("2026-05-01T01:00:00")), false);
+  assert.equal(dueForAutoBackup({ enabled: true }, maintenance, null, new Date("2026-05-01T03:00:00")), true);
+  assert.equal(
+    dueForAutoBackup({ enabled: true }, maintenance, { at: new Date("2026-05-01T02:10:00").toISOString() }, new Date("2026-05-01T03:00:00")),
+    false,
+  );
+  assert.equal(dueForAutoBackup({ enabled: false }, maintenance, null, new Date("2026-05-01T03:00:00")), false, "备份自身开关关闭 → 不触发");
+  assert.equal(
+    dueForAutoBackup({ enabled: true }, { database: { autoMaintenance: false, autoMaintenanceAt: "02:00" } }, null, new Date("2026-05-01T03:00:00")),
+    false,
+    "系统维护总开关关闭 → 不触发",
+  );
 
   // 配置可保存读回。
-  const saved = await saveBackupConfig({ autoBackupAt: "04:30", retentionDays: 3 });
-  assert.equal(saved.autoBackupAt, "04:30");
+  const saved = await saveBackupConfig({ retentionDays: 3 });
+  assert.equal(saved.retentionDays, 3);
   assert.equal((await loadBackupConfig()).retentionDays, 3);
-  await saveBackupConfig({ autoBackupAt: "02:00", retentionDays: 7 });
+  await saveBackupConfig({ retentionDays: 7 });
 });
 
 test("AC-4：在线备份（不停库、不裸拷贝）→ 备份产物可列出、可打开（表可读、行数对得上）", async () => {

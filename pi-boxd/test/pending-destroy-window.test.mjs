@@ -46,9 +46,9 @@ const { initProvider, getFaux } = await import("../src/model.mjs");
 const { saveAssistantFile } = await import("../src/agents.mjs");
 const { createRoleConversation } = await import("../src/harness.mjs");
 const { boxSnapshot } = await import("../src/box-snapshot.mjs");
-const { bootRuntime, getRuntime, restartRuntime, startCleanupScheduler } = await import("../src/runtime.mjs");
+const { bootRuntime, getRuntime, restartRuntime, startMaintenanceScheduler } = await import("../src/runtime.mjs");
 const { loadPendingDestroy, markConversationDestroyed, markProjectDestroyed, cleanDestroyedProjects } = await import("../src/project-destroy.mjs");
-const { saveCleanupConfig } = await import("../src/cleanup.mjs");
+const { saveMaintenanceConfig } = await import("../src/maintenance.mjs");
 const { defineTask } = await import("@earendil-works/pi-durable");
 const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
 
@@ -243,10 +243,10 @@ test("AC-3 平台忙时调度器不触发销毁：B 不被删、账本不动、�
   const liveBefore = await liveTaskIds();
   assert.ok(liveBefore.length >= 1, "前置：平台应有活任务");
 
-  // 票 #447：调度器改为「每天到点一次」才触发物理销毁 —— 把 autoCleanAt 设为 00:00
-  // 且 lastRuns 置空，保证任意时刻都「到点且未跑过」（判定本身见 cleanup.test.mjs）。
-  await saveCleanupConfig({ database: { autoCleanAt: "00:00" }, lastRuns: { pendingDestroy: null, database: null } });
-  const scheduler = startCleanupScheduler({ intervalMs: 3_600_000 });
+  // 票 #447：调度器改为「每天到点一次」才触发物理销毁 —— 把 autoMaintenanceAt 设为 00:00
+  // 且 lastRuns 置空，保证任意时刻都「到点且未跑过」（判定本身见 maintenance.test.mjs）。
+  await saveMaintenanceConfig({ database: { autoMaintenanceAt: "00:00" }, lastRuns: { pendingDestroy: null, database: null } });
+  const scheduler = startMaintenanceScheduler({ intervalMs: 3_600_000 });
   try {
     await scheduler.tick();
   } finally {
@@ -265,12 +265,12 @@ test("AC-3 平台忙时调度器不触发销毁：B 不被删、账本不动、�
 // ── 票 #447 AC-2/AC-6：待销毁不再「记账即空闲就销毁」，未到点不动 ──────────
 test("票 #447 待销毁不再立即执行：有记录但未到点 → 调度器不触发销毁", async () => {
   live();
-  // autoCleanAt=00:00 + lastRuns.pendingDestroy 刚刚跑过 → 今天不再到点。
+  // autoMaintenanceAt=00:00 + lastRuns.pendingDestroy 刚刚跑过 → 今天不再到点。
   // 同时把 database 的 lastRuns 也置为「今天跑过」，聚焦验证待销毁路径本身。
   const justNow = new Date().toISOString();
-  await saveCleanupConfig({ database: { autoCleanAt: "00:00" }, lastRuns: { pendingDestroy: { at: justNow }, database: { at: justNow } } });
+  await saveMaintenanceConfig({ database: { autoMaintenanceAt: "00:00" }, lastRuns: { pendingDestroy: { at: justNow }, database: { at: justNow } } });
 
-  const scheduler = startCleanupScheduler({ intervalMs: 3_600_000 });
+  const scheduler = startMaintenanceScheduler({ intervalMs: 3_600_000 });
   try {
     await scheduler.tick();
   } finally {
@@ -324,9 +324,9 @@ test("AC-3 空闲且到点后下一次窗口补销毁 B（等下一次机会的�
   // 上个用例重置过账本：重新把 B 记入待销毁，验证空闲窗口补销毁。
   await markConversationDestroyed({ conversationId: roleBId });
   // 票 #447：把 pendingDestroy 的 lastRuns 置空（今天没跑过）→ 空闲且到点即触发。
-  await saveCleanupConfig({ database: { autoCleanAt: "00:00" }, lastRuns: { pendingDestroy: null } });
+  await saveMaintenanceConfig({ database: { autoMaintenanceAt: "00:00" }, lastRuns: { pendingDestroy: null } });
 
-  const scheduler = startCleanupScheduler({ intervalMs: 3_600_000 });
+  const scheduler = startMaintenanceScheduler({ intervalMs: 3_600_000 });
   try {
     await scheduler.tick();
   } finally {

@@ -1,12 +1,12 @@
 // 运行时可替换装配：Harness / Context / MCP 桥 / 定时任务调度器。
 //
-// 维护流程（数据清理）需要在**不重启容器**的前提下重建 Harness：
+// 维护流程（系统维护）需要在**不重启容器**的前提下重建 Harness：
 //   scheduler.close() → 中止运行中的任务 → harness.close()（含 Storage）
 //   → 清理 SQLite + VACUUM（此时无连接）→ 重新 createHarness() → 恢复调度
 //
 // 为了让 routes / web 层不用改成 getter，这里导出 `harness` / `context` / `mcpBridge`
 // 三个**转发 Proxy**：读取时总是取当前运行时的目标对象并绑定 this。
-import { cleanDatabase, dueForAutoClean, loadCleanupConfig, pruneAllLogs, recordCleanupRun } from "./cleanup.mjs";
+import { cleanDatabase, dueForAutoMaintenance, loadMaintenanceConfig, pruneAllLogs, recordMaintenanceRun } from "./maintenance.mjs";
 import { pruneExpiredSessions } from "./auth-sessions.mjs";
 import { DATA_DIR } from "./paths.mjs";
 import { backupDatabase, dueForAutoBackup, loadBackupConfig } from "./backup.mjs";
@@ -322,7 +322,7 @@ function maintenanceMarker() {
 }
 
 /**
- * 维护态快照：维护窗口（数据清理 / 故障恢复的运行时重建）期间 `/api/state` 与 SSE parts
+ * 维护态快照：维护窗口（系统维护 / 故障恢复的运行时重建）期间 `/api/state` 与 SSE parts
  * 通道的响应。200 + 上一份可用快照 + maintenance / recovery 信息（不是 500，也不是空壳）。
  * 没有缓存时（启动后还没成功过快照）退回空形状，但凭据 / 模型状态取 model.mjs 的进程级
  * 实时状态（票 #185 AC-2：维护期间不出现「凭据未配置」语义）。
@@ -416,40 +416,51 @@ export function startMcpWatchdog({ intervalMs = 60_000 } = {}) {
   return { close: () => { closed = true; clearInterval(timer); }, tick };
 }
 
-/** 定时清理：日志 / 登录会话过期清理（在线）+ 待销毁物理销毁 / 数据库清理（维护窗口，需空闲）。
- * 四条路径统一走同一个「每天到点一次」判定 dueForAutoClean（票 #447，同一 autoCleanAt）。 */
-export function startCleanupScheduler({ intervalMs = 60_000 } = {}) {
+/** 定时系统维护：备份（在线，先做）+ 日志 / 登录会话过期清理（在线）+ 待销毁物理销毁 / 数据库清理（维护窗口，需空闲）。
+ * 全部动作共用同一个「每天到点一次」判定 dueForAutoMaintenance（同一 autoMaintenanceAt，票 #447/#449）。 */
+export function startMaintenanceScheduler({ intervalMs = 60_000 } = {}) {
   let running = false;
   let closed = false;
   const tick = async () => {
     if (running || closed || maintenance) return;
     running = true;
     try {
-      const config = await loadCleanupConfig();
-      // 时间点唯一来源：database.autoCleanAt（票 #447 AC-3）；各路径只传自己的开关与 lastRuns.*。
+      const config = await loadMaintenanceConfig();
+      // 时间点唯一来源：database.autoMaintenanceAt（票 #447 AC-3 / #449）；各路径只传自己的开关与 lastRuns.*。
+
+      // 备份（在线，先于一切清理动作）：备份是清理前的快照，顺序不能反（票 #449 AC-2）。
+      const backupConfig = await loadBackupConfig();
+      if (dueForAutoBackup(backupConfig, config, backupConfig.lastRun)) {
+        try {
+          const record = await backupDatabase();
+          console.log(`[maintenance] 已备份会话库：${record.name}（${(record.bytes / 1024).toFixed(1)} KB）`);
+        } catch (error) {
+          console.error("[maintenance] 自动备份失败:", error?.message ?? error);
+        }
+      }
 
       // 日志：每天到点按规则清理一次（在线、无中断）。
-      if (dueForAutoClean({ autoClean: config.logs.autoPrune, autoCleanAt: config.database.autoCleanAt }, config.lastRuns.logs)) {
+      if (dueForAutoMaintenance({ autoMaintenance: config.logs.autoPrune, autoMaintenanceAt: config.database.autoMaintenanceAt }, config.lastRuns.logs)) {
         const result = await pruneAllLogs({ config });
         if (result.removedFiles > 0) {
-          console.log(`[cleanup] 自动清理日志：${result.removedFiles} 个文件，释放 ${(result.freedBytes / 1024 / 1024).toFixed(1)} MB`);
+          console.log(`[maintenance] 自动清理日志：${result.removedFiles} 个文件，释放 ${(result.freedBytes / 1024 / 1024).toFixed(1)} MB`);
         }
       }
 
       // 登录会话过期清理：每天到点一次（在线）；文件不存在 / 读失败不影响其它清理（票 #447 AC-7）。
-      if (dueForAutoClean({ autoClean: config.database.autoClean, autoCleanAt: config.database.autoCleanAt }, config.lastRuns.authSessions)) {
+      if (dueForAutoMaintenance({ autoMaintenance: config.database.autoMaintenance, autoMaintenanceAt: config.database.autoMaintenanceAt }, config.lastRuns.authSessions)) {
         try {
           const removed = await pruneExpiredSessions(DATA_DIR);
-          await recordCleanupRun("authSessions", { at: new Date().toISOString(), removed });
-          if (removed > 0) console.log(`[cleanup] 自动清理登录会话：删除 ${removed} 个过期条目`);
+          await recordMaintenanceRun("authSessions", { at: new Date().toISOString(), removed });
+          if (removed > 0) console.log(`[maintenance] 自动清理登录会话：删除 ${removed} 个过期条目`);
         } catch (error) {
-          console.error("[cleanup] 登录会话过期清理失败:", error?.message ?? error);
+          console.error("[maintenance] 登录会话过期清理失败:", error?.message ?? error);
         }
       }
 
       // 待销毁物理销毁与数据库清理都需要维护窗口（restartRuntime），且必须空闲。
-      const destroyDue = dueForAutoClean({ autoClean: config.database.autoClean, autoCleanAt: config.database.autoCleanAt }, config.lastRuns.pendingDestroy);
-      const dbDue = dueForAutoClean({ autoClean: config.database.autoClean, autoCleanAt: config.database.autoCleanAt }, config.lastRuns.database);
+      const destroyDue = dueForAutoMaintenance({ autoMaintenance: config.database.autoMaintenance, autoMaintenanceAt: config.database.autoMaintenanceAt }, config.lastRuns.pendingDestroy);
+      const dbDue = dueForAutoMaintenance({ autoMaintenance: config.database.autoMaintenance, autoMaintenanceAt: config.database.autoMaintenanceAt }, config.lastRuns.database);
       if (!destroyDue && !dbDue) return;
       const rt = current;
       if (!rt) return;
@@ -466,7 +477,7 @@ export function startCleanupScheduler({ intervalMs = 60_000 } = {}) {
       // 销毁窗口不触发保留期清理（票 #186 AC-5）；数据库清理留在下一个空闲窗口。
       if (destroyDue) {
         await restartRuntime({ reason: "project-destroy" });
-        await recordCleanupRun("pendingDestroy", { at: new Date().toISOString() });
+        await recordMaintenanceRun("pendingDestroy", { at: new Date().toISOString() });
         return;
       }
 
@@ -476,11 +487,11 @@ export function startCleanupScheduler({ intervalMs = 60_000 } = {}) {
         vacuum: config.database.vacuum,
       });
       console.log(
-        `[cleanup] 自动清理数据库完成：删除 ${out.result?.tasks ?? 0} 个任务、${out.result?.conversations ?? 0} 个会话，` +
+        `[maintenance] 自动清理数据库完成：删除 ${out.result?.tasks ?? 0} 个任务、${out.result?.conversations ?? 0} 个会话，` +
           `${((out.result?.sizeBefore ?? 0) / 1024 / 1024).toFixed(1)} MB → ${((out.result?.sizeAfter ?? 0) / 1024 / 1024).toFixed(1)} MB，耗时 ${out.durationMs} ms`,
       );
     } catch (error) {
-      console.error("[cleanup] 自动清理失败:", error?.message ?? error);
+      console.error("[maintenance] 自动维护失败:", error?.message ?? error);
     } finally {
       running = false;
     }
@@ -550,29 +561,6 @@ function flattenMaintenanceSnapshot() {
     mcpCatalog: tools.mcpCatalog,
     staticVersions: parts.static.versions,
   };
-}
-
-/** 会话库定期备份（票 #75）：按配置的时间每天备份一次；维护窗口内不插手。 */
-export function startBackupScheduler({ intervalMs = 60_000 } = {}) {
-  let running = false;
-  let closed = false;
-  const tick = async () => {
-    if (running || closed || maintenance) return;
-    running = true;
-    try {
-      const config = await loadBackupConfig();
-      if (!dueForAutoBackup(config, config.lastRun)) return;
-      const record = await backupDatabase();
-      console.log(`[backup] 已备份会话库：${record.name}（${(record.bytes / 1024).toFixed(1)} KB）`);
-    } catch (error) {
-      console.error("[backup] 自动备份失败:", error?.message ?? error);
-    } finally {
-      running = false;
-    }
-  };
-  const timer = setInterval(() => tick().catch(console.error), intervalMs);
-  timer.unref?.();
-  return { close: () => { closed = true; clearInterval(timer); }, tick };
 }
 
 /** 进程退出前的收尾（只停调度器，Harness 由 index.mjs 关闭）。 */

@@ -1,4 +1,4 @@
-// 数据清理单测：配置归一化 / 自动清理判定 / 日志清理 / 数据库清理
+// 系统维护单测：配置归一化 / 自动维护判定 / 旧配置迁移 / 日志清理 / 数据库清理
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 
-const root = await mkdtemp(join(tmpdir(), "pibox-cleanup-"));
+const root = await mkdtemp(join(tmpdir(), "pibox-maintenance-"));
 process.env.PI_BOX_WORKSPACE = join(root, "workspace");
 process.env.PI_BOX_PROJECTS_DIR = join(root, "workspace");
 process.env.PI_BOX_META_DIR = join(root, "meta");
@@ -15,92 +15,174 @@ await mkdir(process.env.PI_BOXD_DATA_DIR, { recursive: true });
 await mkdir(join(root, "workspace", "demo", ".pi"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
 
-const { DEFAULT_CLEANUP_CONFIG, dueForAutoClean, loadCleanupConfig, normalizeCleanupConfig, pruneAllLogs, saveCleanupConfig, cleanDatabase } =
-  await import("../src/cleanup.mjs");
+const {
+  DEFAULT_MAINTENANCE_CONFIG,
+  cleanDatabase,
+  dueForAutoMaintenance,
+  loadMaintenanceConfig,
+  normalizeMaintenanceConfig,
+  pruneAllLogs,
+  saveMaintenanceConfig,
+} = await import("../src/maintenance.mjs");
 
 test.after(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
 test("配置默认值与范围夹紧", () => {
-  const defaults = normalizeCleanupConfig({});
+  const defaults = normalizeMaintenanceConfig({});
   assert.equal(defaults.logs.retentionDays, 7);
   assert.equal(defaults.logs.maxRunBytes, 20 * 1024 * 1024);
   assert.equal(defaults.database.retentionDays, 90);
-  assert.equal(defaults.database.autoCleanAt, "03:30");
+  assert.equal(defaults.database.autoMaintenanceAt, "03:30");
   assert.equal(defaults.runs.maxEntries, 300);
 
-  const clamped = normalizeCleanupConfig({
+  const clamped = normalizeMaintenanceConfig({
     logs: { retentionDays: 9999, maxRunBytes: 1 },
-    database: { retentionDays: -5, autoCleanAt: "99:99" },
+    database: { retentionDays: -5, autoMaintenanceAt: "99:99" },
     runs: { maxEntries: 1 },
   });
   assert.equal(clamped.logs.retentionDays, 365);
   assert.equal(clamped.logs.maxRunBytes, 1024 * 1024);
   assert.equal(clamped.database.retentionDays, 0);
-  assert.equal(clamped.database.autoCleanAt, DEFAULT_CLEANUP_CONFIG.database.autoCleanAt);
+  assert.equal(clamped.database.autoMaintenanceAt, DEFAULT_MAINTENANCE_CONFIG.database.autoMaintenanceAt);
   assert.equal(clamped.runs.maxEntries, 20);
 });
 
 test("配置保存后可读回，且 lastRuns 保留", async () => {
-  await saveCleanupConfig({ logs: { retentionDays: 3 }, lastRuns: { logs: { at: "2026-01-01T00:00:00.000Z", removedFiles: 2 } } });
-  const loaded = await loadCleanupConfig();
+  await saveMaintenanceConfig({ logs: { retentionDays: 3 }, lastRuns: { logs: { at: "2026-01-01T00:00:00.000Z", removedFiles: 2 } } });
+  const loaded = await loadMaintenanceConfig();
   assert.equal(loaded.logs.retentionDays, 3);
   assert.equal(loaded.lastRuns.logs.removedFiles, 2);
   // 再次保存别的字段不应抹掉 lastRuns
-  await saveCleanupConfig({ database: { retentionDays: 30 } });
-  const again = await loadCleanupConfig();
+  await saveMaintenanceConfig({ database: { retentionDays: 30 } });
+  const again = await loadMaintenanceConfig();
   assert.equal(again.lastRuns.logs.removedFiles, 2);
   assert.equal(again.database.retentionDays, 30);
 });
 
 test("统一 due 判定（票 #447 AC-6）：到点才触发，且每天只触发一次", () => {
-  const options = { autoClean: true, autoCleanAt: "03:30" };
+  const options = { autoMaintenance: true, autoMaintenanceAt: "03:30" };
   const before = new Date("2026-05-01T02:00:00");
   const after = new Date("2026-05-01T04:00:00");
   // now < target（未到 03:30）→ 不触发
-  assert.equal(dueForAutoClean(options, null, before), false);
+  assert.equal(dueForAutoMaintenance(options, null, before), false);
   // 到点且从未跑过 → 触发
-  assert.equal(dueForAutoClean(options, null, after), true);
+  assert.equal(dueForAutoMaintenance(options, null, after), true);
   // 今天已经跑过（03:40 >= target）→ 不触发
-  assert.equal(dueForAutoClean(options, { at: new Date("2026-05-01T03:40:00").toISOString() }, after), false);
+  assert.equal(dueForAutoMaintenance(options, { at: new Date("2026-05-01T03:40:00").toISOString() }, after), false);
   // 昨天跑过 → 今天该跑
-  assert.equal(dueForAutoClean(options, { at: new Date("2026-04-30T03:40:00").toISOString() }, after), true);
-  // 开关关闭 → 不触发（日志传 logs.autoPrune，其余传 database.autoClean）
-  assert.equal(dueForAutoClean({ autoClean: false, autoCleanAt: "03:30" }, null, after), false);
+  assert.equal(dueForAutoMaintenance(options, { at: new Date("2026-04-30T03:40:00").toISOString() }, after), true);
+  // 开关关闭 → 不触发（日志传 logs.autoPrune，其余传 database.autoMaintenance）
+  assert.equal(dueForAutoMaintenance({ autoMaintenance: false, autoMaintenanceAt: "03:30" }, null, after), false);
 });
 
 test("票 #447：lastRuns 保留 pendingDestroy / authSessions 两个新键", async () => {
-  const defaults = normalizeCleanupConfig({});
+  const defaults = normalizeMaintenanceConfig({});
   assert.equal(defaults.lastRuns.pendingDestroy, null);
   assert.equal(defaults.lastRuns.authSessions, null);
-  await saveCleanupConfig({
+  await saveMaintenanceConfig({
     lastRuns: { pendingDestroy: { at: "2026-01-02T03:30:00.000Z" }, authSessions: { at: "2026-01-02T03:30:00.000Z", removed: 2 } },
   });
-  const loaded = await loadCleanupConfig();
+  const loaded = await loadMaintenanceConfig();
   assert.equal(loaded.lastRuns.pendingDestroy.at, "2026-01-02T03:30:00.000Z");
   assert.equal(loaded.lastRuns.authSessions.removed, 2);
   // 再次保存其它字段不应抹掉新键
-  await saveCleanupConfig({ logs: { retentionDays: 5 } });
-  const again = await loadCleanupConfig();
+  await saveMaintenanceConfig({ logs: { retentionDays: 5 } });
+  const again = await loadMaintenanceConfig();
   assert.equal(again.lastRuns.pendingDestroy.at, "2026-01-02T03:30:00.000Z");
   assert.equal(again.lastRuns.authSessions.removed, 2);
 });
 
-test("票 #447 AC-6：四条清理路径共用同一个 due 判定（无各自复制的逻辑）", async () => {
+test("票 #447 AC-6：各条维护路径共用同一个 due 判定（无各自复制的逻辑）", async () => {
   const src = await readFile(new URL("../src/runtime.mjs", import.meta.url), "utf-8");
-  // 共用函数从 cleanup.mjs 导入；旧的「距上次 > 6 小时」硬编码判定已删除。
-  assert.match(src, /import \{[^}]*dueForAutoClean[^}]*\} from "\.\/cleanup\.mjs"/);
+  // 共用函数从 maintenance.mjs 导入；旧的「距上次 > 6 小时」硬编码判定已删除。
+  assert.match(src, /import \{[^}]*dueForAutoMaintenance[^}]*\} from "\.\/maintenance\.mjs"/);
   assert.equal(src.includes("6 * 3_600_000"), false, "6 小时硬编码判定应已删除");
   // 日志 / 登录会话 / 待销毁 / 数据库四条路径都调用同一判定，且时间点都来自
-  // config.database.autoCleanAt（唯一时间源，不再为日志/待销毁另配时间点字段）。
-  const calls = [...src.matchAll(/dueForAutoClean\(\{ autoClean: ([^,]+), autoCleanAt: config\.database\.autoCleanAt \}, config\.lastRuns\.(\w+)\)/g)];
+  // config.database.autoMaintenanceAt（唯一时间源，不再为日志/待销毁另配时间点字段）。
+  const calls = [...src.matchAll(/dueForAutoMaintenance\(\{ autoMaintenance: ([^,]+), autoMaintenanceAt: config\.database\.autoMaintenanceAt \}, config\.lastRuns\.(\w+)\)/g)];
   const byKind = Object.fromEntries(calls.map(([, , kind]) => [kind, true]));
   for (const kind of ["logs", "authSessions", "pendingDestroy", "database"]) {
-    assert.ok(byKind[kind], `lastRuns.${kind} 路径应调用共用 dueForAutoClean`);
+    assert.ok(byKind[kind], `lastRuns.${kind} 路径应调用共用 dueForAutoMaintenance`);
   }
   // 四条路径各调用一次，没有第五份判定。
   assert.equal(calls.length, 4, "应恰好四条路径调用同一判定");
+  // 票 #449：备份并入同一时间点，用同一个 due 判定（dueForAutoBackup 内部调它），且排在清理之前。
+  assert.match(src, /dueForAutoBackup\(backupConfig, config, backupConfig\.lastRun\)/);
+  const backupAt = src.indexOf("dueForAutoBackup(");
+  const logsAt = src.indexOf("pruneAllLogs({ config })");
+  assert.ok(backupAt > 0 && logsAt > backupAt, "备份必须排在日志清理之前");
+});
+
+test("票 #449 AC-3：旧 cleanup.json 迁移到 maintenance.json（旧字段名映射，旧值不丢）", async () => {
+  const dataDir = process.env.PI_BOXD_DATA_DIR;
+  const legacyPath = join(dataDir, "cleanup.json");
+  const newPath = join(dataDir, "maintenance.json");
+  // 清掉前面用例写入的新文件，放一份旧格式的配置文件。
+  await rm(newPath, { force: true });
+  await writeFile(
+    legacyPath,
+    JSON.stringify({
+      version: 1,
+      logs: { retentionDays: 11, maxRunBytes: 2 * 1024 * 1024, autoPrune: false },
+      database: { retentionDays: 30, vacuum: false, autoClean: false, autoCleanAt: "04:45" },
+      runs: { maxEntries: 42 },
+      lastRuns: { logs: { at: "2026-02-03T04:45:00.000Z", removedFiles: 7 }, database: null },
+    }),
+    "utf-8",
+  );
+
+  const migrated = await loadMaintenanceConfig();
+  // 旧值不得丢：时间点、开关、保留期、runs、lastRuns 全部保住。
+  assert.equal(migrated.database.autoMaintenanceAt, "04:45", "旧 autoCleanAt 应映射到 autoMaintenanceAt");
+  assert.equal(migrated.database.autoMaintenance, false, "旧 autoClean=false 应映射到 autoMaintenance=false");
+  assert.equal(migrated.database.retentionDays, 30);
+  assert.equal(migrated.database.vacuum, false);
+  assert.equal(migrated.logs.retentionDays, 11);
+  assert.equal(migrated.logs.maxRunBytes, 2 * 1024 * 1024);
+  assert.equal(migrated.logs.autoPrune, false);
+  assert.equal(migrated.runs.maxEntries, 42);
+  assert.equal(migrated.lastRuns.logs.removedFiles, 7);
+
+  // 新文件已生成，且里面是新字段名（不再是 autoCleanAt）。
+  const written = JSON.parse(await readFile(newPath, "utf-8"));
+  assert.equal(written.database.autoMaintenanceAt, "04:45");
+  assert.equal(written.database.autoCleanAt, undefined, "新文件不应再写旧字段名");
+  assert.equal(written.database.autoClean, undefined, "新文件不应再写旧字段名");
+  // 旧文件保留在原地（只读迁移，不删用户文件）。
+  assert.ok((await stat(legacyPath)).isFile(), "旧 cleanup.json 应保留");
+  // 再读一次走的是新文件，结果一致（不会重复迁移）。
+  assert.equal((await loadMaintenanceConfig()).database.autoMaintenanceAt, "04:45");
+});
+
+test("票 #449 AC-4：UI 的 tab id / 显示名 / 接口路径全部改成 maintenance", async () => {
+  const html = await readFile(new URL("../web/index.html", import.meta.url), "utf-8");
+  assert.match(html, /data-tab="maintenance"/, "tab id 应为 maintenance");
+  assert.match(html, /🧰 系统维护/, "tab 显示名应为 🧰 系统维护");
+  assert.match(html, /id="tab-maintenance"/, "面板 id 应为 tab-maintenance");
+  assert.equal(html.includes("cleanup"), false, "index.html 不应再有 cleanup 字样");
+
+  const settings = await readFile(new URL("../web/js/settings.js", import.meta.url), "utf-8");
+  assert.equal(settings.includes("/api/cleanup/"), false, "前端不应再调 /api/cleanup/*");
+  assert.match(settings, /\/api\/maintenance\/status/);
+  assert.match(settings, /export function maintenanceStepLabel/);
+  assert.equal(settings.includes("autoClean"), false, "前端不应再用旧字段名 autoClean");
+
+  const css = await readFile(new URL("../web/style.css", import.meta.url), "utf-8");
+  assert.match(css, /#tab-maintenance/);
+  assert.equal(css.includes("#tab-cleanup"), false, "样式里不应再有 #tab-cleanup");
+});
+
+test("票 #449 AC-1：后端不再有旧的 cleanup 符号 / 路由", async () => {
+  const routes = await readFile(new URL("../src/routes.mjs", import.meta.url), "utf-8");
+  assert.equal(routes.includes("/api/cleanup/"), false, "旧路由应全部改名");
+  for (const path of ["status", "config", "logs", "database", "orphans"]) {
+    assert.ok(routes.includes(`"/api/maintenance/${path}"`), `应存在 /api/maintenance/${path}`);
+  }
+  const maintenance = await readFile(new URL("../src/maintenance.mjs", import.meta.url), "utf-8");
+  assert.equal(maintenance.includes("CLEANUP_CONFIG_FILE"), false, "旧常量名应已改名");
+  assert.match(maintenance, /MAINTENANCE_CONFIG_FILE/);
 });
 
 test("日志清理：按全局天数删除，任务级保留天数优先", async () => {
@@ -124,7 +206,7 @@ test("日志清理：按全局天数删除，任务级保留天数优先", async
     JSON.stringify({ version: 1, schedules: [{ id: "sched-keep30", log: { retentionDays: 30 } }], runs: [] }),
   );
 
-  await saveCleanupConfig({ logs: { retentionDays: 7 } });
+  await saveMaintenanceConfig({ logs: { retentionDays: 7 } });
   const result = await pruneAllLogs({ projects: [project] });
   assert.equal(result.removedFiles, 1, `应只删 1 个全局过期文件，实际 ${result.removedFiles}`);
   const exists = (p) => stat(p).then(() => true).catch(() => false);
@@ -141,7 +223,7 @@ test("保留天数为 0 时不删除日志", async () => {
   await writeFile(file, "x", "utf8");
   const past = new Date(Date.now() - 100 * 86_400_000);
   await utimes(file, past, past);
-  await saveCleanupConfig({ logs: { retentionDays: 0 } });
+  await saveMaintenanceConfig({ logs: { retentionDays: 0 } });
   const result = await pruneAllLogs({ projects: [project] });
   assert.equal(result.removedFiles, 0);
   assert.equal(await stat(file).then(() => true).catch(() => false), true);

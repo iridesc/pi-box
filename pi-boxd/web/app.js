@@ -4,7 +4,7 @@
 import { ATTACH_MAX_COUNT, conversationDetailCache, conversationRenderCache, fileExtLabel, loadConversationDetail, messageText, renderConversationBody, stickProcessLists, updateStreamingTokenRate } from "./js/conversation-body.js";
 import { ensureFileBrowser, fileBrowser, isFileDrag, loadFileDir, openFilePreview, pendingUploadDir, renderFilePanels, setFilesChrome, uploadFiles } from "./js/files.js";
 import { bootReportView, parseReportRoute, renderReportsPanels, setReportsChrome } from "./js/reports.js";
-import { cleanupStepLabel, formatBytes } from "./js/settings.js";
+import { maintenanceStepLabel, formatBytes } from "./js/settings.js";
 import { adoptSnapshot, agentsCache, el, isActiveConversationStatus, preserveSnapshotUnderMaintenance, rememberStaticVersions, schedulesCache, state } from "./js/snapshot.js";
 import { noteConversationDetailLoaded, refreshConversationDetail, startEventStream } from "./js/sse.js";
 import { DEFAULT_ICONS, actorIcon, iconOf, renderTree } from "./js/tree.js";
@@ -590,7 +590,7 @@ export function renderStatus() {
 }
 
 /** 维护横幅（票 #188 AC-1/AC-3）：按快照里的 maintenance 标记显隐，步骤文案与清理抽屉共用
- *  cleanupStepLabel。标记消失（维护结束）后下一次快照渲染时横幅自动移除。 */
+ *  maintenanceStepLabel。标记消失（维护结束）后下一次快照渲染时横幅自动移除。 */
 function renderMaintenanceBanner() {
   const banner = document.getElementById("maintenance-banner");
   if (!banner) return;
@@ -602,7 +602,7 @@ function renderMaintenanceBanner() {
     }
     return;
   }
-  const step = m.step ? cleanupStepLabel(m.step) : "准备中";
+  const step = m.step ? maintenanceStepLabel(m.step) : "准备中";
   const recovering = m.recovering ? "，故障恢复中" : "";
   banner.textContent = `🔧 维护中（${step}）：界面显示的是最近一次可用数据${recovering}，维护结束后自动恢复。`;
   banner.classList.remove("hidden");

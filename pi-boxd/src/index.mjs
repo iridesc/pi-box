@@ -5,7 +5,7 @@ import { initProvider, refreshProvider, getUseFaux, currentModel, getHasKey } fr
 import { ensureConfigMigrated } from "./io.mjs";
 import { buildExtraRoutes } from "./routes.mjs";
 import { join } from "node:path";
-import { bootRuntime, closeScheduler, context, createSnapshotGetter, createSnapshotPartsGetter, harness, mcpBridge, startBackupScheduler, startCleanupScheduler, startMcpWatchdog } from "./runtime.mjs";
+import { bootRuntime, closeScheduler, context, createSnapshotGetter, createSnapshotPartsGetter, harness, mcpBridge, startMaintenanceScheduler, startMcpWatchdog } from "./runtime.mjs";
 import { installSessionAuth, installLoginRoutes } from "./auth.mjs";
 import { installStaticOptimizer } from "./static.mjs";
 import { installApiCompression } from "./compress.mjs";
@@ -34,17 +34,15 @@ if (migration.migrated) console.log(`[config] 已把旧版配置迁移到 versio
 await initProvider();
 await refreshProvider();
 
-// 装配运行时（Harness + 项目会话 + 定时任务调度）。数据清理后会在同进程内重建。
+// 装配运行时（Harness + 项目会话 + 定时任务调度）。系统维护后会在同进程内重建。
 await bootRuntime();
 
 // 主动恢复上次进程遗留的 generation/tool/reporter 等持久任务。
 harness.resume();
 
-// 定时清理（日志按规则在线清；数据库每天到点且空闲时执行，会短暂中断）。
-const cleanupScheduler = startCleanupScheduler();
-
-// 会话库定期备份（在线备份语义；时间与保留期可配置，见 backup.mjs）。
-const backupScheduler = startBackupScheduler();
+// 定时系统维护（备份 → 日志/登录会话清理 → 待销毁/数据库清理，全部在同一个时间点；
+// 数据库清理需空闲并会短暂中断，见 runtime.mjs）。
+const maintenanceScheduler = startMaintenanceScheduler();
 
 // 状态快照的入口（维护态 / 逐会话容错都在 createSnapshotGetter / createSnapshotPartsGetter 里，见 runtime.mjs）。
 // /api/state 走展平形状且强制重建静态块（staticFresh，保存配置后立即可见，#57 语义）；
@@ -121,8 +119,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     shuttingDown = true;
     console.log(`[shutdown] 收到 ${signal}：停止调度并中断运行中的任务`);
     closeScheduler();
-    cleanupScheduler.close();
-    backupScheduler.close();
+    maintenanceScheduler.close();
     mcpWatchdog.close();
     // 关闭 harness 会让运行中的任务收到 abort：命令进程被终止、日志收尾、状态记为 aborted。
     await Promise.race([

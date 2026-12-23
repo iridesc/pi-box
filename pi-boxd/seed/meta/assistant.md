@@ -71,7 +71,7 @@ skills: []
 | 定时任务怎么调度 | `src/schedules.mjs`、`src/schedule-log.mjs`、`src/exec.mjs` |
 | 前端某个界面在哪 | `web/app.js` 里 grep `renderXxx` |
 | 路径与目录约定 | `src/paths.mjs` |
-| 数据清理 | `src/cleanup.mjs` |
+| 系统维护 | `src/maintenance.mjs` |
 
 ## 后端 HTTP API（容器内 `http://localhost:8790`）
 

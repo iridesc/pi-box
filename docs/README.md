@@ -14,7 +14,7 @@
 | [项目与 Agent](guide/projects-agents.md) | `/workspace` 项目结构、项目助理与 Agent 层级、`sessionMode` 与 `heredity` |
 | [项目文件浏览](guide/file-browser.md) | 文件树的浏览/预览/下载/上传能力、安全边界与接口 |
 | [元项目（pi-box-expert）](guide/meta-project.md) | 平台级管理员项目的定位、能力边界与宿主机修改方式 |
-| [数据清理](guide/data-cleanup.md) | 日志与数据库保留策略、维护窗口与清理安全边界 |
+| [系统维护](guide/data-cleanup.md) | 日志与数据库保留策略、维护窗口与清理安全边界 |
 | [运维操作](guide/operations.md) | 持久化与备份、常用命令、环境变量、安全建议与隔离实例（开发验证） |
 | [大图处理](guide/image-handling.md) | 长条图切块与等比缩放规则、边长阈值与切块重叠参数 |
 | [品牌](guide/branding.md) | 自定义浏览器标签页标题与图标的界面入口、持久化与接口 |
@@ -38,7 +38,7 @@
 | 元项目（pi-box-expert）（含各小节：区别 / 工具 / 能做什么 / 使用 / 改提示词 / 加 Agent） | [meta-project.md](guide/meta-project.md) |
 | Skill 管理（含各小节：技能库 / 谁在用 / read 硬依赖 / 注入机制 / 上传与管理） | [skills.md](guide/skills.md) |
 | 项目定时任务 | [schedules.md](guide/schedules.md) |
-| 数据清理 | [data-cleanup.md](guide/data-cleanup.md) |
+| 系统维护 | [data-cleanup.md](guide/data-cleanup.md) |
 | 持久化与备份 | [operations.md](guide/operations.md#持久化与备份) |
 | 常用命令 | [operations.md](guide/operations.md#常用命令) |
 | 环境变量 | [operations.md](guide/operations.md#环境变量) |

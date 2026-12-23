@@ -1238,7 +1238,7 @@ async function switchSettingsTab(tab) {
   for (const btn of document.querySelectorAll(".drawer-nav-item")) {
     btn.classList.toggle("active", btn.dataset.tab === tab);
   }
-  for (const id of ["tab-models", "tab-agents", "tab-skills", "tab-mcp", "tab-cleanup", "tab-system"]) {
+  for (const id of ["tab-models", "tab-agents", "tab-skills", "tab-mcp", "tab-maintenance", "tab-system"]) {
     document.getElementById(id).classList.toggle("hidden", id !== `tab-${tab}`);
   }
   if (tab === "models") return;
@@ -1248,7 +1248,7 @@ async function switchSettingsTab(tab) {
     if (tab === "agents") await renderDrawerAgents(panel);
     if (tab === "skills") await renderDrawerSkills(panel);
     if (tab === "mcp") await renderDrawerMcp(panel);
-    if (tab === "cleanup") await renderDrawerCleanup(panel);
+    if (tab === "maintenance") await renderDrawerMaintenance(panel);
     if (tab === "system") await renderDrawerSystem(panel);
   }
 }
@@ -2866,7 +2866,7 @@ function openMcpForm(existing, onSaved) {
   };
 }
 
-// ── 数据清理 Tab ──
+// ── 系统维护 Tab ──
 export function formatBytes(bytes) {
   const value = Number(bytes);
   if (!Number.isFinite(value) || value <= 0) return "0 B";
@@ -2880,7 +2880,7 @@ export function formatBytes(bytes) {
   return `${size >= 100 || index === 0 ? Math.round(size) : size.toFixed(1)} ${units[index]}`;
 }
 
-export function cleanupStepLabel(step) {
+export function maintenanceStepLabel(step) {
   return (
     {
       "stopping-scheduler": "停止定时任务调度",
@@ -2894,18 +2894,18 @@ export function cleanupStepLabel(step) {
   );
 }
 
-async function renderDrawerCleanup(panel, flash) {
+async function renderDrawerMaintenance(panel, flash) {
   panel.innerHTML = `<div class="drawer-loading">加载中…</div>`;
   let status;
   try {
-    status = await (await fetch("/api/cleanup/status")).json();
+    status = await (await fetch("/api/maintenance/status")).json();
   } catch (error) {
     panel.innerHTML = `<div class="drawer-section">读取失败：${error.message}</div>`;
     return;
   }
   const { config, database, logs, maintenance } = status;
   panel.innerHTML = "";
-  if (flash) panel.appendChild(el("div", "cleanup-flash", flash));
+  if (flash) panel.appendChild(el("div", "maintenance-flash", flash));
 
   // ① 占用概览
   const sec1 = el("div", "drawer-section");
@@ -2927,15 +2927,15 @@ async function renderDrawerCleanup(panel, flash) {
   }
   sec1.appendChild(table);
   const refresh = el("button", "btn-secondary", "刷新");
-  refresh.onclick = () => renderDrawerCleanup(panel);
+  refresh.onclick = () => renderDrawerMaintenance(panel);
   sec1.appendChild(refresh);
   if (maintenance) {
-    sec1.appendChild(el("div", "cleanup-busy", `维护进行中：${cleanupStepLabel(maintenance.step)}…`));
+    sec1.appendChild(el("div", "maintenance-busy", `维护进行中：${maintenanceStepLabel(maintenance.step)}…`));
   }
   panel.appendChild(sec1);
 
   const save = async (patch, hint) => {
-    const response = await fetch("/api/cleanup/config", {
+    const response = await fetch("/api/maintenance/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
@@ -2976,7 +2976,7 @@ async function renderDrawerCleanup(panel, flash) {
   autoPrune.checked = config.logs.autoPrune !== false;
   autoPrune.onchange = () => save({ logs: { autoPrune: autoPrune.checked } });
   const autoPruneWrap = el("label", "checkbox-item");
-  autoPruneWrap.append(autoPrune, el("span", "", "按规则自动清理日志（每天到点一次，与数据库清理同一时间点，不中断服务）"));
+  autoPruneWrap.append(autoPrune, el("span", "", "按规则自动清理日志（每天到点一次，与系统维护同一时间点，不中断服务）"));
   sec2.appendChild(autoPruneWrap);
 
   const pruneBtn = el("button", "btn-secondary", "立即清理日志");
@@ -2985,7 +2985,7 @@ async function renderDrawerCleanup(panel, flash) {
     pruneBtn.disabled = true;
     logResult.className = "form-status";
     logResult.textContent = "正在清理…";
-    const response = await fetch("/api/cleanup/logs", { method: "POST" });
+    const response = await fetch("/api/maintenance/logs", { method: "POST" });
     const result = await response.json();
     pruneBtn.disabled = false;
     if (!response.ok) {
@@ -2993,7 +2993,7 @@ async function renderDrawerCleanup(panel, flash) {
       logResult.textContent = `❌ ${result.error || "清理失败"}`;
       return;
     }
-    await renderDrawerCleanup(
+    await renderDrawerMaintenance(
       panel,
       `✅ 日志清理完成：删除 ${result.result.removedFiles} 个文件，释放 ${formatBytes(result.result.freedBytes)}`,
     );
@@ -3022,19 +3022,21 @@ async function renderDrawerCleanup(panel, flash) {
   vacuumWrap.append(vacuum, el("span", "", "清理后压缩数据库（VACUUM，需要约等于库大小的临时磁盘空间）"));
   sec3.appendChild(vacuumWrap);
 
-  const autoClean = document.createElement("input");
-  autoClean.type = "checkbox";
-  autoClean.checked = config.database.autoClean !== false;
-  autoClean.onchange = () => save({ database: { autoClean: autoClean.checked } });
-  const autoCleanWrap = el("label", "checkbox-item");
-  autoCleanWrap.append(autoClean, el("span", "", "每天自动清理（仅在确认没有任务运行时执行）"));
-  sec3.appendChild(autoCleanWrap);
+  const autoMaintenance = document.createElement("input");
+  autoMaintenance.type = "checkbox";
+  autoMaintenance.checked = config.database.autoMaintenance !== false;
+  autoMaintenance.onchange = () => save({ database: { autoMaintenance: autoMaintenance.checked } });
+  const autoMaintenanceWrap = el("label", "checkbox-item");
+  autoMaintenanceWrap.append(autoMaintenance, el("span", "", "每天自动维护（备份与所有清理都在同一时间点执行，仅在确认没有任务运行时执行）"));
+  sec3.appendChild(autoMaintenanceWrap);
 
   const autoAt = document.createElement("input");
   autoAt.type = "time";
-  autoAt.value = config.database.autoCleanAt;
-  autoAt.onchange = () => save({ database: { autoCleanAt: autoAt.value } });
-  sec3.appendChild(formRow("自动清理时间", autoAt));
+  autoAt.value = config.database.autoMaintenanceAt;
+  autoAt.onchange = () => save({ database: { autoMaintenanceAt: autoAt.value } });
+  const autoAtRow = formRow("自动维护时间", autoAt);
+  autoAtRow.firstChild.appendChild(helpTip("系统维护的唯一时间点：到点后先做备份（清理前的快照），再做日志清理、待销毁与数据库清理。"));
+  sec3.appendChild(autoAtRow);
 
   const compactBtn = el("button", "btn-primary", "立即清理并压缩");
   const dbResult = el("div", "form-status");
@@ -3044,7 +3046,7 @@ async function renderDrawerCleanup(panel, flash) {
     dbResult.className = "form-status";
     dbResult.textContent = "正在清理：停止调度 → 中断任务 → 关闭 Harness → 清理压缩 → 重启…";
     try {
-      const response = await fetch("/api/cleanup/database", {
+      const response = await fetch("/api/maintenance/database", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ retentionDays: Number(dbDays.value), vacuum: vacuum.checked }),
@@ -3056,7 +3058,7 @@ async function renderDrawerCleanup(panel, flash) {
         return;
       }
       const r = result.result ?? {};
-      await renderDrawerCleanup(
+      await renderDrawerMaintenance(
         panel,
         `✅ 数据库清理完成（${result.durationMs} ms）：删除任务 ${r.tasks ?? 0}、会话 ${r.conversations ?? 0}、` +
           `消息 ${r.entries ?? 0}、提交 ${r.submissions ?? 0}、文档 ${r.documents ?? 0}；` +
@@ -3090,7 +3092,7 @@ async function renderDrawerCleanup(panel, flash) {
   const loadOrphans = async () => {
     let data;
     try {
-      const response = await fetch("/api/cleanup/orphans");
+      const response = await fetch("/api/maintenance/orphans");
       data = await response.json();
       if (!response.ok) throw new Error(data.error || "加载失败");
     } catch (error) {
@@ -3129,7 +3131,7 @@ async function renderDrawerCleanup(panel, flash) {
       orphanBtn.disabled = true;
       orphanResult.textContent = "正在清理：停调度 → 中止任务 → 离线删除 → 重启…";
       try {
-        const response = await fetch("/api/cleanup/orphans", {
+        const response = await fetch("/api/maintenance/orphans", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ conversationIds: selected }),
@@ -3143,7 +3145,7 @@ async function renderDrawerCleanup(panel, flash) {
           return;
         }
         const r = result.result ?? {};
-        await renderDrawerCleanup(
+        await renderDrawerMaintenance(
           panel,
           `✅ 孤儿会话清理完成（${result.durationMs} ms）：删除会话 ${r.conversations ?? 0}、历史条目 ${r.entries ?? 0}、文档 ${r.documents ?? 0}、任务 ${r.tasks ?? 0}` +
             ((result.rejected ?? []).length ? `；已拒绝 ${(result.rejected).length} 个（仍有未结束任务）` : ""),

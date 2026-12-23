@@ -16,7 +16,7 @@ import { listProjects } from "./agents.mjs";
 import { ConversationMeta } from "./conversation-meta.mjs";
 import { scanAllConversations } from "./conversation-scan.mjs";
 
-// 待销毁清单：与 cleanup.json 同风格的持久化文件（0600，tmp+rename 原子写）。
+// 待销毁清单：与 maintenance.json 同风格的持久化文件（0600，tmp+rename 原子写）。
 const LEDGER_PATH = join(DATA_DIR, "pending-destroy.json");
 
 /** 读取待销毁记录；文件缺失/损坏时按空处理（损坏不静默吞掉写入路径的错误，见 savePendingDestroy）。 */
