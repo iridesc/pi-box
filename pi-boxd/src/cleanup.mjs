@@ -34,6 +34,9 @@ export const DEFAULT_CLEANUP_CONFIG = {
   lastRuns: {
     logs: null,
     database: null,
+    // 待销毁物理销毁与登录会话过期清理的「上次执行时间」（票 #447：统一为每天到点一次）。
+    pendingDestroy: null,
+    authSessions: null,
   },
 };
 
@@ -84,6 +87,8 @@ export function normalizeCleanupConfig(raw) {
     lastRuns: {
       logs: source.lastRuns?.logs ?? null,
       database: source.lastRuns?.database ?? null,
+      pendingDestroy: source.lastRuns?.pendingDestroy ?? null,
+      authSessions: source.lastRuns?.authSessions ?? null,
     },
   };
 }
@@ -463,11 +468,18 @@ export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
 // ── 自动清理判定 ──────────────────────────────────────────────────────
 
 /**
- * 是否该在此时自动执行数据库清理（每天一次，到点后执行；需要空闲，由调用方判断任务是否在跑）。
+ * 「每天到点一次」的统一 due 判定（票 #447）：日志清理 / 待销毁物理销毁 / 数据库清理 /
+ * 登录会话过期清理四条路径共用这一个纯函数 —— 开关打开 + 已到 autoCleanAt 时间点 +
+ * 今天没跑过（lastRun.at < target）→ 该做。「平台是否空闲」不在这里判，由调用方决定。
+ *
+ * @param {{ autoClean: boolean, autoCleanAt?: string }} options 本路径的开关与时间点
+ *   （时间点唯一来源是 database.autoCleanAt，由调用方传入，不再各配一个）。
+ * @param {{ at?: string } | null | undefined} lastRun 本路径上次执行记录（lastRuns.* 的一项）。
+ * @param {Date} now
  */
-export function dueForAutoClean(config, lastRun, now = new Date()) {
-  if (!config?.database?.autoClean) return false;
-  const [hour, minute] = String(config.database.autoCleanAt ?? "03:30").split(":").map(Number);
+export function dueForAutoClean({ autoClean, autoCleanAt }, lastRun, now = new Date()) {
+  if (!autoClean) return false;
+  const [hour, minute] = String(autoCleanAt ?? "03:30").split(":").map(Number);
   const target = new Date(now);
   target.setHours(hour || 0, minute || 0, 0, 0);
   if (now < target) return false;

@@ -6,9 +6,11 @@
 //
 // 为了让 routes / web 层不用改成 getter，这里导出 `harness` / `context` / `mcpBridge`
 // 三个**转发 Proxy**：读取时总是取当前运行时的目标对象并绑定 this。
-import { cleanDatabase, dueForAutoClean, loadCleanupConfig, pruneAllLogs } from "./cleanup.mjs";
+import { cleanDatabase, dueForAutoClean, loadCleanupConfig, pruneAllLogs, recordCleanupRun } from "./cleanup.mjs";
+import { pruneExpiredSessions } from "./auth-sessions.mjs";
+import { DATA_DIR } from "./paths.mjs";
 import { backupDatabase, dueForAutoBackup, loadBackupConfig } from "./backup.mjs";
-import { cleanDestroyedProjects, cleanOrphanConversations, loadPendingDestroy } from "./project-destroy.mjs";
+import { cleanDestroyedProjects, cleanOrphanConversations } from "./project-destroy.mjs";
 import { reconcileOnBoot, createHarness, syncAllConfig, closeModelGate, closeToolWatchdog } from "./harness.mjs";
 import { boxSnapshot, boxSnapshotParts } from "./box-snapshot.mjs";
 import { listProjects } from "./agents.mjs";
@@ -414,7 +416,8 @@ export function startMcpWatchdog({ intervalMs = 60_000 } = {}) {
   return { close: () => { closed = true; clearInterval(timer); }, tick };
 }
 
-/** 定时清理：日志 + （可选）数据库。数据库清理要求当前没有任务在跑。 */
+/** 定时清理：日志 / 登录会话过期清理（在线）+ 待销毁物理销毁 / 数据库清理（维护窗口，需空闲）。
+ * 四条路径统一走同一个「每天到点一次」判定 dueForAutoClean（票 #447，同一 autoCleanAt）。 */
 export function startCleanupScheduler({ intervalMs = 60_000 } = {}) {
   let running = false;
   let closed = false;
@@ -423,38 +426,31 @@ export function startCleanupScheduler({ intervalMs = 60_000 } = {}) {
     running = true;
     try {
       const config = await loadCleanupConfig();
+      // 时间点唯一来源：database.autoCleanAt（票 #447 AC-3）；各路径只传自己的开关与 lastRuns.*。
 
-      // 日志：每 6 小时按规则清理一次（在线、无中断）
-      const lastLogs = config.lastRuns.logs?.at ? new Date(config.lastRuns.logs.at).getTime() : 0;
-      if (config.logs.autoPrune && Date.now() - lastLogs > 6 * 3_600_000) {
+      // 日志：每天到点按规则清理一次（在线、无中断）。
+      if (dueForAutoClean({ autoClean: config.logs.autoPrune, autoCleanAt: config.database.autoCleanAt }, config.lastRuns.logs)) {
         const result = await pruneAllLogs({ config });
         if (result.removedFiles > 0) {
           console.log(`[cleanup] 自动清理日志：${result.removedFiles} 个文件，释放 ${(result.freedBytes / 1024 / 1024).toFixed(1)} MB`);
         }
       }
 
-      // 待销毁记录的物理销毁（ADR 0004 项目删除 + ADR 0016 会话删除共用同一账本）：
-      // 只要空闲就尽快走一次维护窗口清理，不等每日到点。
-      try {
-        if ((await loadPendingDestroy()).length > 0) {
-          const rt = current;
-          if (rt) {
-            const inspection = await rt.harness.inspect(rt.context);
-            // inspect() 返回的都是未完成任务（无需再按 status 过滤；旧过滤读的字段不存在）。
-            const liveTasks = inspection?.tasks ?? [];
-            const busySubmissions = (inspection?.submissions ?? []).filter((item) => item.status === "queued" || item.status === "placed");
-            if (liveTasks.length === 0 && busySubmissions.length === 0) {
-              await restartRuntime({ reason: "project-destroy" });
-              return;
-            }
-          }
+      // 登录会话过期清理：每天到点一次（在线）；文件不存在 / 读失败不影响其它清理（票 #447 AC-7）。
+      if (dueForAutoClean({ autoClean: config.database.autoClean, autoCleanAt: config.database.autoCleanAt }, config.lastRuns.authSessions)) {
+        try {
+          const removed = await pruneExpiredSessions(DATA_DIR);
+          await recordCleanupRun("authSessions", { at: new Date().toISOString(), removed });
+          if (removed > 0) console.log(`[cleanup] 自动清理登录会话：删除 ${removed} 个过期条目`);
+        } catch (error) {
+          console.error("[cleanup] 登录会话过期清理失败:", error?.message ?? error);
         }
-      } catch (error) {
-        console.error("[cleanup] 待销毁项目清理触发失败:", error?.message ?? error);
       }
 
-      // 数据库：每天到点一次，且必须空闲
-      if (!dueForAutoClean(config, config.lastRuns.database)) return;
+      // 待销毁物理销毁与数据库清理都需要维护窗口（restartRuntime），且必须空闲。
+      const destroyDue = dueForAutoClean({ autoClean: config.database.autoClean, autoCleanAt: config.database.autoCleanAt }, config.lastRuns.pendingDestroy);
+      const dbDue = dueForAutoClean({ autoClean: config.database.autoClean, autoCleanAt: config.database.autoCleanAt }, config.lastRuns.database);
+      if (!destroyDue && !dbDue) return;
       const rt = current;
       if (!rt) return;
       const inspection = await rt.harness.inspect(rt.context);
@@ -464,6 +460,16 @@ export function startCleanupScheduler({ intervalMs = 60_000 } = {}) {
       if (liveTasks.length > 0 || busySubmissions.length > 0) {
         return; // 有任务在跑，等下一轮
       }
+
+      // 待销毁（ADR 0004 项目删除 + ADR 0016 会话删除共用同一账本）：到点才做；
+      // 用户侧「记账即隐藏」不变，物理销毁延后到每天的时间点。优先于数据库清理，
+      // 销毁窗口不触发保留期清理（票 #186 AC-5）；数据库清理留在下一个空闲窗口。
+      if (destroyDue) {
+        await restartRuntime({ reason: "project-destroy" });
+        await recordCleanupRun("pendingDestroy", { at: new Date().toISOString() });
+        return;
+      }
+
       const out = await restartRuntime({
         reason: "auto",
         retentionDays: config.database.retentionDays,

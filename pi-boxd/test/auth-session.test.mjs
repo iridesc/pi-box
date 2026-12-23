@@ -79,6 +79,11 @@ test("deleteSession 删除存在的会话并返回 true，不存在返回 false"
   assert.equal(await deleteSession(dir, token), false);
 });
 
+test("票 #447 AC-7: pruneExpiredSessions 对不存在的会话文件返回 0（不报错）", async () => {
+  const dir = join(root, "no-sessions-file");
+  assert.equal(await pruneExpiredSessions(dir), 0, "文件不存在是正常初始态，不应报错");
+});
+
 // ---------- 并发与续期节流（票 #406） ----------
 
 test("票 #406: 并发校验不会因临时文件撞名而报错", async () => {
