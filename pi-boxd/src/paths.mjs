@@ -29,6 +29,10 @@ export const LEGACY_MAINTENANCE_CONFIG_FILE = join(DATA_DIR, "cleanup.json");
 export const REPORTS_PUBLIC_INDEX_FILE = join(DATA_DIR, "reports-public.json");
 // 自定义品牌图标存储目录（branding-icons.mjs 写入）。
 export const BRANDING_DIR = join(DATA_DIR, "branding");
+// MCP 输出超限兜底：完整输出落盘目录（mcp-output.mjs 写入，票 #467）。
+// 放在工作区而不是 DATA_DIR：Agent 的 read 工具对 DATA_DIR（业务项目会话）有路径守卫拒绝，
+// 工作区内的文件则任何会话都能直接 read。
+export const MCP_OUTPUT_DIR = join(WORKSPACE, ".pi-box-mcp-output");
 export const PORT = Number(process.env.PORT ?? 8787);
 // 派生子进程的一次性沙箱根目录（票 #72）：平台数据目录相关环境变量在子进程里都被改写到
 // 它下面。不能在平台数据目录（DATA_DIR）里，也不应该复用工作区；缺省落在系统的临时目录。
