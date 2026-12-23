@@ -190,9 +190,10 @@ const snapshotSrc = await readTextFile(join(WEB_DIR, "js", "snapshot.js"), "utf8
 test("AC-2：左栏 📊 报告入口仅在开关为 true 时渲染（关闭时无空占位）", () => {
   const guard = treeSrc.indexOf("if (state?.projectReportsEnabled?.[proj] === true) {");
   assert.ok(guard >= 0, "tree.js 须按 projectReportsEnabled 判断报告入口显隐");
-  const block = treeSrc.slice(guard, guard + 700);
+  const block = treeSrc.slice(guard, guard + 900);
   assert.match(block, /📊 报告/, "开关开启分支里才创建报告入口");
-  assert.match(block, /openProjectReports\(proj\)/, "报告入口仍走原有点开行为");
+  // 票 #444：点报告行改为左栏内联展开 / 收起报告树（不再占第二栏）。
+  assert.match(block, /toggleInlineReportTree\(proj\)/, "报告入口点开走内联展开（toggleInlineReportTree）");
   // 报告节点的创建不得出现在守卫之外（关闭时不留空占位）。
   const reportsNodeIdx = treeSrc.indexOf('el("div", "tree-item tree-reports")');
   assert.ok(reportsNodeIdx > guard, "报告节点创建必须在开关守卫内");

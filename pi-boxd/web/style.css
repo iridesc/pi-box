@@ -1321,6 +1321,7 @@ body.mode-files #new-conversation { display: none; }
 
 .file-tree { display: flex; flex-direction: column; padding-bottom: 8px; }
 .file-row {
+  position: relative; /* 票 #444：层级引导线（.active-agent-guide）的定位锚点 */
   display: flex; align-items: center; gap: 4px; padding: 3px 6px;
   border-radius: 4px; cursor: pointer; white-space: nowrap; font-size: 12px;
 }
@@ -1333,14 +1334,14 @@ body.mode-files #new-conversation { display: none; }
 .file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .file-size { flex: 0 0 auto; color: #6e7681; font-size: 10px; }
 /* 行尾操作区：⬆ 上传到此 / ＋ 新建文件夹 / ⬇ 下载 / ✕ 删除。
-   平时淡显（浅色但可读），hover 或行被选中时提亮，避免小图标把行塞满后显得吵。 */
+   票 #444 AC-2：全部常显（不做 :hover 才显现），hover/选中仅提亮。 */
 .file-row-ops { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; margin-left: auto; padding-left: 6px; }
 .file-op {
   appearance: none; border: 0; background: none; padding: 0 2px; cursor: pointer;
-  color: #6e7681; font-size: 11px; line-height: 16px; text-decoration: none;
-  transition: color .12s, opacity .12s;
+  color: #8b949e; font-size: 11px; line-height: 16px; text-decoration: none;
+  opacity: 1; transition: color .12s;
 }
-.file-row:hover .file-op, .file-row.selected .file-op, .file-row.file-row-current .file-op { color: #8b949e; }
+.file-row:hover .file-op, .file-row.selected .file-op, .file-row.file-row-current .file-op { color: #c9d1d9; }
 .file-op:hover { color: #58a6ff; }
 .file-op-delete:hover, .file-op[title^="删除"]:hover { color: #f85149; }
 .file-op-upload { color: #58a6ff; font-size: 10px; font-variant-numeric: tabular-nums; }
@@ -1532,6 +1533,7 @@ body.mode-reports main {
 body.mode-reports #file-upload-btn { display: none; }
 
 .report-group-row {
+  position: relative; /* 票 #444：层级引导线定位锚点 */
   display: flex; align-items: center; gap: 7px; padding: 7px 8px; margin-bottom: 3px;
   border: 1px solid transparent; border-radius: 6px; cursor: pointer;
 }
@@ -1557,10 +1559,14 @@ body.mode-reports #file-upload-btn { display: none; }
 .report-settings-btn:hover { color: #58a6ff; background: #21262d; }
 
 .report-item-row {
+  position: relative; /* 票 #444：层级引导线定位锚点 */
   display: flex; align-items: center; gap: 8px; padding: 4px 8px 4px 34px;
   border-radius: 5px; cursor: pointer; font-size: 11.5px; color: #8b949e;
 }
 .report-item-row:hover { background: #1f2937; color: #c9d1d9; }
+.report-item-row.selected { background: #1f6feb; color: #fff; }
+.report-item-row.selected .report-item-format { color: #c9d1d9; border-color: rgba(255,255,255,.35); }
+.report-item-row.selected .report-item-open { color: #fff; }
 .report-item-time { flex: 1 1 auto; font-variant-numeric: tabular-nums; }
 .report-item-format {
   flex: 0 0 auto; font-size: 8.5px; color: #6e7681; letter-spacing: .04em;
@@ -1784,3 +1790,50 @@ body.sessions-collapsed #panel-sessions .panel-collapse-strip { display: flex; }
 /* 票 #431：原「当前生效链」预览（票 #390）的层/标签规则已无消费方，删除；
    上级遗传提示词空态文案保留小字号。 */
 .heredity-upstream-empty { font-size: 12px; }
+
+/* ═══ 票 #444：左栏内联文件树 / 报告树 + 第二栏选中项元信息 ══════════════════ */
+/* 两棵树都内联在第一栏（#tree）：根行是 `🗄️ 文件` / `📊 报告`（tree-files / tree-reports），
+   子项按深度缩进 28 + (depth-1)*16px，引导线与 Agent 树复用同一套 .active-agent-guide
+   （1px #30363d / 绝对定位不占布局 / 列位 28px 起步，逐级 +16px）。 */
+
+/* 内联树容器：不再套 .file-tree 的 padding-bottom 之外的额外边距，与左栏条目同宽。 */
+.file-tree-inline, .report-tree-inline { display: flex; flex-direction: column; }
+
+/* 根行上的 ⬆ / ＋ 入口（原「项目根目录」行，票 #444 AC-1）：与文件行操作区同一套 .file-op 样式。 */
+.file-tree-root-ops { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; margin-left: auto; padding-left: 6px; }
+.file-tree-root .tree-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* 左栏 260px：内联树的行更紧，操作按钮字号再收一点，常显仍可点（≥16px 命中高度靠 line-height）。 */
+.file-tree-inline .file-op, .file-tree-root-ops .file-op { line-height: 18px; }
+.file-tree-inline .file-row { padding-top: 2px; padding-bottom: 2px; }
+.file-tree-inline .file-notice { margin: 2px 6px 4px; }
+
+/* 内联报告树：组行 / 报告行的缩进由 JS 写入 paddingLeft（treeRowPadding：28 + (depth-1)*16px），
+   内联样式优先于这里的基础 padding；只是行高更紧凑一些（左栏只有 260px）。 */
+.report-tree-inline .report-group-row { padding-top: 4px; padding-bottom: 4px; }
+.report-tree-inline .report-item-row { padding-top: 3px; padding-bottom: 3px; gap: 6px; }
+.report-tree-inline .report-name { font-size: 12px; }
+.report-tree-inline .report-sub { font-size: 9.5px; }
+.report-tree-inline .report-add-row { margin: 4px 6px 4px 28px; padding: 5px; font-size: 11px; width: auto; }
+
+/* 第二栏：选中项元信息面板（文件 / 报告）。空态不空白（AC-4）。 */
+.item-meta-panel { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.item-meta-title {
+  margin: 0; font-size: 13px; font-weight: 600; color: #e6edf3;
+  overflow: hidden; text-overflow: ellipsis; word-break: break-all;
+}
+.item-meta-empty { padding: 14px 4px; color: #6e7681; font-size: 12px; line-height: 1.7; }
+.item-meta-list { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.item-meta-row { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
+.item-meta-key { flex: 0 0 64px; color: #8b949e; font-size: 11px; }
+.item-meta-val {
+  flex: 1 1 auto; min-width: 0; margin: 0; color: #c9d1d9;
+  word-break: break-all; font-variant-numeric: tabular-nums;
+}
+.item-meta-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid #21262d; }
+.item-meta-actions .btn-secondary { font-size: 11px; padding: 3px 8px; }
+
+/* mode-files / mode-reports：第二栏标题不再被改成「文件」/「报告」（#444），
+   第二栏改为 260px 的元信息面板足够；保持原栏宽变量不变（layout-columns 守卫）。 */
+body.mode-files #session-list .item-meta-panel,
+body.mode-reports #session-list .item-meta-panel { min-height: 0; }

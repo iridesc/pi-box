@@ -74,7 +74,8 @@ function makeRuntime() {
     "selected", "state", "loadContextSummary", "loadConversationDetail",
     "renderView", "renderStatus", "renderTree", "renderSessions",
     "renderActiveAgentStrip", "renderActiveSessionsModal",
-    "refreshReportCachesIfStale", "ensureFileBrowser", "renderFilePanels", "renderReportsPanels",
+    "refreshReportCachesIfStale", "ensureFileBrowser", "fileBrowser", "renderFilePanels", "renderReportsPanels",
+    "filePanelOpen", "reportPanelOpen",
     `
     const conversationDetailCache = new Map();
     const detailRefreshState = new Map();
@@ -96,7 +97,12 @@ function makeRuntime() {
     () => { renderCalls.status += 1; },
     () => { renderCalls.tree += 1; },
     () => { renderCalls.sessions += 1; },
-    noop, noop, noop, noop, noop, noop,
+    noop, noop, noop, noop, { project: "proj-a" }, noop, noop,
+    // 票 #444：面板打开态由 filePanelOpen / reportPanelOpen 决定（内联树 + 元信息面板）。
+    // 本票只验证「文件/报告面板接管时 SSE 早退分支」的 stale 观察，所以这里复刻
+    // 「selected.type 为 files/reports 即面板开着」的旧语义，跑真实切片逻辑的是这两个函数本身。
+    () => selectedBox.type === "files",
+    () => selectedBox.type === "reports",
   );
   return { ...rt, selected: selectedBox, state: stateBox, detailFetches, contextFetches, renderCalls };
 }

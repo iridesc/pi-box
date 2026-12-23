@@ -56,6 +56,17 @@ export function normalizeRelPath(value) {
   return parts.join("/");
 }
 
+/** 文件创建时间（ISO）。Linux 上部分文件系统 stat.birthtime 可能是 0 / 1970（不是创建时间），
+ *  这类无效值返回 null，由前端回退显示 `—`，别把 1970-01-01 当成创建时间。 */
+export function birthtimeIsoOf(info) {
+  if (!info) return null;
+  const ms = info.birthtimeMs;
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  // 1970-01-01 附近（epoch 起始 24h 内）视为文件系统未提供创建时间的兜底值。
+  if (ms < 24 * 60 * 60 * 1000) return null;
+  return new Date(ms).toISOString();
+}
+
 /** 相对路径 → 真实绝对路径，并校验 realpath 仍在项目内（防符号链接逃逸）。 */
 export async function resolveProjectPath(project, relInput) {
   const root = await projectRoot(project);
@@ -180,6 +191,7 @@ export async function listDirectory(project, relInput) {
         link: dirent.isSymbolicLink(),
         size: info?.isFile() ? info.size : null,
         mtime: info ? info.mtime.toISOString() : null,
+        birthtime: birthtimeIsoOf(info),
       });
     }
   }
@@ -365,6 +377,7 @@ export async function readFilePreview(project, relInput) {
     name: basename(target.rel),
     size: target.info.size,
     mtime: target.info.mtime.toISOString(),
+    birthtime: birthtimeIsoOf(target.info),
     mime,
   };
   const mediaKind = mediaKindOf(mime);
@@ -528,5 +541,5 @@ export async function uploadProjectFile(req, { project, dir, name, overwrite = f
     throw error;
   }
   const info = await stat(abs).catch(() => null);
-  return { project, path: rel, name: fileName, size: info?.size ?? size, mtime: info?.mtime.toISOString() ?? null };
+  return { project, path: rel, name: fileName, size: info?.size ?? size, mtime: info?.mtime.toISOString() ?? null, birthtime: birthtimeIsoOf(info) };
 }

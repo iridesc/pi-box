@@ -35,6 +35,32 @@ export let fileBrowser = null;
 // 再次进入必须强制重画一次，否则 dirty 标记为 false 会导致面板空白。
 let filesModeMounted = false;
 
+// 展开左栏内联树时的互斥回调（票 #444 返工 F-5）：tree.js 是唯一同时 import files.js 与
+// reports.js 的模块，互斥由它注册，files.js 不 import reports.js（避免循环依赖）。
+let onTreeExpand = null;
+export function setTreeExpandHook(hook) {
+  onTreeExpand = hook;
+}
+
+// 左栏内联文件树当前是否处于展开态（票 #444：跨刷新记住，同 expandedProjects）。
+const FILE_TREE_STORAGE_KEY = "pi-box.file-tree-expanded.v1";
+function loadFileTreeCollapsed() {
+  try {
+    return localStorage.getItem(FILE_TREE_STORAGE_KEY) !== "open";
+  } catch {
+    return true;
+  }
+}
+export let fileTreeCollapsed = loadFileTreeCollapsed();
+export function setFileTreeCollapsed(collapsed) {
+  fileTreeCollapsed = collapsed;
+  try {
+    localStorage.setItem(FILE_TREE_STORAGE_KEY, collapsed ? "closed" : "open");
+  } catch {
+    // localStorage 可能被浏览器策略禁用；仅保留页面内状态。
+  }
+}
+
 function fileIcon(item) {
   if (item.type === "dir") return item.link ? "🔗" : "📁";
   const name = item.name.toLowerCase();
@@ -60,12 +86,56 @@ function parentDirOf(path) {
   return index < 0 ? "" : path.slice(0, index);
 }
 
-export /** 进入某个项目的文件浏览：第二栏展示文件树，第四栏展示预览。 */
-function openProjectFiles(project) {
-  setSelected({ type: "files", project });
-  ensureFileBrowser(project);
-  setMobilePanel("sessions");
-  render();
+/** 文件 / 目录的创建时间。Linux 上部分文件系统 birthtime 为 0 / 无效 → null，
+ *  由调用方回退显示「—」（别显示 1970）。 */
+function fileBirthtimeOf(entry) {
+  const value = entry?.birthtime;
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime()) || date.getTime() <= 0) return null;
+  return value;
+}
+
+/** 选中文件元信息面板的一行：[标签, 值]。 */
+function fileMetaRows(fb, path) {
+  const info = fileEntryInfo(fb, path);
+  if (!info) return null;
+  const rows = [
+    ["名称", info.name ?? (path.split("/").pop() ?? path)],
+    ["路径", path],
+    ["大小", info.size === null || info.size === undefined ? "—" : formatBytes(info.size)],
+    ["修改时间", formatDateTime(info.mtime)],
+    ["创建时间", formatDateTime(fileBirthtimeOf(info))],
+  ];
+  const preview = fb.preview && fb.preview.path === path ? fb.preview : null;
+  if (preview?.kind === "text") {
+    const language = preview.language ?? null;
+    rows.push(["语言", language ?? "—"]);
+    rows.push(["是否截断", preview.truncated ? `是（仅读取前 ${formatBytes(preview.previewBytes ?? 0)}）` : "否"]);
+  } else if (preview) {
+    rows.push(["类型", preview.kind === "media" ? preview.mime : (preview.mime || "二进制")]);
+  }
+  return rows;
+}
+
+/** 在已加载的目录树里找选中项的 stat 信息（listDirectory 的条目 / 重命名后的细节）。 */
+function fileEntryInfo(fb, path) {
+  if (!fb || !path) return null;
+  if (fb.entryInfo?.path === path) return fb.entryInfo;
+  const parent = parentDirOf(path);
+  const node = fb.dirs?.get(parent);
+  const item = node?.items?.find((entry) => entry.path === path);
+  if (item) return item;
+  // 预览响应里也有 size / mtime / birthtime（旧目录缓存的条目缺字段时兜底）。
+  if (fb.preview?.path === path) {
+    return {
+      name: fb.preview.name ?? path.split("/").pop() ?? path,
+      size: fb.preview.size ?? null,
+      mtime: fb.preview.mtime ?? null,
+      birthtime: fb.preview.birthtime ?? null,
+    };
+  }
+  return null;
 }
 
 export function ensureFileBrowser(project) {
@@ -84,6 +154,9 @@ export function ensureFileBrowser(project) {
     noticeError: false,
     treeDirty: true,
     previewDirty: true,
+    metaDirty: true,
+    // 重命名后选中项的细节（新路径对应的文件，不再存在于旧目录缓存里）
+    entryInfo: null,
     // 行内编辑：{ type: "mkdir", dir } | { type: "rename", path, dir, value }
     edit: null,
     // 上传进度：{ dir, index, total, name, percent }，只影响目标目录那一行
@@ -91,6 +164,51 @@ export function ensureFileBrowser(project) {
   };
   loadFileDir("");
   return fileBrowser;
+}
+
+export function toggleFileBrowserDir(fb, path) {
+  fb.currentDir = path;
+  if (fb.expanded.has(path)) {
+    fb.expanded.delete(path);
+  } else {
+    fb.expanded.add(path);
+    loadFileDir(path);
+  }
+  fb.treeDirty = true;
+  renderFilePanels();
+}
+
+export async function openFilePreview(fb, path) {
+  setMobilePanel("tasks");
+  // 票 #444：点文件要能进文件面板（如从刷新按钮 / 重试进来时 selected 还没指向 files）。
+  if (selected?.type !== "files" || selected.project !== fb.project) setSelected({ type: "files", project: fb.project });
+  fb.selected = path;
+  fb.currentDir = parentDirOf(path);
+  fb.preview = null;
+  fb.previewError = null;
+  fb.previewLoading = true;
+  fb.markdownSource = false;
+  fb.treeDirty = true;
+  fb.previewDirty = true;
+  fb.metaDirty = true;
+  renderFilePanels();
+  try {
+    const response = await fetch(filesApi("read", { project: fb.project, path }));
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "读取文件失败");
+    if (fileBrowser !== fb) return;
+    fb.preview = data;
+  } catch (error) {
+    if (fileBrowser !== fb) return;
+    fb.previewError = error.message;
+  } finally {
+    if (fileBrowser === fb) {
+      fb.previewLoading = false;
+      fb.previewDirty = true;
+      fb.metaDirty = true;
+      renderFilePanels();
+    }
+  }
 }
 
 export async function loadFileDir(rel, { force = false } = {}) {
@@ -119,51 +237,13 @@ export async function loadFileDir(rel, { force = false } = {}) {
     fb.dirs.set(rel, { items: [], loaded: false, loading: false, error: error.message, truncated: false });
   }
   fb.treeDirty = true;
+  fb.metaDirty = true;
   renderFilePanels();
 }
 
-function toggleFileDir(fb, path) {
-  fb.currentDir = path;
-  if (fb.expanded.has(path)) {
-    fb.expanded.delete(path);
-  } else {
-    fb.expanded.add(path);
-    loadFileDir(path);
-  }
-  fb.treeDirty = true;
-  renderFilePanels();
-}
 
-export async function openFilePreview(fb, path) {
-  setMobilePanel("tasks");
-  fb.selected = path;
-  fb.currentDir = parentDirOf(path);
-  fb.preview = null;
-  fb.previewError = null;
-  fb.previewLoading = true;
-  fb.markdownSource = false;
-  fb.treeDirty = true;
-  fb.previewDirty = true;
-  renderFilePanels();
-  try {
-    const response = await fetch(filesApi("read", { project: fb.project, path }));
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || "读取文件失败");
-    if (fileBrowser !== fb) return;
-    fb.preview = data;
-  } catch (error) {
-    if (fileBrowser !== fb) return;
-    fb.previewError = error.message;
-  } finally {
-    if (fileBrowser === fb) {
-      fb.previewLoading = false;
-      fb.previewDirty = true;
-      renderFilePanels();
-    }
-  }
-}
-
-/** 文件模式下的面板头（标题 / 上传 / 下载 / 刷新）。幂等，可反复调用。 */
+/** 文件模式下的面板头（标题 / 下载 / 刷新）。幂等，可反复调用。
+ *  票 #444：文件树内联到左栏，第二栏改为选中项元信息 → 不再把第二栏标题改成「文件」。 */
 export function setFilesChrome(on) {
   const sessionsTitle = document.getElementById("sessions-title");
   const download = document.getElementById("file-download-btn");
@@ -176,16 +256,15 @@ export function setFilesChrome(on) {
     if (on && fileBrowser) {
       fileBrowser.treeDirty = true;
       fileBrowser.previewDirty = true;
+      fileBrowser.metaDirty = true;
     }
   }
   if (on) {
-    if (sessionsTitle.textContent !== "文件") sessionsTitle.textContent = "文件";
     const hasFile = Boolean(fileBrowser?.selected);
     download.hidden = !hasFile;
     // 预览刷新跟文件无关，始终可用（以前跟「选中文件」绑定，没选文件就刷不了目录）
     refresh.hidden = false;
   } else {
-    if (sessionsTitle.textContent !== "会话") sessionsTitle.textContent = "会话";
     download.hidden = true;
     refresh.hidden = true;
   }
@@ -193,28 +272,67 @@ export function setFilesChrome(on) {
   download.href = fileBrowser?.selected ? rawFileUrl(fileBrowser.project, fileBrowser.selected, true) : "#";
 }
 
+/** 文件面板（左栏内联文件树 + 第二栏元信息 + 第四栏预览）当前是否在展示。
+ *  票 #444 返工（verifier F-4/F-5）：门禁以 selected.type 为准（回到 base 语义）——
+ *  只有选中项是当前项目的 files 时才占第二/第四栏；点助理 / Agent / 会话行（selected 换成
+ *  actor / conversation）立刻退出文件面板，不再把用户卡在 mode-files 里；
+ *  两棵内联树同时展开时也由 selected.type 决定第二栏画哪份元信息（不再互相压制）。
+ *  树展开态只控制左栏内联子行，不决定渲染哪个面板。 */
+export function filePanelOpen() {
+  const fb = fileBrowser;
+  if (!fb || selected?.type !== "files") return false;
+  return selected.project === fb.project;
+}
+
 export function renderFilePanels() {
   const fb = fileBrowser;
-  if (!fb || selected?.type !== "files" || selected.project !== fb.project) return;
+  if (!filePanelOpen()) return;
+  // 左栏文件树由 renderTree（tree.js）内联重画；这里只管第四栏预览 + 第二栏元信息。
+  // treeDirty 时不能直接调 render()（render → renderFilePanels 会重入），用一次微任务调度。
   if (fb.treeDirty) {
-    renderFileTree(fb);
     fb.treeDirty = false;
+    scheduleTreeRepaint();
   }
   if (fb.previewDirty) {
     renderFilePreview(fb);
     fb.previewDirty = false;
   }
+  if (fb.metaDirty) {
+    renderFileMetaPanel(fb);
+    fb.metaDirty = false;
+  }
   setFilesChrome(true);
 }
 
-function renderFileTree(fb) {
-  const root = document.getElementById("session-list");
-  root.innerHTML = "";
-  if (fb.notice) root.appendChild(el("div", fb.noticeError ? "file-notice err" : "file-notice", fb.notice));
-  root.appendChild(fileOpsRow(fb, "", "（项目根目录）", 0, { isRoot: true }));
-  const tree = el("div", "file-tree");
-  root.appendChild(tree);
-  appendFileRows(tree, fb, "", 0);
+let treeRepaintQueued = false;
+function scheduleTreeRepaint() {
+  if (treeRepaintQueued) return;
+  treeRepaintQueued = true;
+  queueMicrotask(() => {
+    treeRepaintQueued = false;
+    render();
+  });
+}
+
+// ─── 左栏内联文件树（票 #444） ───────────────────────────────────────────────
+
+const FILE_TREE_INDENT = 16;
+const FILE_TREE_ROOT_PAD = 28;
+
+/** 树行缩进：depth=1（根层）28px，逐级 +16px — Agent 树 / 文件树 / 报告树共用。 */
+export function treeRowPadding(depth) {
+  return FILE_TREE_ROOT_PAD + (depth - 1) * FILE_TREE_INDENT;
+}
+
+/** 树行层级引导线：复用 #371/#442 的 .active-agent-guide 线样式，
+ *  每个祖先一段 1px 竖线，列位按 16px 步长（根列 28px 对齐本树缩进），绝对定位不占布局。 */
+export function appendTreeGuides(row, depth) {
+  for (let i = 0; i < depth - 1; i += 1) {
+    const line = el("span", "active-agent-guide");
+    line.style.left = `${FILE_TREE_ROOT_PAD + i * FILE_TREE_INDENT}px`;
+    row.appendChild(line);
+  }
+  return row;
 }
 
 /** 受保护目录：后端也会拒，这里不给按钮，少一次误点。 */
@@ -230,20 +348,99 @@ export function isFileDrag(event) {
   return Boolean(types) && [...types].includes("Files");
 }
 
-/** 一行的操作区：目录 ⬆ ＋ ✕，文件 ⬇ ✕。 */
+function makeFileOp(text, title, handler) {
+  const btn = el("button", "file-op", text);
+  btn.type = "button";
+  btn.title = title;
+  btn.onclick = (event) => {
+    event.stopPropagation();
+    handler();
+  };
+  return btn;
+}
+
+/** `🗄️ 文件` 行上的 ⬆ 上传 / ＋ 新建文件夹入口（票 #444：原「项目根目录」行去掉后挂到这里）。 */
+export function fileTreeRootOps(fb, project) {
+  const ops = el("span", "file-row-ops file-tree-root-ops");
+  // 树没展开时也要能点：先确保文件浏览器存在并展开（否则操作结果看不出来）。
+  const ensureOpenBrowser = () => {
+    const browser = fb ?? ensureFileBrowser(project);
+    if (fileTreeCollapsed) setFileTreeCollapsed(false);
+    return browser;
+  };
+  const startUpload = () => pickFilesFor(ensureOpenBrowser(), "");
+  const startNewDir = () => startMkdir(ensureOpenBrowser(), "");
+  if (fb && fb.uploading && fb.uploading.dir === "") {
+    const pct = el("span", "file-op-upload", `${fb.uploading.index}/${fb.uploading.total} ${fb.uploading.percent}%`);
+    pct.title = `正在上传 ${fb.uploading.name}`;
+    ops.appendChild(pct);
+  } else {
+    ops.appendChild(makeFileOp("⬆", "上传文件到项目根目录", startUpload));
+  }
+  ops.appendChild(makeFileOp("＋", "在项目根目录里新建文件夹", startNewDir));
+  return ops;
+}
+
+/** 点 `🗄️ 文件` 行：展开 / 收起左栏内联文件树（票 #444 AC-1）。
+ *  展开即进文件面板（= 票前 openProjectFiles 的语义：selected 写成 {type:"files", project}），
+ *  否则 render()/renderFilePanels 的 files 分支进不去，第二栏元信息与第四栏预览不会绘制；
+ *  收起则把 selected 交回项目行（View 回空态，不再画文件预览）。 */
+export function toggleInlineFileTree(project) {
+  const fb = fileBrowser?.project === project ? fileBrowser : ensureFileBrowser(project);
+  setFileTreeCollapsed(!fileTreeCollapsed);
+  if (fileTreeCollapsed) {
+    if (selected?.type === "files" && selected.project === project) setSelected({ type: "project", project });
+  } else {
+    // 票 #444 返工（F-5）：两棵内联树互斥 —— 展开文件树即收起报告树（onTreeExpand 由 tree.js 注册）。
+    onTreeExpand?.();
+    if (selected?.type !== "files" || selected.project !== project) setSelected({ type: "files", project });
+    setMobilePanel("sessions");
+    fb.treeDirty = true;
+    fb.metaDirty = true;
+  }
+  render();
+}
+
+/** 在 `🗄️ 文件` 行之后内联渲染文件树（由 tree.js 在 renderTree 时调用）。 */
+export function renderFileTreeInline(host, fb, project) {
+  if (!fb || fb.project !== project) return;
+  if (fb.notice) host.appendChild(el("div", fb.noticeError ? "file-notice err" : "file-notice", fb.notice));
+  if (fb.edit?.type === "mkdir" && fb.edit.dir === "") {
+    host.appendChild(mkdirInputRow(fb, "", 1));
+  }
+  appendFileRows(host, fb, "", 1);
+}
+
+/** 选中文件 / 目录的元信息面板（第二栏 #session-list）。 */
+export function renderFileMetaPanel(fb) {
+  const root = document.getElementById("session-list");
+  if (!root) return;
+  root.innerHTML = "";
+  const panel = el("div", "item-meta-panel file-meta-panel");
+  root.appendChild(panel);
+  if (!fb.selected) {
+    panel.appendChild(el("div", "item-meta-empty", "在左侧「🗄️ 文件」展开的文件树里点一个文件，这里显示它的名称 / 路径 / 大小 / 修改时间 / 创建时间。"));
+    return;
+  }
+  const info = fileEntryInfo(fb, fb.selected);
+  panel.appendChild(el("h3", "item-meta-title", info?.name ?? (fb.selected.split("/").pop() ?? fb.selected)));
+  const rows = fileMetaRows(fb, fb.selected);
+  if (!rows) {
+    panel.appendChild(el("div", "item-meta-empty", "读取元信息…"));
+    return;
+  }
+  const dl = el("dl", "item-meta-list");
+  for (const [label, value] of rows) {
+    dl.appendChild(el("div", "item-meta-row"));
+    dl.lastChild.append(el("dt", "item-meta-key", label), el("dd", "item-meta-val", String(value ?? "—")));
+  }
+  panel.appendChild(dl);
+}
+
+/** 一行的操作区：目录 ⬆ ＋ ✕，文件 ⬇ ✕（票 #444：全部常显，不藏在 hover 里）。 */
 function fileRowOps(fb, item) {
   const isDir = item.type === "dir";
   const ops = el("span", "file-row-ops");
-  const mkBtn = (text, title, handler) => {
-    const btn = el("button", "file-op", text);
-    btn.type = "button";
-    btn.title = title;
-    btn.onclick = (event) => {
-      event.stopPropagation();
-      handler();
-    };
-    return btn;
-  };
   if (isDir) {
     // 上传进度占位：上传到这一层时把 ⬆ 就地换成百分比
     if (fb.uploading && fb.uploading.dir === item.path) {
@@ -251,9 +448,9 @@ function fileRowOps(fb, item) {
       pct.title = `正在上传 ${fb.uploading.name}`;
       ops.appendChild(pct);
     } else {
-      ops.appendChild(mkBtn("⬆", `上传文件到 ${item.name}`, () => pickFilesFor(fb, item.path)));
+      ops.appendChild(makeFileOp("⬆", `上传文件到 ${item.name}`, () => pickFilesFor(fb, item.path)));
     }
-    ops.appendChild(mkBtn("＋", `在 ${item.name} 里新建文件夹`, () => startMkdir(fb, item.path)));
+    ops.appendChild(makeFileOp("＋", `在 ${item.name} 里新建文件夹`, () => startMkdir(fb, item.path)));
   } else {
     const download = el("a", "file-op", "⬇");
     download.href = rawFileUrl(fb.project, item.path, true);
@@ -263,40 +460,9 @@ function fileRowOps(fb, item) {
     ops.appendChild(download);
   }
   if (!isProtectedPath(item.path)) {
-    ops.appendChild(mkBtn("✕", `删除 ${item.name}`, () => deleteFileEntry(fb, item)));
+    ops.appendChild(makeFileOp("✕", `删除 ${item.name}`, () => deleteFileEntry(fb, item)));
   }
   return ops;
-}
-
-/** 顶部「项目根目录」那行：作为根层级的落点与入口。 */
-function fileOpsRow(fb, rel, label, depth, { isRoot = false } = {}) {
-  const row = el("div", isRoot ? "file-row file-row-root" : "file-row file-row-dir");
-  row.style.paddingLeft = `${4 + depth * 12}px`;
-  row.dataset.path = rel;
-  row.appendChild(el("span", "file-arrow", isRoot ? "⌂" : ""));
-  row.appendChild(el("span", "file-name", label));
-  const ops = el("span", "file-row-ops");
-  const mkBtn = (text, title, handler) => {
-    const btn = el("button", "file-op", text);
-    btn.type = "button";
-    btn.title = title;
-    btn.onclick = (event) => {
-      event.stopPropagation();
-      handler();
-    };
-    return btn;
-  };
-  if (fb.uploading && fb.uploading.dir === rel) {
-    const pct = el("span", "file-op-upload", `${fb.uploading.index}/${fb.uploading.total} ${fb.uploading.percent}%`);
-    pct.title = `正在上传 ${fb.uploading.name}`;
-    ops.appendChild(pct);
-  } else {
-    ops.appendChild(mkBtn("⬆", `上传文件到${isRoot ? "项目根目录" : label}`, () => pickFilesFor(fb, rel)));
-  }
-  ops.appendChild(mkBtn("＋", `在${isRoot ? "项目根目录" : label}里新建文件夹`, () => startMkdir(fb, rel)));
-  row.appendChild(ops);
-  attachDirDropTarget(row, fb, rel);
-  return row;
 }
 
 /** 目录行既是展开按钮，也是拖拽上传的落点。 */
@@ -405,7 +571,10 @@ async function submitRename(fb, item, name) {
     // 改名后原来的选中路径就没了，跟着换过去（目录则连同其下的选中项一起换）
     if (fb.selected === item.path || (item.type === "dir" && fb.selected?.startsWith(`${item.path}/`))) {
       fb.selected = fb.selected.replace(item.path, data.path);
+      fb.metaDirty = true;
     }
+    // 新路径对应的 stat 细节：旧目录缓存里的条目还是旧名字
+    fb.entryInfo = data?.path ? { path: data.path, name: data.name, size: data.size ?? null, mtime: data.mtime ?? null, birthtime: data.birthtime ?? null } : null;
     if (fb.expanded.has(item.path)) {
       const nextExpanded = new Set();
       for (const dir of fb.expanded) nextExpanded.add(dir.replace(item.path, data.path));
@@ -444,6 +613,7 @@ async function deleteFileEntry(fb, item) {
       fb.preview = null;
       fb.previewError = null;
       fb.previewDirty = true;
+      fb.metaDirty = true;
     }
     fb.notice = `已删除 ${item.path}`;
     fb.noticeError = false;
@@ -459,7 +629,7 @@ async function deleteFileEntry(fb, item) {
 
 function appendFileRows(container, fb, rel, depth) {
   const node = fb.dirs.get(rel);
-  const indent = 4 + depth * 12;
+  const indent = treeRowPadding(depth);
   if (node?.error) {
     const row = el("div", "file-error", node.error);
     row.style.paddingLeft = `${indent}px`;
@@ -488,6 +658,8 @@ function appendFileRows(container, fb, rel, depth) {
     const row = el("div", isDir ? "file-row file-row-dir" : "file-row file-row-file");
     row.style.paddingLeft = `${indent}px`;
     row.dataset.path = item.path;
+    // 竖向层级引导线（票 #444）：与 Agent 树同一套 #442 参数，数量 = 深度-1。
+    appendTreeGuides(row, depth);
     if (!isDir && fb.selected === item.path) row.classList.add("selected");
     if (isDir && fb.currentDir === item.path) row.classList.add("file-row-current");
     row.appendChild(el("span", "file-arrow", isDir ? (open ? "▼" : "▶") : ""));
@@ -522,8 +694,8 @@ function appendFileRows(container, fb, rel, depth) {
     }
     row.appendChild(fileRowOps(fb, item));
     row.onclick = (event) => {
-      if (event.target.closest("button, a, input")) return;
-      if (isDir) toggleFileDir(fb, item.path);
+      if (event.target?.closest?.("button, a, input")) return;
+      if (isDir) toggleFileBrowserDir(fb, item.path);
       else openFilePreview(fb, item.path);
     };
     container.appendChild(row);
@@ -540,7 +712,7 @@ function appendFileRows(container, fb, rel, depth) {
   }
   if (node.truncated) {
     const row = el("div", "file-loading", "目录条目过多，仅显示前一部分");
-    row.style.paddingLeft = `${indent + 12}px`;
+    row.style.paddingLeft = `${indent + FILE_TREE_INDENT}px`;
     container.appendChild(row);
   }
 }
@@ -548,7 +720,8 @@ function appendFileRows(container, fb, rel, depth) {
 /** 「在这里新建文件夹」的输入行。 */
 function mkdirInputRow(fb, dir, depth) {
   const row = el("div", "file-row file-row-mkdir");
-  row.style.paddingLeft = `${4 + depth * 12}px`;
+  row.style.paddingLeft = `${treeRowPadding(depth)}px`;
+  appendTreeGuides(row, depth);
   row.appendChild(el("span", "file-arrow", ""));
   row.appendChild(el("span", "file-icon", "📁"));
   const input = inlineFileInput(fb, {
