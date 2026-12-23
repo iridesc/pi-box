@@ -1273,6 +1273,12 @@ body.density-compact .tree-item { padding-top: 3px; padding-bottom: 3px; font-si
 #tab-maintenance .form-row > label { width: 108px; }
 #tab-maintenance .form-row { flex-wrap: nowrap; }
 .maintenance-flash { margin-bottom: 16px; padding: 10px 12px; border-radius: 6px; background: rgba(46, 160, 67, .15); color: #7ee787; font-size: 13px; }
+/* 备份 section（票 #450）：列表行复用既有 look，不另起一套样式体系。 */
+#tab-maintenance .backup-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+#tab-maintenance .backup-item { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+#tab-maintenance .backup-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #c9d1d9; flex: 1; min-width: 0; word-break: break-all; }
+#tab-maintenance .backup-meta { color: #8b949e; white-space: nowrap; }
+#tab-maintenance .backup-item .btn-secondary { margin-top: 0; }
 
 /* ── 项目文件：文件树（第二栏）+ 预览（第四栏） ───────────────────── */
 .panel-head-actions { display: flex; align-items: center; gap: 6px; }
