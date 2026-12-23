@@ -1,6 +1,6 @@
 // #327 拆分：系统设置弹窗（各 Tab）与两栏弹窗骨架、助理/Agent 编辑弹窗（含自动压缩表单）。
 
-import { APP_ICON_MODES, DEFAULT_APP_TITLE, MASKED_API_KEY, appIconHref, appPrefs, applyBranding, cfgSettings, setCfgSettings, closeActiveSessionsModal, formRow, formatDateTime, refresh, render, requestNotifyPermission, savePrefsPatch, selected, setAppPrefs } from "../app.js";
+import { APP_ICON_MODES, DEFAULT_APP_TITLE, MASKED_API_KEY, appIconHref, appPrefs, applyBranding, cfgSettings, setCfgSettings, closeActiveSessionsModal, formRow, formatDateTime, refresh, render, requestNotifyPermission, savePrefsPatch, selected, setAppPrefs, updateTitleBadge } from "../app.js";
 import { agentsCache, el, state } from "./snapshot.js";
 import { DEFAULT_ICONS, iconButton, openIconPicker, saveEntityIcon } from "./tree.js";
 
@@ -3247,49 +3247,72 @@ async function renderDrawerSystem(panel) {
   themeRow.appendChild(themeSel);
   sec4.appendChild(themeRow);
 
-  // agent 回复后的提醒
+  // 完成提醒三项独立开关（票 #424）：声音 / 标签页数字 / 系统弹窗，
+  // 各自保存即时生效（不刷新页面），互不干扰。
+  const soundRow = el("div", "form-row");
+  soundRow.appendChild(el("label", "", "完成时声音"));
+  const soundChk = document.createElement("input");
+  soundChk.type = "checkbox";
+  soundChk.checked = prefs.completionSound !== false;
+  soundChk.title = "会话跑完进入未读时播一声提示音。";
+  soundChk.onchange = async () => {
+    setAppPrefs({ ...appPrefs, completionSound: soundChk.checked });
+    await savePrefsPatch({ completionSound: soundChk.checked });
+  };
+  soundRow.appendChild(soundChk);
+  sec4.appendChild(soundRow);
+
+  const badgeRow = el("div", "form-row");
+  badgeRow.appendChild(el("label", "", "标签页未读数字"));
+  const badgeChk = document.createElement("input");
+  badgeChk.type = "checkbox";
+  badgeChk.checked = prefs.unreadTitleBadge !== false;
+  badgeChk.title = "开启时标签页标题前缀显示 (N) 未读数；关闭时标题文本保留，只是不加数字。";
+  badgeChk.onchange = async () => {
+    setAppPrefs({ ...appPrefs, unreadTitleBadge: badgeChk.checked });
+    updateTitleBadge(); // 立即重刷标题，不等下一次状态跃迁。
+    await savePrefsPatch({ unreadTitleBadge: badgeChk.checked });
+  };
+  badgeRow.appendChild(badgeChk);
+  sec4.appendChild(badgeRow);
+
+  // 系统弹窗二态（票 #424 AC-3）：启用需用户手势申请权限，申请失败不影响另两项。
   const notifyRow = el("div", "form-row");
-  notifyRow.appendChild(el("label", "", "完成提醒"));
-  const notifySel = document.createElement("select");
-  for (const [v, text] of [["off", "关闭"], ["hidden", "页面在后台时"], ["always", "总是"]]) {
-    const o = document.createElement("option");
-    o.value = v;
-    o.textContent = text;
-    if (v === (prefs.browserNotify ?? "hidden")) o.selected = true;
-    notifySel.appendChild(o);
-  }
-  notifySel.onchange = async () => {
-    if (notifySel.value === "off") {
+  notifyRow.appendChild(el("label", "", "启用系统通知"));
+  const notifyChk = document.createElement("input");
+  notifyChk.type = "checkbox";
+  notifyChk.checked = (prefs.browserNotify ?? "always") !== "off";
+  notifyChk.title = "会话跑完进入未读时弹系统通知（需 HTTPS 或 localhost）。";
+  notifyChk.onchange = async () => {
+    if (!notifyChk.checked) {
       setAppPrefs({ ...appPrefs, browserNotify: "off" });
       await savePrefsPatch({ browserNotify: "off" });
-      notifyHint.textContent = "已关闭。";
+      notifyHint.textContent = "已关闭系统通知；完成提醒由声音与标签页数字承担。";
       notifyHint.className = "muted";
       return;
     }
     // 打开开关就是用户手势，正好用来申请权限
     const result = await requestNotifyPermission();
     if (!result.ok) {
-      notifySel.value = "off";
+      notifyChk.checked = false;
       setAppPrefs({ ...appPrefs, browserNotify: "off" });
       await savePrefsPatch({ browserNotify: "off" });
       notifyHint.textContent = `⚠️ 无法开启：${result.reason}`;
       notifyHint.className = "muted warn";
       return;
     }
-    setAppPrefs({ ...appPrefs, browserNotify: notifySel.value });
-    await savePrefsPatch({ browserNotify: notifySel.value });
-    notifyHint.textContent = notifySel.value === "hidden"
-      ? "页面切到后台时提醒（系统通知不可用的环境，靠标签页标题上的未读计数）。"
-      : "每次跑完都提醒（系统通知不可用的环境，靠标签页标题上的未读计数）。";
+    setAppPrefs({ ...appPrefs, browserNotify: "always" });
+    await savePrefsPatch({ browserNotify: "always" });
+    notifyHint.textContent = "每次跑完都提醒；系统通知不可用的环境靠声音与标签页数字。";
     notifyHint.className = "muted";
   };
-  notifyRow.appendChild(notifySel);
+  notifyRow.appendChild(notifyChk);
   sec4.appendChild(notifyRow);
 
   const notifyHint = el("div", "muted",
     typeof Notification === "undefined" || !window.isSecureContext
-      ? "当前环境不支持系统通知（需要 HTTPS 或 localhost），会用标签页标题的未读计数提醒。"
-      : "Agent 回复完成后弹系统通知；系统通知不可用时用标签页标题的未读计数。");
+      ? "当前环境不支持系统通知（需要 HTTPS 或 localhost），完成提醒靠声音与标签页未读数字。"
+      : "Agent 回复完成后弹系统通知；系统通知不可用时靠声音与标签页未读数字。");
   if (typeof Notification !== "undefined" && Notification.permission === "denied") {
     notifyHint.textContent = "浏览器已拒绝本站通知权限，需要到站点设置里手动允许后才能开启。";
   }

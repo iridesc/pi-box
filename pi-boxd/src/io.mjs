@@ -509,9 +509,13 @@ export const DEFAULT_PREFS = {
   appTitle: "pi-box · 多 Agent 平台",
   // 标签页图标：default（内置 svg）| emoji | upload（用户上传到 DATA_DIR/branding/）
   appIcon: { type: "default" },
-  // agent 回复完成后是否弹浏览器通知（"off" | "hidden" | "always"）。
-  // "hidden"：只在页面切到后台时提醒；"always"：不管在不在前台都提醒。
-  browserNotify: "hidden",
+  // 完成后是否弹浏览器系统通知（"off" | "always"，票 #424 AC-3 二态化）。
+  // 旧三态值 "hidden" 在读取时归一化为 "off"（见 normalizePrefs）。
+  browserNotify: "always",
+  // 会话跑完进入未读时是否合成一声提示音（票 #424 AC-1，前端 WebAudio）。
+  completionSound: true,
+  // 标签页标题是否带 `(N) ` 未读数字前缀（票 #424 AC-2；关闭时标题文本保留）。
+  unreadTitleBadge: true,
   // 引导（steer）批量模式（票 #312）："all" = 同一阶段边界把队列里全部 steer 一并落进
   // transcript；"one-at-a-time" = 每边界只落一条。驱动 durable 的 steeringMode。
   steerBatchMode: "all",
@@ -572,7 +576,13 @@ function normalizePrefs(raw) {
   const title = typeof merged.appTitle === "string" ? merged.appTitle.trim() : "";
   merged.appTitle = title ? title.slice(0, APP_TITLE_MAX) : DEFAULT_PREFS.appTitle;
   merged.appIcon = normalizeAppIcon(merged.appIcon);
-  if (!["off", "hidden", "always"].includes(merged.browserNotify)) merged.browserNotify = DEFAULT_PREFS.browserNotify;
+  // 票 #424 AC-3 迁移：旧三态值 "hidden" 归一化为 "off"（不回落到新默认 "always"），
+  // 其余非法值才落回默认。
+  if (merged.browserNotify === "hidden") merged.browserNotify = "off";
+  else if (!["off", "always"].includes(merged.browserNotify)) merged.browserNotify = DEFAULT_PREFS.browserNotify;
+  // 票 #424 两个新布尔开关：缺字段由上面的 spread 补默认，非布尔值归一化为默认。
+  if (typeof merged.completionSound !== "boolean") merged.completionSound = DEFAULT_PREFS.completionSound;
+  if (typeof merged.unreadTitleBadge !== "boolean") merged.unreadTitleBadge = DEFAULT_PREFS.unreadTitleBadge;
   if (!["all", "one-at-a-time"].includes(merged.steerBatchMode)) merged.steerBatchMode = DEFAULT_PREFS.steerBatchMode;
   merged.imageTiles = normalizeImageTiles(merged.imageTiles);
   return merged;
