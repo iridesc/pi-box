@@ -685,7 +685,6 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
     font-size: 10px;
   }
   #open-settings, #logout-btn { margin-left: 0; padding: 5px 8px; }
-  .sse-indicator { margin-right: 0; }
 
   .mobile-nav {
     order: 3; flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, 1fr);
@@ -753,15 +752,13 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
   .drawer-submodal .form-row label { width: auto; }
 }
 
-/* ── SSE 状态指示器（顶部状态栏右侧） ── */
-.sse-indicator {
-  font-size: 12px;
-  margin-right: 8px;
-  cursor: default;
-  user-select: none;
+/* ── SSE 连接状态：由 <h1>pi-box</h1> 表达（票 #435）──
+   ok 态 = header h1 默认蓝（#58a6ff），不另写规则；
+   reconnecting 态 = 橙色（现有 --warn-fg 令牌 #d29922）+ 复用 sse-blink 闪烁。 */
+header h1.sse-reconnecting {
+  color: var(--warn-fg);
+  animation: sse-blink 1.2s ease-in-out infinite;
 }
-.sse-indicator.sse-ok { color: #3fb950; }
-.sse-indicator.sse-reconnecting { color: var(--warn-fg); animation: sse-blink 1.2s ease-in-out infinite; }
 @keyframes sse-blink {
   0%, 100% { opacity: 1; }
   50%      { opacity: 0.4; }

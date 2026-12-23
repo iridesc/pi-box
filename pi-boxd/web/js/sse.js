@@ -4,13 +4,13 @@ import { DETAIL_POLL_ACTIVE_MS, SSE_DELTA_VERSION, detailRefreshState, loadConte
 import { conversationDetailCache, loadConversationDetail } from "./conversation-body.js";
 import { applyResyncedSnapshot, applySnapshotFrame, heldStaticVersions, isActiveConversationStatus, state } from "./snapshot.js";
 
-/** 更新右上角 SSE 连接指示器。 */
+/** 更新 SSE 连接状态指示器（票 #435：由 <h1>pi-box</h1> 表达，文字不动）。
+ *  ok = header h1 默认蓝；reconnecting = 橙色 + sse-blink 闪烁（style.css）。 */
 function updateSseIndicator(state, reason) {
-  const elx = document.getElementById("sse-indicator");
+  const elx = document.querySelector("header h1");
   if (!elx) return;
   if (state === "reconnecting") {
-    elx.className = "sse-indicator sse-reconnecting";
-    elx.textContent = "🟡 重连中…";
+    elx.className = "sse-reconnecting";
     elx.title = `SSE 正在重新连接${reason ? `（${reason}）` : ""}；点击立即重连`;
     elx.style.cursor = "pointer";
     elx.onclick = () => {
@@ -22,8 +22,7 @@ function updateSseIndicator(state, reason) {
       restartSse("手动重连");
     };
   } else {
-    elx.className = "sse-indicator sse-ok";
-    elx.textContent = "🟢";
+    elx.className = "sse-ok";
     elx.title = "SSE 已连接（15 秒一次心跳）";
     elx.style.cursor = "default";
     elx.onclick = null;
