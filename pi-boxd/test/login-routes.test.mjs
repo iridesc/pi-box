@@ -261,9 +261,13 @@ function sliceFunction(source, name) {
   throw new Error(`函数 ${name} 的源码没切完`);
 }
 
-test("AC-5: 页头有退出入口；logout 成功后跳 /login、失败不跳；样式与设置按钮一致", async () => {
+test("AC-1: 退出入口在系统设置弹窗导航里（不再在页头）；logout 成功后跳 /login、失败不跳；样式独立", async () => {
   const indexHtml = await readFile(join(WEB_DIR, "index.html"), "utf8");
-  assert.match(indexHtml, /<header>[\s\S]*id="logout-btn"[\s\S]*<\/header>/, "退出入口应在页头");
+  assert.match(indexHtml, /<nav id="drawer-nav"[\s\S]*id="logout-btn"[\s\S]*<\/nav>/, "退出入口应在系统设置弹窗的导航里");
+  const headerSrc = indexHtml.slice(indexHtml.indexOf("<header>"), indexHtml.indexOf("</header>"));
+  assert.ok(!headerSrc.includes("logout-btn"), "退出按钮不应再在页头");
+  const logoutBtnTag = indexHtml.match(/<button[^>]*id="logout-btn"[^>]*>/)[0];
+  assert.ok(!logoutBtnTag.includes("drawer-nav-item"), "退出按钮不应带 drawer-nav-item class，免得被 tab 切换逻辑当成 tab");
   assert.ok(indexHtml.includes("退出登录"));
 
   const settingsSrc = await readFile(join(WEB_DIR, "js", "settings.js"), "utf8");
@@ -286,6 +290,7 @@ test("AC-5: 页头有退出入口；logout 成功后跳 /login、失败不跳；
   assert.equal(failSandbox.location.href, "", "失败时不应跳转");
 
   const css = await readFile(join(WEB_DIR, "style.css"), "utf8");
-  assert.match(css, /#open-settings, #logout-btn \{/, "退出按钮应与设置按钮同一规则维护样式");
-  assert.match(css, /#open-settings:hover, #logout-btn:hover/, "hover 态也应一致");
+  assert.match(css, /#drawer-nav #logout-btn \{/, "导航底部的退出按钮应有独立样式");
+  assert.match(css, /#drawer-nav #logout-btn:hover/, "hover 态也应有区分样式");
+  assert.doesNotMatch(css, /#open-settings, #logout-btn/, "不应再与 #open-settings 共用规则");
 });

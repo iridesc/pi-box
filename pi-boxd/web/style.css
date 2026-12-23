@@ -41,13 +41,13 @@ header {
 }
 header h1 { font-size: 15px; margin: 0; color: #58a6ff; }
 .mobile-nav { display: none; }
-#open-settings, #logout-btn {
+#open-settings {
   background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
   border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer;
 }
-/* ⚙ 设置靠右；退出登录（票 #377 AC-5）紧跟其后，与设置按钮同款样式。 */
+/* ⚙ 设置靠右；退出登录已移到设置弹窗左侧导航底部（票 #445），不再与 #open-settings 共用规则。 */
 #open-settings { margin-left: auto; }
-#open-settings:hover, #logout-btn:hover { background: #30363d; }
+#open-settings:hover { background: #30363d; }
 
 main {
   flex: 1;
@@ -691,7 +691,7 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
   body { font-size: 14px; }
   header { flex: 0 0 auto; gap: 8px; padding: 8px 10px; min-width: 0; }
   header h1 { font-size: 14px; }
-  #open-settings, #logout-btn { margin-left: 0; padding: 5px 8px; }
+  #open-settings { margin-left: 0; padding: 5px 8px; }
 
   .mobile-nav {
     order: 3; flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, 1fr);
@@ -786,6 +786,14 @@ header h1.sse-reconnecting {
 }
 .drawer-nav-item:hover { background: #1f2937; color: #c9d1d9; }
 .drawer-nav-item.active { background: #1f6feb; color: #fff; }
+/* 票 #445：退出登录在导航底部（margin-top:auto 钉底），红色危险色与 tab 项区分；
+   不带 drawer-nav-item class，不参与 tab 切换。 */
+#drawer-nav #logout-btn {
+  margin-top: auto; padding: 8px 12px; border: 1px solid #30363d;
+  border-radius: 4px; background: transparent; color: #f85149;
+  font-size: 13px; font-family: inherit; text-align: left; cursor: pointer;
+}
+#drawer-nav #logout-btn:hover { background: #3d1418; border-color: #f85149; }
 .drawer-content { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 20px; }
 .drawer-tab.hidden { display: none; }
 .drawer-loading { color: #8b949e; padding: 20px; }
@@ -1184,6 +1192,10 @@ body.density-compact .tree-item { padding-top: 3px; padding-bottom: 3px; font-si
   .modal-settings-body .drawer-nav-item {
     flex: 1 0 auto; min-width: max-content; padding: 8px 10px;
     text-align: center; white-space: nowrap;
+  }
+  /* 票 #445：移动端导航变为横向滚动条，退出按钮不拉伸、靠右常驻。 */
+  .modal-settings-body #drawer-nav #logout-btn {
+    flex: 0 0 auto; margin-left: auto; text-align: center; padding: 8px 10px;
   }
   .modal-settings-body .drawer-content {
     flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0;
