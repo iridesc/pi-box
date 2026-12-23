@@ -21,11 +21,13 @@ const writeMcpConfig = async (mcpServers) => {
 const { initProvider } = await import("../src/model.mjs");
 await initProvider();
 const { createRegistry } = await import("@earendil-works/pi-durable");
+const { codemodeSection } = await import("@earendil-works/pi-codemode/discovery");
 const { McpDurableBridge, describeMcpError } = await import("../src/mcp-bridge.mjs");
 const { mcpCatalog } = await import("../src/agents.mjs");
 
-/** 最小 MCP stdio server：只实现 initialize 与 tools/list。 */
+/** 最小 MCP stdio server：只实现 initialize 与 tools/list。`MCP_INSTRUCTIONS` 非空时一并放进 initialize 结果。 */
 const SERVER_SOURCE = `
+const instructions = process.env.MCP_INSTRUCTIONS;
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
 let buf = "";
 process.stdin.setEncoding("utf8");
@@ -43,6 +45,7 @@ process.stdin.on("data", (chunk) => {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
         serverInfo: { name: "demo", version: "0.0.1" },
+        ...(instructions ? { instructions } : {}),
       } });
     } else if (msg.method === "tools/list") {
       send({ jsonrpc: "2.0", id: msg.id, result: { tools: [
@@ -170,4 +173,110 @@ test("错误描述把 HTTP 状态与响应体一起说清楚", () => {
   const described = describeMcpError(error, null);
   assert.match(described, /HTTP 400/);
   assert.match(described, /invalid or expired token/);
+});
+
+// ── 票 #465：codemode namespace 的 description 用 MCP server 的 instructions ────────────
+// AC-1（正式 namespace 用 instructions 首行摘要；无 instructions 回退 `MCP server <name>`）、
+// AC-2（pending namespace 文案不变）、AC-3（codemode 段里不再出现 `MCP server douyin`）、
+// AC-4（无 instructions 回退）、AC-5（/api/mcp/status 的 namespaceDescription）。
+
+/** codemode 段实际印出的 namespace 声明：与本扩展同理，取 extensions 的 namespace / namespaces（同名首个生效）。 */
+function declaredNamespaces(registry) {
+  const byName = new Map();
+  for (const extension of registry.snapshot().installed()) {
+    for (const namespace of [extension.namespace, ...(extension.namespaces ?? [])]) {
+      if (namespace !== undefined && !byName.has(namespace.name)) byName.set(namespace.name, namespace);
+    }
+  }
+  return [...byName.values()];
+}
+
+const DOUYIN_INSTRUCTIONS = [
+  "抖音电商自动化接口（百应 BY_ / 千川 QC_ / 创作者中心 DY_）。",
+  "底层通过 CDP 附加到已登录的真实 Chrome。",
+].join("\n");
+
+test("namespace 描述：有 instructions 取首行摘要，无 instructions 回退 MCP server <name>", async () => {
+  await writeMcpConfig({
+    withInstructions: { command: "node", args: [serverPath], env: { MCP_INSTRUCTIONS: DOUYIN_INSTRUCTIONS } },
+    withoutInstructions: { command: "node", args: [serverPath] },
+  });
+  const registry = createRegistry();
+  const bridge = new McpDurableBridge(registry);
+  await bridge.reload();
+
+  const withDesc = registry.snapshot().extension("mcp:withInstructions")?.namespace;
+  assert.equal(withDesc?.description, "抖音电商自动化接口（百应 BY_ / 千川 QC_ / 创作者中心 DY_）。");
+  assert.equal(registry.snapshot().extension("mcp:withoutInstructions")?.namespace?.description, "MCP server withoutInstructions");
+
+  // AC-3：模型在 codemode 段里看到的是 instructions 首行，不再是 `MCP server <name>`。
+  const section = codemodeSection({ tools: [], namespaces: declaredNamespaces(registry) }, 0);
+  assert.match(section, /^- mcp__withInstructions: 抖音电商自动化接口（百应 BY_ \/ 千川 QC_ \/ 创作者中心 DY_）。$/m);
+  assert.doesNotMatch(section, /mcp__withInstructions: MCP server withInstructions/);
+  assert.match(section, /^- mcp__withoutInstructions: MCP server withoutInstructions$/m);
+
+  // AC-5：/api/mcp/status（statusCatalog）能查到「模型实际看到什么」。
+  const catalog = await bridge.statusCatalog();
+  assert.equal(catalog.find((entry) => entry.server === "withInstructions").namespaceDescription,
+    "抖音电商自动化接口（百应 BY_ / 千川 QC_ / 创作者中心 DY_）。");
+  assert.equal(catalog.find((entry) => entry.server === "withoutInstructions").namespaceDescription,
+    "MCP server withoutInstructions");
+  await bridge.close();
+});
+
+test("namespace 描述：instructions 以标题行（以冒号结尾）开头时跳过标题行", async () => {
+  await writeMcpConfig({
+    heading: { command: "node", args: [serverPath], env: { MCP_INSTRUCTIONS: "Usage rules:\nCall echo first.\nMore detail." } },
+    blank: { command: "node", args: [serverPath], env: { MCP_INSTRUCTIONS: "   \n  " } },
+  });
+  const registry = createRegistry();
+  const bridge = new McpDurableBridge(registry);
+  await bridge.reload();
+
+  const heading = registry.snapshot().extension("mcp:heading")?.namespace?.description;
+  assert.equal(heading, "Call echo first.");
+  assert.equal(registry.snapshot().extension("mcp:blank")?.namespace?.description, "MCP server blank");
+  await bridge.close();
+});
+
+test("namespace 描述：pending namespace 文案不变，statusCatalog 回显 pending 文案", async () => {
+  await writeMcpConfig({
+    bad: { command: "definitely-not-a-real-binary-xyz" },
+    off: { command: "node", args: [serverPath], enabled: false },
+  });
+  const registry = createRegistry();
+  const bridge = new McpDurableBridge(registry);
+  await bridge.reload();
+
+  const pending = registry.snapshot().extension("mcp:namespaces")?.namespaces ?? [];
+  const bad = pending.find((ns) => ns.name === "mcp__bad");
+  assert.equal(bad?.description, "MCP server bad（连接中或暂时不可达；工具就绪后自动可用）");
+
+  assert.equal(pending.length, 1, "已停用的 server 不声明 pending namespace");
+
+  const catalog = await bridge.statusCatalog();
+  assert.equal(catalog.find((entry) => entry.server === "bad").namespaceDescription,
+    "MCP server bad（连接中或暂时不可达；工具就绪后自动可用）");
+  // 停用的 server 没有 namespace，status 里仍给出它会显示的那行文案。
+  assert.equal(catalog.find((entry) => entry.server === "off").namespaceDescription,
+    "MCP server off（连接中或暂时不可达；工具就绪后自动可用）");
+  await bridge.close();
+});
+
+test("namespace 描述：重连后 instructions 变化时描述跟着刷新", async () => {
+  await writeMcpConfig({
+    douyin: { command: "node", args: [serverPath], env: { MCP_INSTRUCTIONS: DOUYIN_INSTRUCTIONS } },
+  });
+  const registry = createRegistry();
+  const bridge = new McpDurableBridge(registry);
+  await bridge.reload();
+  assert.equal(registry.snapshot().extension("mcp:douyin")?.namespace?.description,
+    "抖音电商自动化接口（百应 BY_ / 千川 QC_ / 创作者中心 DY_）。");
+
+  // 新连接没有 instructions：正式 namespace 描述回退，statusCatalog 同步。
+  await writeMcpConfig({ douyin: { command: "node", args: [serverPath] } });
+  await bridge.rebuildServer("douyin");
+  assert.equal(registry.snapshot().extension("mcp:douyin")?.namespace?.description, "MCP server douyin");
+  assert.equal((await bridge.statusCatalog())[0].namespaceDescription, "MCP server douyin");
+  await bridge.close();
 });

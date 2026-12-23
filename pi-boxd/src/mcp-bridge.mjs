@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { McpClient, McpSessionExpiredError, StdioTransport, StreamableHttpTransport, toLlmContent } from "@earendil-works/pi-mcp";
+import { McpClient, McpSessionExpiredError, StdioTransport, StreamableHttpTransport, mcpServerSummary, toLlmContent } from "@earendil-works/pi-mcp";
 
 import { loadMcpConfig } from "./io.mjs";
 import { PROJECTS_DIR } from "./paths.mjs";
@@ -189,6 +189,22 @@ export class McpDurableBridge {
   }
 
   /**
+   * 正式 namespace 的一行描述：MCP server 在 `initialize` 里给的 `instructions` 首行摘要（票 #465）。
+   * server 没给 instructions（或为空）→ 回退 `MCP server ${name}`：namespace 行不能空着。
+   */
+  static namespaceDescription(name, instructions) {
+    return mcpServerSummary(undefined, instructions) || `MCP server ${name}`;
+  }
+
+  /**
+   * 连不上的 server 的 pending namespace 描述（票 #465 AC-2：文案不变）。
+   * 它同时是 statusCatalog 里「这个 server 在 codemode 段显示成什么」的回退。
+   */
+  static pendingNamespaceDescription(name) {
+    return `MCP server ${name}（连接中或暂时不可达；工具就绪后自动可用）`;
+  }
+
+  /**
    * 同步 pending namespace 声明：连不上的 server 以 `pending: true` 声明，codemode 的描述里
    * 会显示为「连接中」，脚本可以提前调它的工具并自动等待注册（上游 1.10 的 pending namespaces，
    * 取代了过去「只列已连接 server」的手工 hack）。同名 namespace 首个声明生效，所以连上的
@@ -204,7 +220,7 @@ export class McpDurableBridge {
       .filter(([, state]) => !state.connected && !state.permanent)
       .map(([name]) => ({
         name: McpDurableBridge.namespaceName(name),
-        description: `MCP server ${name}（连接中或暂时不可达；工具就绪后自动可用）`,
+        description: McpDurableBridge.pendingNamespaceDescription(name),
         pending: true,
       }));
     if (pending.length > 0) {
@@ -240,7 +256,7 @@ export class McpDurableBridge {
         // 每个 server 自己的 codemode namespace（上游 1.6+ 由扩展声明，不再是 codemode 的全局选项）。
         namespace: {
           name: McpDurableBridge.namespaceName(name),
-          description: `MCP server ${name}`,
+          description: McpDurableBridge.namespaceDescription(name, client.instructions),
         },
       });
       // 重连场景：旧扩展可能还挂着，先卸后装，避免同名工具重复注册。
@@ -256,6 +272,7 @@ export class McpDurableBridge {
         tools: tools.map((tool) => tool.name),
         error: null,
         attempts,
+        namespaceDescription: extension.namespace.description,
         at: new Date().toISOString(),
       });
       // 旧连接已经不需要了（重建场景）：关掉它，免得留着一条过期会话继续收错误。
@@ -445,15 +462,18 @@ export class McpDurableBridge {
     for (const [name, raw] of Object.entries(mcpServers)) {
       const enabled = raw?.enabled !== false;
       const state = this.status.get(name);
+      const connected = enabled && state?.connected === true;
       const tools = this.toolsByServer.get(name) ?? [];
       out.push({
         server: name,
         enabled,
-        connected: enabled && state?.connected === true,
+        connected,
         error: enabled ? (state?.error ?? null) : "已停用",
         attempts: state?.attempts ?? 0,
         at: state?.at ?? null,
         sessionExpired: enabled && state?.sessionExpired === true,
+        // 模型在 codemode 段里看到的这一行（票 #465）：已连接的取正式 namespace，未连接的取 pending 文案。
+        namespaceDescription: connected ? state.namespaceDescription : McpDurableBridge.pendingNamespaceDescription(name),
         tools: tools.map((tool) => mcpToolEntry(name, tool)),
       });
     }
