@@ -26,13 +26,50 @@ podman compose down
 
 ## 环境变量
 
+以下为 `pi-boxd/src` 实际读取的环境变量（可用 `grep -ohE "process\.env\.[A-Z_0-9]+" pi-boxd/src` 核对）。`HOME`、`HOSTNAME` 等仅作为系统信息读取，不作为配置项列出。
+
+### 认证
+
+- `PI_BOX_AUTH_USERNAME` / `PI_BOX_AUTH_PASSWORD`：管理台凭据，语义为**登录页 + 服务端会话 cookie**（`pisid`）；密码为空时认证关闭（不出现登录页，请求直接放行）。早期版本的 HTTP Basic 弹框方式已废弃。
+- `PI_BOX_COOKIE_SECURE`：`1` / `true` 时给登录下发的会话 cookie（`pisid`）加 `Secure` 属性；**默认不加**，便于本机 `http://127.0.0.1` 直连调试。
+
+### 路径与部署
+
 - `TZ`：容器时区，默认 `Asia/Shanghai`。
+- `PORT`：HTTP 监听端口；镜像默认 `8790`（源码直接运行默认 `8787`）。
 - `PI_BOXD_DATA_DIR`：Durable 数据目录；镜像默认 `/home/agent/.pi-boxd`。
+- `PI_BOX_WORKSPACE`：项目工作区根目录，默认 `/workspace`（每个子目录是一个项目）。
+- `PI_BOX_PROJECTS_DIR`：业务项目目录，默认跟随 `PI_BOX_WORKSPACE`。
+- `PI_BOX_META_DIR`：元项目（pi-box-expert）目录，默认 `~/.pi/agent/meta`；元项目独立于业务项目目录。
+- `PI_BOX_SANDBOX_DIR`：派生子进程的一次性沙箱根目录，默认系统临时目录下的 `pi-box-sandboxes`；不放在平台数据目录内。
+- `PI_BOXD_WEB_DIR`：静态页面目录，默认 pi-boxd 安装目录下的 `web/`。
 - `PI_BOX_USER_SKILLS_DIR`：用户 Skill 库；默认 `~/.pi/agent/skills`。
 - `PI_BOX_BUILTIN_SKILLS_DIR`：内置 Skill 库；默认 `/opt/pi-box/skills`。
+- `PI_BOX_MCP_CONFIG`：MCP 配置文件路径，默认 `~/.pi/agent/mcp.json`。
+- `PI_BOX_PUBLIC_URL`：对外可访问的基地址（如 `http://pi-box.example.com:30142`），用于拼公开报告的可分享链接；未配置则不生成分享链接（不用 localhost 兜底）。
+- `PI_BOX_IMAGE`：本容器镜像名，仅用于状态页展示，默认 `localhost/pi-box_pi:latest`。
+
+### 上传与附件
+
 - `PI_BOX_UPLOAD_MAX_BYTES`：项目文件上传的单文件上限；默认 200MB。
-- `PORT`：HTTP 监听端口；镜像默认 `8790`。
-- `PI_BOX_AUTH_USERNAME` / `PI_BOX_AUTH_PASSWORD`：应用层 HTTP Basic Auth；密码为空时禁用认证。
+- `PI_BOX_ATTACHMENT_MAX_BYTES`：会话附件的单文件上限；默认 200MB。
+- `PI_BOX_ATTACHMENT_MAX_COUNT`：单条消息附件数量上限；默认 10。
+- `PI_BOX_ATTACHMENT_MAX_IMAGES`：单条消息附件中图片数量上限；默认 6。
+
+### 公开报告
+
+- `PI_BOX_REPORT_ALLOW_PUBLIC`：是否允许把报告组设为公开，默认允许；显式设 `0` 关闭。
+- `PI_BOX_REPORT_RETENTION_DAYS`：报告保留天数，默认 30；取值收敛到 1~365。
+
+### 运行时调优
+
+- `PI_BOX_API_COMPRESS_MIN_BYTES`：API 响应 gzip 压缩阈值（字节），≥ 该值才压缩；`0` 表示不限，非法/负值回落默认 `1024`。
+- `PI_BOX_COMPACT_KEEP_TOKENS`：上下文压缩时保留的近期 token 预算；默认 `8000`。
+- `PI_BOX_CODEMODE_TIMEOUT_MS`：codemode 脚本未声明 `timeout_ms` 时的默认执行超时（毫秒）；默认 `300000`。
+- `PI_BOX_MCP_CACHE_TTL_MS`：MCP 配置读取缓存 TTL（毫秒），非负整数即生效（`0` 等价于立即过期）；默认 `2000`。
+- `PI_BOX_STATIC_CACHE_TTL_MS`：静态数据快照缓存 TTL（毫秒），非负整数即生效（`0` 等价于立即过期）；默认 `2000`。
+- `PI_BOX_PROJECT_DELETE_IDLE_MS`：删除项目时等待全部会话中止的预算（毫秒），超出则返回 409 让调用方重试；默认 `8000`。
+- `PI_BOX_FAUX_TOKENS_PER_SEC`：本地无真实模型时 faux 模型的吐字速率（token/秒，仅调试用）；未设置或非正值时用 faux 内置速率。
 
 ## 安全建议
 
