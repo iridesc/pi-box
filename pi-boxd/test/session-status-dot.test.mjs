@@ -32,29 +32,88 @@ const { isHumanFacingConversation, conversationStatusDotPresentation } = runtime
 
 // ── AC-4：面向人类判定 ─────────────────────────────────────────────
 
-test("AC-4：项目主会话与手动新建是面向人类的会话", () => {
-  assert.equal(isHumanFacingConversation({ source: "main" }), true);
-  assert.equal(isHumanFacingConversation({ source: "manual" }), true);
-});
-
-test("AC-4：派生子会话 / 定时任务会话默认不面向人类", () => {
-  assert.equal(isHumanFacingConversation({ source: "subagent" }), false);
-  assert.equal(isHumanFacingConversation({ source: "schedule" }), false);
-  assert.equal(isHumanFacingConversation({ source: null }), false);
-  assert.equal(isHumanFacingConversation({}), false);
-});
-
-test("AC-4：被人类发过消息的会话一律面向人类（含派生子会话插话）", () => {
+// 票 #152 AC-5：唯一判据是 humanIntervened（覆盖语义），不再看 source。
+test("#152 AC-5：面向人类的唯一判据是 humanIntervened===true，不看 source", () => {
+  // 无论 source 是什么，humanIntervened===true 即面向人类（含被人类发过消息的子会话）。
+  assert.equal(isHumanFacingConversation({ source: "main", humanIntervened: true }), true);
   assert.equal(isHumanFacingConversation({ source: "subagent", humanIntervened: true }), true);
   assert.equal(isHumanFacingConversation({ source: "schedule", humanIntervened: true }), true);
-  // 只有布尔 true 才算介入；缺字段 / false / 其它值都不算。
-  assert.equal(isHumanFacingConversation({ source: "subagent", humanIntervened: false }), false);
-  assert.equal(isHumanFacingConversation({ source: "subagent", humanIntervened: "yes" }), false);
+  // 票 #152 行为变更：main/manual 不再无条件面向人类（人类发过消息前跑完不通知）。
+  assert.equal(isHumanFacingConversation({ source: "main" }), false);
+  assert.equal(isHumanFacingConversation({ source: "manual" }), false);
 });
 
-test("AC-4：空输入不炸", () => {
+test("#152 AC-5：缺字段 / false / 非布尔一律不面向人类（老会话缺字段按 false 读）", () => {
+  assert.equal(isHumanFacingConversation({ source: "subagent" }), false);
+  assert.equal(isHumanFacingConversation({ source: null }), false);
+  assert.equal(isHumanFacingConversation({}), false);
+  assert.equal(isHumanFacingConversation({ humanIntervened: false }), false);
+  // 只有布尔 true 才算；其它 truthy 值不算（与后端读取侧 ?? false 同口径）。
+  assert.equal(isHumanFacingConversation({ humanIntervened: "yes" }), false);
+  assert.equal(isHumanFacingConversation({ humanIntervened: 1 }), false);
+});
+
+test("#152 AC-4：空输入不炸", () => {
   assert.equal(isHumanFacingConversation(null), false);
   assert.equal(isHumanFacingConversation(undefined), false);
+});
+
+// trackUnreadConversations 行为级运行环境：切片真实实现，桩掉 document/localStorage/角标外部依赖。
+const trackSrc = sliceFunction(source, "trackUnreadConversations");
+const isActiveSrc = sliceFunction(source, "isActiveConversationStatus");
+
+function makeTrackRuntime(selected = null) {
+  const unread = new Set();
+  const previous = new Map();
+  const track = new Function(
+    "document", "selected", "unreadConversations", "previousConvStatus",
+    "saveUnread", "updateTitleBadge",
+    `${isActiveSrc}\n${humanFacingSrc}\n${trackSrc}\nreturn trackUnreadConversations;`,
+  )(
+    { visibilityState: "visible" },
+    selected, unread, previous,
+    () => {}, () => {},
+  );
+  return { track, unread };
+}
+
+test("#152 AC-1：定时任务 persistent 复用主会话跑完不标未读（source=main 但 humanIntervened=false）", () => {
+  const { track, unread } = makeTrackRuntime();
+  // persistent 复用主会话：提交提示词时 refreshLastActivity 已覆盖写 humanIntervened=false。
+  track([{ id: 1, source: "main", humanIntervened: false, status: "running" }]);
+  const r = track([{ id: 1, source: "main", humanIntervened: false, status: "idle" }]);
+  assert.equal(unread.has("1"), false, "persistent 复用主会话跑完不应标未读");
+  assert.deepEqual(r.finished, [], "不产生提醒");
+});
+
+test("#152 AC-2：人类发过消息的会话跑完仍标未读", () => {
+  const { track, unread } = makeTrackRuntime();
+  track([{ id: 2, source: "main", humanIntervened: true, status: "running" }]);
+  const r = track([{ id: 2, source: "main", humanIntervened: true, status: "idle" }]);
+  assert.equal(unread.has("2"), true, "人类消息触发的运行跑完应标未读");
+  assert.equal(r.finished.length, 1, "产生提醒");
+});
+
+test("#152 AC-3：覆盖顺序——被定时任务覆盖为 false 后跑完不通知；人类再发则通知", () => {
+  const { track, unread } = makeTrackRuntime();
+  // 人类发过消息（true）→ 人类未查看 → 定时任务 persistent 提交覆盖写 false → 跑完。
+  track([{ id: 4, source: "main", humanIntervened: true, status: "running" }]);
+  const r1 = track([{ id: 4, source: "main", humanIntervened: false, status: "idle" }]);
+  assert.equal(unread.has("4"), false, "被非人类写入覆盖后跑完不通知");
+  assert.deepEqual(r1.finished, []);
+  // 定时任务跑完后人类又发消息（覆盖回 true）→ 该轮跑完要通知。
+  track([{ id: 4, source: "main", humanIntervened: true, status: "running" }]);
+  const r2 = track([{ id: 4, source: "main", humanIntervened: true, status: "idle" }]);
+  assert.equal(unread.has("4"), true, "人类再发消息后跑完要通知");
+  assert.equal(r2.finished.length, 1);
+});
+
+test("#152 AC-4：ephemeral 定时任务会话（source=schedule）跑完仍不通知", () => {
+  const { track, unread } = makeTrackRuntime();
+  track([{ id: 3, source: "schedule", humanIntervened: false, status: "running" }]);
+  const r = track([{ id: 3, source: "schedule", humanIntervened: false, status: "idle" }]);
+  assert.equal(unread.has("3"), false, "ephemeral 路径行为不变");
+  assert.deepEqual(r.finished, []);
 });
 
 // ── AC-2/AC-3：状态 → 点形态映射 ───────────────────────────────────
@@ -73,7 +132,7 @@ test("AC-2：上次运行出错 → 红色静止点", () => {
 });
 
 test("AC-2/AC-4：面向人类且有待读 → 蓝色静止点", () => {
-  const p = conversationStatusDotPresentation({ source: "main", status: "idle" }, { unread: true });
+  const p = conversationStatusDotPresentation({ status: "idle", humanIntervened: true }, { unread: true });
   assert.deepEqual(p, { kind: "unread", label: "有新结果未查看，点开对应会话后消失" });
   const p2 = conversationStatusDotPresentation({ source: "subagent", status: "idle", humanIntervened: true }, { unread: true });
   assert.deepEqual(p2, { kind: "unread", label: "有新结果未查看，点开对应会话后消失" });

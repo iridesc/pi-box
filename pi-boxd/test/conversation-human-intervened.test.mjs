@@ -1,14 +1,15 @@
-// 票 #149：会话元数据「人类介入过」标记（humanIntervened）随快照下发。
+// 票 #149：会话元数据「人类介入」标记（humanIntervened）随快照下发。
+// 票 #152：语义改为覆盖语义——「最后一次往会话写东西的是不是人类」：
+//   人类经 /api/send 发消息覆盖写 true；非人类写入（定时任务 persistent /
+//   派发 / 回流，经 refreshLastActivity）覆盖写 false。
 //
 // 覆盖：
-// - AC-2：POST /api/send 提交成功后打标 humanIntervened=true；已打标的会话重复
-//         发消息不改首次标记（票 #362 后重复发送仍会刷新 lastActivityAt，见
-//         conversation-last-activity.test.mjs）。
-// - AC-3：只有 /api/send 这一条路径打标——平台自身写入（/api/conversation/rename）、
-//         新建会话初始化（/api/projects 主会话 init）、旧会话缺字段都不打标；
-//         定时任务 / 上级派发的元数据写入不含 humanIntervened（见断言 3b/3c）。
+// - AC-2：POST /api/send 提交成功后覆盖写 humanIntervened=true（重复发送仍每次写 true，
+//         并刷新 lastActivityAt，见 conversation-last-activity.test.mjs）。
+// - AC-3：非人类写入路径（refreshLastActivity）覆盖写 false；
+//         重命名等其它元数据写入不产生 humanIntervened=true。
 // - AC-4：boxSnapshotParts 下发的会话条目包含 humanIntervened；旧会话缺该字段
-//         读出为 false（未介入），不报错。
+//         读出为 false（不需通知），不报错。
 //
 // 沿用既有路由单测 seam：假 harness + 假响应对象 + 临时数据目录
 // （同 agent-compaction-routes.test.mjs / snapshot-static.test.mjs），不依赖真实模型。
@@ -115,7 +116,7 @@ function fakeHarness({ metas = {}, lives = {}, agents = {}, records = null } = {
   };
 }
 
-// ── AC-2：发送消息打标；重复发送不改首次标记 ─────────────────────────────────
+// ── AC-2：发送消息覆盖写 true；重复发送仍每次覆盖写 true（票 #152） ────────
 
 test("AC-2：POST /api/send 提交成功后写入 humanIntervened=true", async () => {
   const harness = fakeHarness({ metas: { 7: { project: "demo", createdAt: "t0" } } });
@@ -130,7 +131,7 @@ test("AC-2：POST /api/send 提交成功后写入 humanIntervened=true", async (
   assert.equal(harness.state.submits.length, 1, "消息本身照常提交");
 });
 
-test("AC-2：已打标会话重复发消息不改首次标记", async () => {
+test("AC-2：已打标会话重复发消息仍覆盖写 humanIntervened=true（票 #152 覆盖语义）", async () => {
   const harness = fakeHarness({ metas: { 8: { project: "demo", humanIntervened: true } } });
   const routes = buildExtraRoutes(harness, {}, null);
   const first = await call(routes["/api/send"], {
@@ -138,12 +139,11 @@ test("AC-2：已打标会话重复发消息不改首次标记", async () => {
     body: { conversationId: "8", content: "再来一条" },
   });
   assert.equal(first.status, 200, first.body);
-  assert.equal(harness.state.metas[8].humanIntervened, true, "首次标记保持");
-  // 票 #362：每次成功发送都会刷新 lastActivityAt（因此仍有一次元数据写入），
-  // 但其中不重写 humanIntervened。
-  assert.equal(harness.state.commits.length, 1, "刷新最后活跃时间写入一次元数据");
+  assert.equal(harness.state.metas[8].humanIntervened, true, "发送后标记为 true");
+  // 票 #152：每次成功发送都覆盖写 humanIntervened=true（不再是「只置真不覆盖」）。
+  assert.equal(harness.state.commits.length, 1, "发送写入一次元数据");
   assert.ok(harness.state.commits[0][8].lastActivityAt, "重复发送也刷新最后活跃时间");
-  assert.equal(harness.state.commits[0][8].humanIntervened, true, "已打标 → 提交内容保留首次标记");
+  assert.equal(harness.state.commits[0][8].humanIntervened, true, "每次成功发送都覆盖写 true");
   assert.equal(harness.state.submits.length, 1, "消息照常提交");
 });
 
@@ -200,6 +200,20 @@ test("AC-3c：人类发送之外的元数据写入路径不产生 humanIntervene
       assert.notEqual(meta.humanIntervened, true, "非 /api/send 的写入不应打标");
     }
   }
+});
+
+// ── 票 #152 AC-3：非人类写入（定时任务 persistent / 派发 / 回流）覆盖写 false ──
+
+test("#152 AC-3：refreshLastActivity 把 humanIntervened 从 true 覆盖回 false 并刷新 lastActivityAt", async () => {
+  const { refreshLastActivity } = await import("../src/conversation-meta.mjs");
+  const harness = fakeHarness({
+    // 人类发过消息（true）→ 定时任务 persistent 复用该会话提交提示词 → 覆盖写 false。
+    metas: { 21: { project: "demo", humanIntervened: true, lastActivityAt: "2026-01-01T00:00:00.000Z" } },
+  });
+  await refreshLastActivity(harness, 21, {});
+  assert.equal(harness.state.metas[21].humanIntervened, false, "非人类写入应覆盖为 false");
+  assert.notEqual(harness.state.metas[21].lastActivityAt, "2026-01-01T00:00:00.000Z",
+    "同时刷新最后活跃时间");
 });
 
 // ── AC-4：快照下发包含标记；缺失按未介入处理 ─────────────────────────────────
