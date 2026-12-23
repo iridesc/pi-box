@@ -133,7 +133,8 @@ async function readSkillEntry({ dir, source }) {
     const info = await stat(file);
     entry.updatedAt = new Date(info.mtimeMs).toISOString();
   } catch {
-    /* 忽略 */
+    // 判据：读到内容后、stat 前文件被并发删除/替换 → updatedAt 留 null，
+    // 不影响已读到的 skill 内容展示。
   }
   const meta = parseSkillFrontmatter(raw);
   entry.declaredName = meta.name;
@@ -387,7 +388,8 @@ export async function skillUsage(project) {
       note(agent.skills, { scope: agent.scope, name: agent.path ?? agent.name });
     }
   } catch {
-    /* 项目不可读时忽略 */
+    // 判据：项目已删除/不可读（ENOENT/EACCES）→ 引用统计降级为空，
+    // 仅供删除前提示，不影响主流程。
   }
   return usage;
 }

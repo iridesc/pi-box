@@ -29,7 +29,7 @@ export function killAllRunningCommands() {
     try {
       kill("SIGKILL");
     } catch {
-      /* 进程可能已退出 */
+      // 判据：进程已自然退出 → kill 抛 ESRCH，预期分支。
     }
   }
   running.clear();
@@ -77,7 +77,9 @@ export async function runCommand({
     const scope = ownedScope;
     ownedScope = null;
     // 清理失败不得阻塞主流程（releaseSandbox 自己吞错）。
-    void releaseSandbox(scope).catch(() => {});
+    void releaseSandbox(scope).catch(() => {
+      // 判据：退出兜底清理沙箱——释放失败不能阻断进程退出（releaseSandbox 幂等）。
+    });
   };
   return new Promise((resolve) => {
     const startedAt = Date.now();
@@ -107,7 +109,7 @@ export async function runCommand({
         try {
           child.kill(sig);
         } catch {
-          /* 已退出 */
+          // 判据：进程（组）已退出 → ESRCH，kill 是幂等空操作。
         }
       }
     };
@@ -146,13 +148,14 @@ export async function runCommand({
             try {
               write?.(head);
             } catch {
-              /* 日志写入失败不应中断命令 */
+              // 判据：日志流写失败（磁盘满/流已关）不应中断命令；
+              // 输出仍可从 tailBuf 尾部拿回。
             }
           }
           try {
             write?.(Buffer.from(`\n[... output truncated at ${maxBytes} bytes ...]\n`, "utf8"));
           } catch {
-            /* ignore */
+            // 判据：同上，日志写失败不中断命令。
           }
         } else {
           bytes += chunk.length;
@@ -160,7 +163,7 @@ export async function runCommand({
           try {
             write?.(chunk);
           } catch {
-            /* ignore */
+            // 判据：日志流写失败（磁盘满/流已关）不中断命令；输出仍可从 tailBuf 拿回。
           }
         }
       }

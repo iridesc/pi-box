@@ -71,7 +71,9 @@ async function modelRefOf(api, conversationId, context) {
     const agent = await api.snapshot(AgentDoc, conversationId, context);
     const ref = agent?.model;
     if (ref?.provider && ref?.modelId) return { provider: String(ref.provider), modelId: String(ref.modelId) };
-  } catch { /* 读不到不把闸门变成故障源 */ }
+  } catch {
+    // 判据：durable 读失败（库忙/会话缺失）→ 按不限处理，不让闸门成为故障源。
+  }
   return null;
 }
 
@@ -162,7 +164,9 @@ export function createModelGateExtension(options = {}) {
   function startHeartbeat() {
     if (heartbeat || closed) return;
     heartbeat = setInterval(() => {
-      void reconcile().catch(() => {});
+      void reconcile().catch(() => {
+        // 判据：对账失败下一拍重试；心跳定时器不能因单次失败而中断/抛出。
+      });
     }, Math.min(heartbeatMs, GATE_RECONCILE_MS));
     if (typeof heartbeat.unref === "function") heartbeat.unref();
   }
@@ -297,7 +301,7 @@ export function createModelGateExtension(options = {}) {
       try {
         const key = holding.get(owner);
         if (key) gate.renew(key, owner);
-      } catch { /* 心跳失败不算闸门故障 */ }
+      } catch { /* 判据：续租失败（key 已被对账回收/闸门重置）→ 不算闸门故障，下次对账再收 */ }
     }, heartbeatMs);
     if (typeof lease.unref === "function") lease.unref();
     try {

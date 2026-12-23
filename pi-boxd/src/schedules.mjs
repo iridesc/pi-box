@@ -29,7 +29,10 @@ const storeWriteChains = new Map(); // project → 链尾 Promise
 async function withScheduleStoreLock(project, fn) {
   const previous = storeWriteChains.get(project) ?? Promise.resolve();
   const current = previous.then(fn, fn); // 前一个失败不影响本次
-  const tail = current.catch(() => {});
+  const tail = current.catch(() => {
+    // 判据：tail 只用于把失败"消化"成已完成，避免后续链上的 unhandledRejection；
+    // 真实失败经 current 传播给本次调用方，不丢。
+  });
   storeWriteChains.set(project, tail);
   try {
     return await current;

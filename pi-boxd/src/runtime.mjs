@@ -106,7 +106,9 @@ async function boot() {
     } catch (error) {
       closeModelGate(rt);
       closeToolWatchdog(rt);
-      await rt.harness.close(rt.context).catch(() => {});
+      await rt.harness.close(rt.context).catch(() => {
+        // 判据：启动失败路径上的尽力关闭——close 失败不掩盖真实 error，error 照常处理。
+      });
       await rt.mcpBridge.close?.().catch?.(() => {});
       if (error?.code !== "CONVERSATION_DEGRADED" || attempt >= 2) throw error;
       console.error(`[boot] 启动时发现坏会话，重建 harness 后重试（第 ${attempt + 1} 次）`);

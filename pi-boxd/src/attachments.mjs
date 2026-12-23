@@ -95,7 +95,9 @@ export async function saveAttachment(req, { root, name }) {
     if (size === 0) throw attachError(400, "空文件");
     await rename(temp, abs);
   } catch (error) {
-    await unlink(temp).catch(() => {});
+    await unlink(temp).catch(() => {
+      // 判据：失败后的回滚清理——temp 已不存在/删不掉时无妨，error 照常上抛。
+    });
     throw error;
   }
 
@@ -151,7 +153,9 @@ export async function readAttachment(root, rel) {
 /** 删附件（发送失败 / 用户移除 chip 时前端会调）。 */
 export async function deleteAttachment(root, rel) {
   const abs = await attachmentAbsolute(root, rel);
-  await unlink(abs).catch(() => {});
+  await unlink(abs).catch(() => {
+    // 判据：删除不存在的附件（并发删除/重复调用）→ 幂等，对调用方等同删除成功。
+  });
   return { ok: true };
 }
 

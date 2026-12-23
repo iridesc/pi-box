@@ -23,7 +23,9 @@ const ICON_MIME_EXT = {
 export async function clearBrandingIcons(keep) {
   for (const ext of APP_ICON_EXTS) {
     if (ext === keep) continue;
-    await unlink(join(BRANDING_DIR, `icon.${ext}`)).catch(() => {});
+    await unlink(join(BRANDING_DIR, `icon.${ext}`)).catch(() => {
+      // 判据：图标本就不存在（ENOENT）是常态——清理幂等，缺失即已达目标。
+    });
   }
 }
 

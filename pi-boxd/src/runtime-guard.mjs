@@ -119,7 +119,9 @@ export async function ensureSandbox(scope, { root = SANDBOX_ROOT } = {}) {
   if (active.get(dir)) {
     // 已经在用：把 mtime 推到现在，让「按最旧淘汰」近似成「按最久未用淘汰」。
     const now = new Date();
-    utimes(dir, now, now).catch(() => {});
+    utimes(dir, now, now).catch(() => {
+      // 判据：utimes 失败（竞态删除/文件系统不支持）只影响淘汰顺序近似，不影响沙箱可用。
+    });
     return dir;
   }
   await mkdir(dir, { recursive: true });
@@ -129,7 +131,9 @@ export async function ensureSandbox(scope, { root = SANDBOX_ROOT } = {}) {
   const handle = await open(mcpPath, "a");
   await handle.close();
   active.set(dir, true);
-  await enforceSandboxLimits({ root }).catch(() => {});
+  await enforceSandboxLimits({ root }).catch(() => {
+    // 判据：限额收敛失败不阻断本次沙箱创建（内部已逐项吞错），下次创建再收敛。
+  });
   return dir;
 }
 
@@ -172,7 +176,9 @@ export function releaseConversationSandboxes(conversationIds, { root = SANDBOX_R
   for (const id of conversationIds ?? []) {
     const dir = sandboxDirFor(conversationSandboxScope(id), { root });
     active.delete(dir);
-    rm(dir, { recursive: true, force: true }).catch(() => {});
+    rm(dir, { recursive: true, force: true }).catch(() => {
+      // 判据：即发即忘清理——rm 失败（目录被占用/竞态）不能阻塞删除主流程。
+    });
   }
 }
 
@@ -191,7 +197,7 @@ async function dirBytes(dir) {
       if (item.isDirectory()) total += await dirBytes(full);
       else if (item.isFile()) total += (await stat(full)).size;
     } catch {
-      /* 并发删除 / 读不到：跳过 */
+      // 判据：枚举与 stat 之间目录被并发删除/读不到 → 该分项按 0 计，不抛。
     }
   }
   return total;
@@ -240,7 +246,7 @@ export async function enforceSandboxLimits({ root = SANDBOX_ROOT } = {}) {
       await rm(item.dir, { recursive: true, force: true });
       evicted.push(item.scope);
     } catch {
-      /* 淘汰失败不阻塞（下次再试） */
+      // 判据：淘汰失败（目录被占用/权限）→ 不阻塞主流程，下次 enforce 再试。
     }
     count -= 1;
     bytes -= item.bytes;

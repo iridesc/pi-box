@@ -139,7 +139,7 @@ export async function dirFootprintBytes(cwd) {
       if (entry.isDirectory()) total += await dirFootprintBytes(path);
       else if (entry.isFile()) total += (await stat(path)).size;
     } catch {
-      /* 竞态删除等：忽略 */
+      // 判据：枚举与 stat 之间条目被并发删除（竞态）→ 该项不计入体积。
     }
   }
   return total;
@@ -199,7 +199,7 @@ export async function cleanDestroyedProjects() {
     try {
       db?.close();
     } catch {
-      /* ignore */
+      // 判据：db 可能从未打开成功；关闭失败不改变已记录的 result。
     }
   }
 
@@ -372,12 +372,13 @@ export async function statOrphanConversations(conversationIds) {
       result.set(Number(row.conversation_id), { entries: Number(row.entries), bytes: Number(row.bytes) });
     }
   } catch {
-    /* 只读统计失败不阻断列表 */
+    // 判据：库不存在（从未有过会话）/查询失败 → 降级为空 Map，
+    // 列表接口展示 0，不阻断展示。
   } finally {
     try {
       db?.close();
     } catch {
-      /* ignore */
+      // 判据：兜底关闭——close 失败不影响已返回的统计结果。
     }
   }
   return result;
@@ -443,7 +444,7 @@ export async function cleanOrphanConversations(conversationIds) {
     try {
       db?.close();
     } catch {
-      /* ignore */
+      // 判据：兜底关闭——close 失败不影响已记录的 result（error 字段已带真实原因）。
     }
   }
   return result;

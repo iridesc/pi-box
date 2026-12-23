@@ -122,7 +122,7 @@ export async function backupDatabase({ now = new Date() } = {}) {
     try {
       db.close();
     } catch {
-      /* ignore */
+      // 判据：备份已完成，close 失败（已关/IO 异常）不影响已落盘的备份结果。
     }
   }
   const info = await stat(destination);
@@ -130,7 +130,9 @@ export async function backupDatabase({ now = new Date() } = {}) {
   // 保留期：每次备份后按配置的时间窗口裁掉旧备份（失败不影响本次备份结果）。
   const config = await loadBackupConfig();
   const pruned = await pruneBackups({ retentionDays: config.retentionDays, now }).catch(() => ({ removed: [] }));
-  await saveBackupConfig({ lastRun: { ...record, removed: pruned.removed.length } }).catch(() => {});
+  await saveBackupConfig({ lastRun: { ...record, removed: pruned.removed.length } }).catch(() => {
+    // 判据：lastRun 只是观测记录，写入失败不影响本次备份结果。
+  });
   return record;
 }
 
@@ -151,7 +153,7 @@ export async function listBackups() {
       if (!info.isFile()) continue;
       out.push({ name, path, size: info.size, at: info.mtime.toISOString() });
     } catch {
-      /* 并发删除 / 读不到：跳过 */
+      // 判据：枚举与 stat 之间文件被并发清理（ENOENT）→ 跳过该条，不影响其余备份。
     }
   }
   return out.sort((a, b) => String(b.at).localeCompare(String(a.at)) || b.name.localeCompare(a.name));
@@ -169,7 +171,7 @@ export async function pruneBackups({ retentionDays, now = new Date() } = {}) {
       await unlink(item.path);
       removed.push(item.name);
     } catch {
-      /* 删不掉不影响其它 */
+      // 判据：单个备份删不掉（权限/并发已删）→ 跳过，不影响其它条目的裁剪。
     }
   }
   return { removed };
@@ -204,7 +206,7 @@ export async function openBackup(name) {
     try {
       db.close();
     } catch {
-      /* ignore */
+      // 判据：只读打开的库 close 失败不影响已返回的统计结果（库已无用）。
     }
   }
 }

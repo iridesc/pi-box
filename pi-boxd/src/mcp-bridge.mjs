@@ -372,12 +372,16 @@ export class McpDurableBridge {
         at: new Date().toISOString(),
       });
       // 旧连接已经不需要了（重建场景）：关掉它，免得留着一条过期会话继续收错误。
-      if (superseded && superseded !== client) await superseded.close().catch(() => {});
+      if (superseded && superseded !== client) await superseded.close().catch(() => {
+        // 判据：过期连接关闭失败无妨——它已不再服务任何请求。
+      });
       this.refreshPendingNamespaces();
       return { ok: true, tools };
     } catch (error) {
       const message = describeMcpError(error, transport);
-      if (client) await client.close().catch(() => {});
+      if (client) await client.close().catch(() => {
+        // 判据：失败路径上的尽力关闭——关闭失败不掩盖真实 error，error 照常下抛。
+      });
       // 重建失败（AC-4）：状态回落为 connected: false 并带可读 error。
       this.status.set(name, {
         connected: false,

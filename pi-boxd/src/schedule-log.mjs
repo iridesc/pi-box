@@ -70,12 +70,13 @@ async function linkLatest(dir, filename) {
   try {
     await unlink(link);
   } catch {
-    /* 不存在 */
+    // 判据：首次运行时 latest.log 尚不存在（ENOENT）→ 预期分支。
   }
   try {
     await symlink(filename, link);
   } catch {
-    /* 某些文件系统不支持软链，忽略 */
+    // 判据：文件系统不支持软链（EPERM/ENS）或与并发运行竞态（EEXIST）
+    // → latest.log 只是观测便利，缺失无妨；日志本体已落盘。
   }
 }
 
@@ -133,7 +134,8 @@ export async function acquireScheduleLock({ project, scheduleId, occurrenceId = 
       try {
         await unlink(lockPath);
       } catch {
-        /* 竞争中被别人删了 */
+        // 判据：锁被其它竞争进程抢先删除（ENOENT）→ 本次清理落空，
+        // 下一轮 attempt 重新抢锁即可。
       }
     }
   }
@@ -161,7 +163,7 @@ export async function releaseScheduleLockForOccurrence({ project, scheduleId, oc
     if (raw.split(/\s+/)[2] !== String(occurrenceId)) return; // 是其他轮次的锁，不动
     await unlink(lockPath);
   } catch {
-    /* 不存在 */
+    // 判据：无锁可清（ENOENT）或已被其它流程删掉 → 幂等空操作。
   }
 }
 
@@ -171,7 +173,7 @@ async function releaseLockFile(lockPath, token) {
     if (raw !== String(token).trim()) return; // 锁已易主（被抢占后他人持有），不误删
     await unlink(lockPath);
   } catch {
-    /* 已删除 */
+    // 判据：锁已被删除（ENOENT，其它终态出口已释放）→ 幂等空操作。
   }
 }
 
@@ -231,7 +233,7 @@ export async function pruneScheduleLogs({ project, scheduleId, retentionDays = D
         removed += 1;
       }
     } catch {
-      /* ignore */
+      // 判据：枚举与 stat/rm 之间日志被并发清理（ENOENT）→ 跳过该条，不影响其余。
     }
   }
   const marksDir = join(dir, ".marks");
@@ -244,7 +246,7 @@ export async function pruneScheduleLogs({ project, scheduleId, retentionDays = D
         removed += 1;
       }
     } catch {
-      /* ignore */
+      // 判据：同上，幂等标记被并发清理 → 跳过该条。
     }
   }
   return { removed };

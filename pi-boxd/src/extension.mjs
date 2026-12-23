@@ -102,7 +102,8 @@ export const ScheduleLlmTask = defineTask({
             log.write(logLine(`LLM 段失败：${message}`));
             await log.close();
           } catch {
-            /* 日志失败不影响任务 */
+            // 判据：失败已用 console.error 记录；运行日志落盘失败（磁盘满/并发关闭）
+            // 不能影响任务状态回传主路径。
           }
         }
         if (runtime.signal.aborted) {
@@ -129,7 +130,8 @@ async function updateRunRecord(input, patch) {
     const { finalizeRun } = await import("./schedules.mjs");
     await finalizeRun(input.project, input.runId, patch);
   } catch {
-    /* 运行记录只是观测数据，不能影响任务结果 */
+    // 判据：运行记录只是观测数据（schedules.json 写入失败），
+    // 不能反过来影响任务结果本身。
   }
 }
 
@@ -297,8 +299,9 @@ export const ScheduleCommandTask = defineTask({
         };
       } finally {
         await log.close();
-        // 沙箱用完即删（清理失败不阻塞，releaseSandbox 自己吞错）。
-        void releaseSandbox(sandboxScope).catch(() => {});
+        void releaseSandbox(sandboxScope).catch(() => {
+          // 判据：沙箱用完即删；清理失败不阻塞任务收尾（releaseSandbox 幂等）。
+        });
         // 锁不在这里释放：它要跨过 llm/finish 段活到终态，释放点见下方各终态出口。
       }
 
@@ -326,7 +329,9 @@ export const ScheduleCommandTask = defineTask({
             l.write(logLine("命令被中断（进程退出/任务 abort）"));
             await l.close();
           })
-          .catch(() => {});
+          .catch(() => {
+            // 判据：补写中断日志失败不影响 abort 终态回传。
+          });
         await updateRunRecord(input, { status: "aborted", ...commandSummary, logPath: log.path });
         // 终态出口：先释放锁再 commit——abort 场景下任务可能已被 abort 回调置为终态，
         // 这里的 commit 若抛出，放在后面的释放就永远执行不到了。
@@ -605,7 +610,9 @@ export const ScheduleCommandTask = defineTask({
           ctx,
         );
       } catch (error) {
-        await log.close().catch(() => {});
+        await log.close().catch(() => {
+          // 判据：关日志失败不掩盖真实错误，error 照常上抛。
+        });
         throw error;
       } finally {
         // finish 是终态出口之一：无论完成还是抛出，都释放运行锁（幂等，按令牌比对）。
@@ -624,7 +631,7 @@ export const ScheduleCommandTask = defineTask({
         log.write(logLine("任务被中断（abort）"));
         await log.close();
       } catch {
-        /* 日志失败不影响中断 */
+        // 判据：中断已发生；补写中断日志失败（磁盘满/并发关闭）不影响中断本身。
       }
     }
     await runtime.commit(

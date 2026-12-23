@@ -458,8 +458,12 @@ async function collectLegacyAgentDefs() {
     for (const entry of await readdir(PROJECTS_DIR, { withFileTypes: true })) {
       if (entry.isDirectory() && !entry.name.startsWith(".")) projects.add(entry.name);
     }
-  } catch {
-    /* PROJECTS_DIR 还不存在：没有业务项目可迁移 */
+  } catch (error) {
+    // 判据：ENOENT = PROJECTS_DIR 尚未创建（全新部署）→ 没有项目可迁移，预期分支；
+    // 其它读取失败（权限/IO）会让迁移静默漏项目，必须记录供排查，但不阻断启动。
+    if (error?.code !== "ENOENT") {
+      console.warn("[agent-def-store] 读取项目目录失败，按无项目迁移：", error?.message ?? error);
+    }
   }
   for (const project of [...projects].sort()) {
     const assistantFile = join(PROJECTS_DIR, project, ".pi", "assistant.md");

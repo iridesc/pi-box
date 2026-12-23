@@ -72,7 +72,8 @@ export function guardErrors(routes) {
             res.end(JSON.stringify({ error: error?.message ?? String(error) }));
           }
         } catch {
-          // 响应已断开（客户端提前关闭），忽略
+          // 判据：写 500 响应本身失败（客户端已提前断开，EPIPE/ERR_STREAM）
+          // → 无法再告知，忽略；错误已在上方 console.error 记录。
         }
       }
     };

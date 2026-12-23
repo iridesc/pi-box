@@ -42,8 +42,12 @@ export async function loadDegraded() {
     for (const [id, record] of Object.entries(raw ?? {})) {
       if (record && typeof record === "object") degraded.set(String(id), { ...record, id: String(id) });
     }
-  } catch {
-    /* 文件不存在 / 坏掉：按空表处理 */
+  } catch (error) {
+    // 判据：ENOENT = 从未发生过降级（预期）；文件坏掉（手改/半截写入）属异常，
+    // 静默按空表会抹掉降级事实，如实记录供排查，不阻断启动。
+    if (error?.code !== "ENOENT") {
+      console.warn("[degraded] 降级登记表读取失败，按空表处理：", error?.message ?? error);
+    }
   }
   return degraded;
 }

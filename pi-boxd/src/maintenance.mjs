@@ -125,8 +125,10 @@ export async function loadMaintenanceConfig() {
   const legacy = await readConfigFile(LEGACY_MAINTENANCE_CONFIG_FILE);
   if (!legacy) return normalizeMaintenanceConfig({});
   const migrated = normalizeMaintenanceConfig(legacy);
-  // 迁移是尽力而为：写不进去也不影响本次读到的值（旧值没丢）。
-  await writeConfigFile(MAINTENANCE_CONFIG_FILE, migrated).catch(() => {});
+  // 迁移是尽力而为：写不进去也不影响本次读到的值（旧文件保留在原地，旧值没丢）。
+  await writeConfigFile(MAINTENANCE_CONFIG_FILE, migrated).catch(() => {
+    // 判据：新配置写盘失败（只读盘/并发写）→ 旧文件仍在原地，下次读再迁移。
+  });
   return migrated;
 }
 
@@ -314,7 +316,8 @@ async function measureExpired(dir, retentionDays) {
           files += 1;
         }
       } catch {
-        /* ignore */
+        // 判据：枚举与 stat 之间日志被并发清理（ENOENT）→ 该条不计入，
+        // 只影响预估体积，不阻断清理主流程。
       }
     }
   }
@@ -457,7 +460,7 @@ export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
     try {
       db?.close();
     } catch {
-      /* ignore */
+      // 判据：db 可能从未打开成功或已关闭；close 失败不改变已记录的 error。
     }
     await recordMaintenanceRun("database", result);
     return result;
@@ -465,7 +468,7 @@ export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
     try {
       db?.close();
     } catch {
-      /* ignore */
+      // 判据：兜底关闭——close 失败不影响主路径结果。
     }
   }
 

@@ -218,12 +218,15 @@ export async function createHarness() {
 
 /** 停掉某个运行时里闸门的心跳（harness 关闭 / 运行时重建时调用；幂等）。 */
 export function closeModelGate(runtime) {
-  try { runtime?.modelGate?.close(); } catch { /* 关停不抛 */ }
+  // 判据：关停路径不得抛——拆除中的运行时内部状态异常不应阻断 harness 关闭；
+  // 未持有任何资源，泄落一个心跳定时器无实际后果（进程随后退出/重建）。
+  try { runtime?.modelGate?.close(); } catch { /* 关停不抛，见上方判据 */ }
 }
 
 /** 停掉某个运行时里 tool watchdog 的扫描（harness 关闭 / 运行时重建时调用；幂等）。 */
 export function closeToolWatchdog(runtime) {
-  try { runtime?.toolWatchdog?.stop(); } catch { /* 关停不抛 */ }
+  // 判据：同 closeModelGate——关停路径不得抛，拆除异常不阻断关闭。
+  try { runtime?.toolWatchdog?.stop(); } catch { /* 关停不抛，见上方判据 */ }
 }
 
 /** 启动对账：扫一遍 ownerless 会话的文档（撞到坏会话就标降级并让 boot 重建 harness 重试），
