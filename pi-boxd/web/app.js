@@ -197,13 +197,13 @@ function loadUnread() {
 export let unreadConversations = loadUnread();
 const previousConvStatus = new Map();
 
-/** 「面向人类」判定（票 #150 AC-4，纯函数）：会话来源属于项目主会话或手动新建，
- *  或该会话被人类发过消息（humanIntervened，票 #149 的标记）。派生子会话与定时任务会话
- *  即使跑完也不算面向人类——不产生待读、不弹通知、不加角标、左栏 ⚙ 不闪。 */
+/** 「面向人类」判定（票 #152 AC-1/AC-5，纯函数）：唯一判据是 humanIntervened——
+ *  覆盖语义（票 #149 引入字段，#152 改为「最后一次写入者是不是人类」）：
+ *  人类发消息覆盖写 true，非人类写入（定时任务 persistent 复用、派发/回流）
+ *  覆盖写 false。不再看 source；老会话缺该字段时后端读取侧按 false 下发
+ *  （?? false）→ 视为不需通知。 */
 function isHumanFacingConversation(conversation) {
-  if (!conversation) return false;
-  if (conversation.humanIntervened === true) return true;
-  return conversation.source === "main" || conversation.source === "manual";
+  return conversation?.humanIntervened === true;
 }
 
 /** 状态 → 会话行状态点形态映射（票 #150 AC-2/AC-3，纯函数）。
@@ -235,8 +235,9 @@ export function actorStatusDotPresentation(actorState, unreadIds) {
   if (!actorState) return null;
   const convIds = (actorState.conversationIds ?? (actorState.conversationId ? [actorState.conversationId] : [])).map(String);
   const unread = convIds.some((id) => unreadIds.has(id));
-  // 有待读时构造一个面向人类的会话实体，让映射走蓝静分支；在动 / 出错分支不看来源。
-  const conversation = unread ? { status: actorState.status, source: "main" } : { status: actorState.status };
+  // 有待读时构造一个面向人类的会话实体（humanIntervened=true，票 #152 唯一判据），
+  // 让映射走蓝静分支；在动 / 出错分支不看该标记。
+  const conversation = unread ? { status: actorState.status, humanIntervened: true } : { status: actorState.status };
   return conversationStatusDotPresentation(conversation, { unread });
 }
 function saveUnread() {
@@ -262,8 +263,9 @@ export function trackUnreadConversations(conversations) {
       // 只有「页面在前台且正看着这个会话」才算真的看过了；
       // 切到后台时即便它还选中着，也应该标未读并提醒。
       const viewing = pageVisible && selected?.type === "conversation" && String(selected.id) === id;
-      // 票 #150 AC-4/AC-5：待读只对「面向人类的会话」成立——派生子会话与定时任务会话
-      // 跑完不标未读（三者都不触发：桌面通知、标题角标、左栏 ⚙ 蓝闪都由这份未读集合驱动）。
+      // 票 #150 AC-4 / 票 #152：待读只对「面向人类的会话」成立（唯一判据 humanIntervened）——
+      // 非人类写入覆盖写 false 后跑完不标未读（三者都不触发：桌面通知、标题角标、
+      // 左栏 ⚙ 蓝闪都由这份未读集合驱动）。
       if (!viewing && isHumanFacingConversation(conv) && !unreadConversations.has(id)) {
         unreadConversations.add(id);
         finished.push(conv);
