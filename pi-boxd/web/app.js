@@ -568,12 +568,15 @@ export function render() {
   renderActiveSessionsModal(); // 票 #96/#277：弹窗开着时随全量重绘同步更新
   renderTree();
   if (filesMode) {
-    // 文件模式：第二/第四栏由 renderFilePanels 接管，SSE 周期刷新不重绘，避免丢滚动位置和图片重载。
+    // 文件模式（票 #444）：文件树已内联到左栏（renderTree 内画）；这里只由
+    // renderFilePanels 管第二栏元信息 + 第四栏预览。SSE 周期刷新不重绘整树，
+    // 避免丢滚动位置和图片重载。
     ensureFileBrowser(selected.project);
     renderFilePanels();
     return;
   }
   if (reportsMode) {
+    // 报告模式（票 #444）：报告树在左栏内联（renderTree 内画）；第二栏是选中项元信息、第三栏是引导/统计。
     renderReportsPanels();
     return;
   }

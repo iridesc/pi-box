@@ -1,25 +1,58 @@
-// #327 拆分：报告组——报告面板（主界面第四栏）+ 报告阅读页（/reports）+ 报告组数据与编辑弹窗。
+// #327 拆分：报告组——左栏内联报告树（票 #444）+ 第二栏选中项元信息 + 报告阅读页（/reports）+ 报告组数据与编辑弹窗。
 
-import { REPORT_CACHE_TTL, expandedReportGroups, render, reportGroupsCache, reportItemsCache, selected, setMobilePanel, setSelected } from "../app.js";
+import { REPORT_CACHE_TTL, expandedReportGroups, render, reportGroupsCache, reportItemsCache, selected } from "../app.js";
 import { markdownBlock } from "./conversation-body.js";
+import { appendTreeGuides, treeRowPadding } from "./files.js";
 import { el, state } from "./snapshot.js";
 
-/** 打开项目的报告面板：和第二栏/第三栏联动，和文件模式同构。 */
-export function openProjectReports(project) {
-  setSelected({ type: "reports", project });
-  setMobilePanel("sessions");
-  reportPanelsDirty = true;
-  if (!reportGroupsCache[project]) loadReportGroups(project);
-  render();
+// 左栏内联报告树当前是否处于展开态（票 #444：跨刷新记住，同 expandedProjects）。
+const REPORT_TREE_STORAGE_KEY = "pi-box.report-tree-expanded.v1";
+function loadReportTreeCollapsed() {
+  try {
+    return localStorage.getItem(REPORT_TREE_STORAGE_KEY) !== "open";
+  } catch {
+    return true;
+  }
+}
+export let reportTreeCollapsed = loadReportTreeCollapsed();
+export function setReportTreeCollapsed(collapsed) {
+  reportTreeCollapsed = collapsed;
+  try {
+    localStorage.setItem(REPORT_TREE_STORAGE_KEY, collapsed ? "closed" : "open");
+  } catch {
+    // localStorage 可能被浏览器策略禁用；仅保留页面内状态。
+  }
 }
 
-let reportsModeMounted = false;
+/** 报告树当前展开的项目（null = 从未展开过；树内联渲染读它，数据不存快照）。 */
+export const reportBrowser = { project: null };
+
+/** 第二栏报告元信息面板要用的选中项（选中某份报告时写这里）。 */
+export let selectedReport = null;
 
 // 报告数据不在快照里，SSE 每帧重绘会把滚动位置和展开状态冲掉；
 // 和文件模式一样用 dirty 标记，只有数据/交互变化时才整块重画。
 let reportPanelsDirty = true;
 
-/** 报告模式的栏样式：第二栏加宽放列表；文件预览容器（第四栏）正常态本就隐藏。 */
+/** 点 `📊 报告` 根行：展开 / 收起左栏内联报告树（票 #444 AC-3）。 */
+export function toggleInlineReportTree(project) {
+  reportBrowser.project = project;
+  setReportTreeCollapsed(!reportTreeCollapsed);
+  // 收起时选中项没了落脚点，一并清掉；展开时若还选着旧的报告，保持（就是那句话）。
+  if (reportTreeCollapsed) selectedReport = null;
+  if (!reportGroupsCache[project]) loadReportGroups(project);
+  for (const key of expandedReportGroups) {
+    if (key.startsWith(`${project}/`) && !reportItemsCache[key]) {
+      const [proj, slug] = key.split("/");
+      loadReportItems(proj, slug);
+    }
+  }
+  render();
+}
+
+let reportsModeMounted = false;
+
+/** 报告模式的栏样式（票 #444）：树已内联到左栏，不再改第二栏标题；只切 body 类与新建会话按钮。 */
 export function setReportsChrome(on) {
   const sessionsTitle = document.getElementById("sessions-title");
   if (!sessionsTitle) return;
@@ -30,7 +63,6 @@ export function setReportsChrome(on) {
     if (on) reportPanelsDirty = true;
   }
   if (on) {
-    if (sessionsTitle.textContent !== "报告") sessionsTitle.textContent = "报告";
     // 报告模式下这个按钮没有意义；disable + 隐藏，避免误点，退出后 renderSessions 会恢复。
     const createButton = document.getElementById("new-conversation");
     if (createButton) {
@@ -43,111 +75,197 @@ export function setReportsChrome(on) {
   }
 }
 
+// ─── 左栏内联报告树（票 #444 AC-3） ──────────────────────────────────────────
+// 展开：`📊 报告` 行是树根；子项 = 报告组（depth 2），组内报告（depth 3）。
+// 左栏只做「报告组 → 报告列表」的精简呈现：⚙ 设置 / 公开徽标保留（悬停显现，见 style.css）。
+// 缩进 / 引导线与文件树、Agent 树共用同一套（appendTreeGuides + treeRowPadding），不各做一套。
+
+/** 选中某份报告（第二栏元信息面板据此显示）。 */
+function selectReport(project, group, item) {
+  selectedReport = { project, group, item };
+  reportPanelsDirty = true;
+  render();
+}
+
+/** 在 `📊 报告` 行之后内联渲染报告树（由 tree.js 在 renderTree 时调用）。 */
+export function renderReportTreeInline(host, project) {
+  const entry = reportGroupsCache[project];
+  if (!entry) {
+    const row = el("div", "report-empty-child");
+    row.style.paddingLeft = `${treeRowPadding(2)}px`;
+    row.textContent = "加载中…";
+    host.appendChild(row);
+    return;
+  }
+  if (entry.groups.length === 0) {
+    const add = el("button", "report-add-row", "＋ 新建报告组");
+    add.type = "button";
+    add.onclick = (event) => {
+      event.stopPropagation();
+      openReportGroupEditor({ project });
+    };
+    host.appendChild(add);
+    return;
+  }
+  for (const group of entry.groups) {
+    const key = `${project}/${group.slug}`;
+    const isOpen = expandedReportGroups.has(key);
+    const row = el("div", "report-group-row");
+    row.style.paddingLeft = `${treeRowPadding(2)}px`;
+    appendTreeGuides(row, 2);
+    if (isOpen) row.classList.add("open");
+    row.appendChild(el("span", "report-arrow", isOpen ? "▼" : "▶"));
+    row.appendChild(el("span", "report-icon", "📊"));
+    const main = el("div", "report-main");
+    main.appendChild(el("div", "report-name", group.name));
+    const sub = el("div", "report-sub");
+    const when = group.lastReportAt ? reportTime(group.lastReportAt, true) : "还没有报告";
+    sub.textContent = `${group.reportCount} 份 · ${when}`;
+    main.appendChild(sub);
+    row.appendChild(main);
+    if (group.visibility === "public") {
+      const badge = el("span", "report-badge public", "公开");
+      badge.title = "任何拿到链接的人都能看";
+      row.appendChild(badge);
+    }
+    const settings = el("button", "report-settings-btn", "⚙");
+    settings.type = "button";
+    settings.title = "报告组设置（名称 / 可见性 / 保留期 / 删除）";
+    settings.onclick = (event) => {
+      event.stopPropagation();
+      openReportGroupEditor({ project, group });
+    };
+    row.appendChild(settings);
+    row.onclick = (event) => {
+      if (event?.target?.closest?.("button, a, input")) return;
+      if (isOpen) expandedReportGroups.delete(key);
+      else expandedReportGroups.add(key);
+      if (!reportItemsCache[key]) loadReportItems(project, group.slug);
+      reportPanelsDirty = true;
+      render();
+    };
+    host.appendChild(row);
+
+    if (!isOpen) continue;
+    const itemEntry = reportItemsCache[key];
+    if (!itemEntry) {
+      const loading = el("div", "report-empty-child", "加载中…");
+      loading.style.paddingLeft = `${treeRowPadding(3)}px`;
+      host.appendChild(loading);
+      loadReportItems(project, group.slug);
+      continue;
+    }
+    if (itemEntry.reports.length === 0) {
+      const empty = el("div", "report-empty-child", "这个组还没有报告");
+      empty.style.paddingLeft = `${treeRowPadding(3)}px`;
+      host.appendChild(empty);
+      continue;
+    }
+    for (const item of itemEntry.reports.slice(0, 20)) {
+      const line = el("div", "report-item-row");
+      line.style.paddingLeft = `${treeRowPadding(3)}px`;
+      appendTreeGuides(line, 3);
+      line.appendChild(el("span", "report-item-time", reportTime(item.createdAt, true)));
+      line.appendChild(el("span", "report-item-format", item.format === "html" ? "HTML" : "MD"));
+      line.appendChild(el("span", "report-item-open", "↗"));
+      line.title = `${item.title} · ${item.agent || "未知来源"}\n点击查看元信息 · 双击在新标签页打开`;
+      const isSel = selectedReport?.project === project && selectedReport?.group?.slug === group.slug
+        && selectedReport?.item?.stamp === item.stamp;
+      if (isSel) line.classList.add("selected");
+      line.onclick = (event) => {
+        event.stopPropagation();
+        selectReport(project, group, item);
+      };
+      line.ondblclick = (event) => {
+        event.stopPropagation();
+        window.open(reportViewUrl(project, group.slug, item.stamp), "_blank", "noopener");
+      };
+      host.appendChild(line);
+    }
+    if (itemEntry.reports.length > 20) {
+      const more = el("div", "report-more", `还有 ${itemEntry.reports.length - 20} 份，在阅读页右侧面板里看全部`);
+      more.style.paddingLeft = `${treeRowPadding(3)}px`;
+      host.appendChild(more);
+    }
+  }
+  const addRow = el("button", "report-add-row", "＋ 新建报告组");
+  addRow.type = "button";
+  addRow.onclick = (event) => {
+    event.stopPropagation();
+    openReportGroupEditor({ project });
+  };
+  host.appendChild(addRow);
+}
+
+/** 第二栏：选中报告的元信息面板（票 #444 AC-4）。 */
+function renderReportMetaPanel(listBody, project) {
+  listBody.replaceChildren();
+  const sel = selectedReport;
+  if (!sel || sel.project !== project) {
+    const empty = el("div", "item-meta-panel report-meta-panel");
+    empty.appendChild(el("div", "item-meta-empty", "在左侧「📊 报告」展开的报告树里点一份报告，这里显示它的名称 / 组 / 时间 / 格式等元信息；双击在新标签页打开阅读。"));
+    listBody.appendChild(empty);
+    return;
+  }
+  const { group, item } = sel;
+  const panel = el("div", "item-meta-panel report-meta-panel");
+  panel.appendChild(el("h3", "item-meta-title", item.title || item.stamp));
+  const dl = el("dl", "item-meta-list");
+  const rows = [
+    ["名称", item.title || item.stamp],
+    ["报告组", group.name],
+    ["时间", reportTime(item.createdAt, true) || "—"],
+    ["格式", item.format === "html" ? "HTML" : "MD"],
+    ["发布者", item.agent || "未知来源"],
+    ["份数", `${group.reportCount} 份`],
+  ];
+  for (const [label, value] of rows) {
+    const line = el("div", "item-meta-row");
+    line.append(el("dt", "item-meta-key", label), el("dd", "item-meta-val", String(value ?? "—")));
+    dl.appendChild(line);
+  }
+  panel.appendChild(dl);
+  const actions = el("div", "item-meta-actions");
+  const open = el("a", "panel-link", "↗ 打开报告");
+  open.href = reportViewUrl(project, group.slug, item.stamp);
+  open.target = "_blank";
+  open.rel = "noopener noreferrer";
+  actions.appendChild(open);
+  const settings = el("button", "btn-secondary", "报告组设置");
+  settings.type = "button";
+  settings.onclick = () => openReportGroupEditor({ project, group });
+  actions.appendChild(settings);
+  panel.appendChild(actions);
+  listBody.appendChild(panel);
+}
+
 export function renderReportsPanels() {
-  if (!reportPanelsDirty) return;
+  // 报告模式已经退出：只剩脏标记（loadReportGroups / loadReportItems 完成时置位）→ 不碰其他模式的栏。
+  if (selected?.type !== "reports") {
+    reportPanelsDirty = false;
+    return;
+  }
   reportPanelsDirty = false;
-  const project = selected?.project;
+  const project = selected.project;
   const listBody = document.getElementById("session-list");
   const view = document.getElementById("view");
   if (!project) return;
 
-  // ── 第二栏：报告组 + 展开后的历次报告 ──
-  const entry = reportGroupsCache[project];
-  const scrollTop = listBody.scrollTop;
-  listBody.replaceChildren();
-  if (!entry) {
-    listBody.appendChild(el("div", "session-empty", "加载中…"));
-  } else if (entry.groups.length === 0) {
-    const empty = el("div", "report-empty");
-    empty.appendChild(el("div", "report-empty-text", "还没有报告组"));
-    const createFirst = el("button", "btn-secondary", "＋ 新建报告组");
-    createFirst.type = "button";
-    createFirst.onclick = () => openReportGroupEditor({ project });
-    empty.appendChild(createFirst);
-    listBody.appendChild(empty);
-  } else {
-    for (const group of entry.groups) {
-      const key = `${project}/${group.slug}`;
-      const isOpen = expandedReportGroups.has(key);
-      const row = el("div", "report-group-row");
-      if (isOpen) row.classList.add("open");
-      const arrow = el("span", "report-arrow", isOpen ? "▼" : "▶");
-      row.appendChild(arrow);
-      row.appendChild(el("span", "report-icon", "📊"));
-      const main = el("div", "report-main");
-      main.appendChild(el("div", "report-name", group.name));
-      const sub = el("div", "report-sub");
-      const when = group.lastReportAt ? reportTime(group.lastReportAt, true) : "还没有报告";
-      sub.textContent = `${group.reportCount} 份 · ${when}`;
-      main.appendChild(sub);
-      row.appendChild(main);
-      if (group.visibility === "public") {
-        const badge = el("span", "report-badge public", "公开");
-        badge.title = "任何拿到链接的人都能看";
-        row.appendChild(badge);
-      }
-      const settings = el("button", "report-settings-btn", "⚙");
-      settings.type = "button";
-      settings.title = "报告组设置（名称 / 可见性 / 保留期 / 删除）";
-      settings.onclick = (event) => {
-        event.stopPropagation();
-        openReportGroupEditor({ project, group });
-      };
-      row.appendChild(settings);
-      row.onclick = () => {
-        if (isOpen) expandedReportGroups.delete(key);
-        else expandedReportGroups.add(key);
-        if (!reportItemsCache[key]) loadReportItems(project, group.slug);
-        reportPanelsDirty = true;
-        render();
-      };
-      listBody.appendChild(row);
-
-      if (!isOpen) continue;
-      const itemEntry = reportItemsCache[key];
-      if (!itemEntry) {
-        listBody.appendChild(el("div", "report-empty-child", "加载中…"));
-        loadReportItems(project, group.slug);
-        continue;
-      }
-      if (itemEntry.reports.length === 0) {
-        listBody.appendChild(el("div", "report-empty-child", "这个组还没有报告"));
-        continue;
-      }
-      for (const item of itemEntry.reports.slice(0, 20)) {
-        const line = el("div", "report-item-row");
-        line.appendChild(el("span", "report-item-time", reportTime(item.createdAt, true)));
-        line.appendChild(el("span", "report-item-format", item.format === "html" ? "HTML" : "MD"));
-        line.appendChild(el("span", "report-item-open", "↗"));
-        line.title = `${item.title} · ${item.agent || "未知来源"}\n在新标签页打开`;
-        line.onclick = () => window.open(reportViewUrl(project, group.slug, item.stamp), "_blank", "noopener");
-        listBody.appendChild(line);
-      }
-      if (itemEntry.reports.length > 20) {
-        const more = el("div", "report-more", `还有 ${itemEntry.reports.length - 20} 份，在阅读页右侧面板里看全部`);
-        listBody.appendChild(more);
-      }
-    }
-  }
-  if (entry?.groups?.length) {
-    const addRow = el("button", "report-add-row", "＋ 新建报告组");
-    addRow.type = "button";
-    addRow.onclick = () => openReportGroupEditor({ project });
-    listBody.appendChild(addRow);
-  }
-  listBody.scrollTop = scrollTop;
+  // ── 第二栏：选中报告元信息（票 #444 AC-4；文件树 / 报告列表已内联到左栏） ──
+  renderReportMetaPanel(listBody, project);
 
   // ── 第三栏：引导 / 统计 ──
   // 必须清 class：之前 renderView 可能留下 view-empty（它有 letter-spacing:8px，会继承给正文）。
   view.className = "view-report";
   view.replaceChildren();
+  const entry = reportGroupsCache[project];
   const panel = el("div", "report-guide");
   panel.appendChild(el("h2", "", "报告"));
   panel.appendChild(
     el(
       "p",
       "",
-      "点第二栏的报告组可以展开历次报告；点具体报告会在新标签页打开全屏阅读（右下角 ⇅ 可在组内前后翻）。",
+      "点左栏「📊 报告」展开报告树：点报告组可以展开历次报告；点具体报告在第二栏看它的元信息，双击在新标签页打开全屏阅读（右下角 ⇅ 可在组内前后翻）。",
     ),
   );
   panel.appendChild(

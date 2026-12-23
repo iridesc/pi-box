@@ -1,8 +1,8 @@
 // #327 拆分：项目树与实体图标——第一栏项目树渲染 + emoji 实体图标的读取 / 保存 / 选择器。
 
 import { actorStatusDotPresentation, assistantDisplayNameFor, expandedProjects, openProjectSettings, render, saveExpandedProjects, selected, setMobilePanel, setSelected, unreadConversations } from "../app.js";
-import { openProjectFiles } from "./files.js";
-import { openProjectReports } from "./reports.js";
+import { appendTreeGuides, fileBrowser, fileTreeCollapsed, fileTreeRootOps, renderFileTreeInline, toggleInlineFileTree, treeRowPadding } from "./files.js";
+import { reportBrowser, renderReportTreeInline, reportTreeCollapsed, toggleInlineReportTree } from "./reports.js";
 import { openAgentEditor, openAssistantEditor } from "./settings.js";
 import { agentsCache, el, state } from "./snapshot.js";
 
@@ -65,28 +65,49 @@ export function renderTree() {
     root.appendChild(row);
     if (!open) continue;
 
-    // 项目文件浏览入口（第二栏变文件树，第四栏变预览）
-    const filesNode = el("div", "tree-item tree-files");
-    filesNode.classList.add("tree-level-1");
-    filesNode.appendChild(el("span", "tree-arrow", ""));
+    // 项目文件树（票 #444）：`🗄️ 文件` 行自身是树根，点击 → 左栏内联展开 / 再点收起。
     // 不用 📄（那是一个文档，而这里是浏览整个项目的文件集合），
     // 也不用 🗂️/📂（黄色文件夹系，和项目行的 📁 撞色，看着像又一个子文件夹）。
     // 🗄️ 是灰色文件柜：语义是“存放文件的地方”，且视觉重量弱于父项，层级更清楚。
+    const filesFb = fileBrowser?.project === proj ? fileBrowser : null;
+    const fileIsOpen = filesFb !== null && !fileTreeCollapsed;
+    const filesNode = el("div", "tree-item tree-files");
+    filesNode.classList.add("tree-level-1");
+    filesNode.appendChild(el("span", "tree-arrow", fileIsOpen ? "▼" : "▶"));
     filesNode.appendChild(el("span", "tree-label", "🗄️ 文件"));
     if (selected?.type === "files" && selected.project === proj) filesNode.classList.add("selected");
-    filesNode.onclick = () => openProjectFiles(proj);
+    // 原「项目根目录」行的 ⬆ 上传 / ＋ 新建文件夹入口挂到 `🗄️ 文件` 行上（AC-1）。
+    filesNode.appendChild(fileTreeRootOps(filesFb, proj));
+    filesNode.onclick = (event) => {
+      if (event?.target?.closest?.("button, a, input, .file-op")) return;
+      toggleInlineFileTree(proj);
+    };
     root.appendChild(filesNode);
+    if (fileIsOpen) {
+      const host = el("div", "file-tree file-tree-inline");
+      renderFileTreeInline(host, filesFb, proj);
+      root.appendChild(host);
+    }
 
-    // 报告入口：和「文件」同构 —— 左栏一行，点开在第二栏展示报告组。
+    // 报告树（票 #444）：`📊 报告` 行是树根，点击 → 左栏内联展开报告组列表，再点收起。
     // 票 #452：仅当项目启用了报告功能才渲染（默认关，无空占位）。
     if (state?.projectReportsEnabled?.[proj] === true) {
+      const reportIsOpen = reportBrowser.project === proj && !reportTreeCollapsed;
       const reportsNode = el("div", "tree-item tree-reports");
       reportsNode.classList.add("tree-level-1");
-      reportsNode.appendChild(el("span", "tree-arrow", ""));
+      reportsNode.appendChild(el("span", "tree-arrow", reportIsOpen ? "▼" : "▶"));
       reportsNode.appendChild(el("span", "tree-label", "📊 报告"));
       if (selected?.type === "reports" && selected.project === proj) reportsNode.classList.add("selected");
-      reportsNode.onclick = () => openProjectReports(proj);
+      reportsNode.onclick = (event) => {
+        if (event?.target?.closest?.("button, a, input")) return;
+        toggleInlineReportTree(proj);
+      };
       root.appendChild(reportsNode);
+      if (reportIsOpen) {
+        const host = el("div", "report-tree report-tree-inline");
+        renderReportTreeInline(host, proj);
+        root.appendChild(host);
+      }
     }
 
     // divider 之下是一棵 Agent 树（票 #442）：助理是根，直属 / 更深层级
@@ -145,15 +166,12 @@ export function renderTree() {
     const renderAgentNode = (a, depth) => {
       const n = el("div", "tree-item tree-agent-node");
       // 缩进：助理根 28px，直属 Agent（depth=2）44px，逐级 +16px。
-      n.style.paddingLeft = `${28 + (depth - 1) * 16}px`;
-      // 竖向层级引导线（票 #442）：每个祖先一段 1px 竖线，复用 #371 的
+      n.style.paddingLeft = `${treeRowPadding(depth)}px`;
+      // 竖向层级引导线（票 #442 / #444）：每个祖先一段 1px 竖线，复用 #371 的
       // .active-agent-guide 线样式；列位对齐本树缩进（根列 28px、逐级 +16px），
       // 绝对定位不占布局（行内锚点见 style.css .tree-agent-node）。
-      for (let i = 0; i < depth - 1; i += 1) {
-        const line = el("span", "active-agent-guide");
-        line.style.left = `${28 + i * 16}px`;
-        n.appendChild(line);
-      }
+      // 与文件树 / 报告树共用同一个 appendTreeGuides，不各做一套。
+      appendTreeGuides(n, depth);
       const isSel = (selected?.type === "actor" && selected.project === proj && selected.actorType === "agent"
         && (selected.actorName === a.path || selected.agentPath === a.path))
         || (selectedConversation?.project === proj && selectedConversation.actorType === "agent"

@@ -34,7 +34,11 @@ function sliceConst(name) {
 // 浏览器边界（弹窗 / 选中 / 刷新）用计数桩替换。
 const runtimeSource = `
   ${sliceConst("DEFAULT_ICONS")}
+  ${sliceConst("FILE_TREE_INDENT")}
+  ${sliceConst("FILE_TREE_ROOT_PAD")}
   ${sliceFunction(source, "el")}
+  ${sliceFunction(source, "treeRowPadding")}
+  ${sliceFunction(source, "appendTreeGuides")}
   ${sliceFunction(source, "actorStatusDotNode")}
   ${sliceFunction(source, "iconOf")}
   ${sliceFunction(source, "iconButton")}
@@ -82,10 +86,12 @@ const AGENTS = [
   { path: "w1/sub/leaf", name: "leaf", parentPath: "w1/sub", children: [], scope: "project", locked: false },
 ];
 
-/** 跑一次 renderTree：返回树根子节点序列 + 各计数桩记录。 */
+/** 跑一次 renderTree：返回树根子节点序列 + 各计数桩记录。
+ *  票 #444：文件 / 报告两行改为左栏内联树根（点开在左栏内联展开），不再是
+ *  「点开占第二栏」的 openProjectFiles / openProjectReports 入口。 */
 function renderTreeOnce({ agents = AGENTS, selected = null, reportsEnabled = { "proj-a": true } } = {}) {
   const { document, treeRoot } = makeFakeDom();
-  const calls = { setSelected: [], setMobilePanel: [], openAssistantEditor: [], openAgentEditor: [], openProjectFiles: [], openProjectReports: [] };
+  const calls = { setSelected: [], setMobilePanel: [], openAssistantEditor: [], openAgentEditor: [], toggleInlineFileTree: [], toggleInlineReportTree: [] };
   const state = {
     projects: ["proj-a"],
     metaProject: null,
@@ -100,9 +106,11 @@ function renderTreeOnce({ agents = AGENTS, selected = null, reportsEnabled = { "
   const runtime = new Function(
     "document", "state", "selected", "expandedProjects", "agentsCache",
     "unreadConversations", "render", "saveExpandedProjects", "setMobilePanel",
-    "setSelected", "openProjectSettings", "openProjectFiles", "openProjectReports",
+    "setSelected", "openProjectSettings",
     "openAssistantEditor", "openAgentEditor", "openIconPicker", "saveEntityIcon",
     "actorStatusDotPresentation", "assistantDisplayNameFor",
+    "fileBrowser", "fileTreeCollapsed", "fileTreeRootOps", "renderFileTreeInline", "toggleInlineFileTree",
+    "reportBrowser", "reportTreeCollapsed", "renderReportTreeInline", "toggleInlineReportTree",
     runtimeSource,
   )(
     document, state, selected, new Set(["proj-a"]), { "proj-a": agents },
@@ -110,12 +118,14 @@ function renderTreeOnce({ agents = AGENTS, selected = null, reportsEnabled = { "
     (panel) => calls.setMobilePanel.push(panel),
     (sel) => calls.setSelected.push(sel),
     noop,
-    (proj) => calls.openProjectFiles.push(proj),
-    (proj) => calls.openProjectReports.push(proj),
     (proj) => calls.openAssistantEditor.push(proj),
     (opts) => calls.openAgentEditor.push(opts),
     noop, noop,
     () => null, () => "项目助理",
+    null, true, () => null, noop,
+    (proj) => calls.toggleInlineFileTree.push(proj),
+    { project: null }, true, noop,
+    (proj) => calls.toggleInlineReportTree.push(proj),
   );
   runtime.renderTree();
   return { rows: treeRoot.children, calls };
@@ -136,7 +146,7 @@ function rowSignature(node) {
 
 const labelOf = (node) => node.children.find((c) => c.className === "tree-label")?.textContent ?? null;
 const guidesOf = (node) => node.children.filter((c) => c.className === "active-agent-guide");
-const click = (node) => node.onclick({ stopPropagation: () => {} });
+const click = (node) => node.onclick({ stopPropagation: () => {}, target: { closest: () => null } });
 
 test("AC-1/AC-6：渲染顺序 —— 文件/报告在 divider 之前，助理挪到 divider 之后、直属 Agent 之前", () => {
   const { rows } = renderTreeOnce();
@@ -214,11 +224,11 @@ test("AC-5：交互不变 —— 点助理行选中项目助理、点 Agent 行�
   assert.equal(calls.openAgentEditor.length, 1, "Agent ⚙ → openAgentEditor 一次");
   assert.equal(calls.openAgentEditor[0].existing.path, "w1", "openAgentEditor 收到被点的 Agent");
 
-  // 文件 / 报告入口行为不变。
+  // 票 #444：文件 / 报告行改为左栏内联树根 —— 点开不再占第二栏（不再 openProjectFiles / openProjectReports）。
   click(rows.find((n) => n.className.includes("tree-files")));
   click(rows.find((n) => n.className.includes("tree-reports")));
-  assert.deepEqual(calls.openProjectFiles, ["proj-a"], "文件行 → openProjectFiles");
-  assert.deepEqual(calls.openProjectReports, ["proj-a"], "报告行 → openProjectReports");
+  assert.deepEqual(calls.toggleInlineFileTree, ["proj-a"], "文件根 → 内联展开/收起（toggleInlineFileTree）");
+  assert.deepEqual(calls.toggleInlineReportTree, ["proj-a"], "报告根 → 内联展开/收起（toggleInlineReportTree）");
 });
 
 // 票 #457 的报告开关：未启用时报告行不渲染（无空占位），启用了才出现；
