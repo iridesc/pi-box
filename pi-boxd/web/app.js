@@ -1,7 +1,7 @@
 // pi-boxd 前端：项目/角色 → 会话 → 对话
 // 票 #327：入口模块。全局可变状态（selected / appPrefs / 展开记忆等）与主界面渲染住这里；
 // 快照与增量渲染、项目树、文件浏览、会话正文、设置弹窗、SSE、报告组已拆到 js/ 下各职责文件。
-import { ATTACH_MAX_COUNT, conversationDetailCache, conversationRenderCache, fileExtLabel, loadConversationDetail, messageText, renderConversationBody, stickProcessLists, updateStreamingTokenRate } from "./js/conversation-body.js";
+import { addOptimisticSend, ATTACH_MAX_COUNT, conversationDetailCache, conversationRenderCache, dropOptimisticSend, fileExtLabel, loadConversationDetail, messageText, optimisticSends, renderConversationBody, stickProcessLists, updateStreamingTokenRate } from "./js/conversation-body.js";
 import { ensureFileBrowser, fileBrowser, filePanelOpen, isFileDrag, loadFileDir, openFilePreview, pendingUploadDir, renderFilePanels, setFilesChrome, uploadFiles } from "./js/files.js";
 import { bootReportView, parseReportRoute, renderReportsPanels, reportPanelOpen, setReportsChrome } from "./js/reports.js";
 import { maintenanceStepLabel, formatBytes } from "./js/settings.js";
@@ -501,6 +501,8 @@ function forgetDeletedConversation(id) {
   // 票 #314：悬浮引导队列的缓存与已渲染条目一并清掉，不给已删会话留浮层。
   steerQueueCache.delete(key);
   steerRendered.delete(key);
+  // 票 #474：已删会话不留乐观发送占位。
+  optimisticSends.delete(key);
   // 票 #167：历史会话缓存里可能还持有已删会话的陈旧条目，立即摘除。
   dropConversationFromHistoryCaches(key);
   if (selected?.type === "conversation" && String(selected.id) === key) selected = null;
@@ -3251,7 +3253,7 @@ function getComposer(convKey, conv) {
 
     const send = async (whenBusy) => {
       const content = input.value.trim();
-      const attachments = pending.filter((item) => !item.uploading && item.path).map((item) => ({ path: item.path }));
+      const attachments = pending.filter((item) => !item.uploading && item.path).map((item) => ({ path: item.path, name: item.name, size: item.size, isImage: item.isImage, mimeType: item.mimeType }));
       if (!content && attachments.length === 0) return;
       // 上传还没完就别发，否则附件会丢
       if (pending.some((item) => item.uploading)) {
@@ -3265,11 +3267,20 @@ function getComposer(convKey, conv) {
       clearPending();
       draftCache.delete(convKey);
       updateButtons();
+      let optimistic = null;
       try {
+        // 票 #474：乐观插入用户气泡 + 「正在等待响应」占位，不等 SSE / 详情刷新；
+        // steer 走服务端队列通道，不在本票范围（不插乐观条目）。
+        if (whenBusy !== "steer") {
+          optimistic = addOptimisticSend(convKey, {
+            text: content,
+            attachments: attachments.map((item) => ({ path: item.path, name: item.name, size: item.size, inline: item.isImage, mimeType: item.mimeType })),
+          });
+        }
         const res = await fetch("/api/send", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ conversationId: convKey, content, whenBusy, attachments }),
+          body: JSON.stringify({ conversationId: convKey, content, whenBusy, attachments: attachments.map((item) => ({ path: item.path })) }),
         });
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
@@ -3281,6 +3292,8 @@ function getComposer(convKey, conv) {
           if (form.parentElement) syncSteerQueue(convKey, form.parentElement, form).catch(() => {});
         }
       } catch (error) {
+        // 票 #474 AC-3：失败先撤掉本次的乐观占位，再还草稿/附件。
+        if (optimistic) dropOptimisticSend(convKey, optimistic);
         // 失败要把草稿还给用户，附件已经落盘（路径还在），所以重新挂回 chips
         draftCache.set(convKey, snapshotText);
         if (input.isConnected) { input.value = snapshotText; autoGrow(); }

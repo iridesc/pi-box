@@ -160,6 +160,8 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
     ${sliceFunction("saveUnread")}
     const conversationDetailCache = new Map();
     const conversationRenderCache = new Map();
+    // 票 #474：乐观发送占位（删除会话后一并清理）。
+    const optimisticSends = new Map();
     const composerCache = new Map();
     const draftCache = new Map();
     // 票 #314：悬浮引导队列的缓存（删除会话后一并清理）。
