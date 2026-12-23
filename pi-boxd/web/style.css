@@ -906,10 +906,6 @@ header h1.sse-reconnecting {
 .drawer-content .form-row.cfg-models-row { align-items: flex-start; }
 .drawer-content .cfg-models { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .drawer-content .cfg-models-chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 26px; }
-.cfg-chip {
-  display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px;
-  border: 1px solid #30363d; border-radius: 12px; background: #21262d; color: #c9d1d9; font-size: 12px;
-}
 .cfg-chip-remove {
   background: transparent; border: none; color: #8b949e; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 6px;
 }
@@ -917,11 +913,21 @@ header h1.sse-reconnecting {
 .drawer-content .cfg-models-add { display: flex; gap: 6px; }
 .drawer-content .cfg-models-add input { flex: 1; min-width: 0; }
 .drawer-content .cfg-models-catalog { display: flex; flex-direction: column; gap: 6px; }
-.drawer-content .cfg-models-catalog select {
-  width: 100%; background: #0d1117; color: #c9d1d9; border: 1px solid #30363d;
-  border-radius: 4px; padding: 6px; font-family: ui-monospace, monospace; font-size: 12px;
+/* 票 #441 AC-3：模型目录改成逐项列表，每项后面一个 ➕ 按钮。 */
+.cfg-model-catalog-list { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
+.cfg-model-catalog-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 4px 6px 4px 8px; border: 1px solid #30363d; border-radius: 4px; background: #0d1117;
 }
-.drawer-content .cfg-models-catalog-actions { display: flex; gap: 6px; }
+.cfg-model-catalog-id {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: ui-monospace, monospace; font-size: 12px; color: #c9d1d9;
+}
+.cfg-model-catalog-add {
+  flex: 0 0 auto; background: transparent; border: 1px solid #30363d; border-radius: 4px;
+  color: #8b949e; cursor: pointer; font-size: 12px; line-height: 1; padding: 2px 6px;
+}
+.cfg-model-catalog-add:hover { color: #c9d1d9; border-color: #58a6ff; }
 .cfg-inline { display: inline-flex; align-items: center; gap: 5px; color: #8b949e; font-size: 12px; white-space: nowrap; }
 .cfg-inline input { margin: 0; flex-shrink: 0; }
 
@@ -964,19 +970,12 @@ header h1.sse-reconnecting {
 .provider-form.hidden, .provider-add-panel.hidden, .provider-empty.hidden { display: none; }
 .cfg-models-catalog-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 
-/* 模型 Tab：来源树（来源 → 模型） */
+/* 模型 Tab：来源列表（票 #441 AC-1：纯提供商列表，不再有模型子行） */
 .drawer-content .hidden { display: none !important; }
 .provider-nav-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .provider-nav-title { font-size: 12px; color: #8b949e; }
 .provider-nav-head .provider-add { padding: 3px 8px; font-size: 12px; }
 .source-row { display: flex; flex-direction: column; gap: 2px; }
-/* 票 #267 AC-1：模型节点靠引导线 + 更深缩进表从属，字号/颜色更弱，
-   一眼读出「这是该提供商下的模型」。 */
-.source-row.model { margin-left: 16px; padding-left: 8px; border-left: 2px solid #30363d; }
-.provider-tab.model { padding: 5px 10px 5px 8px; font-size: 12px; color: #6e7681; background: transparent; border-color: transparent; }
-.provider-tab.model:hover { background: #161b22; border-color: #30363d; color: #8b949e; }
-.provider-tab.model.active { background: #1f2937; border-color: #30363d; color: #c9d1d9; }
-.provider-tab.model .provider-tab-badge { color: #6e7681; }
 
 /* 票 #267 AC-2：右侧面板分「提供商配置 / 模型」两个带标题的 section，
    之间用分隔线区隔，读得出是两个层级。 */
@@ -990,10 +989,9 @@ header h1.sse-reconnecting {
 .provider-form .form-section-hint { font-size: 11px; }
 
 /* 票 #290（#267 follow-up）：移动端覆盖规则必须位于同名桌面规则之后。
-   三条选择器特异性与桌面规则相同，层叠靠文件顺序决胜，放前面即为死代码。
+   两条选择器特异性与桌面规则相同，层叠靠文件顺序决胜，放前面即为死代码。
    意图（票 #267 AC-5）：≤760px 时只收窄缩进/间距，保持层级可读。 */
 @media (max-width: 760px) {
-  .source-row.model { margin-left: 8px; padding-left: 4px; }
   .provider-form .form-section + .form-section { margin-top: 10px; padding-top: 10px; }
   .provider-form .form-section-head { margin-bottom: 6px; }
 }
@@ -1004,15 +1002,13 @@ header h1.sse-reconnecting {
   flex: 0 0 auto; width: auto; min-width: auto; margin: 0; cursor: pointer;
   accent-color: #58a6ff; vertical-align: middle;
 }
-.cfg-chip .cfg-model-default-check { margin-right: 4px; }
-
 /* 来源详情：模型定义与能力 */
 .drawer-content .cfg-models-list { display: flex; flex-direction: column; gap: 6px; min-height: 26px; }
-.drawer-content .cfg-chips-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
 .drawer-content .form-actions { flex-wrap: wrap; }
 .drawer-content .form-actions .modal-hint { flex: 1 1 100%; margin-right: 0; }
 .cfg-model-item { border: 1px solid #30363d; border-radius: 6px; background: #161b22; padding: 6px 8px; }
-.cfg-model-head { display: flex; align-items: center; gap: 8px; }
+/* 票 #441 AC-2：模型条目头部可点（展开/收起该模型的配置区）。 */
+.cfg-model-head { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 /* 票 #267 AC-4：ID 不被挤、徽标可收缩、操作入口自成一组靠右，不重叠。 */
 .cfg-model-head .cfg-model-id { flex-shrink: 0; }
 .cfg-model-head .cfg-model-tags { min-width: 0; }
