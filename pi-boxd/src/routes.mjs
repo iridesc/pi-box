@@ -16,7 +16,7 @@ import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProv
 import { parseMaxRetries, maxRetriesFromConfig } from "./retry-backoff.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
 import { buildHeredityChain, loadSystemHeredity, saveSystemHeredity } from "./heredity.mjs";
-import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, validateAgentCandidate, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeCompactionInput, normalizeHeredity, normalizeThinkingLevel, resolveThinkingLevel, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
+import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, validateAgentCandidate, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, loadProjectReportsEnabled, saveProjectReportsEnabled, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeCompactionInput, normalizeHeredity, normalizeThinkingLevel, resolveThinkingLevel, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
 import { createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { conversationContextSummary, queryConversationSummaries } from "./box-snapshot.mjs";
 import { modelGateOf } from "./model-gate-handle.mjs";
@@ -44,6 +44,7 @@ import {
   listReports as listReportItems,
   loadGroupMeta as loadReportGroup,
   readReport as readReportItem,
+  reportError,
   scanSensitive as scanReportSensitive,
   setGroupVisibility as setReportVisibility,
   updateGroup as updateReportGroup,
@@ -56,6 +57,15 @@ import { loadConversationDetail } from "./conversation-detail-read.mjs";
 import { ICON_MAX_BYTES, clearBrandingIcons, saveBrandingIcon } from "./branding-icons.mjs";
 
 const NAME_RE = /^[a-zA-Z0-9_-]+$/;
+
+/** 报告功能的总开关（票 #452）：未启用时 /api/reports/* 一律 403。
+ *  数据不动，只拒请求；重新开启后立即恢复。 */
+async function requireReportsEnabled(project) {
+  if (!project) throw reportError(400, "缺少 project 参数");
+  if (!(await loadProjectReportsEnabled(project))) {
+    throw reportError(403, `项目「${project}」未启用报告功能，请在项目设置里开启`);
+  }
+}
 
 const sleep = (ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); t.unref?.(); });
 
@@ -742,6 +752,44 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           invalidateStaticCache();
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, project, icon: saved }));
+        } catch (error) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error.message }));
+        }
+      },
+    },
+    // 项目「是否启用报告功能」开关（票 #452）：默认关；保存后快照静态块同步失效。
+    "/api/projects/reports-enabled": {
+      methods: ["GET", "POST"],
+      async handler(req, res) {
+        if (req.method === "GET") {
+          const project = queryOf(req).get("project");
+          if (!project) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ error: "缺少 project 参数" }));
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ project, reportsEnabled: await loadProjectReportsEnabled(project) }));
+          return;
+        }
+        const { project, reportsEnabled } = await readBody(req);
+        if (!project) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "缺少 project 参数" }));
+        }
+        if (typeof reportsEnabled !== "boolean") {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "reportsEnabled 必须是布尔值" }));
+        }
+        if (!(await listProjects()).includes(project)) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: `项目 "${project}" 不存在` }));
+        }
+        try {
+          const saved = await saveProjectReportsEnabled(project, reportsEnabled);
+          invalidateStaticCache();
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, project, reportsEnabled: saved }));
         } catch (error) {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: error.message }));
@@ -1786,15 +1834,18 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
     // ── 报告组 / 报告 ──────────────────────────────────────────────────
     // 路径固定 + query 传参（extraRoutes 是精确匹配）。所有写操作都只改文件，
     // 可见性切换额外要求先调 /api/reports/sensitive 让人确认（前端负责）。
+    // 票 #452：项目未启用报告功能时全部 403（数据不删，只拒请求）。
     "/api/reports/groups": {
       methods: ["GET", "POST"],
       async handler(req, res) {
         try {
           if (req.method === "GET") {
             const project = queryOf(req).get("project");
+            await requireReportsEnabled(project);
             return sendJson(res, 200, { groups: await listReportGroups(project) });
           }
           const body = await readBody(req);
+          await requireReportsEnabled(body.project);
           const group = await createReportGroup(body.project, {
             name: body.name,
             slug: body.slug,
@@ -1813,6 +1864,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           const query = queryOf(req);
           const project = query.get("project");
           const group = query.get("group");
+          await requireReportsEnabled(project);
           if (req.method === "GET") {
             const meta = await loadReportGroup(project, group);
             if (!meta) return sendJson(res, 404, { error: `报告组不存在：${group}` });
@@ -1838,6 +1890,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
       async handler(req, res) {
         try {
           const body = await readBody(req);
+          await requireReportsEnabled(body.project);
           const group = await setReportVisibility(body.project, body.group, body.visibility);
           return sendJson(res, 200, { group });
         } catch (error) {
@@ -1850,6 +1903,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
       async handler(req, res) {
         try {
           const query = queryOf(req);
+          await requireReportsEnabled(query.get("project"));
           const report = await scanReportSensitive(query.get("project"), query.get("group"));
           return sendJson(res, 200, report);
         } catch (error) {
@@ -1862,6 +1916,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
       async handler(req, res) {
         try {
           const query = queryOf(req);
+          await requireReportsEnabled(query.get("project"));
           const payload = await listReportItems(query.get("project"), query.get("group"));
           return sendJson(res, 200, payload);
         } catch (error) {
@@ -1877,6 +1932,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           const project = query.get("project");
           const group = query.get("group");
           const stamp = query.get("stamp");
+          await requireReportsEnabled(project);
           if (req.method === "GET") {
             // 不传 stamp 时取最新一份，阅读页只需要一次请求。
             let target = stamp;
@@ -1898,6 +1954,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
       async handler(req, res) {
         try {
           const query = queryOf(req);
+          await requireReportsEnabled(query.get("project"));
           await sendReportContent(res, {
             project: query.get("project"),
             group: query.get("group"),

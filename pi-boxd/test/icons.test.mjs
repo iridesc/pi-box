@@ -95,7 +95,14 @@ test("项目图标存 .pi/project.json；恢复默认时删除文件", async () 
   const meta = JSON.parse(await readFile(file, "utf8"));
   assert.equal(meta.icon, "📦");
   assert.equal(meta.description, "x");
-  // 恢复默认
+  // 恢复默认：只删 icon 字段，文件里的其它字段保留（票 #452：不能把 reportsEnabled 一起删掉）。
+  assert.equal(await saveProjectIcon("demo", null), null);
+  const restored = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(restored.icon, undefined, "icon 字段应被删掉");
+  assert.equal(restored.description, "x", "其它字段应保留");
+  assert.equal(await loadProjectIcon("demo"), null);
+  // 只剩图标时，恢复默认会把整个文件删掉。
+  await writeFile(file, '{"icon":"🗂️"}', "utf8");
   assert.equal(await saveProjectIcon("demo", null), null);
   await assert.rejects(stat(file));
   assert.equal(await loadProjectIcon("demo"), null);

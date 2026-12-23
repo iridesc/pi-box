@@ -285,7 +285,7 @@ let lastGoodParts = null;
 /** 展平形状（/api/state）→ parts 形状：静态块字段名与块内字段名一致（#57 约定），可直接还原。 */
 function partsFromFlat(flat) {
   const {
-    agentsByProject, projectIcons, metaAgents,
+    agentsByProject, projectIcons, projectReportsEnabled, metaAgents,
     assistantByProject, schedulesByProject,
     availableTools, toolCatalog, mcpCatalog,
     staticVersions,
@@ -297,7 +297,7 @@ function partsFromFlat(flat) {
       blocks: {
         agents: { agentsByProject, metaAgents },
         assistants: { assistantByProject },
-        icons: { projectIcons },
+        icons: { projectIcons, projectReportsEnabled },
         schedules: { schedulesByProject },
         tools: { availableTools, toolCatalog, mcpCatalog },
       },
@@ -352,7 +352,7 @@ export function maintenanceSnapshot() {
   const staticBlocks = {
     agents: { agentsByProject: {}, metaAgents: [] },
     assistants: { assistantByProject: {} },
-    icons: { projectIcons: {} },
+    icons: { projectIcons: {}, projectReportsEnabled: {} },
     schedules: { schedulesByProject: {} },
     tools: { availableTools: [], toolCatalog: [], mcpCatalog: [] },
   };
@@ -541,6 +541,7 @@ function flattenMaintenanceSnapshot() {
     ...parts.dynamic,
     agentsByProject: agents.agentsByProject,
     projectIcons: icons.projectIcons,
+    projectReportsEnabled: icons.projectReportsEnabled,
     metaAgents: agents.metaAgents,
     assistantByProject: assistants.assistantByProject,
     schedulesByProject: schedules.schedulesByProject,

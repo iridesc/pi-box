@@ -10,6 +10,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { listReports, readReport, resolvePublicGroup } from "./reports.mjs";
+import { loadProjectReportsEnabled } from "./agents.mjs";
 
 const STAMP_RE = /^\d{8}-\d{6}(?:-\d+)?$/;
 
@@ -121,6 +122,14 @@ async function handlePublic(req, res, pathname, webDir) {
   }
 
   const { project, group, meta } = resolved;
+
+  // 票 #452：项目关掉报告功能后公开链接同样停用。
+  // 用 404（而不是 403）：公开入口不泄露「这个链接曾经存在过」。
+  if (!(await loadProjectReportsEnabled(project))) {
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+    res.end("该项目未启用报告功能，报告已停用");
+    return;
+  }
 
   if (action === "page") return sendPublicPage(res, webDir, req.method);
 

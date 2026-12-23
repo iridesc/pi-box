@@ -12,7 +12,7 @@ import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import { projectFromCwd, publicUrl } from "./paths.mjs";
-import { loadActorAgentDef, loadAssistant, assistantDisplayName } from "./agents.mjs";
+import { loadActorAgentDef, loadAssistant, assistantDisplayName, loadProjectReportsEnabled } from "./agents.mjs";
 import { ConversationMeta } from "./extension.mjs";
 import { projectRoot } from "./files.mjs";
 import {
@@ -35,6 +35,10 @@ export async function actorOf(api, ctx) {
   const meta = await api.snapshot(ConversationMeta, api.conversationId, ctx);
   const project = meta?.project ?? projectFromCwd(api.env?.cwd);
   if (!project) throw new Error("无法确定当前项目，报告功能不可用");
+  // 票 #452：工具仍照常注册，调用时在这里统一检查项目开关（未启用则拒绝）。
+  if (!(await loadProjectReportsEnabled(project))) {
+    throw new Error(`项目「${project}」未启用报告功能，请在项目设置里开启`);
+  }
   const actorType = meta?.actorType ?? null;
   const actorName = meta?.actorName ?? null;
   if (actorType === "agent" && (meta?.agentPath ?? actorName)) {

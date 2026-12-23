@@ -23,13 +23,15 @@ await mkdir(join(root, "data"), { recursive: true });
 
 const { initProvider } = await import("../src/model.mjs");
 const { createHarness } = await import("../src/harness.mjs");
-const { parseAgentDef, saveAgentFile, saveAssistantFile } = await import("../src/agents.mjs");
+const { parseAgentDef, saveAgentFile, saveAssistantFile, saveProjectReportsEnabled } = await import("../src/agents.mjs");
 const { ReportExtension } = await import("../src/report-tools.mjs");
-const { createGroup, setGroupVisibility, loadGroupMeta } = await import("../src/reports.mjs");
+const { createGroup, setGroupVisibility, loadGroupMeta, listGroups, listReports } = await import("../src/reports.mjs");
 
 // 票 #156：定义存储在数据库；绑定真实 harness（临时 DATA_DIR）。
 await initProvider();
 const { harness, context, mcpBridge } = await createHarness();
+// 票 #452：报告工具调用时检查项目开关；本文件的老用例都在验证启用后的行为。
+await saveProjectReportsEnabled(PROJECT, true);
 
 test.after(async () => {
   await harness.close(context).catch(() => {});
@@ -309,3 +311,55 @@ test("PI_BOX_PUBLIC_URL 末尾多余的斜杠会被去掉", async () => {
   assert.doesNotMatch(textOf(result), /30142\/\/+/);
   delete process.env.PI_BOX_PUBLIC_URL;
 });
+// ── 票 #452：项目级报告开关（默认关；调用时检查）──────────────────
+
+test("票 #452：项目未启用报告时，4 个报告工具调用一律被拒", async () => {
+  const OFF = "reports-off-proj";
+  await mkdir(join(root, "workspace", OFF, ".pi", "agents"), { recursive: true });
+  await writeAgentFor(OFF, "off-auditor", "reports: [daily-audit]\ntools: []");
+  // 缺省即 false：不写 project.json 也读作未启用。
+  const api = {
+    conversationId: "conv-off",
+    env: { cwd: join(root, "workspace", OFF) },
+    snapshot: async () => ({ project: OFF, actorType: "agent", actorName: "off-auditor", agentPath: "off-auditor" }),
+  };
+  for (const name of ["report_publish", "report_list", "report_read", "report_delete"]) {
+    const result = await tool(name).execute({ content: "# x", stamp: "20200101-000000" }, api, {});
+    assert.match(textOf(result), /未启用报告功能/, `${name} 应被拒`);
+    assert.match(textOf(result), /项目设置里开启/, `${name} 应给出开启指引`);
+  }
+});
+
+test("票 #452：开关切换不删数据，重新开启后原报告仍可见", async () => {
+  const KEEP = "reports-keep-proj";
+  await mkdir(join(root, "workspace", KEEP, ".pi", "agents"), { recursive: true });
+  await createGroup(KEEP, { name: "保留组", slug: "keep-group" });
+  await saveProjectReportsEnabled(KEEP, true);
+  await writeAgentFor(KEEP, "keep-auditor", "reports: [keep-group]\ntools: []");
+  const api = {
+    conversationId: "conv-keep",
+    env: { cwd: join(root, "workspace", KEEP) },
+    snapshot: async () => ({ project: KEEP, actorType: "agent", actorName: "keep-auditor", agentPath: "keep-auditor" }),
+  };
+  const published = await tool("report_publish").execute({ content: "# 保留报告", title: "开关前的报告" }, api, {});
+  assert.match(textOf(published), /已发布到报告组/);
+
+  // 关闭 → 工具被拒，但组与报告数据都还在。
+  await saveProjectReportsEnabled(KEEP, false);
+  assert.match(textOf(await tool("report_list").execute({}, api, {})), /未启用报告功能/);
+  const groups = await listGroups(KEEP);
+  assert.equal(groups.length, 1, "关闭开关不删报告组");
+  const listed = await listReports(KEEP, "keep-group");
+  assert.equal(listed.reports.length, 1, "关闭开关不删报告");
+
+  // 重新开启 → 原行为恢复，报告仍可见。
+  await saveProjectReportsEnabled(KEEP, true);
+  const relisted = await tool("report_list").execute({ group: "keep-group" }, api, {});
+  assert.match(textOf(relisted), /开关前的报告/);
+});
+
+/** 给指定项目写一个 agent 定义（writeAgent 只服务于默认的 demo 项目）。 */
+async function writeAgentFor(project, name, frontmatter) {
+  const body = `---\n${frontmatter}\n---\n\n你是测试 agent。\n`;
+  await saveAgentFile(project, name, "project", parseAgentDef(body));
+}
