@@ -1800,6 +1800,19 @@ function runStatusLabel(run) {
   return parts.join(" · ");
 }
 
+/** 票 #454 AC-1/AC-2：只改 enabled 的后端调用（不进编辑弹窗）。
+ * 失败时抛中文错误，由调用方展示。 */
+async function setScheduleEnabled(project, id, enabled) {
+  const response = await fetch("/api/schedules/enabled", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ project, id, enabled }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "切换启用状态失败");
+  return result;
+}
+
 function fillScheduleList(body, project, schedules) {
   body.replaceChildren();
   if (schedules.length === 0) {
@@ -1810,7 +1823,23 @@ function fillScheduleList(body, project, schedules) {
     const card = el("div", "schedule-card");
     if (selected?.scheduleId === schedule.id) card.classList.add("selected");
     const title = el("div", "schedule-card-title");
-    title.appendChild(el("span", schedule.enabled ? "schedule-badge enabled" : "schedule-badge", schedule.enabled ? "已启用" : "已停用"));
+    // 票 #454 AC-1：徽标本身即可点的启用/停用开关——不进编辑弹窗就能切换。
+    const enabledNow = Boolean(schedule.enabled);
+    const badge = el("button", enabledNow ? "schedule-badge enabled" : "schedule-badge", enabledNow ? "已启用" : "已停用");
+    badge.type = "button";
+    badge.title = enabledNow ? "点击停用" : "点击启用";
+    badge.onclick = async () => {
+      badge.disabled = true;
+      try {
+        await setScheduleEnabled(project, schedule.id, !enabledNow);
+        await reloadSchedules(project);
+        fillScheduleList(body, project, schedulesCache[project] ?? []);
+      } catch (error) {
+        badge.disabled = false;
+        card.appendChild(el("div", "form-status err", `❌ ${error.message}`));
+      }
+    };
+    title.appendChild(badge);
     title.appendChild(el("span", "schedule-kind", scheduleKindLabel(schedule)));
     title.appendChild(el("strong", "", schedule.name));
     card.appendChild(title);

@@ -421,6 +421,27 @@ export async function disableSchedules(project, ids) {
   return result;
 }
 
+/**
+ * 票 #454 AC-2：只改某条定时任务的 enabled（启用/停用）。
+ *
+ * 与 upsertSchedule 的区别：upsert 要全量字段（name / rule / command / llm…），
+ * 卡片上的「一键启用/停用」只需要改开关，故单独一个入口：
+ * 加锁 → 只写该任务的 enabled（其它字段一概不动）→ 落盘 → 返回最新快照。
+ * 任务不存在时抛「定时任务不存在」，由路由层转成 404。
+ */
+export async function setScheduleEnabled(project, id, enabled) {
+  if (typeof enabled !== "boolean") throw new Error("enabled 必须是布尔值");
+  return withScheduleStoreLock(project, async () => {
+    const store = await loadScheduleStore(project);
+    const schedule = store.schedules.find((item) => item.id === id);
+    if (!schedule) throw new Error("定时任务不存在");
+    schedule.enabled = enabled;
+    schedule.updatedAt = new Date().toISOString();
+    await saveScheduleStore(project, store);
+    return { ...schedule, kind: scheduleKind(schedule), description: scheduleDescription(schedule), nextRunAt: nextScheduleRun(schedule) };
+  });
+}
+
 /** 落盘 run 记录（票 #46：必须在 createTask 之前，任务可能在记录落盘前就到终态出口）。 */
 async function recordRun(project, run) {
   await withScheduleStoreLock(project, async () => {
