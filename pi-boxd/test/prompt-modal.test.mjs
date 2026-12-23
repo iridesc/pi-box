@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { loadFrontendSource } from "./frontend-source.mjs";
+import { claimModal, releaseModal } from "../web/js/modal-guard.js";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
@@ -139,10 +140,11 @@ function makeRuntime({ respond }) {
     return respond(url);
   };
   const navigator = { clipboard: { writeText: async (text) => { clipboardWrites.push(String(text)); } } };
-  const api = new Function("document", "fetch", "navigator", `
+  // 票 #473：openPromptModal 入口有防重入 claim/release，注入真实 guard 实现。
+  const api = new Function("document", "fetch", "navigator", "claimModal", "releaseModal", `
     ${SLICED_FUNCTIONS.map(sliceFunction).join("\n")}
     return { createPromptViewButton, derivePromptAreaText, openPromptModal };
-  `)(document, fetchImpl, navigator);
+  `)(document, fetchImpl, navigator, claimModal, releaseModal);
   return { ...api, document, requests, clipboardWrites };
 }
 

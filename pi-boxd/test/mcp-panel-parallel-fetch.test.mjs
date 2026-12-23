@@ -19,6 +19,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import vm from "node:vm";
 import { loadFrontendSource } from "./frontend-source.mjs";
+// 票 #473：编辑器入口新增防重入 claim/release，注入真实 guard 实现。
+import { claimModal, releaseModal } from "../web/js/modal-guard.js";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
@@ -125,7 +127,9 @@ const EDITOR_FUNCTION_NAMES = [
   "el", "formRow", "appendCompactionSection", "populateAgentModelSelect", "fetchToolCatalog", "fetchSkillLibrary",
   "skillChoicesFor", "skillReadLinkage", "createPromptEditor", "appendToolGroups", "appendAgentCheckboxGroup",
   "appendMcpPicker", "appendDirectAgentsSection", "appendReportBindingGroup", "openSectionedModal", "fetchMcpConfig",
-  "fetchMcpPanelData", "openAssistantEditor", "openAgentEditor",
+  "fetchMcpPanelData", "createModalSkeleton", "openEditorWithSkeleton",
+  "buildAssistantEditor", "buildAgentEditor",
+  "openAssistantEditor", "openAgentEditor",
 ];
 
 /** 编辑器真实渲染路径的假 DOM：多了 append / 选择器 / 事件监听，够 openSectionedModal 跑完。
@@ -248,6 +252,8 @@ function buildEditorRuntime() {
     URLSearchParams,
     encodeURIComponent,
     state: { assistantByProject: {}, metaProject: "meta" },
+    claimModal,
+    releaseModal,
     refresh: async () => {},
     settingsLoadedTabs: new Set(),
     openMcpForm: () => {},
@@ -443,7 +449,8 @@ test("AC-3：既有展示行为不变 —— 未连接置灰 + 显示失败原�
  *  2) 在 vm 里实际调用 fetchMcpConfig() 只发一次请求，且 MCP 启用判定用的是同一份结果。
  */
 test("AC-2/AC-4：openAssistantEditor / openAgentEditor 只 fetch /api/mcp 一次", () => {
-  for (const name of ["openAssistantEditor", "openAgentEditor"]) {
+  // 票 #473：编辑器主体拆到 build*（入口是防重入薄壳），取数断言切主体。
+  for (const name of ["buildAssistantEditor", "buildAgentEditor"]) {
     const fn = sliceFunction(name);
     assert.doesNotMatch(fn, /fetch\("\/api\/mcp"\)/, `${name} 不得直接 fetch /api/mcp`);
     const calls = fn.match(/await fetchMcpConfig\(\)/g) ?? [];
@@ -551,7 +558,8 @@ test("AC-2/AC-4：fetchMcpConfig 只发一次请求并在流程内复用同一�
 });
 
 test("AC-2：openAssistantEditor / openAgentEditor 的 MCP 模块仍走 toolCatalogData 的 mcp/mcpStatus", () => {
-  for (const name of ["openAssistantEditor", "openAgentEditor"]) {
+  // 票 #473：编辑器主体拆到 build*，静态断言切主体。
+  for (const name of ["buildAssistantEditor", "buildAgentEditor"]) {
     const fn = sliceFunction(name);
     assert.match(fn, /catalog:\s*toolCatalogData\.mcp \?\? \[\]/, `${name} 仍展示 mcp 目录`);
     assert.match(fn, /status:\s*toolCatalogData\.mcpStatus \?\? \[\]/, `${name} 仍展示 mcpStatus`);

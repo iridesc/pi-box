@@ -31,8 +31,8 @@ test("AC-8：SESSION_MODE_OPTIONS 是五选一下拉，标签与值口径正确"
 });
 
 test("AC-8：Agent 编辑弹窗渲染会话模式下拉，保存 payload 带 sessionMode（未指定 = null）", () => {
-  const anchor = source.indexOf("function openAgentEditor(");
-  assert.ok(anchor >= 0, "web/app.js 里找不到 openAgentEditor");
+  const anchor = source.indexOf("function buildAgentEditor(");
+  assert.ok(anchor >= 0, "web/app.js 里找不到 buildAgentEditor（票 #473 拆分后的编辑器主体）");
   // 从 openAgentEditor 起截取到下一个顶层函数之前的源码段做静态断言。
   const segment = source.slice(anchor, anchor + 12000);
   assert.match(segment, /formRow\("会话模式", sessionModeSelect\)/, "基本信息区渲染会话模式下拉");

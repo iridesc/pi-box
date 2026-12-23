@@ -8,6 +8,7 @@ import { maintenanceStepLabel, formatBytes } from "./js/settings.js";
 import { adoptSnapshot, agentsCache, el, isActiveConversationStatus, preserveSnapshotUnderMaintenance, rememberStaticVersions, schedulesCache, state } from "./js/snapshot.js";
 import { noteConversationDetailLoaded, refreshConversationDetail, startEventStream } from "./js/sse.js";
 import { DEFAULT_ICONS, actorIcon, iconOf, renderTree } from "./js/tree.js";
+import { claimModal, releaseModal } from "./js/modal-guard.js";
 
 // selected = { type: "conversation"|"assistant"|"agent", project, id?, name? }
 export let selected = null;
@@ -1920,6 +1921,9 @@ function fillScheduleList(body, project, schedules) {
 
 /** 定时任务运行日志抽屉：可按最近运行记录切换。 */
 async function openScheduleLog(project, schedule) {
+  // 票 #473（AC-1）：同一任务日志弹窗已打开时忽略重复点击；关闭后释放。
+  const key = `schedule-log:${project}:${schedule.id}`;
+  if (!claimModal(key)) return;
   const overlay = el("div", "drawer-submodal-backdrop");
   const modal = el("div", "drawer-submodal schedule-log-modal");
   modal.setAttribute("role", "dialog");
@@ -1967,18 +1971,22 @@ async function openScheduleLog(project, schedule) {
   const reload = el("button", "btn-secondary", "刷新");
   reload.onclick = () => load(picker.value);
   const close = el("button", "btn-primary", "关闭");
-  close.onclick = () => overlay.remove();
+  const dismiss = () => { releaseModal(key); overlay.remove(); };
+  close.onclick = dismiss;
   actions.append(reload, close);
   modal.appendChild(actions);
   overlay.appendChild(modal);
   overlay.onclick = (event) => {
-    if (event.target === overlay) overlay.remove();
+    if (event.target === overlay) dismiss();
   };
   document.body.appendChild(overlay);
   await load("");
 }
 
 function openScheduleEditor(project, existing = null) {
+  // 票 #473（AC-1）：同一入口（同任务 / 新建）已打开时忽略重复点击。
+  const key = `schedule-editor:${project}:${existing?.name ?? "new"}`;
+  if (!claimModal(key)) return;
   const overlay = el("div", "drawer-submodal-backdrop");
   const modal = el("div", "drawer-submodal schedule-editor-modal");
   modal.setAttribute("role", "dialog");
@@ -2239,13 +2247,15 @@ function openScheduleEditor(project, existing = null) {
   modal.appendChild(status);
 
   const actions = el("div", "form-actions");
+  // 所有关闭路径（取消 / 遮罩 / 删除或保存成功）统一走 dismiss，确保释放防重入口。
+  const dismiss = () => { releaseModal(key); overlay.remove(); };
   if (existing) {
     const remove = el("button", "btn-danger", "删除");
     remove.onclick = async () => {
       if (!confirm(`确认删除定时任务“${existing.name}”？`)) return;
       const response = await fetch("/api/schedules/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project, id: existing.id }) });
       if (!response.ok) return status.textContent = `❌ ${(await response.json()).error}`;
-      overlay.remove();
+      dismiss();
       selected = { type: "project", project };
       expandedProjectSchedules.add(project);
       await reloadSchedules(project);
@@ -2254,7 +2264,7 @@ function openScheduleEditor(project, existing = null) {
     actions.appendChild(remove);
   }
   const cancel = el("button", "btn-secondary", "取消");
-  cancel.onclick = () => overlay.remove();
+  cancel.onclick = dismiss;
   const save = el("button", "btn-primary", "保存");
   save.onclick = async () => {
     save.disabled = true;
@@ -2280,7 +2290,7 @@ function openScheduleEditor(project, existing = null) {
       status.textContent = `❌ ${result.error || "保存失败"}`;
       return;
     }
-    overlay.remove();
+    dismiss();
     selected = { type: "project", project, scheduleId: result.schedule.id };
     expandedProjectSchedules.add(project);
     await reloadSchedules(project);
@@ -2289,7 +2299,7 @@ function openScheduleEditor(project, existing = null) {
   actions.append(cancel, save);
   modal.appendChild(actions);
   overlay.appendChild(modal);
-  overlay.onclick = (event) => { if (event.target === overlay) overlay.remove(); };
+  overlay.onclick = (event) => { if (event.target === overlay) dismiss(); };
   document.body.appendChild(overlay);
   name.focus();
 }
@@ -2312,6 +2322,9 @@ function renderProjectForm(view) {
 
 /** 项目设置弹窗：和助理 / Agent 的设置保持一致的交互。 */
 export function openProjectSettings(project) {
+  // 票 #473（AC-1）：同一项目设置弹窗已打开时忽略重复点击。
+  const key = `project-settings:${project}`;
+  if (!claimModal(key)) return;
   const overlay = el("div", "drawer-submodal-backdrop");
   const modal = el("div", "drawer-submodal project-settings-modal");
   modal.setAttribute("role", "dialog");
@@ -2323,6 +2336,7 @@ export function openProjectSettings(project) {
 
   let currentProject = project;
   const close = async () => {
+    releaseModal(key);
     overlay.remove();
     await refresh();
   };
@@ -2337,7 +2351,9 @@ export function openProjectSettings(project) {
   buildProjectSettings(body, project, {
     onRenamed: async (newName) => {
       currentProject = newName;
-      // 改名后整块重画，标题跟着更新，避免关掉再开
+      // 改名后整块重画，标题跟着更新，避免关掉再开。
+      // 先释放旧项目的防重入口，新名字的弹窗才能打开（票 #473）。
+      releaseModal(key);
       overlay.remove();
       openProjectSettings(newName);
     },
@@ -2477,6 +2493,9 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
 }
 
 function openProjectDeleteDialog(project) {
+  // 票 #473（AC-1）：同一项目删除弹窗已打开时忽略重复点击。
+  const key = `project-delete:${project}`;
+  if (!claimModal(key)) return;
   const overlay = el("div", "drawer-submodal-backdrop");
   const modal = el("div", "drawer-submodal project-delete-modal");
   modal.setAttribute("role", "dialog");
@@ -2501,8 +2520,10 @@ function openProjectDeleteDialog(project) {
   const status = el("div", "form-status");
   modal.appendChild(status);
   const actions = el("div", "form-actions");
+  // 所有关闭路径（取消 / 遮罩 / 删除成功）统一走 dismiss，确保释放防重入口。
+  const dismiss = () => { releaseModal(key); overlay.remove(); };
   const cancel = el("button", "btn-secondary", "取消");
-  cancel.onclick = () => overlay.remove();
+  cancel.onclick = dismiss;
   const confirmDelete = el("button", "btn-danger", "确认删除项目");
   confirmDelete.disabled = true;
   input.oninput = () => { confirmDelete.disabled = input.value !== project; };
@@ -2520,7 +2541,7 @@ function openProjectDeleteDialog(project) {
       confirmDelete.disabled = false;
       return;
     }
-    overlay.remove();
+    dismiss();
     expandedProjects.delete(project);
     saveExpandedProjects();
     selected = null;
@@ -2529,7 +2550,7 @@ function openProjectDeleteDialog(project) {
   actions.append(cancel, confirmDelete);
   modal.appendChild(actions);
   overlay.appendChild(modal);
-  overlay.onclick = (event) => { if (event.target === overlay) overlay.remove(); };
+  overlay.onclick = (event) => { if (event.target === overlay) dismiss(); };
   document.body.appendChild(overlay);
   input.focus();
 }
@@ -2641,6 +2662,9 @@ function derivePromptAreaText(data) {
 /** 票 #176：提示词查看弹窗——只读文本区域 + 复制按钮；关闭按钮 / 点遮罩 / Esc 均可关闭。
  *  接口失败或会话不存在都只在弹窗内提示，不打断会话页其它部分（AC-8/AC-9）。 */
 async function openPromptModal(conv) {
+  // 票 #473（AC-1）：同一会话的提示词弹窗已打开时忽略重复点击。
+  const key = `prompt-modal:${conv.id}`;
+  if (!claimModal(key)) return;
   const overlay = el("div", "drawer-submodal-backdrop");
   const modal = el("div", "drawer-submodal prompt-modal");
   modal.setAttribute("role", "dialog");
@@ -2670,6 +2694,7 @@ async function openPromptModal(conv) {
     close();
   };
   const close = () => {
+    releaseModal(key);
     overlay.remove();
     document.removeEventListener("keydown", onKeydown);
   };
@@ -3485,6 +3510,8 @@ let activeSessionsBubbleConvId = null;
 function openActiveSessionsModal(focus) {
   const modal = document.getElementById("active-sessions-modal");
   if (!modal) return;
+  // 票 #473（AC-1）：弹窗已打开时忽略重复点击。
+  if (!modal.classList.contains("hidden")) return;
   const body = document.getElementById("active-sessions-body");
   if (body) {
     body.dataset.focusProject = focus?.project ?? "";

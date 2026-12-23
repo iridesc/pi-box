@@ -4,6 +4,7 @@ import { APP_ICON_MODES, DEFAULT_APP_TITLE, MASKED_API_KEY, appIconHref, appPref
 import { agentsCache, el, state } from "./snapshot.js";
 import { DEFAULT_ICONS, openIconPicker, saveEntityIcon } from "./tree.js";
 import { helpTip } from "./help-tip.js";
+import { claimModal, releaseModal } from "./modal-guard.js";
 
 // ── 会话模式声明（票 #284 / AC-8）：Agent 编辑弹窗的五选一下拉 ────────────────
 // 值是 Agent 定义 frontmatter 的 sessionMode；未指定 = 空串，保存时落 null。
@@ -102,11 +103,75 @@ function appendCompactionSection(container, { compaction, readOnly = false } = {
 }
 
 /**
+ * 票 #473（AC-2）：async 弹窗的 loading 占位 —— 点击后立刻挂一个带「加载中…」
+ * 的模态骨架（复用 .modal-content / .drawer-loading 既有样式），数据回来再替换。
+ * onCancel 在用户点 × / 点遮罩取消等待时触发（调用方借它释放防重入口）；
+ * close() 只做程序化移除，不触发 onCancel。
+ */
+function createModalSkeleton(title, onCancel) {
+  const overlay = el("div", "drawer-submodal-backdrop");
+  const modal = el("div", "modal-content");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  const head = el("div", "modal-head");
+  head.appendChild(el("h2", "", title));
+  const closeBtn = el("button", "close-btn", "×");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "关闭");
+  head.appendChild(closeBtn);
+  modal.appendChild(head);
+  modal.appendChild(el("div", "modal-body drawer-loading", "加载中…"));
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+  // close 只移除；cancel 额外通知调用方（用户主动取消等待）。
+  // 骨架移除后按钮不再可点，cancel 不会重复触发。
+  const close = () => overlay.remove();
+  const cancel = () => { close(); onCancel(); };
+  closeBtn.onclick = cancel;
+  overlay.onclick = (event) => { if (event.target === overlay) cancel(); };
+  return { close };
+}
+
+/**
+ * 票 #473（AC-1/AC-2）：带防重入 + 即时 loading 的 async 编辑器打开流程。
+ * claim 入口 key → 立刻挂骨架 → load(host) 取数并打开真实弹窗 → 移除骨架。
+ * 同一 key 被占用（在途或已打开）时第二次点击直接返回 null；
+ * 用户取消骨架（key 立即释放，可再点）或 load 抛错时同样释放入口，
+ * 迟到的数据靠 host.isAbandoned() 短路，不会再蹦出弹窗。
+ */
+async function openEditorWithSkeleton({ key, title, load }) {
+  if (!claimModal(key)) return null;
+  let abandoned = false;
+  const skeleton = createModalSkeleton(title, () => { abandoned = true; releaseModal(key); });
+  try {
+    const result = await load({ isAbandoned: () => abandoned });
+    // 用户已取消时骨架早被 cancel 移除，这里重复 close 是空操作。
+    skeleton.close();
+    return result;
+  } catch (error) {
+    skeleton.close();
+    releaseModal(key);
+    throw error;
+  }
+}
+
+/**
  * 项目助理编辑器：与Agent 编辑器同一套两栏弹窗（左侧模块导航 + 右侧内容）。
  * 模块：基本信息 / 工具 / Skills / MCP / Agent / 报告组 / 提示词（票 #431：
  * 提示词模块含上级遗传只读框 / 下级传播 / 角色提示词三个文本框）。
+ * 票 #473：入口走 openEditorWithSkeleton —— 点击立刻有 loading 骨架，
+ * 同一项目重复点击被忽略，弹窗关闭后可再开。
  */
 export async function openAssistantEditor(proj) {
+  await openEditorWithSkeleton({
+    key: `assistant-editor:${proj}`,
+    title: `编辑项目助理 · ${proj}`,
+    load: (host) => buildAssistantEditor(proj, host),
+  });
+}
+
+async function buildAssistantEditor(proj, host) {
+  const key = `assistant-editor:${proj}`;
   const asst = state.assistantByProject?.[proj] ?? { agents: [], instructions: "", model: null };
   // 票 #158：元项目助理与业务项目同一套编辑流程（工具强制项由后端按 project=meta 锁定）。
   // 票 #130 AC-2：MCP 配置只在本流程顶部取一次，启用判定与 MCP 模块共用同一份结果。
@@ -248,9 +313,12 @@ export async function openAssistantEditor(proj) {
     },
   ];
 
+  // 用户已取消等待（关掉骨架）：不再弹窗，入口已释放，可重新点击。
+  if (host.isAbandoned()) return null;
   const shell = openSectionedModal({
     title: `编辑项目助理 · ${proj}`,
     sections,
+    releaseKey: key,
   });
   const { foot, close } = shell;
 
@@ -260,6 +328,8 @@ export async function openAssistantEditor(proj) {
   cancel.onclick = close;
   const save = el("button", "btn-primary", "保存");
   save.type = "button";
+  // 票 #473（AC-3）：请求期间 disable + 文案变化。
+  const setSaving = (busy) => { save.disabled = busy; save.textContent = busy ? "保存中…" : "保存"; };
   foot.appendChild(status);
   foot.appendChild(cancel);
   foot.appendChild(save);
@@ -270,11 +340,11 @@ export async function openAssistantEditor(proj) {
       status.textContent = "❌ 提示词不能为空";
       return;
     }
-    save.disabled = true;
+    setSaving(true);
     // 票 #114 AC-1：自动压缩开关 + 三个百分比随表单一起提交（走 /api/assistant）。
     const compactionPicked = compactionForm ? compactionForm.collect() : { compaction: undefined };
     if (compactionPicked.error) {
-      save.disabled = false;
+      setSaving(false);
       status.className = "form-status err";
       status.textContent = `❌ ${compactionPicked.error}`;
       return;
@@ -301,7 +371,7 @@ export async function openAssistantEditor(proj) {
     });
     // 票 #389（AC-5）：后端 400 + error 时回显在状态位，弹窗不关、输入不丢。
     if (!res.ok) {
-      save.disabled = false;
+      setSaving(false);
       status.className = "form-status err";
       status.textContent = `❌ ${(await res.json()).error || "保存失败"}`;
       return;
@@ -316,7 +386,7 @@ export async function openAssistantEditor(proj) {
         body: JSON.stringify({ project: proj, name: nextName }),
       });
       if (!renameRes.ok) {
-        save.disabled = false;
+        setSaving(false);
         status.className = "form-status err";
         status.textContent = `❌ ${(await renameRes.json()).error || "改名失败"}`;
         return;
@@ -1223,7 +1293,10 @@ document.getElementById("settings-modal").onclick = (ev) => {
 let settingsLoadedTabs = new Set();
 
 async function openSettingsModal(tab) {
-  document.getElementById("settings-modal").classList.remove("hidden");
+  const modal = document.getElementById("settings-modal");
+  // 票 #473（AC-1）：弹窗已打开时忽略重复点击（不重走 open 流程）。
+  if (!modal.classList.contains("hidden")) return;
+  modal.classList.remove("hidden");
   await switchSettingsTab(tab);
   // 模型 Tab：拉取来源树数据（来源 + 模型 + 默认模型）
   await reloadModelSettings();
@@ -1261,9 +1334,11 @@ for (const btn of document.querySelectorAll(".drawer-nav-item")) {
  * 打开一个「左侧模块导航 + 右侧内容」的弹窗，DOM 结构与系统设置完全一致
  * （modal-content modal-settings → modal-head + modal-settings-body → drawer-nav + drawer-content）。
  * sections: [{ id, label, render(container) }]，render 可以是异步的（内容稍后补进容器）。
+ * releaseKey（票 #473）：传入时，任何关闭路径（× / 遮罩 / Esc / 调用方 close）
+ * 都会释放该防重入口 key，保证关掉后可再次打开。
  * 返回 { overlay, modal, foot, show, close }：foot 用来放取消 / 保存等常驻操作按钮。
  */
-function openSectionedModal({ title, sections }) {
+function openSectionedModal({ title, sections, releaseKey = null }) {
   const overlay = el("div", "drawer-submodal-backdrop");
   const modal = el("div", "modal-content modal-settings sectioned-modal");
   modal.setAttribute("role", "dialog");
@@ -1297,7 +1372,7 @@ function openSectionedModal({ title, sections }) {
   const foot = el("div", "sectioned-modal-foot");
   modal.appendChild(foot);
 
-  const close = () => overlay.remove();
+  const close = () => { overlay.remove(); if (releaseKey) releaseModal(releaseKey); };
   closeBtn.onclick = close;
   overlay.onclick = (event) => { if (event.target === overlay) close(); };
   // Esc 关闭当前弹窗：监听放在 modal 上并阻止冒泡，避免连带关掉底层的系统设置。
@@ -1898,9 +1973,20 @@ function directAgentRow({ agent, tag, meta, readOnly, onEdit, onDelete, checkbox
   if (onDelete) {
     const remove = el("button", "btn-secondary direct-agent-btn drawer-danger", "删除");
     remove.type = "button";
-    remove.disabled = Boolean(agent.locked);
-    remove.title = agent.locked ? "已锁定（locked=true），不可删除" : "删除这个直属 Agent（会连带它的后代）";
-    remove.onclick = onDelete;
+    const lockedDelete = Boolean(agent.locked);
+    remove.disabled = lockedDelete;
+    remove.title = lockedDelete ? "已锁定（locked=true），不可删除" : "删除这个直属 Agent（会连带它的后代）";
+    // 票 #473（AC-3）：删除请求在途期间 disable + 文案变化，避免重复触发删除。
+    remove.onclick = async () => {
+      remove.disabled = true;
+      remove.textContent = "删除中…";
+      try {
+        await onDelete();
+      } finally {
+        remove.disabled = lockedDelete;
+        remove.textContent = "删除";
+      }
+    };
     row.appendChild(remove);
   }
   if (readOnly && !checkbox && !onEdit && !onDelete) {
@@ -1996,10 +2082,25 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
     alert("该 Agent 已锁定（locked=true），不可编辑。可通过 tools:[] 软停用。");
     return;
   }
+  // 元项目 Agent 的定义不依赖调用方传项目名：统一落到当前元项目。
+  const resolvedProject = scope === "meta" && !project ? state?.metaProject ?? null : project;
+  const isMeta = scope === "meta";
+  const kind = isMeta ? "元项目 Agent" : "项目 Agent";
+  const title = existing ? `编辑${kind} · ${existing.name}` : `新建${kind}`;
+  // 票 #473（AC-1）防重入 key：编辑按 Agent（scope + 路径/名），新建按入口（scope + 项目 + 上级）。
+  const key = existing
+    ? `agent-editor:${existing.scope ?? scope}:${existing.path ?? existing.name}`
+    : `agent-editor:new:${scope}:${resolvedProject ?? ""}:${parentPath ?? ""}`;
+  await openEditorWithSkeleton({
+    key,
+    title,
+    load: (host) => buildAgentEditor({ scope, project: resolvedProject, existing, parentPath, onSaved, title, key, host }),
+  });
+}
+
+async function buildAgentEditor({ scope, project = null, existing = null, parentPath = null, onSaved = null, title, key, host }) {
   const isNew = !existing;
   const isMeta = scope === "meta";
-  // 元项目 Agent 的定义不依赖调用方传项目名：统一落到当前元项目。
-  if (isMeta && !project) project = state?.metaProject ?? null;
   const isProject = scope === "project" || isMeta;
   const kind = isMeta ? "元项目 Agent" : "项目 Agent";
   // 票 #130 AC-2：MCP 配置只在本流程顶部取一次，启用判定与 MCP 模块共用同一份结果。
@@ -2217,9 +2318,12 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
     },
   });
 
+  // 用户已取消等待（关掉骨架）：不再弹窗，入口已释放，可重新点击。
+  if (host.isAbandoned()) return null;
   const shell = openSectionedModal({
-    title: isNew ? `新建${kind}` : `编辑${kind} · ${existing.name}`,
+    title,
     sections,
+    releaseKey: key,
   });
   const { foot, close } = shell;
 
@@ -2229,6 +2333,8 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
   cancel.onclick = close;
   const save = el("button", "btn-primary", "保存");
   save.type = "button";
+  // 票 #473（AC-3）：请求期间 disable + 文案变化。
+  const setSaving = (busy) => { save.disabled = busy; save.textContent = busy ? "保存中…" : "保存"; };
   if (parentMissing) {
     // 上级定义失效：保存会把异常状态固化，界面直接禁用并说明原因。
     save.disabled = true;
@@ -2252,11 +2358,11 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
       status.textContent = "❌ 提示词不能为空";
       return;
     }
-    save.disabled = true;
+    setSaving(true);
     // 票 #114 AC-1：自动压缩开关 + 三个百分比随表单一起提交（走 /api/agents）。
     const compactionPicked = compactionForm ? compactionForm.collect() : { compaction: undefined };
     if (compactionPicked.error) {
-      save.disabled = false;
+      setSaving(false);
       status.className = "form-status err";
       status.textContent = `❌ ${compactionPicked.error}`;
       return;
@@ -2290,7 +2396,7 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
         instructions: prompt,
       }),
     });
-    save.disabled = false;
+    setSaving(false);
     // 票 #388（AC-4）：后端 400 + error 时把消息回显在状态位，弹窗不关闭、
     // 各 tab 输入（含遗传提示词）原样保留，用户可修正后重试。
     if (!response.ok) {
@@ -2394,6 +2500,9 @@ async function renderDrawerSkills(panel) {
 
 /** 上传 SKILL.md（可选附带整目录的 scripts / references）。 */
 function openSkillUpload(onDone) {
+  // 票 #473（AC-1）：同一入口已打开时忽略重复点击；关闭后释放。
+  const key = "skill-upload";
+  if (!claimModal(key)) return;
   const overlay = el("div", "drawer-submodal-backdrop");
   const modal = el("div", "drawer-submodal agent-editor-modal");
   modal.setAttribute("role", "dialog");
@@ -2444,7 +2553,7 @@ function openSkillUpload(onDone) {
   modal.appendChild(actions);
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
-  const close = () => overlay.remove();
+  const close = () => { releaseModal(key); overlay.remove(); };
   cancel.onclick = close;
   overlay.onclick = (event) => { if (event.target === overlay) close(); };
 
@@ -2685,6 +2794,9 @@ async function renderDrawerMcp(panel) {
 }
 
 function openMcpForm(existing, onSaved) {
+  // 票 #473（AC-1）：同一入口（同名 server / 新建）已打开时忽略重复点击。
+  const key = `mcp-form:${existing?.name ?? "new"}`;
+  if (!claimModal(key)) return;
   const isNew = !existing;
   const initName = existing?.name ?? "";
   const initCfg = existing?.config ?? { command: "", args: [], env: {}, enabled: true, exposure: "codemode" };
@@ -2727,7 +2839,7 @@ function openMcpForm(existing, onSaved) {
   `;
   overlay.appendChild(form);
   document.body.appendChild(overlay);
-  const close = () => overlay.remove();
+  const close = () => { releaseModal(key); overlay.remove(); };
   form.querySelector("#mcf-cancel").onclick = close;
   overlay.onclick = (ev) => { if (ev.target === overlay) close(); };
   const typeSel = form.querySelector("#mcf-type");
@@ -2746,9 +2858,12 @@ function openMcpForm(existing, onSaved) {
     }
     return out;
   };
-  form.querySelector("#mcf-save").onclick = async () => {
+  const saveBtn = form.querySelector("#mcf-save");
+  saveBtn.onclick = async () => {
     const status = form.querySelector("#mcf-status");
     status.className = "form-status"; status.textContent = "保存中…";
+    // 票 #473（AC-3）：请求期间 disable，避免重复提交。
+    saveBtn.disabled = true;
     const name = form.querySelector("#mcf-name").value.trim();
     const type = typeSel.value;
     const cfg = {
@@ -2774,7 +2889,7 @@ function openMcpForm(existing, onSaved) {
       body: JSON.stringify({ name, config: cfg }),
     });
     const data = await r.json();
-    if (!r.ok) { status.className = "form-status err"; status.textContent = `❌ ${data.error || "保存失败"}`; return; }
+    if (!r.ok) { status.className = "form-status err"; status.textContent = `❌ ${data.error || "保存失败"}`; saveBtn.disabled = false; return; }
     close();
     settingsLoadedTabs.delete("mcp"); await onSaved();
   };
