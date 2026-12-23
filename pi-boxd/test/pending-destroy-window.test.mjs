@@ -48,6 +48,7 @@ const { createRoleConversation } = await import("../src/harness.mjs");
 const { boxSnapshot } = await import("../src/box-snapshot.mjs");
 const { bootRuntime, getRuntime, restartRuntime, startCleanupScheduler } = await import("../src/runtime.mjs");
 const { loadPendingDestroy, markConversationDestroyed, markProjectDestroyed, cleanDestroyedProjects } = await import("../src/project-destroy.mjs");
+const { saveCleanupConfig } = await import("../src/cleanup.mjs");
 const { defineTask } = await import("@earendil-works/pi-durable");
 const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
 
@@ -242,6 +243,9 @@ test("AC-3 平台忙时调度器不触发销毁：B 不被删、账本不动、�
   const liveBefore = await liveTaskIds();
   assert.ok(liveBefore.length >= 1, "前置：平台应有活任务");
 
+  // 票 #447：调度器改为「每天到点一次」才触发物理销毁 —— 把 autoCleanAt 设为 00:00
+  // 且 lastRuns 置空，保证任意时刻都「到点且未跑过」（判定本身见 cleanup.test.mjs）。
+  await saveCleanupConfig({ database: { autoCleanAt: "00:00" }, lastRuns: { pendingDestroy: null, database: null } });
   const scheduler = startCleanupScheduler({ intervalMs: 3_600_000 });
   try {
     await scheduler.tick();
@@ -256,6 +260,27 @@ test("AC-3 平台忙时调度器不触发销毁：B 不被删、账本不动、�
   // 不中止那些任务。
   const liveAfter = await liveTaskIds();
   assert.deepEqual(liveAfter, liveBefore, "运行中任务不得被中止");
+});
+
+// ── 票 #447 AC-2/AC-6：待销毁不再「记账即空闲就销毁」，未到点不动 ──────────
+test("票 #447 待销毁不再立即执行：有记录但未到点 → 调度器不触发销毁", async () => {
+  live();
+  // autoCleanAt=00:00 + lastRuns.pendingDestroy 刚刚跑过 → 今天不再到点。
+  // 同时把 database 的 lastRuns 也置为「今天跑过」，聚焦验证待销毁路径本身。
+  const justNow = new Date().toISOString();
+  await saveCleanupConfig({ database: { autoCleanAt: "00:00" }, lastRuns: { pendingDestroy: { at: justNow }, database: { at: justNow } } });
+
+  const scheduler = startCleanupScheduler({ intervalMs: 3_600_000 });
+  try {
+    await scheduler.tick();
+  } finally {
+    scheduler.close();
+  }
+
+  // 未到点：B 仍在账本里、未被物理销毁（记账即隐藏的用户侧语义由记账路径保证，不在本用例）。
+  assert.equal(conversationExists(roleBId), true, "未到点不得物理销毁 B");
+  const ledgerAfter = await loadPendingDestroy();
+  assert.equal(ledgerAfter.filter((r) => r.kind === "conversation" && Number(r.conversationId) === roleBId).length, 1, "未到点不得摘账");
 });
 
 // ── AC-6：项目删除仍按账本全量删净（含属主任务兄弟会话级联），范围不受收窄影响 ──
@@ -284,7 +309,7 @@ test("AC-6 项目记录删除：C/D 与属主任务全删，主会话不受影�
 });
 
 // ── 收尾：空闲后调度器照常把 B 销毁掉（AC-3 的「等下一次机会」正向面） ──────
-test("AC-3 空闲后下一次窗口补销毁 B（等下一次机会的正向面）", async () => {
+test("AC-3 空闲且到点后下一次窗口补销毁 B（等下一次机会的正向面，票 #447）", async () => {
   // 把残留的活任务置 terminal（与调度器同一记账路径；若无则已天然空闲）→ 平台空闲。
   const live = getRuntime();
   const inspection0 = await live.harness.inspect(live.context);
@@ -298,6 +323,8 @@ test("AC-3 空闲后下一次窗口补销毁 B（等下一次机会的正向面�
   assert.equal((await liveTaskIds()).length, 0, "前置：平台应已空闲");
   // 上个用例重置过账本：重新把 B 记入待销毁，验证空闲窗口补销毁。
   await markConversationDestroyed({ conversationId: roleBId });
+  // 票 #447：把 pendingDestroy 的 lastRuns 置空（今天没跑过）→ 空闲且到点即触发。
+  await saveCleanupConfig({ database: { autoCleanAt: "00:00" }, lastRuns: { pendingDestroy: null } });
 
   const scheduler = startCleanupScheduler({ intervalMs: 3_600_000 });
   try {
@@ -306,7 +333,7 @@ test("AC-3 空闲后下一次窗口补销毁 B（等下一次机会的正向面�
     scheduler.close();
   }
 
-  assert.equal(conversationExists(roleBId), false, "空闲后 B 应被销毁");
+  assert.equal(conversationExists(roleBId), false, "空闲且到点后 B 应被销毁");
   const ledger = await loadPendingDestroy();
   assert.equal(ledger.filter((r) => Number(r.conversationId) === roleBId).length, 0, "B 应已摘账");
 });

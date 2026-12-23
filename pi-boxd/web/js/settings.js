@@ -2976,7 +2976,7 @@ async function renderDrawerCleanup(panel, flash) {
   autoPrune.checked = config.logs.autoPrune !== false;
   autoPrune.onchange = () => save({ logs: { autoPrune: autoPrune.checked } });
   const autoPruneWrap = el("label", "checkbox-item");
-  autoPruneWrap.append(autoPrune, el("span", "", "按规则自动清理日志（每 6 小时检查一次，不中断服务）"));
+  autoPruneWrap.append(autoPrune, el("span", "", "按规则自动清理日志（每天到点一次，与数据库清理同一时间点，不中断服务）"));
   sec2.appendChild(autoPruneWrap);
 
   const pruneBtn = el("button", "btn-secondary", "立即清理日志");

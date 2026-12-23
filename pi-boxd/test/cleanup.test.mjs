@@ -1,7 +1,7 @@
 // 数据清理单测：配置归一化 / 自动清理判定 / 日志清理 / 数据库清理
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -54,18 +54,53 @@ test("配置保存后可读回，且 lastRuns 保留", async () => {
   assert.equal(again.database.retentionDays, 30);
 });
 
-test("自动清理判定：到点才触发，且每天只触发一次", () => {
-  const config = { database: { autoClean: true, autoCleanAt: "03:30" } };
+test("统一 due 判定（票 #447 AC-6）：到点才触发，且每天只触发一次", () => {
+  const options = { autoClean: true, autoCleanAt: "03:30" };
   const before = new Date("2026-05-01T02:00:00");
   const after = new Date("2026-05-01T04:00:00");
-  assert.equal(dueForAutoClean(config, null, before), false);
-  assert.equal(dueForAutoClean(config, null, after), true);
-  // 今天已经跑过（03:40）
-  assert.equal(dueForAutoClean(config, { at: new Date("2026-05-01T03:40:00").toISOString() }, after), false);
+  // now < target（未到 03:30）→ 不触发
+  assert.equal(dueForAutoClean(options, null, before), false);
+  // 到点且从未跑过 → 触发
+  assert.equal(dueForAutoClean(options, null, after), true);
+  // 今天已经跑过（03:40 >= target）→ 不触发
+  assert.equal(dueForAutoClean(options, { at: new Date("2026-05-01T03:40:00").toISOString() }, after), false);
   // 昨天跑过 → 今天该跑
-  assert.equal(dueForAutoClean(config, { at: new Date("2026-04-30T03:40:00").toISOString() }, after), true);
-  // 关掉自动清理
-  assert.equal(dueForAutoClean({ database: { autoClean: false } }, null, after), false);
+  assert.equal(dueForAutoClean(options, { at: new Date("2026-04-30T03:40:00").toISOString() }, after), true);
+  // 开关关闭 → 不触发（日志传 logs.autoPrune，其余传 database.autoClean）
+  assert.equal(dueForAutoClean({ autoClean: false, autoCleanAt: "03:30" }, null, after), false);
+});
+
+test("票 #447：lastRuns 保留 pendingDestroy / authSessions 两个新键", async () => {
+  const defaults = normalizeCleanupConfig({});
+  assert.equal(defaults.lastRuns.pendingDestroy, null);
+  assert.equal(defaults.lastRuns.authSessions, null);
+  await saveCleanupConfig({
+    lastRuns: { pendingDestroy: { at: "2026-01-02T03:30:00.000Z" }, authSessions: { at: "2026-01-02T03:30:00.000Z", removed: 2 } },
+  });
+  const loaded = await loadCleanupConfig();
+  assert.equal(loaded.lastRuns.pendingDestroy.at, "2026-01-02T03:30:00.000Z");
+  assert.equal(loaded.lastRuns.authSessions.removed, 2);
+  // 再次保存其它字段不应抹掉新键
+  await saveCleanupConfig({ logs: { retentionDays: 5 } });
+  const again = await loadCleanupConfig();
+  assert.equal(again.lastRuns.pendingDestroy.at, "2026-01-02T03:30:00.000Z");
+  assert.equal(again.lastRuns.authSessions.removed, 2);
+});
+
+test("票 #447 AC-6：四条清理路径共用同一个 due 判定（无各自复制的逻辑）", async () => {
+  const src = await readFile(new URL("../src/runtime.mjs", import.meta.url), "utf-8");
+  // 共用函数从 cleanup.mjs 导入；旧的「距上次 > 6 小时」硬编码判定已删除。
+  assert.match(src, /import \{[^}]*dueForAutoClean[^}]*\} from "\.\/cleanup\.mjs"/);
+  assert.equal(src.includes("6 * 3_600_000"), false, "6 小时硬编码判定应已删除");
+  // 日志 / 登录会话 / 待销毁 / 数据库四条路径都调用同一判定，且时间点都来自
+  // config.database.autoCleanAt（唯一时间源，不再为日志/待销毁另配时间点字段）。
+  const calls = [...src.matchAll(/dueForAutoClean\(\{ autoClean: ([^,]+), autoCleanAt: config\.database\.autoCleanAt \}, config\.lastRuns\.(\w+)\)/g)];
+  const byKind = Object.fromEntries(calls.map(([, , kind]) => [kind, true]));
+  for (const kind of ["logs", "authSessions", "pendingDestroy", "database"]) {
+    assert.ok(byKind[kind], `lastRuns.${kind} 路径应调用共用 dueForAutoClean`);
+  }
+  // 四条路径各调用一次，没有第五份判定。
+  assert.equal(calls.length, 4, "应恰好四条路径调用同一判定");
 });
 
 test("日志清理：按全局天数删除，任务级保留天数优先", async () => {
