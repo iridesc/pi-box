@@ -189,17 +189,20 @@ export function createModelGateExtension(options = {}) {
    * 取额度（generation.beforeRequest 与 compaction.beforeCompact 共用的**同一个**函数，AC-7）。
    * - 不限并发 / 未满 / 幂等（已持有）：立刻返回；
    * - 已满：FIFO 排队，等待期间不占额度；前面的额度释放后自动获得（AC-3）；
+   * - 等待期间目标模型被改掉（票 #456 AC-1）：撤掉旧 key 的排队，用新 key 重新取（新模型不阻塞就立刻放行）；
    * - 等待期被请求中止：取消排队并抛 WAIT_ABORTED（AC-6）。
+   *
+   * `resolveRef` 可选：排队时重读该会话当前目标模型的回调（票 #456）。
    */
-  async function gateAcquire({ conversationId, provider, modelId, signal, isAborted }) {
-    const key = gateKey(provider, modelId);
+  async function gateAcquire({ conversationId, provider, modelId, signal, isAborted, resolveRef }) {
     const owner = ownerOf(conversationId);
-    const limit = await readModelLimit(provider, modelId, readConfig, sourceIdsOf);
+    let key = gateKey(provider, modelId);
+    let limit = await readModelLimit(provider, modelId, readConfig, sourceIdsOf);
     const release = () => releaseOwnerKey(owner, key);
 
     // 先对账：本进程里已经结束的持有者先把额度还回来（失败 / 中止那条归还路径）。
     await reconcile();
-    const first = gate.acquire(key, owner, limit);
+    let first = gate.acquire(key, owner, limit);
     if (first.granted) {
       holding.set(owner, key);
       return { key, limit, granted: true, queued: false, release };
@@ -225,6 +228,25 @@ export function createModelGateExtension(options = {}) {
         }
         // 轮询点：核对持有者的活跃情况 + 推进时钟。
         await reconcile();
+        // 轮询点：重读该会话当前目标模型 —— 改了模型就不该继续抱着旧 key 等（票 #456 AC-1）。
+        const current = resolveRef ? await resolveRef() : null;
+        if (!current?.provider || !current?.modelId) continue;
+        const nextKey = gateKey(current.provider, current.modelId);
+        if (nextKey === key) continue;
+        gate.cancelWait(key, owner); // 撤掉旧 key 的排队（本来就没占额度）
+        key = nextKey;
+        limit = await readModelLimit(current.provider, current.modelId, readConfig, sourceIdsOf);
+        const next = gate.acquire(key, owner, limit);
+        if (next.granted) {
+          // 拿到额度的同一瞬间被中止 → 立刻还回去（与上面同一条路径一致）。
+          if (signal?.aborted === true || (await isAborted())) {
+            gate.release(key, owner);
+            throw waitAbortedError(key, owner);
+          }
+          granted = true;
+          break;
+        }
+        first = next; // 新 key 也满 → 继续按 FIFO 等新 key
       }
     } catch (error) {
       // 等待被中止 / 被取消：撤销排队（cancelWait 幂等），把错误抛给调用方结束这次 hook。
@@ -243,9 +265,12 @@ export function createModelGateExtension(options = {}) {
    */
   async function gateRelease(conversationId, provider, modelId) {
     const owner = ownerOf(conversationId);
-    const key = provider && modelId ? gateKey(provider, modelId) : holding.get(owner);
+    // 优先用拿额度时记录的 key（票 #456 AC-3）：排队期间换过模型时，还给现读的新模型 key
+    // 会把旧 key 的额度漏着不还。
+    const held = holding.get(owner);
+    const key = held ?? (provider && modelId ? gateKey(provider, modelId) : null);
     if (!key) return false;
-    if (holding.get(owner) === key) {
+    if (held === key) {
       const busy = await liveBusyOf(owner);
       if (busy?.compaction === true) return false; // 压缩进行中 → 留给对账归还
     }
@@ -282,6 +307,8 @@ export function createModelGateExtension(options = {}) {
         modelId,
         signal,
         isAborted: () => abortRequested(api, context),
+        // 排队期间重读当前目标模型（票 #456 AC-1）：换了模型就撤旧排队、按新 key 重新取。
+        resolveRef: () => modelRefOf(api, api.conversationId, context),
       });
     } finally {
       clearInterval(lease);
