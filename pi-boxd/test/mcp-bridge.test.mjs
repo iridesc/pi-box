@@ -196,6 +196,9 @@ const DOUYIN_INSTRUCTIONS = [
   "底层通过 CDP 附加到已登录的真实 Chrome。",
 ].join("\n");
 
+/** 票 #468 叠加：走 codemode 的 server 在 description 摘要后追加的调用示例；#465 断言据此只验「摘要来源」。 */
+const callHint = (name) => `api("mcp__${name}") shows its tool signatures; call tools.mcp__${name}.<toolName>({...})`;
+
 test("namespace 描述：有 instructions 取首行摘要，无 instructions 回退 MCP server <name>", async () => {
   await writeMcpConfig({
     withInstructions: { command: "node", args: [serverPath], env: { MCP_INSTRUCTIONS: DOUYIN_INSTRUCTIONS } },
@@ -206,21 +209,21 @@ test("namespace 描述：有 instructions 取首行摘要，无 instructions 回
   await bridge.reload();
 
   const withDesc = registry.snapshot().extension("mcp:withInstructions")?.namespace;
-  assert.equal(withDesc?.description, "抖音电商自动化接口（百应 BY_ / 千川 QC_ / 创作者中心 DY_）。");
-  assert.equal(registry.snapshot().extension("mcp:withoutInstructions")?.namespace?.description, "MCP server withoutInstructions");
+  assert.equal(withDesc?.description, `抖音电商自动化接口（百应 BY_ / 千川 QC_ / 创作者中心 DY_）。 · ${callHint("withInstructions")}`);
+  assert.equal(registry.snapshot().extension("mcp:withoutInstructions")?.namespace?.description, `MCP server withoutInstructions · ${callHint("withoutInstructions")}`);
 
   // AC-3：模型在 codemode 段里看到的是 instructions 首行，不再是 `MCP server <name>`。
   const section = codemodeSection({ tools: [], namespaces: declaredNamespaces(registry) }, 0);
-  assert.match(section, /^- mcp__withInstructions: 抖音电商自动化接口（百应 BY_ \/ 千川 QC_ \/ 创作者中心 DY_）。$/m);
+  assert.match(section, /^- mcp__withInstructions: 抖音电商自动化接口（百应 BY_ \/ 千川 QC_ \/ 创作者中心 DY_）。 · api\("mcp__withInstructions"\).*$/m);
   assert.doesNotMatch(section, /mcp__withInstructions: MCP server withInstructions/);
-  assert.match(section, /^- mcp__withoutInstructions: MCP server withoutInstructions$/m);
+  assert.match(section, /^- mcp__withoutInstructions: MCP server withoutInstructions · api\("mcp__withoutInstructions"\).*$/m);
 
   // AC-5：/api/mcp/status（statusCatalog）能查到「模型实际看到什么」。
   const catalog = await bridge.statusCatalog();
   assert.equal(catalog.find((entry) => entry.server === "withInstructions").namespaceDescription,
-    "抖音电商自动化接口（百应 BY_ / 千川 QC_ / 创作者中心 DY_）。");
+    `抖音电商自动化接口（百应 BY_ / 千川 QC_ / 创作者中心 DY_）。 · ${callHint("withInstructions")}`);
   assert.equal(catalog.find((entry) => entry.server === "withoutInstructions").namespaceDescription,
-    "MCP server withoutInstructions");
+    `MCP server withoutInstructions · ${callHint("withoutInstructions")}`);
   await bridge.close();
 });
 
@@ -234,8 +237,8 @@ test("namespace 描述：instructions 以标题行（以冒号结尾）开头时
   await bridge.reload();
 
   const heading = registry.snapshot().extension("mcp:heading")?.namespace?.description;
-  assert.equal(heading, "Call echo first.");
-  assert.equal(registry.snapshot().extension("mcp:blank")?.namespace?.description, "MCP server blank");
+  assert.equal(heading, `Call echo first. · ${callHint("heading")}`);
+  assert.equal(registry.snapshot().extension("mcp:blank")?.namespace?.description, `MCP server blank · ${callHint("blank")}`);
   await bridge.close();
 });
 
@@ -271,12 +274,82 @@ test("namespace 描述：重连后 instructions 变化时描述跟着刷新", as
   const bridge = new McpDurableBridge(registry);
   await bridge.reload();
   assert.equal(registry.snapshot().extension("mcp:douyin")?.namespace?.description,
-    "抖音电商自动化接口（百应 BY_ / 千川 QC_ / 创作者中心 DY_）。");
+    `抖音电商自动化接口（百应 BY_ / 千川 QC_ / 创作者中心 DY_）。 · ${callHint("douyin")}`);
 
   // 新连接没有 instructions：正式 namespace 描述回退，statusCatalog 同步。
   await writeMcpConfig({ douyin: { command: "node", args: [serverPath] } });
   await bridge.rebuildServer("douyin");
-  assert.equal(registry.snapshot().extension("mcp:douyin")?.namespace?.description, "MCP server douyin");
-  assert.equal((await bridge.statusCatalog())[0].namespaceDescription, "MCP server douyin");
+  assert.equal(registry.snapshot().extension("mcp:douyin")?.namespace?.description, `MCP server douyin · ${callHint("douyin")}`);
+  assert.equal((await bridge.statusCatalog())[0].namespaceDescription, `MCP server douyin · ${callHint("douyin")}`);
+  await bridge.close();
+});
+
+// ---- 票 #468：codemode 的 system prompt 在 MCP namespace 行下补一行调用示例 ----
+
+test("codemode namespace 行下带调用示例（AC-1）", async () => {
+  await writeMcpConfig({
+    good: { command: "node", args: [serverPath] },
+    withInstructions: { command: "node", args: [serverPath], env: { MCP_INSTRUCTIONS: "抖音电商自动化接口。" } },
+  });
+  const registry = createRegistry();
+  const bridge = new McpDurableBridge(registry);
+  await bridge.reload();
+
+  // 默认 exposure 仍是 codemode（AC-2）：不写 exposure 也带示例。
+  const description = registry.snapshot().extension("mcp:good")?.namespace?.description ?? "";
+  assert.ok(description.startsWith("MCP server good · "), "摘要行保持 #465 回退 MCP server <name>，示例行是追加");
+  assert.match(description, /api\("mcp__good"\)/, "示例第一步：api(\"mcp__<server>\") 查签名");
+  assert.match(description, /tools\.mcp__good\.<toolName>\(\{\.\.\.\}\)/, "示例第二步：tools.mcp__<server>.<toolName>({...}) 调用");
+  assert.doesNotMatch(description, /douyin|抖音/, "必须是占位符形式，不能把某个 server 写死");
+
+  // 与 #465 叠加语义：有 instructions 时摘要取 instructions 首行，示例行仍追加在后。
+  assert.equal(
+    registry.snapshot().extension("mcp:withInstructions")?.namespace?.description,
+    "抖音电商自动化接口。 · api(\"mcp__withInstructions\") shows its tool signatures; call tools.mcp__withInstructions.<toolName>({...})",
+  );
+
+  // 模型实际在 system prompt 里看到的行（codemode 段）同样含示例。
+  const section = codemodeSection({ tools: [], namespaces: declaredNamespaces(registry) }, 0);
+  assert.match(section, /^- mcp__good: MCP server good · api\("mcp__good"\).*tools\.mcp__good\.<toolName>\(\{\.\.\.\}\).*$/m);
+  await bridge.close();
+});
+
+test("非 codemode 的 server 不吃示例行（AC-3）", async () => {
+  await writeMcpConfig({
+    directOne: { command: "node", args: [serverPath], exposure: "direct" },
+    deferredOne: { command: "node", args: [serverPath], exposure: "deferred" },
+    hiddenOne: { command: "node", args: [serverPath], exposure: "hidden" },
+    deferredCodemode: { command: "node", args: [serverPath], exposure: "codemode-deferred" },
+  });
+  const registry = createRegistry();
+  const bridge = new McpDurableBridge(registry);
+  await bridge.reload();
+
+  const snapshot = registry.snapshot();
+  for (const name of ["directOne", "deferredOne", "hiddenOne"]) {
+    const description = snapshot.extension(`mcp:${name}`)?.namespace?.description ?? "";
+    assert.equal(description, `MCP server ${name}`, `${name} 的 namespace 行不带示例`);
+  }
+  // codemode-deferred 的工具按 codemode 暴露，namespace 行带示例。
+  assert.match(snapshot.extension("mcp:deferredCodemode")?.namespace?.description ?? "", /api\("mcp__deferredCodemode"\)/);
+  await bridge.close();
+});
+
+test("默认 exposure 仍 codemode；toolExposure 既有行为不变（AC-2 / AC-4）", async () => {
+  const { validatePublicMcpConfig } = await import("../src/mcp-bridge.mjs");
+  const { mcpToolEntry } = await import("../src/tool-catalog.mjs");
+  assert.equal(validatePublicMcpConfig("demo", { command: "node" }).exposure, "codemode");
+
+  await writeMcpConfig({ demo: { command: "node", args: [serverPath], toolExposure: { echo: "direct" } } });
+  const registry = createRegistry();
+  const bridge = new McpDurableBridge(registry);
+  await bridge.reload();
+
+  const [entry] = await bridge.statusCatalog();
+  // #466 叠加：statusCatalog 的工具条目附带生效的 outputLimits（未配 → null）。
+  assert.deepEqual(entry.tools, [{ name: "mcp__demo__echo", label: "echo", exposure: "direct", outputLimits: null }]);
+  assert.equal(mcpToolEntry("demo", registry.snapshot().extension("mcp:demo").tools[0]).exposure, "direct");
+  // toolExposure 覆盖不影响 namespace 行（命名空间级示例只看 server 级 exposure）。
+  assert.match(registry.snapshot().extension("mcp:demo").namespace.description, /api\("mcp__demo"\)/);
   await bridge.close();
 });

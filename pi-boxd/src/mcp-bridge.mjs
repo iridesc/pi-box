@@ -166,6 +166,15 @@ export function outputLimitsFor(config, toolName) {
 }
 
 /**
+ * 该 server 在 codemode 里有没有东西可调（票 #468）：`codemode` 与 `codemode-deferred` 的工具
+ * 都是 codemode 暴露，namespace 行下需要补调用示例；`direct` / `deferred` / `hidden` 不走 codemode，
+ * 不吃这行示例（AC-3）。`toolExposure` 的覆盖不参与判定（AC-2：既有语义不变）。
+ */
+function codemodeInUse(config) {
+  return config.exposure === "codemode" || config.exposure === "codemode-deferred";
+}
+
+/**
  * 会话过期错误识别（票 #139）：
  * Streamable HTTP 的 session 被服务端回收后，客户端带旧 `Mcp-Session-Id` 再调 → HTTP 404 →
  * 上游 `StreamableHttpTransport.checkResponse` 抛 `McpSessionExpiredError`（`McpHttpError` 子类，
@@ -330,13 +339,20 @@ export class McpDurableBridge {
       this.clientRefs.set(name, ref);
       const tools = createDurableMcpTools(name, config, client, listed, used, ref, (call) =>
         this.callWithSessionRecovery(name, call));
+      const namespace = McpDurableBridge.namespaceName(name);
+      // 票 #465：摘要 = server instructions 首行，没给时回退 `MCP server <name>`。
+      const summary = McpDurableBridge.namespaceDescription(name, client.instructions);
+      // 票 #468：模型看到的 namespace 行只有 description（上游把换行压成一行）。走 codemode 的 server
+      // 在摘要后追加一句调用示例：先用 api("<namespace>") 查签名，再调 tools.<namespace>.<toolName>({...})。
+      // 占位符形式（不写死 server 名）；direct / deferred / hidden 不吃这行（AC-3）。
+      const callHint = `api("${namespace}") shows its tool signatures; call tools.${namespace}.<toolName>({...})`;
       const extension = defineExtension({
         name: `mcp:${name}`,
         tools,
         // 每个 server 自己的 codemode namespace（上游 1.6+ 由扩展声明，不再是 codemode 的全局选项）。
         namespace: {
-          name: McpDurableBridge.namespaceName(name),
-          description: McpDurableBridge.namespaceDescription(name, client.instructions),
+          name: namespace,
+          description: codemodeInUse(config) ? `${summary} · ${callHint}` : summary,
         },
       });
       // 重连场景：旧扩展可能还挂着，先卸后装，避免同名工具重复注册。
