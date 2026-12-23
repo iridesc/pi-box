@@ -19,7 +19,7 @@ dbq() { DB="$DB" node --input-type=commonjs -e "$1"; }
 
 start || { echo "启动失败"; exit 1; }
 echo "[1] 启动 OK"
-api POST /api/cleanup/config '{"logs":{"retentionDays":7},"runs":{"maxEntries":300},"database":{"autoClean":false,"retentionDays":30}}' >/dev/null
+api POST /api/maintenance/config '{"logs":{"retentionDays":7},"runs":{"maxEntries":300},"database":{"autoMaintenance":false,"retentionDays":30}}' >/dev/null
 
 # 命令任务 2 次
 api POST /api/schedules '{"project":"demo","name":"cmd","rule":{"type":"interval","every":15,"unit":"minute"},"command":{"run":"echo tick"}}' >/dev/null
@@ -46,7 +46,7 @@ start || { echo "重启失败"; exit 1; }
 echo "[4] 重启 OK"
 
 echo "[5] 数据库清理（保留 30 天 → 应删掉全部过期任务及其会话）"
-api POST /api/cleanup/database '{"retentionDays":30,"vacuum":true}' | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const r=JSON.parse(d);console.log(JSON.stringify({ok:r.ok,durationMs:r.durationMs,result:r.result}))})'
+api POST /api/maintenance/database '{"retentionDays":30,"vacuum":true}' | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const r=JSON.parse(d);console.log(JSON.stringify({ok:r.ok,durationMs:r.durationMs,result:r.result}))})'
 
 echo "[6] 清理后"
 dbq 'const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync(process.env.DB,{readOnly:true});
@@ -63,7 +63,7 @@ api GET "/api/schedules?project=demo" | node -e 'let d="";process.stdin.on("data
 echo "[8] 维护期 503 探测（并发请求）"
 ( for i in $(seq 1 40); do curl -s -m 2 -o /dev/null -w "%{http_code}\n" "http://127.0.0.1:$PORT/api/schedules?project=demo"; done ) > /tmp/probe-code.txt &
 PROBE=$!
-api POST /api/cleanup/database '{"retentionDays":0}' >/dev/null
+api POST /api/maintenance/database '{"retentionDays":0}' >/dev/null
 wait $PROBE 2>/dev/null
 echo "  状态码分布: $(sort /tmp/probe-code.txt | uniq -c | tr '\n' ' ')"
 grep -iE "error|失败" "$E2E/log" | tail -3

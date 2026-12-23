@@ -1,13 +1,13 @@
-// 数据清理：配置、体积统计、日志清理、数据库清理。
+// 系统维护：配置、体积统计、日志清理、数据库清理。
 //
-// 两种清理的风险等级完全不同：
+// 两种维护动作的风险等级完全不同：
 // - 日志清理：纯文件删除，pi-boxd 运行中随时可做（在线）。
 // - 数据库清理：必须先把 Harness（及其 SQLite 连接）关掉，否则清理与 pi-boxd 的
 //   内存缓存/引用脱钩，且 VACUUM 拿不到独占写锁。由 runtime.mjs 编排停机-清理-重启。
 import { mkdir, readdir, readFile, rename, stat, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { CLEANUP_CONFIG_FILE, DATA_DIR, projectCwd } from "./paths.mjs";
+import { LEGACY_MAINTENANCE_CONFIG_FILE, MAINTENANCE_CONFIG_FILE, DATA_DIR, projectCwd } from "./paths.mjs";
 import { listProjects } from "./agents.mjs";
 import { pruneScheduleLogs, scheduleLogDir } from "./schedule-log.mjs";
 import { pruneProjectReports } from "./reports.mjs";
@@ -15,7 +15,7 @@ import { releaseConversationSandboxes } from "./runtime-guard.mjs";
 
 const DAY_MS = 86_400_000;
 
-export const DEFAULT_CLEANUP_CONFIG = {
+export const DEFAULT_MAINTENANCE_CONFIG = {
   version: 1,
   logs: {
     retentionDays: 7,
@@ -25,8 +25,8 @@ export const DEFAULT_CLEANUP_CONFIG = {
   database: {
     retentionDays: 90,
     vacuum: true,
-    autoClean: true,
-    autoCleanAt: "03:30",
+    autoMaintenance: true,
+    autoMaintenanceAt: "03:30",
   },
   runs: {
     maxEntries: 300,
@@ -62,27 +62,30 @@ function normalizeTime(value, fallback) {
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
-/** 归一化：夹紧数值范围、校验 autoCleanAt，保留 lastRuns。 */
-export function normalizeCleanupConfig(raw) {
+/** 归一化：夹紧数值范围、校验 autoMaintenanceAt，保留 lastRuns。
+ * 旧字段名（autoClean / autoCleanAt，票 #449 之前）作为兜底读入，避免旧值被当成缺失。 */
+export function normalizeMaintenanceConfig(raw) {
   const source = raw && typeof raw === "object" ? raw : {};
   const logs = source.logs ?? {};
   const database = source.database ?? {};
   const runs = source.runs ?? {};
+  const autoMaintenance = database.autoMaintenance ?? database.autoClean;
+  const autoMaintenanceAt = database.autoMaintenanceAt ?? database.autoCleanAt;
   return {
     version: 1,
     logs: {
-      retentionDays: clampInt(logs.retentionDays, LIMITS.logRetentionDays, DEFAULT_CLEANUP_CONFIG.logs.retentionDays),
-      maxRunBytes: clampInt(logs.maxRunBytes, LIMITS.maxRunBytes, DEFAULT_CLEANUP_CONFIG.logs.maxRunBytes),
+      retentionDays: clampInt(logs.retentionDays, LIMITS.logRetentionDays, DEFAULT_MAINTENANCE_CONFIG.logs.retentionDays),
+      maxRunBytes: clampInt(logs.maxRunBytes, LIMITS.maxRunBytes, DEFAULT_MAINTENANCE_CONFIG.logs.maxRunBytes),
       autoPrune: logs.autoPrune !== false,
     },
     database: {
-      retentionDays: clampInt(database.retentionDays, LIMITS.dbRetentionDays, DEFAULT_CLEANUP_CONFIG.database.retentionDays),
+      retentionDays: clampInt(database.retentionDays, LIMITS.dbRetentionDays, DEFAULT_MAINTENANCE_CONFIG.database.retentionDays),
       vacuum: database.vacuum !== false,
-      autoClean: database.autoClean !== false,
-      autoCleanAt: normalizeTime(database.autoCleanAt, DEFAULT_CLEANUP_CONFIG.database.autoCleanAt),
+      autoMaintenance: autoMaintenance !== false,
+      autoMaintenanceAt: normalizeTime(autoMaintenanceAt, DEFAULT_MAINTENANCE_CONFIG.database.autoMaintenanceAt),
     },
     runs: {
-      maxEntries: clampInt(runs.maxEntries, LIMITS.maxRunEntries, DEFAULT_CLEANUP_CONFIG.runs.maxEntries),
+      maxEntries: clampInt(runs.maxEntries, LIMITS.maxRunEntries, DEFAULT_MAINTENANCE_CONFIG.runs.maxEntries),
     },
     lastRuns: {
       logs: source.lastRuns?.logs ?? null,
@@ -93,18 +96,44 @@ export function normalizeCleanupConfig(raw) {
   };
 }
 
-export async function loadCleanupConfig() {
+/** 读一个配置文件；读不到 / 坏 JSON 一律当作「没有」（返回 null）。 */
+async function readConfigFile(path) {
   try {
-    return normalizeCleanupConfig(JSON.parse(await readFile(CLEANUP_CONFIG_FILE, "utf-8")));
+    const raw = JSON.parse(await readFile(path, "utf-8"));
+    return raw && typeof raw === "object" ? raw : null;
   } catch {
-    return normalizeCleanupConfig({});
+    return null;
   }
 }
 
+/** 原子写配置文件（0600）。 */
+async function writeConfigFile(path, config) {
+  await mkdir(DATA_DIR, { recursive: true });
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
+  await rename(temporary, path);
+}
+
+/**
+ * 读维护配置。新文件 maintenance.json 不存在时，从旧文件 cleanup.json 迁移一次
+ * （票 #449 AC-3：旧字段名 autoClean / autoCleanAt 映射到新字段名，旧值不得丢）。
+ * 旧文件保留在原地（只读迁移，不删用户文件）。
+ */
+export async function loadMaintenanceConfig() {
+  const current = await readConfigFile(MAINTENANCE_CONFIG_FILE);
+  if (current) return normalizeMaintenanceConfig(current);
+  const legacy = await readConfigFile(LEGACY_MAINTENANCE_CONFIG_FILE);
+  if (!legacy) return normalizeMaintenanceConfig({});
+  const migrated = normalizeMaintenanceConfig(legacy);
+  // 迁移是尽力而为：写不进去也不影响本次读到的值（旧值没丢）。
+  await writeConfigFile(MAINTENANCE_CONFIG_FILE, migrated).catch(() => {});
+  return migrated;
+}
+
 /** 深合并补丁后保存（0600）。 */
-export async function saveCleanupConfig(patch) {
-  const current = await loadCleanupConfig();
-  const next = normalizeCleanupConfig({
+export async function saveMaintenanceConfig(patch) {
+  const current = await loadMaintenanceConfig();
+  const next = normalizeMaintenanceConfig({
     ...current,
     ...patch,
     logs: { ...current.logs, ...(patch?.logs ?? {}) },
@@ -112,16 +141,13 @@ export async function saveCleanupConfig(patch) {
     runs: { ...current.runs, ...(patch?.runs ?? {}) },
     lastRuns: { ...current.lastRuns, ...(patch?.lastRuns ?? {}) },
   });
-  await mkdir(DATA_DIR, { recursive: true });
-  const temporary = `${CLEANUP_CONFIG_FILE}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
-  await rename(temporary, CLEANUP_CONFIG_FILE);
+  await writeConfigFile(MAINTENANCE_CONFIG_FILE, next);
   return next;
 }
 
-export async function recordCleanupRun(kind, result) {
-  const current = await loadCleanupConfig();
-  await saveCleanupConfig({ lastRuns: { ...current.lastRuns, [kind]: result } });
+export async function recordMaintenanceRun(kind, result) {
+  const current = await loadMaintenanceConfig();
+  await saveMaintenanceConfig({ lastRuns: { ...current.lastRuns, [kind]: result } });
 }
 
 /** 读项目的 schedules.json（只取任务定义，避免和 schedules.mjs 互相 import）。 */
@@ -197,8 +223,8 @@ export async function statLogs(projects) {
   return { total, files, projects: perProject };
 }
 
-export async function cleanupStatus() {
-  const [config, database, logs] = await Promise.all([loadCleanupConfig(), statDatabase(), statLogs()]);
+export async function maintenanceStatus() {
+  const [config, database, logs] = await Promise.all([loadMaintenanceConfig(), statDatabase(), statLogs()]);
   return { config, database, logs };
 }
 
@@ -210,7 +236,7 @@ export async function cleanupStatus() {
  * 同时清理「任务已被删除但目录还在」的孤儿日志目录。
  */
 export async function pruneAllLogs({ config, projects } = {}) {
-  const cfg = config ?? (await loadCleanupConfig());
+  const cfg = config ?? (await loadMaintenanceConfig());
   const list = projects ?? (await listProjects());
   const startedAt = new Date();
   let removed = 0;
@@ -252,7 +278,7 @@ export async function pruneAllLogs({ config, projects } = {}) {
       removedReports += outcome.removed;
       if (outcome.removed > 0) details.push({ project, kind: "reports", removed: outcome.removed });
     } catch (error) {
-      console.warn(`[cleanup] 清理报告失败（${project}）：${error?.message ?? error}`);
+      console.warn(`[maintenance] 清理报告失败（${project}）：${error?.message ?? error}`);
     }
   }
 
@@ -263,7 +289,7 @@ export async function pruneAllLogs({ config, projects } = {}) {
     removedReports,
     details: details.slice(0, 50),
   };
-  await recordCleanupRun("logs", summary);
+  await recordMaintenanceRun("logs", summary);
   return summary;
 }
 
@@ -319,7 +345,7 @@ function countRows(db, table, where, params) {
  * 只应在 Harness 关闭后调用（此时没有其它连接，也没有内存缓存引用这些记录）。
  */
 export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
-  const config = await loadCleanupConfig();
+  const config = await loadMaintenanceConfig();
   const days = Number.isFinite(Number(retentionDays)) ? Number(retentionDays) : config.database.retentionDays;
   const doVacuum = vacuum ?? config.database.vacuum;
   const dbPath = join(DATA_DIR, "session.sqlite");
@@ -342,7 +368,7 @@ export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
 
   if (!(days > 0)) {
     result.skipped = "保留天数 <= 0，未删除任何数据";
-    await recordCleanupRun("database", result);
+    await recordMaintenanceRun("database", result);
     return result;
   }
 
@@ -433,7 +459,7 @@ export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
     } catch {
       /* ignore */
     }
-    await recordCleanupRun("database", result);
+    await recordMaintenanceRun("database", result);
     return result;
   } finally {
     try {
@@ -461,7 +487,7 @@ export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
   }
 
   result.sizeAfter = await fileSize(dbPath);
-  await recordCleanupRun("database", result);
+  await recordMaintenanceRun("database", result);
   return result;
 }
 
@@ -469,17 +495,17 @@ export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
 
 /**
  * 「每天到点一次」的统一 due 判定（票 #447）：日志清理 / 待销毁物理销毁 / 数据库清理 /
- * 登录会话过期清理四条路径共用这一个纯函数 —— 开关打开 + 已到 autoCleanAt 时间点 +
+ * 登录会话过期清理四条路径共用这一个纯函数 —— 开关打开 + 已到 autoMaintenanceAt 时间点 +
  * 今天没跑过（lastRun.at < target）→ 该做。「平台是否空闲」不在这里判，由调用方决定。
  *
- * @param {{ autoClean: boolean, autoCleanAt?: string }} options 本路径的开关与时间点
- *   （时间点唯一来源是 database.autoCleanAt，由调用方传入，不再各配一个）。
+ * @param {{ autoMaintenance: boolean, autoMaintenanceAt?: string }} options 本路径的开关与时间点
+ *   （时间点唯一来源是 database.autoMaintenanceAt，由调用方传入，不再各配一个）。
  * @param {{ at?: string } | null | undefined} lastRun 本路径上次执行记录（lastRuns.* 的一项）。
  * @param {Date} now
  */
-export function dueForAutoClean({ autoClean, autoCleanAt }, lastRun, now = new Date()) {
-  if (!autoClean) return false;
-  const [hour, minute] = String(autoCleanAt ?? "03:30").split(":").map(Number);
+export function dueForAutoMaintenance({ autoMaintenance, autoMaintenanceAt }, lastRun, now = new Date()) {
+  if (!autoMaintenance) return false;
+  const [hour, minute] = String(autoMaintenanceAt ?? "03:30").split(":").map(Number);
   const target = new Date(now);
   target.setHours(hour || 0, minute || 0, 0, 0);
   if (now < target) return false;

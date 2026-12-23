@@ -145,7 +145,7 @@ function makeFakeDocument() {
 function buildStatusUi(initialState) {
   const doc = makeFakeDocument();
   const body = `
-    ${sliceFunction(source, "cleanupStepLabel")}
+    ${sliceFunction(source, "maintenanceStepLabel")}
     ${sliceFunction(source, "renderMaintenanceBanner")}
     ${sliceFunction(source, "renderStatus")}
     return { renderStatus, renderMaintenanceBanner };
@@ -190,7 +190,7 @@ test("AC-1：维护标记 → 顶部横幅显示「维护中（步骤 X）」，
   const banner = ui.doc.nodes["maintenance-banner"];
   assert.equal(banner.classList.contains("hidden"), false);
   assert.ok(banner.textContent.includes("维护中"));
-  assert.ok(banner.textContent.includes("清理并压缩数据库")); // cleanupStepLabel 中文步骤
+  assert.ok(banner.textContent.includes("清理并压缩数据库")); // maintenanceStepLabel 中文步骤
 });
 
 test("AC-3：维护结束（标记消失）→ 横幅自动隐藏并清空文案", () => {
@@ -251,7 +251,7 @@ test("AC-4：非 2xx（503 维护提示）响应体不得覆盖已有状态，�
   const h = buildRefresh(async () => ({
     ok: false,
     status: 503,
-    json: async () => ({ error: "服务维护中（数据清理中），请稍后重试", maintenance: { step: "x" } }),
+    json: async () => ({ error: "服务维护中（系统维护中），请稍后重试", maintenance: { step: "x" } }),
   }), local);
   await h.call();
   assert.equal(h.getState(), local); // 原状态原对象，未被错误响应覆盖

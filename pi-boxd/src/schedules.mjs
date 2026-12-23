@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { Cron } from "croner";
 
 import { loadEnabledAgentDef } from "./agents.mjs";
-import { loadCleanupConfig } from "./cleanup.mjs";
+import { loadMaintenanceConfig } from "./maintenance.mjs";
 import { ScheduleCommandTask } from "./extension.mjs";
 import { ConversationMeta } from "./conversation-meta.mjs";
 import { findProjectConversation, ensureProjectConversation } from "./project-conversation.mjs";
@@ -426,7 +426,7 @@ async function recordRun(project, run) {
   await withScheduleStoreLock(project, async () => {
     const store = await loadScheduleStore(project);
     store.runs.unshift(run);
-    const config = await loadCleanupConfig();
+    const config = await loadMaintenanceConfig();
     store.runs = store.runs.slice(0, config.runs?.maxEntries ?? DEFAULT_MAX_RUNS);
     await saveScheduleStore(project, store);
   });

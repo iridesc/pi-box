@@ -83,7 +83,7 @@ flowchart TD
 
 - [快速开始（架构与启动）](docs/guide/quickstart.md) · [模型配置](docs/guide/model-providers.md) · [MCP 与外部服务](docs/guide/mcp.md)
 - [项目与 Agent](docs/guide/projects-agents.md) · [Skill 管理](docs/guide/skills.md) · [项目定时任务](docs/guide/schedules.md)
-- [项目文件浏览](docs/guide/file-browser.md) · [元项目](docs/guide/meta-project.md) · [数据清理](docs/guide/data-cleanup.md)
+- [项目文件浏览](docs/guide/file-browser.md) · [元项目](docs/guide/meta-project.md) · [系统维护](docs/guide/data-cleanup.md)
 - [运维操作（备份 / 环境变量 / 安全）](docs/guide/operations.md) · [大图处理](docs/guide/image-handling.md) · [品牌自定义](docs/guide/branding.md)
 
 界面一览：

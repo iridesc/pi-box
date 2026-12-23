@@ -26,7 +26,7 @@ test.after(async () => {
 });
 
 test("三条路径常量由 paths 模块导出", () => {
-  assert.equal(typeof paths.CLEANUP_CONFIG_FILE, "string");
+  assert.equal(typeof paths.MAINTENANCE_CONFIG_FILE, "string");
   assert.equal(typeof paths.REPORTS_PUBLIC_INDEX_FILE, "string");
   assert.equal(typeof paths.BRANDING_DIR, "string");
 });
@@ -34,7 +34,7 @@ test("三条路径常量由 paths 模块导出", () => {
 test("缺省时落在默认数据目录（WORKSPACE/.pi-boxd）下", () => {
   const expectedDataDir = join(root, "workspace", ".pi-boxd");
   assert.equal(paths.DATA_DIR, expectedDataDir);
-  assert.equal(paths.CLEANUP_CONFIG_FILE, join(expectedDataDir, "cleanup.json"));
+  assert.equal(paths.MAINTENANCE_CONFIG_FILE, join(expectedDataDir, "maintenance.json"));
   assert.equal(paths.REPORTS_PUBLIC_INDEX_FILE, join(expectedDataDir, "reports-public.json"));
   assert.equal(paths.BRANDING_DIR, join(expectedDataDir, "branding"));
 });
@@ -45,7 +45,8 @@ test("PI_BOXD_DATA_DIR 覆盖行为不变：三条常量跟随覆盖后的数据
   // 加 query 让 ESM 重新求值 paths.mjs，读到覆盖后的 env。
   const overridden = await import("../src/paths.mjs?override=1");
   assert.equal(overridden.DATA_DIR, overrideDir);
-  assert.equal(overridden.CLEANUP_CONFIG_FILE, join(overrideDir, "cleanup.json"));
+  assert.equal(overridden.MAINTENANCE_CONFIG_FILE, join(overrideDir, "maintenance.json"));
+  assert.equal(overridden.LEGACY_MAINTENANCE_CONFIG_FILE, join(overrideDir, "cleanup.json"));
   assert.equal(overridden.REPORTS_PUBLIC_INDEX_FILE, join(overrideDir, "reports-public.json"));
   assert.equal(overridden.BRANDING_DIR, join(overrideDir, "branding"));
 });

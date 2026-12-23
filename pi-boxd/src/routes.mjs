@@ -29,7 +29,7 @@ import { readLogTail, scheduleLogDir, scheduleLogRoot } from "./schedule-log.mjs
 import { harness as runtimeHarness, context as runtimeContext, mcpBridge as runtimeMcpBridge, clearRecoveryFailure, getMaintenance, getRecoveryState, isMaintenance, restartRuntime } from "./runtime.mjs";
 import { clearDegraded, getDegraded, isDegraded, listDegraded, markDegraded, repairGuidance, requestRecovery } from "./resilience.mjs";
 import { backupDatabase, listBackups, loadBackupConfig, normalizeBackupConfig, openBackup, saveBackupConfig } from "./backup.mjs";
-import { cleanupStatus, pruneAllLogs, saveCleanupConfig } from "./cleanup.mjs";
+import { maintenanceStatus, pruneAllLogs, saveMaintenanceConfig } from "./maintenance.mjs";
 import { collectOrphanConversations, collectProjectConversationIds, dirFootprintBytes, findBusyConversationIds, isConversationPendingDestroy, markConversationDestroyed, markProjectDestroyed, statOrphanConversations } from "./project-destroy.mjs";
 import { scanAllConversations } from "./conversation-scan.mjs";
 import { createProjectDir, deleteProjectPath, listDirectory, readFilePreview, renameProjectPath, resolveProjectPath, sendProjectFile, uploadProjectFile } from "./files.mjs";
@@ -107,7 +107,7 @@ const CONVERSATION_ENTRY_PAGE = 5000;
 const CONVERSATION_ENTRY_MAX = 50000;
 
 export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
-  // 生产环境由 index.mjs 传入运行时代理（数据清理会在同进程内重建 Harness，代理始终指向新实例）；
+  // 生产环境由 index.mjs 传入运行时代理（系统维护会在同进程内重建 Harness，代理始终指向新实例）；
   // 未传入时回退到代理，测试可注入替身。
   const harness = harnessArg ?? runtimeHarness;
   const context = contextArg ?? runtimeContext;
@@ -2063,7 +2063,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         }
       },
     },
-    // 备份配置：可配时间（autoBackupAt）与保留期（retentionDays）。
+    // 备份配置：保留期（retentionDays）与开关（enabled）；备份时间点用系统维护的时间点。
     "/api/backups/config": {
       methods: ["GET", "POST"],
       async handler(req, res) {
@@ -2094,13 +2094,13 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
       },
     },
     // ── 系统信息（容器 / workspace / 凭据总览） ───────────────────────────────
-    // ── 数据清理 ────────────────────────────────────────────────────────
+    // ── 系统维护 ────────────────────────────────────────────────────────
     // 体积 / 配置 / 上次执行结果；维护进行中也能查（前端据此显示进度）。
-    "/api/cleanup/status": {
+    "/api/maintenance/status": {
       method: "GET",
       async handler(req, res) {
         try {
-          const status = await cleanupStatus();
+          const status = await maintenanceStatus();
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ...status, maintenance: getMaintenance() }));
         } catch (error) {
@@ -2109,12 +2109,12 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
         }
       },
     },
-    "/api/cleanup/config": {
+    "/api/maintenance/config": {
       method: "POST",
       async handler(req, res) {
         const input = await readBody(req);
         try {
-          const config = await saveCleanupConfig(input);
+          const config = await saveMaintenanceConfig(input);
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, config }));
         } catch (error) {
@@ -2124,7 +2124,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
       },
     },
     // 在线清理定时任务日志文件（不中断服务）。
-    "/api/cleanup/logs": {
+    "/api/maintenance/logs": {
       method: "POST",
       async handler(req, res) {
         try {
@@ -2138,7 +2138,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
       },
     },
     // 清理数据库并压缩：会短暂停止后台任务（清理 + VACUUM 需要独占 Storage）。
-    "/api/cleanup/database": {
+    "/api/maintenance/database": {
       method: "POST",
       async handler(req, res) {
         const input = await readBody(req);
@@ -2158,7 +2158,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
     },
     // 孤儿会话列表（票 #42）：会话元数据中的项目名指向不存在项目的会话，按项目分组。
     // 只展示不删除（AC-5：系统不做启动自动对账删库；删除只由人工确认触发）。
-    "/api/cleanup/orphans": {
+    "/api/maintenance/orphans": {
       methods: ["GET", "POST"],
       async handler(req, res) {
         if (req.method === "GET") {
@@ -2221,7 +2221,7 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           }
           // AC-3：走既有维护通道（停调度 → 中止任务 → 关 Harness → 离线 SQL 删除 → 重建）；
           // 清理失败时 restartRuntime 的 finally 仍会重新拉起服务。
-          const outcome = await restartRuntime({ reason: "orphan-cleanup", orphanConversationIds: deletable });
+          const outcome = await restartRuntime({ reason: "orphan-maintenance", orphanConversationIds: deletable });
           sendJson(res, 200, {
             ok: true,
             deleted: deletable.length,
@@ -2356,14 +2356,14 @@ export function guardErrors(routes) {
 
 /** 维护窗口内（重建 Harness 期间）拒绝其它写/读请求，避免撞上正在关闭的存储。 */
 function guardMaintenance(routes) {
-  const allow = new Set(["/api/cleanup/status", "/api/cleanup/database", "/api/degraded", "/api/backups", "/api/backups/config"]);
+  const allow = new Set(["/api/maintenance/status", "/api/maintenance/database", "/api/degraded", "/api/backups", "/api/backups/config"]);
   for (const [path, route] of Object.entries(routes)) {
     if (allow.has(path) || typeof route?.handler !== "function") continue;
     const original = route.handler;
     route.handler = async (req, res) => {
       if (isMaintenance()) {
         res.writeHead(503, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ error: "服务维护中（数据清理中），请稍后重试", maintenance: getMaintenance() }));
+        return res.end(JSON.stringify({ error: "服务维护中（系统维护中），请稍后重试", maintenance: getMaintenance() }));
       }
       return original(req, res);
     };

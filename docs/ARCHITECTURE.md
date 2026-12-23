@@ -39,7 +39,7 @@ initProvider()        读 config.json 的来源配置，没有可用来源就退
 refreshProvider()     把已配置来源（内置 + 自建）的模型全部加载进 pi-ai 的 Models 集合
 bootRuntime()         装配 Harness / Context / MCP 桥 / 调度器
 harness.resume()      恢复上次进程遗留的 generation / tool / reporter 持久任务
-startCleanupScheduler()
+startMaintenanceScheduler()
 createWebServer({harness, context, getSnapshot, createConversation, extraRoutes, webDir})
 installStaticOptimizer(server)    gzip + ETag + 缓存头（静态资源）
 installApiCompression(server)     API 响应按 Accept-Encoding gzip（JSON/文本，SSE 排除）
@@ -52,7 +52,7 @@ server.listen(PORT)
 两条关键事实：
 
 - **中间件顺序有意义。** 静态优化装在认证内侧（认证仍覆盖静态资源）。API 压缩装在静态优化之后（静态层直接命中就结束，不重复压）、认证之前。登录页与登录端点必须装在 `installSessionAuth` **之后**（= 监听器最外层，`installLoginRoutes`），否则未认证请求会先被 302/401 分流拦掉、永远到不了 `/login`；退出登录（`POST /api/auth/logout`）由认证层 `installSessionAuth` 自己处理（auth.mjs）；报告页（`/reports`、`/r/*`）必须装在认证**之前**（外侧），否则豁免后的请求还要再穿一层。
-- **`harness` / `context` 是转发代理（Proxy）。** 数据清理会在同一进程内重建 Harness，代理自动指向新实例。任何模块都不要长期持有 `harness` 的原始引用，只持有代理。
+- **`harness` / `context` 是转发代理（Proxy）。** 系统维护会在同一进程内重建 Harness，代理自动指向新实例。任何模块都不要长期持有 `harness` 的原始引用，只持有代理。
 
 ## 3. 目录布局（容器内）
 
@@ -108,7 +108,7 @@ server.listen(PORT)
 | `attachments.mjs` | 会话附件：落盘 `.pi-box/uploads/`、路径校验、组装成消息内容 |
 | `image-slices.mjs` | 视觉输入的唯一入口 `prepareImageBlocks`：宽高比 > 1.85 切正方形块（15% 重叠），否则整图缩放；长边统一到边长阈值 |
 | `image-budget.mjs` | 上下文图片预算：按消息「组」原子淘汰，跨组按内容哈希去重 |
-| `cleanup.mjs` | 数据清理：日志（在线安全）与数据库（需短暂中断） |
+| `maintenance.mjs` | 系统维护：备份与清理的统一时间点、配置、日志（在线安全）与数据库（需短暂中断） |
 | `resilience.mjs` | 会话级故障隔离：降级会话登记表、恢复触发、修复指引 |
 | `backup.mjs` | 会话库定期备份（SQLite 在线备份语义）：配置、备份、列出、打开校验、保留期 |
 | `io.mjs` | 配置读写 + HTTP body 工具 |
@@ -302,7 +302,7 @@ Agent 的 frontmatter 写 `reports: [组名]` 才能发布到该组。没绑定�
 | 改前端某个界面 | `web/app.js` 里 grep 对应 `renderXxx`，样式在 `style.css` |
 | 改某个弹窗尺寸 | `style.css` 里的变体类，**必须同时写 `max-width`** |
 | 加定时任务规则 | `schedules.mjs` 的 `RULE_TYPES` + 前端对应表单 |
-| 改清理策略 | `cleanup.mjs` |
+| 改维护/清理策略 | `maintenance.mjs` |
 | 改报告机制 | `reports.mjs`（存储）+ `report-tools.mjs`（工具）+ `report-pages.mjs`（阅读页） |
 | 改 Skill 注入 | `skills.mjs`（库）+ `skills-extension.mjs`（注入） |
 | 起隔离实例做验证 | `scripts/dev-sandbox.mjs`（隔离环境复用 `runtime-guard.mjs` 的清单，不另拼变量） |

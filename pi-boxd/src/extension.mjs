@@ -269,13 +269,13 @@ export const ScheduleCommandTask = defineTask({
         log.write(logLine(`occurrence=${occurrenceId}${input.manual ? " manual" : ""}`));
         log.write(logLine(`command=${input.command.run}`));
         log.write(`--- command ---\n`);
-        const { loadCleanupConfig } = await import("./cleanup.mjs");
-        const cleanupConfig = await loadCleanupConfig().catch(() => null);
+        const { loadMaintenanceConfig } = await import("./maintenance.mjs");
+        const maintenanceConfig = await loadMaintenanceConfig().catch(() => null);
         result = await runCommand({
           command: input.command.run,
           cwd: input.command.cwd || input.projectCwd,
           timeoutSec: input.command.timeoutSec,
-          maxBytes: cleanupConfig?.logs?.maxRunBytes,
+          maxBytes: maintenanceConfig?.logs?.maxRunBytes,
           signal: runtime.signal,
           write: (chunk) => log.write(chunk),
           sandbox: sandboxDir,

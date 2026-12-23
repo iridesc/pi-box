@@ -5,13 +5,16 @@
 // （node:sqlite 的 `backup()`，底层是 sqlite3_backup_*）——它在读事务里拿一致快照，
 // 源库在写也能拿到一份自洽的副本。
 //
-// 配置（<data-dir>/backup.json，0600）：可配时间（autoBackupAt HH:MM）与保留期（retentionDays）。
+// 配置（<data-dir>/backup.json，0600）：保留期（retentionDays）与开关（enabled）。
+// 自动备份时间点不再单独配置 —— 统一用系统维护的时间点（maintenance.json，票 #449），
+// 旧配置里的 autoBackupAt 一律忽略。
 // 备份产物落在 <data-dir>/backups/session-<YYYYMMDD-HHMMSS>.sqlite，可列出（listBackups）
 // 也可打开校验（openBackup）。
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync, backup } from "node:sqlite";
 import { DATA_DIR } from "./paths.mjs";
+import { dueForAutoMaintenance } from "./maintenance.mjs";
 
 /** 备份目录：与数据目录同盘，方便运维直接拿。 */
 export function backupDir() {
@@ -25,7 +28,6 @@ function configPath() {
 export const DEFAULT_BACKUP_CONFIG = {
   version: 1,
   enabled: true,
-  autoBackupAt: "02:00",
   retentionDays: 7,
 };
 
@@ -39,22 +41,12 @@ function clampInt(value, [min, max], fallback) {
   return Math.min(max, Math.max(min, Math.round(number)));
 }
 
-function normalizeTime(value, fallback) {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(String(value ?? ""));
-  if (!match) return fallback;
-  const hour = Number(match[1]);
-  const minute = Number(match[2]);
-  if (hour > 23 || minute > 59) return fallback;
-  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-}
-
-/** 归一化备份配置：夹紧保留期、校验时间；保留 lastRun。 */
+/** 归一化备份配置：夹紧保留期、保留 lastRun（时间点不在这里配，见 dueForAutoBackup）。 */
 export function normalizeBackupConfig(raw) {
   const source = raw && typeof raw === "object" ? raw : {};
   return {
     version: 1,
     enabled: source.enabled !== false,
-    autoBackupAt: normalizeTime(source.autoBackupAt, DEFAULT_BACKUP_CONFIG.autoBackupAt),
     retentionDays: clampInt(source.retentionDays, LIMITS.retentionDays, DEFAULT_BACKUP_CONFIG.retentionDays),
     lastRun: source.lastRun ?? null,
   };
@@ -79,16 +71,21 @@ export async function saveBackupConfig(patch) {
   return next;
 }
 
-/** 到点才触发，且每天只触发一次（与 cleanup 的 dueForAutoClean 同一套口径）。 */
-export function dueForAutoBackup(config, lastRun, now = new Date()) {
-  if (!config?.enabled) return false;
-  const [hour, minute] = String(config.autoBackupAt ?? DEFAULT_BACKUP_CONFIG.autoBackupAt).split(":").map(Number);
-  const target = new Date(now);
-  target.setHours(hour || 0, minute || 0, 0, 0);
-  if (now < target) return false;
-  const last = lastRun?.at ? new Date(lastRun.at) : null;
-  if (last && !Number.isNaN(last.getTime()) && last >= target) return false;
-  return true;
+/**
+ * 到点才触发，且每天只触发一次 —— 与其它维护动作共用同一个 due 判定（票 #449）：
+ * 时间点唯一来源是系统维护配置（maintenance.json 的 database.autoMaintenanceAt），
+ * 备份自己的开关（enabled）与维护总开关（autoMaintenance）都要打开。
+ */
+export function dueForAutoBackup(backupConfig, maintenanceConfig, lastRun, now = new Date()) {
+  const enabled = backupConfig?.enabled !== false && maintenanceConfig?.database?.autoMaintenance !== false;
+  return dueForAutoMaintenance(
+    {
+      autoMaintenance: enabled,
+      autoMaintenanceAt: maintenanceConfig?.database?.autoMaintenanceAt,
+    },
+    lastRun,
+    now,
+  );
 }
 
 /** 备份文件名：session-YYYYMMDD-HHMMSS.sqlite。 */
