@@ -98,7 +98,8 @@ function appendCompactionSection(container, { compaction, readOnly = false } = {
 
 /**
  * 项目助理编辑器：与Agent 编辑器同一套两栏弹窗（左侧模块导航 + 右侧内容）。
- * 模块：基本信息 / 工具 / Skills / MCP / Agent / 报告组 / 遗传提示词 / 提示词。
+ * 模块：基本信息 / 工具 / Skills / MCP / Agent / 报告组 / 提示词（票 #431：
+ * 提示词模块含上级遗传只读框 / 下级传播 / 角色提示词三个文本框）。
  */
 export async function openAssistantEditor(proj) {
   const asst = state.assistantByProject?.[proj] ?? { agents: [], instructions: "", model: null };
@@ -222,19 +223,18 @@ export async function openAssistantEditor(proj) {
         appendReportBindingGroup(container, { project: proj, selectedValues: selectedReports });
       },
     },
-    {
-      id: "heredity",
-      label: "🔗 遗传提示词",
-      render(container) {
-        container.appendChild(el("div", "muted agent-editor-section-desc", "遗传提示词（heredity）是项目根层（助理层）约定，被该助理与全部直属 Agent 继承；一行一条，全部清空后保存会清除该助理的遗传提示词。"));
-        container.appendChild(heredityInput);
-      },
-    },
+    // 票 #431（AC-1/AC-2）：原「🔗 遗传提示词」「💬 提示词」合并为一个
+    // 「💬 提示词」模块：上级遗传提示词（只读）→ 下级传播提示词 → 角色提示词。
+    // 助理没有祖先，上级框不传 path（AC-5）；「项目助理」层 self=true
+    // 被排除（AC-6），故上级框只含系统层。
     {
       id: "prompt",
       label: "💬 提示词",
-      render(container) {
+      async render(container) {
         container.classList.add("agent-prompt-tab");
+        await appendUpstreamHeredityBox(container, { project: proj, path: null, excludeSelf: true });
+        container.appendChild(el("div", "muted agent-editor-section-desc", "下级传播提示词（heredity）是项目根层（助理层）约定，被该助理与全部直属 Agent 继承；一行一条，全部清空后保存会清除该助理的遗传提示词。"));
+        container.appendChild(heredityInput);
         container.appendChild(el("div", "muted agent-editor-section-desc", "角色提示词（instructions）会写进助理定义文件，作为该角色的系统提示。"));
         container.appendChild(promptEditor.wrapper);
         container.appendChild(promptEditor.count);
@@ -284,8 +284,8 @@ export async function openAssistantEditor(proj) {
         skills: [...selectedSkills],
         agents: [...selectedGlobals],
         reports: [...selectedReports],
-        // 票 #389（AC-2）：遗传提示词一行一条随保存提交；文本框由 asst.heredity
-        // 初始化，未编辑该 tab 时提交的就是原值。全部清空 → 空数组 = 清空语义。
+        // 票 #389（AC-2）/#431（AC-7）：下级传播提示词（heredity）一行一条随保存提交；
+        // 文本框由 asst.heredity 初始化，未编辑时提交的就是原值。全部清空 → 空数组 = 清空语义。
         heredity: parseHeredityLines(heredityInput.value),
         compaction: compactionPicked.compaction,
         // 票 #308 AC-5：思考等级随保存提交；「跟随模型默认」= null（清除 / 不设置）。
@@ -1992,54 +1992,68 @@ function skillReadLinkage(selectedSkills, selectedTools) {
 
 /**
  * Agent 编辑器：两栏弹窗（左侧模块导航 + 右侧内容），骨架复用系统设置。
- * 模块：基本信息 / 工具 / Skills / MCP / 报告组 / 遗传提示词 / 提示词。
+ * 模块：基本信息 / 工具 / Skills / MCP / 报告组 / 提示词（票 #431：
+ * 提示词模块含上级遗传只读框 / 下级传播 / 角色提示词三个文本框）。
  * 提示词单独占一个模块并铺满右侧，编辑长提示词时不用在小弹窗里挤。
  * 票 #158：scope=meta（元项目 Agent）与业务项目走同一编辑器，后端固定落元项目。
  */
-// ── 当前生效链预览（票 #390）───────────────────────────────────────────
-// 只读预览：数据来自 GET /api/agents/heredity-preview，后端就是运行时注入
-// 同源的 buildHeredityChain（agentPath = 该 Agent 路径），外→内有序。
-// 每次打开弹窗都重新拉取：保存后重新打开即反映最新内容（AC-4）。
-// 无任何输入控件，只展示（AC-4 只读）。
-const HEREDITY_PREVIEW_EMPTY = "暂无遗传提示词";
+// ── 提示词模块的「上级遗传提示词」只读框（票 #431，替代票 #390 的链预览）──
+// 数据来自 GET /api/agents/heredity-preview，后端就是运行时注入同源的
+// buildHeredityChain，外→内有序。每次打开弹窗都重新拉取。
+// 上级 = 链里不含自己（self:true）的层（#431 AC-6）：自己的 heredity 由
+// 「下级传播提示词」文本框承接，不重复展示。助理编辑器不传 path
+//（#431 AC-5：后端允许缺省，等价 agentPath:null），其「项目助理」层 self=true
+// 同样被排除，故上级框只含系统层。
+const HEREDITY_UPSTREAM_EMPTY = "暂无遗传提示词";
 
-/** 层标签（AC-1）：系统 / 项目助理 / 祖先（具体路径另列）/ 本 Agent。 */
-function heredityLayerLabel(layer) {
-  if (layer.self) return "本 Agent";
-  if (layer.source === "系统") return "系统";
-  if (layer.source === "项目助理") return "项目助理";
-  return "祖先";
+/** 排除 self:true 的层（#431 AC-6：上级不含自己）。 */
+function excludeSelfHeredityLayers(chain) {
+  return (Array.isArray(chain) ? chain : []).filter((layer) => !layer.self);
 }
 
-async function appendHeredityPreview(container, { project, path }) {
+/** 链 → 只读文本框内容：每条条目前缀 [来源] 单独一行，外→内（保留来源，不只列条目）。 */
+function formatUpstreamHeredityText(chain) {
+  return chain
+    .map((layer) => layer.entries.map((entry) => `[${layer.source}] ${entry}`).join("\n"))
+    .join("\n");
+}
+
+/**
+ * 渲染「上级遗传提示词」只读文本框（#431 AC-2：只读 + 复用 .cfg-textarea）。
+ * 无任何上级条目时显示「暂无遗传提示词」空态（不给空白框）。
+ *
+ * @param {object} options
+ * @param {string} options.project   项目名
+ * @param {string|null} options.path Agent 路径；助理/无确定路径时传 null（AC-5）
+ * @param {boolean} [options.excludeSelf=true] 是否排除 self 层。编辑已落盘 Agent /
+ *        助理时排除；新建 Agent 尚未落盘，取其上级路径的链时整条都是上级，不排除。
+ */
+async function appendUpstreamHeredityBox(container, { project, path, excludeSelf = true }) {
   container.appendChild(el("div", "muted agent-editor-section-desc",
-    "只读预览：派发会话实际注入的遗传提示词，按「系统 → 项目助理 → 祖先 → 自己」从外到内排列；没有条目的层不列出。"));
-  const box = el("div", "heredity-preview");
-  container.appendChild(box);
+    "上级遗传提示词（只读）：上级层按「系统 → 项目助理 → 祖先」从外到内继承，不含本层；一行一条，前缀 [来源]。"));
   let chain;
   try {
-    const response = await fetch(`/api/agents/heredity-preview?project=${encodeURIComponent(project)}&path=${encodeURIComponent(path)}`);
+    const query = path ? `&path=${encodeURIComponent(path)}` : "";
+    const response = await fetch(`/api/agents/heredity-preview?project=${encodeURIComponent(project)}${query}`);
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "加载失败");
     chain = data.chain ?? [];
   } catch (error) {
-    box.appendChild(el("div", "muted heredity-preview-error", `⚠ 预览加载失败：${error.message}`));
+    container.appendChild(el("div", "muted agent-editor-section-desc", `⚠ 上级遗传提示词加载失败：${error.message}`));
     return;
   }
-  // 整条链为空：明确空态文案，不是空白区（AC-2）。
-  if (chain.length === 0) {
-    box.appendChild(el("div", "muted heredity-preview-empty", HEREDITY_PREVIEW_EMPTY));
+  const upstream = excludeSelf ? excludeSelfHeredityLayers(chain) : chain;
+  // 无任何上级条目：沿用「暂无遗传提示词」语义的空态，不给空白框（AC-2）。
+  if (upstream.length === 0) {
+    container.appendChild(el("div", "muted heredity-upstream-empty", HEREDITY_UPSTREAM_EMPTY));
     return;
   }
-  for (const layer of chain) {
-    const row = el("div", "heredity-preview-layer");
-    row.appendChild(el("span", "tree-tag heredity-preview-tag", heredityLayerLabel(layer)));
-    row.appendChild(el("span", "muted heredity-preview-source", layer.source));
-    const list = el("ul", "heredity-preview-entries");
-    for (const entry of layer.entries) list.appendChild(el("li", "", entry));
-    row.appendChild(list);
-    box.appendChild(row);
-  }
+  const box = document.createElement("textarea");
+  box.className = "cfg-textarea agent-upstream-heredity-input";
+  box.rows = 6;
+  box.readOnly = true;
+  box.value = formatUpstreamHeredityText(upstream);
+  container.appendChild(box);
 }
 
 export async function openAgentEditor({ scope, project = null, existing = null, parentPath = null, onSaved = null }) {
@@ -2244,38 +2258,30 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
       },
     });
   }
-  // 票 #388（AC-1）：遗传提示词 tab 与「💬 提示词」并列。
-  sections.push({
-    id: "heredity",
-    label: "🔗 遗传提示词",
-    render(container) {
-      container.appendChild(el("div", "muted agent-editor-section-desc", "遗传提示词（heredity）按层级被这个 Agent 与它的后代继承；一行一条，全部清空后保存会清除该 Agent 的遗传提示词。"));
-      container.appendChild(heredityInput);
-    },
-  });
+  // 票 #431（AC-1/AC-2）：原「🔗 遗传提示词」「🔗 当前生效链」「💬 提示词」三个模块
+  // 合并为一个「💬 提示词」模块，自上而下三个文本框：
+  // 上级遗传提示词（只读）→ 下级传播提示词 → 角色提示词。
+  // 上级链：已落盘 Agent 按自身路径拉取并排除 self 层（AC-6）；
+  // 新建 Agent 尚未落盘，其上级 = 上级路径（或无路径时的系统+助理层），
+  // 整条都是上级，不排除 self。
+  const upstreamChain = existing?.path
+    ? { path: existing.path, excludeSelf: true }
+    : currentParent
+      ? { path: currentParent, excludeSelf: false }
+      : { path: null, excludeSelf: false };
   sections.push({
     id: "prompt",
     label: "💬 提示词",
-    render(container) {
+    async render(container) {
       container.classList.add("agent-prompt-tab");
+      await appendUpstreamHeredityBox(container, { project, ...upstreamChain });
+      container.appendChild(el("div", "muted agent-editor-section-desc", "下级传播提示词（heredity）：一行一条，按层级被这个 Agent 与它的后代继承；全部清空后保存会清除该 Agent 的遗传提示词。"));
+      container.appendChild(heredityInput);
       container.appendChild(el("div", "muted agent-editor-section-desc", "角色提示词（instructions）会写进 Agent 定义文件，作为该角色的系统提示。"));
       container.appendChild(promptEditor.wrapper);
       container.appendChild(promptEditor.count);
     },
   });
-  // 票 #390 AC-1：只读「当前生效链」tab。仅已落盘的 Agent 有确定路径可预览；
-  // 新建中的 Agent 尚未落盘，不展示该 tab。
-  // section id 必须唯一：openSectionedModal 用 id 做 Map 键切换 tab，
-  // 与票 #388 的遗传提示词编辑 tab 撞 id 会互相覆盖。
-  if (existing?.path) {
-    sections.push({
-      id: "heredity-preview",
-      label: "🔗 当前生效链",
-      async render(container) {
-        await appendHeredityPreview(container, { project, path: existing.path });
-      },
-    });
-  }
 
   const shell = openSectionedModal({
     title: isNew ? `新建${kind}` : `编辑${kind} · ${existing.name}`,
@@ -2341,8 +2347,8 @@ export async function openAgentEditor({ scope, project = null, existing = null, 
         reports: [...selectedReports],
         // 票 #284（AC-8）：未指定 = null（保存路径清空该声明）。
         sessionMode: sessionModeSelect.value || null,
-        // 票 #388（AC-3/AC-5）：遗传提示词一行一条随保存提交；文本框由
-        // existing.heredity 初始化，未编辑该 tab 时提交的就是原值（AC-6）。
+        // 票 #388（AC-3/AC-5）/#431（AC-7）：下级传播提示词（heredity）一行一条随保存提交；
+        // 文本框由 existing.heredity 初始化，未编辑时提交的就是原值。
         heredity: parseHeredityLines(heredityInput.value),
         compaction: compactionPicked.compaction,
         // 票 #308 AC-5：思考等级随保存提交；「跟随模型默认」= null（清除 / 不设置）。
