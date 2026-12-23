@@ -1136,11 +1136,8 @@ function renderAddSourcePanel() {
       alert("请填写提供商 ID（小写字母开头）");
       return;
     }
+    // 票 #440：允许先建空壳提供商（模型可空），之后再往里面加模型。
     const modelIds = modelInput.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-    if (modelIds.length === 0) {
-      alert("请至少填写一个模型 ID");
-      return;
-    }
     const r = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -3730,13 +3727,6 @@ document.getElementById("source-save").onclick = async () => {
   if (payload.retryError) {
     status.className = "form-status err";
     status.textContent = `❌ ${payload.retryError}`;
-    return;
-  }
-  const isBuiltin = !!(cfgSources.find((s) => s.id === payload.id)?.builtin
-    ?? cfgCatalog.find((p) => p.id === payload.id));
-  if (!isBuiltin && !(payload.models ?? []).length) {
-    status.className = "form-status err";
-    status.textContent = "❌ 至少添加一个模型";
     return;
   }
   const r = await fetch("/api/settings", {

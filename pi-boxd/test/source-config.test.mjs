@@ -99,11 +99,15 @@ test("validateSourceEntry：内置 id 与自建 id 的要求不同；id 不可�
   assert.deepEqual(builtin.enabledModels, ["deepseek-flash"]);
   assert.equal(builtin.models, undefined);
 
-  // 自建 id：必须 baseUrl + 协议 + 至少一个模型。
+  // 自建 id：必须 baseUrl + 协议；模型允许为空（票 #440）。
   assert.throws(() => validateSourceEntry("mylocal", { models: [{ id: "m" }] }), /Base URL/);
   assert.throws(() => validateSourceEntry("mylocal", { baseUrl: "http://x/v1", api: "grpc", models: [{ id: "m" }] }), /协议/);
-  assert.throws(() => validateSourceEntry("mylocal", { baseUrl: "http://x/v1", api: "openai-completions", models: [] }), /模型/);
   assert.throws(() => validateSourceEntry("Bad Id", { baseUrl: "http://x/v1", models: [{ id: "m" }] }), /小写字母/);
+
+  // 票 #440：空模型列表合法，enabledModels 过滤后也是空。
+  const empty = validateSourceEntry("mylocal", { baseUrl: "http://x/v1", api: "openai-completions", models: [], enabledModels: ["m"] });
+  assert.deepEqual(empty.models, []);
+  assert.deepEqual(empty.enabledModels, [], "空 models → enabledModels 过滤后为空");
 
   const custom = validateSourceEntry("mylocal", {
     baseUrl: "http://x/v1", api: "openai-completions", models: [{ id: "a" }, { id: "a" }],
@@ -187,6 +191,42 @@ test("自建来源：模型级能力透传，可按 provider/modelId 引用", as
 
   // 默认模型按 config.defaultModel 解析。
   assert.deepEqual(resolveModelRef("mylocal", "m-big"), { provider: "mylocal", modelId: "m-big" });
+});
+
+test("票 #440：0 模型自建来源——保存往返与 initProvider 不抛错", async () => {
+  await saveConfig({
+    version: 4,
+    defaultModel: null,
+    providers: {
+      emptylocal: { name: "空壳", baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: "", models: [], enabledModels: [] },
+      hasmodels: { name: "有模型", baseUrl: "http://127.0.0.1:9/v2", api: "openai-completions", apiKey: "", models: [{ id: "m1" }], enabledModels: ["m1"] },
+    },
+  });
+  // GET /api/settings 的数据源：loadConfig 原样返回空模型来源。
+  const cfg = await loadConfig();
+  assert.deepEqual(cfg.providers.emptylocal.models, []);
+  // 空壳可保存但不可加载：customProviders 只返回 models 非空的来源。
+  assert.deepEqual(customProviders(cfg), ["hasmodels"]);
+
+  // initProvider 不抛错；0 模型来源不进入可选来源，默认模型落在有模型的来源上。
+  const hasReal = await initProvider();
+  assert.equal(hasReal, true);
+  assert.equal(models.getModel("emptylocal", "m1") ?? null, null, "0 模型来源没有可解析的模型");
+  assert.deepEqual(resolveModelRef("emptylocal", "m1"), null);
+  assert.deepEqual(resolveModelRef("hasmodels", "m1"), { provider: "hasmodels", modelId: "m1" });
+});
+
+test("票 #440：只有 0 模型来源时 initProvider 不抛错，回退 faux", async () => {
+  await saveConfig({
+    version: 4,
+    defaultModel: null,
+    providers: {
+      emptyonly: { name: "只有空壳", baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: "", models: [], enabledModels: [] },
+    },
+  });
+  // 关键锚点：不能解析出 modelId 为 undefined 的损坏默认模型。
+  const hasReal = await initProvider();
+  assert.equal(hasReal, false, "没有可选模型 → 回退 faux，不抛错");
 });
 
 test("buildCustomProvider：anthropic-messages 协议同样能构建", async () => {
