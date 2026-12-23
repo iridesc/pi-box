@@ -4,7 +4,7 @@
 import { addOptimisticSend, ATTACH_MAX_COUNT, conversationDetailCache, conversationRenderCache, dropOptimisticSend, fileExtLabel, loadConversationDetail, messageText, optimisticSends, renderConversationBody, stickProcessLists, updateStreamingTokenRate } from "./js/conversation-body.js";
 import { ensureFileBrowser, fileBrowser, filePanelOpen, isFileDrag, loadFileDir, openFilePreview, pendingUploadDir, renderFilePanels, setFilesChrome, uploadFiles } from "./js/files.js";
 import { bootReportView, parseReportRoute, renderReportsPanels, reportPanelOpen, setReportsChrome } from "./js/reports.js";
-import { maintenanceStepLabel, formatBytes } from "./js/settings.js";
+import { maintenanceStepLabel, formatBytes, openSectionedModal } from "./js/settings.js";
 import { adoptSnapshot, agentsCache, el, isActiveConversationStatus, preserveSnapshotUnderMaintenance, rememberStaticVersions, schedulesCache, state } from "./js/snapshot.js";
 import { noteConversationDetailLoaded, refreshConversationDetail, startEventStream } from "./js/sse.js";
 import { DEFAULT_ICONS, actorIcon, iconOf, renderTree } from "./js/tree.js";
@@ -2320,56 +2320,49 @@ function renderProjectForm(view) {
   });
 }
 
-/** 项目设置弹窗：和助理 / Agent 的设置保持一致的交互。 */
+/** 项目设置弹窗：票 #475 改用 openSectionedModal 骨架，
+ * 与助理 / Agent 设置弹窗同一套（modal-head + 左侧导航 + Esc/遮罩关闭）。 */
 export function openProjectSettings(project) {
   // 票 #473（AC-1）：同一项目设置弹窗已打开时忽略重复点击。
   const key = `project-settings:${project}`;
   if (!claimModal(key)) return;
-  const overlay = el("div", "drawer-submodal-backdrop");
-  const modal = el("div", "drawer-submodal project-settings-modal");
-  modal.setAttribute("role", "dialog");
-  modal.setAttribute("aria-modal", "true");
-  modal.appendChild(el("h3", "", `${iconOf("project", project)} 项目设置 · ${project}`));
-
-  const body = el("div", "project-settings-body");
-  modal.appendChild(body);
-
-  let currentProject = project;
-  const close = async () => {
-    releaseModal(key);
-    overlay.remove();
-    await refresh();
+  let shell;
+  let renamed = false;
+  // 改名后整块重画，标题跟着更新：关掉当前弹窗再按新名字重开。
+  // onClose 在改名路径不再 refresh，统一由保存流程（buildProjectNameForm）触发，
+  // 与改造前行为一致。
+  const onRenamed = async (newName) => {
+    renamed = true;
+    shell.close();
+    openProjectSettings(newName);
   };
-
-  const actions = el("div", "form-actions");
+  // 项目已不存在时（与改造前 buildProjectSettings 的行为对齐）只展提示。
+  const sections = state.projects.includes(project)
+    ? [
+        { id: "project", label: "⚙ 项目", render: (container) => buildProjectNameForm(container, project, { onRenamed }) },
+        { id: "reports", label: "📄 报告功能", render: (container) => buildReportsToggle(container, project) },
+        { id: "schedules", label: "⏰ 定时任务", render: (container) => buildScheduleSection(container, project) },
+      ]
+    : [
+        { id: "project", label: "⚙ 项目", render: (container) => container.appendChild(el("div", "muted", "（项目已不存在）")) },
+      ];
+  shell = openSectionedModal({
+    title: `${iconOf("project", project)} 项目设置 · ${project}`,
+    sections,
+    releaseKey: key,
+    onClose: () => { if (!renamed) refresh(); },
+  });
   const closeBtn = el("button", "btn-secondary", "关闭");
   closeBtn.type = "button";
-  closeBtn.onclick = close;
-  actions.appendChild(closeBtn);
-  modal.appendChild(actions);
-
-  buildProjectSettings(body, project, {
-    onRenamed: async (newName) => {
-      currentProject = newName;
-      // 改名后整块重画，标题跟着更新，避免关掉再开。
-      // 先释放旧项目的防重入口，新名字的弹窗才能打开（票 #473）。
-      releaseModal(key);
-      overlay.remove();
-      openProjectSettings(newName);
-    },
-  });
-
-  overlay.appendChild(modal);
-  overlay.onclick = (event) => {
-    if (event.target === overlay) close();
-  };
-  document.body.appendChild(overlay);
+  closeBtn.onclick = shell.close;
+  shell.foot.appendChild(closeBtn);
 }
 
 /**
- * 项目设置面板内容（改名 / 删除 / 定时任务）。
- * 抽成独立函数是因为它现在主要作为弹窗使用（和助理、Agent 的设置一致），
- * 第三栏的 renderProjectForm 只是复用同一份内容。
+ * 第三栏的项目设置面板：单列堆叠（改名 / 报告开关 / 定时任务）。
+ * 票 #475：内容拆成三个子块（buildProjectNameForm / buildReportsToggle /
+ * buildScheduleSection），弹窗版按 section 分屏复用同一份子块；
+ * 第三栏仍由本函数单列组合，DOM 输出与拆分前一致。
  */
 function buildProjectSettings(container, oldName, { onRenamed } = {}) {
   if (!state.projects.includes(oldName)) {
@@ -2377,12 +2370,20 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
     return;
   }
   const form = el("div", "view-form project-settings-form");
+  buildProjectNameForm(form, oldName, { onRenamed });
+  buildReportsToggle(form, oldName);
+  buildScheduleSection(form, oldName);
+  container.appendChild(form);
+}
+
+/** 项目名称表单 + 保存 / 删除按钮（票 #475 从 buildProjectSettings 拆出）。 */
+function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
   const nameInput = document.createElement("input");
   nameInput.type = "text";
   nameInput.value = oldName;
   nameInput.placeholder = "项目名（字母/数字/-/_）";
-  form.appendChild(formRow("项目名称", nameInput));
-  form.appendChild(el("div", "muted", "保存后会同时重命名工作区目录，并更新该项目所有会话的工作目录。"));
+  parent.appendChild(formRow("项目名称", nameInput));
+  parent.appendChild(el("div", "muted", "保存后会同时重命名工作区目录，并更新该项目所有会话的工作目录。"));
 
   const status = el("div", "form-status", "");
   const save = el("button", "btn-primary", "保存项目名称");
@@ -2424,8 +2425,11 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
   remove.onclick = () => openProjectDeleteDialog(oldName);
   bar.appendChild(remove);
   bar.appendChild(status);
-  form.appendChild(bar);
+  parent.appendChild(bar);
+}
 
+/** 「启用报告功能」开关 + hint（票 #475 从 buildProjectSettings 拆出）。 */
+function buildReportsToggle(parent, oldName) {
   // 票 #452：报告功能开关（默认关）。改动立即保存，左栏入口与报告 API 随之生效。
   const reportsToggle = document.createElement("input");
   reportsToggle.type = "checkbox";
@@ -2451,9 +2455,12 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
       reportsToggle.disabled = false;
     }
   };
-  form.appendChild(formRow("启用报告功能", reportsToggle));
-  form.appendChild(reportsHint);
+  parent.appendChild(formRow("启用报告功能", reportsToggle));
+  parent.appendChild(reportsHint);
+}
 
+/** 定时任务 details 块：列表 + 新建入口 + 异步刷新（票 #475 从 buildProjectSettings 拆出）。 */
+function buildScheduleSection(parent, oldName) {
   const scheduleSection = el("details", "project-schedules");
   scheduleSection.open = expandedProjectSchedules.has(oldName);
   scheduleSection.ontoggle = () => {
@@ -2478,8 +2485,7 @@ function buildProjectSettings(container, oldName, { onRenamed } = {}) {
   const scheduleList = el("div", "schedule-list project-schedule-list");
   fillScheduleList(scheduleList, oldName, schedulesCache[oldName] ?? []);
   scheduleSection.appendChild(scheduleList);
-  form.appendChild(scheduleSection);
-  container.appendChild(form);
+  parent.appendChild(scheduleSection);
 
   reloadSchedules(oldName).then((data) => {
     // 弹窗场景下 selected 不是 project，只判断节点是否还在 DOM 里。
