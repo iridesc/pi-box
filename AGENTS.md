@@ -7,6 +7,7 @@
 - `pi-boxd/` — durable 守护进程（Node ESM），后端 + 前端静态资源
 - `docs/ARCHITECTURE.md` — 架构与关键决策
 - `docs/specs/` — 规格文档（功能改造前先读对应 spec）
+- `docs/CODE-STYLE.md` — 代码风格判据（语言无关、可判定；dev/verifier 共同基线，引用格式 `CODE-STYLE:<条款>`）
 - `workspace/`、`agent-home/` — 容器内运行时目录
 
 ## codemode 硬规则
