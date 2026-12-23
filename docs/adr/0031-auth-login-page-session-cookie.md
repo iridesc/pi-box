@@ -18,7 +18,7 @@ pi-box 此前的认证是 HTTP Basic Auth：未认证一律 `401` + `WWW-Authent
 - **登录会话**：登录成功后服务端生成不透明随机 token（`crypto.randomBytes(32)` 的 base64url），在 `<DATA_DIR>/auth-sessions.json`（0600）中记录——**只存 token 的 sha256 哈希，token 本体不落盘**；比对用哈希查表。经 `Set-Cookie: pisid=<token>; HttpOnly; Path=/; SameSite=Lax` 下发。会话 **30 天滑动 TTL**：每次成功校验刷新最近使用并顺延过期时间，过期会话被丢弃。
 - **未认证响应分流**：`/api/*`（含 SSE `/api/events`）→ `401` `application/json`，且**不再发 `WWW-Authenticate`**（否则浏览器还会弹原生 Basic 框）；其余导航请求 → `302` 到 `/login?next=<编码后的原路径>`。`next` 只接受同源相对路径（以单个 `/` 开头、不以 `//` 开头、不含协议/主机），否则回落到 `/`，防开放重定向。
 - **退出登录**：`POST /api/auth/logout` 删除服务端会话并清 cookie；前端提供退出入口。
-- **中间件顺序**：登录页与登录/退出端点装在认证**外侧**（否则未登录访问不到登录页）；公开报告 `/reports` 与 `/r/*` 的豁免继续装在认证**外侧**；静态优化仍在认证**内侧**（认证覆盖静态资源）。
+- **中间件顺序**：登录页与登录端点装在**监听器最外层**（`installLoginRoutes` 注册在 `installSessionAuth` 之后），否则未认证请求会先被 302/401 分流拦掉、永远到不了 `/login`；退出登录 `POST /api/auth/logout` 由认证层 `installSessionAuth` 自己处理（auth.mjs）；公开报告 `/reports` 与 `/r/*` 的豁免继续装在认证**外侧**；静态优化仍在认证**内侧**（认证覆盖静态资源）。
 - **既有配置语义不变**：保留 `PI_BOX_AUTH_USERNAME` / `PI_BOX_AUTH_PASSWORD` 与「密码为空 = 认证关闭」（认证关闭时行为与改造前完全一致：直接放行、不出现登录页）。
 - `verifyBasicAuthorization()` 作为回归保护函数保留，但服务端请求校验不再使用它。
 
@@ -39,6 +39,6 @@ pi-box 此前的认证是 HTTP Basic Auth：未认证一律 `401` + `WWW-Authent
 
 - 不要在未认证的 `401` 响应上加回 `WWW-Authenticate`——那会让浏览器重新弹原生框。
 - token 本体只存在于 cookie 与服务端内存中，落盘的永远只有 sha256 哈希；不要加「按明文 token 查会话」的路径。
-- `next` 校验必须持续拒绝 `//`、`/\`、带协议/主机的形态（开放重定向）；改登录跳转前先过 `test/auth-session.test.mjs` 的相关用例。
+- `next` 校验必须持续拒绝 `//`、`/\`、带协议/主机的形态（开放重定向）；改登录跳转前先过 `pi-boxd/test/auth-session.test.mjs` 的相关用例。
 - 「认证关闭（密码为空）」路径的行为必须与改造前完全一致，不要在该路径上引入登录页或重定向。
 - 术语口径以 `GLOSSARY.md`「登录会话」「登录页」「未认证响应」为准。
