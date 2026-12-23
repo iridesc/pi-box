@@ -28,6 +28,11 @@ export const ATTACH_MAX_COUNT = 10;
 // pending 是还没插的更早轮次（票 #55：首帧只画最后一个轮次，其余在空闲时段分片前插）。
 export const conversationRenderCache = new Map();
 
+// 乐观发送层（票 #474）：convKey -> [{ text, attachments, baselineMaxId, nodes }]。
+// 独立于 conversationDetailCache（AC-4 要求不混进详情缓存）：发送时同步插入
+// 「用户气泡 + 正在等待响应」占位，详情把真实消息带回来后整条作废。
+export const optimisticSends = new Map();
+
 // Markdown 渲染缓存：原始文本 -> DOM 模板（用 cloneNode 复用，避免重复解析）。
 const markdownCache = new Map();
 
@@ -1088,6 +1093,128 @@ function scheduleConversationBackfill(convKey) {
   else setTimeout(() => run(undefined), 0);
 }
 
+/** 详情里当前最大的 entry id 作乐观基线：entry id 只增不减，比它大的都是发送后新到的内容。 */
+function optimisticBaseline(detail) {
+  let maxId = 0;
+  for (const entry of detail?.entries ?? []) maxId = Math.max(maxId, Number(entry.id) || 0);
+  return maxId;
+}
+
+/** 乐观占位的节点（票 #474 AC-1）：复用真实渲染的用户气泡与 agent-response-running 视觉。 */
+function buildOptimisticSendNodes(convKey, record) {
+  const wrap = el("div", "conversation-user-wrap");
+  const bubble = el("div", "conversation-user");
+  bubble.appendChild(markdownBlock(record.text));
+  if (record.attachments.length > 0) {
+    bubble.appendChild(renderAttachmentList(record.attachments, convKey));
+  }
+  wrap.appendChild(bubble);
+  const responseWrap = el("div", "agent-response-wrap");
+  const group = el("section", "agent-response agent-response-running");
+  group.appendChild(el("div", "agent-response-title", "正在等待响应…"));
+  responseWrap.appendChild(group);
+  return [wrap, responseWrap];
+}
+
+/**
+ * 乐观发送（票 #474 AC-1）：同步在当前挂载的会话正文尾部插入用户气泡 +
+ * 「正在等待响应」占位，不等 SSE / 详情刷新。只作用于当前正显示的会话
+ * （AC-4）：正文没挂载（切走了）时不插，返回 null。
+ * 返回的 record 交给 dropOptimisticSend 精确撤销（AC-3）。
+ */
+export function addOptimisticSend(convKey, { text, attachments = [] }) {
+  const view = document.getElementById("view");
+  const mounted = view?.querySelector?.(".view-body");
+  const body = conversationRenderCache.get(convKey)?.body;
+  if (!body || mounted !== body) return null;
+  const record = { text, attachments, baselineMaxId: optimisticBaseline(conversationDetailCache.get(convKey)), nodes: [] };
+  record.nodes = buildOptimisticSendNodes(convKey, record);
+  for (const node of record.nodes) body.appendChild(node);
+  const records = optimisticSends.get(convKey) ?? [];
+  records.push(record);
+  optimisticSends.set(convKey, records);
+  return record;
+}
+
+/** 撤销一条乐观条目（票 #474 AC-3 发送失败）：只摘自己的节点，不动其它未到达的条目。 */
+export function dropOptimisticSend(convKey, record) {
+  const records = optimisticSends.get(convKey);
+  if (!records || !record) return;
+  const index = records.indexOf(record);
+  if (index < 0) return;
+  records.splice(index, 1);
+  for (const node of record.nodes) node.remove();
+  if (records.length === 0) optimisticSends.delete(convKey);
+}
+
+/** 与 conversationTurns 同口径：合成用户消息（「[Agent … 回复]」）不是用户发的。 */
+function isSyntheticUserMsg(msg) {
+  return msg.role === "user" && /^\[Agent .+ 回复\]/.test(messageText(msg).trim());
+}
+
+/** 服务端 entry 是否就是乐观条目对应的那条用户消息：id 超过基线，且附件 path / 文本命中。 */
+function optimisticEntryMatches(entry, record) {
+  if (record.attachments.length > 0) {
+    const serverAttachments = entry.data?.attachments;
+    if (Array.isArray(serverAttachments)
+      && record.attachments.some((item) => serverAttachments.some((one) => one?.path === item.path))) return true;
+  }
+  return (entry.model ?? []).some((msg) => msg.role === "user"
+    && !isSyntheticUserMsg(msg)
+    && messageText(msg).trim() === record.text.trim());
+}
+
+/**
+ * 乐观条目的状态（以基线之后的服务端 entry 判定）：
+ * - pending：自己的消息还没回来；
+ * - user-rendered：消息已渲染（真实气泡已出，乐观气泡该撤）；
+ * - done：本轮回复区（agent-response-running 或最终回复）已可渲染，
+ *   真实渲染会替换占位，整条作废。
+ */
+function optimisticSendState(detail, record) {
+  const entries = (detail?.entries ?? []).filter((entry) => (Number(entry.id) || 0) > record.baselineMaxId);
+  for (let i = 0; i < entries.length; i += 1) {
+    if (!optimisticEntryMatches(entries[i], record)) continue;
+    for (let j = i + 1; j < entries.length; j += 1) {
+      const msgs = entries[j].model ?? [];
+      if (msgs.some((msg) => msg.role === "assistant" && messageText(msg).trim())) return "done";
+      // 下一条真实用户消息开始新一轮：本轮到此为止，回复区还不会渲染。
+      // 合成消息（[Agent … 回复]）不算新一轮，不能提前截断扫描。
+      if (msgs.some((msg) => msg.role === "user" && !isSyntheticUserMsg(msg) && messageText(msg).trim())) break;
+    }
+    return "user-rendered";
+  }
+  return "pending";
+}
+
+/**
+ * 详情渲染后对齐乐观层（票 #474 AC-2/AC-4）：
+ * - 真实用户气泡已渲染的，撤掉乐观气泡（不重复），占位保留到回复区可渲染；
+ * - 回复区已可渲染的，整条作废（真实渲染替换占位，不并列、不闪失）；
+ * - 整段重建会把未作废的占位节点一起清掉，这里重新挂回正文尾部（继续盖住等待窗口）。
+ */
+function syncOptimisticSends(convKey, detail, body) {
+  const records = optimisticSends.get(convKey);
+  if (!records || records.length === 0) return;
+  const remaining = [];
+  for (const record of records) {
+    const state = optimisticSendState(detail, record);
+    if (state === "done") {
+      for (const node of record.nodes) node.remove();
+      continue;
+    }
+    if (state === "user-rendered") { record.nodes[0].remove(); record.bubbleDrawn = true; }
+    remaining.push(record);
+  }
+  if (remaining.length === 0) { optimisticSends.delete(convKey); return; }
+  optimisticSends.set(convKey, remaining);
+  for (const record of remaining) {
+    if (record.nodes[1].parentNode === body) continue;
+    if (!record.bubbleDrawn) body.appendChild(record.nodes[0]);
+    body.appendChild(record.nodes[1]);
+  }
+}
+
 /**
  * 构建/增量更新会话正文（P0-3）。
  * 返回 { body, rebuilt }：rebuilt=true 表示整体重建，需要恢复滚动位置；
@@ -1110,6 +1237,7 @@ export function renderConversationBody(convKey, detail) {
     conversationPerfMark("conversation-render:first-frame");
     conversationPerfMeasure("conversation-render:first-frame", "conversation-render:start", "conversation-render:first-frame");
     if (entry.pending.length > 0) scheduleConversationBackfill(convKey);
+    syncOptimisticSends(convKey, detail, body);
     return { body, rebuilt: true };
   }
 
@@ -1125,6 +1253,7 @@ export function renderConversationBody(convKey, detail) {
     conversationPerfMark("conversation-render:first-frame");
     conversationPerfMeasure("conversation-render:first-frame", "conversation-render:start", "conversation-render:first-frame");
     if (cache.pending.length > 0) scheduleConversationBackfill(convKey);
+    syncOptimisticSends(convKey, detail, body);
     return { body, rebuilt: true };
   }
   const { lastIdx, matched } = anchor;
@@ -1177,6 +1306,7 @@ export function renderConversationBody(convKey, detail) {
   }
   mountOlderEntryButton(body, convKey, Boolean(detail.hasOlder));
   if (cache.pending.length > 0) scheduleConversationBackfill(convKey);
+  syncOptimisticSends(convKey, detail, body);
   return { body, rebuilt: false };
 }
 

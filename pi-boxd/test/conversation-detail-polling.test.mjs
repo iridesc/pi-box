@@ -263,6 +263,10 @@ const SLICED_FUNCTIONS = [
   "resumeHaltedBackfill",
   "scheduleConversationBackfill",
   "renderConversationBody",
+  "syncOptimisticSends",
+  "optimisticSendState",
+  "optimisticEntryMatches",
+  "isSyntheticUserMsg",
   "pruneConversationRenderCache",
   "loadConversationDetail",
   "loadOlderConversationDetail",
@@ -305,6 +309,7 @@ function makeRuntime({ server }) {
     const conversationDetailCache = new Map();
     const conversationDetailRequests = new Map();
     const conversationRenderCache = new Map();
+    const optimisticSends = new Map();
     const markdownCache = new Map();
     const detailRefreshState = new Map();
     const conversationOlderLoading = new Set();

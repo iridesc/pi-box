@@ -261,6 +261,10 @@ const SLICED_FUNCTIONS = [
   "mountOlderEntryButton",
   "attachOlderScrollLoader",
   "renderConversationBody",
+  "syncOptimisticSends",
+  "optimisticSendState",
+  "optimisticEntryMatches",
+  "isSyntheticUserMsg",
   "pruneConversationRenderCache",
   "conversationPerfMark",
   "conversationPerfMeasure",
@@ -278,6 +282,7 @@ function makeRuntime() {
     "document",
     `
     const conversationRenderCache = new Map();
+    const optimisticSends = new Map();
     const markdownCache = new Map();
     ${SLICED_CONSTS.map(sliceConst).join("\n")}
     ${SLICED_FUNCTIONS.map(sliceFunction).join("\n")}
