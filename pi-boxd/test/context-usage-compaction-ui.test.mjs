@@ -153,7 +153,7 @@ test("AC-1：压缩表单渲染的四个字段（开关 + 三个百分比）与�
   }
   assert.match(section, /field\("压缩阈值（%）", initial\.threshold, "默认 90"\)/);
   assert.match(section, /field\("后台压缩起点（%）", initial\.backgroundStart, "默认 80"\)/);
-  assert.match(section, /field\("压缩保留比例（%）", initial\.keepRatio, "默认 30"\)/);
+  assert.match(section, /field\("压缩保留比例（%）", initial\.keepRatio, "默认 30",/);
 });
 
 // ── AC-2：颜色不再硬编码 0.8/0.95；未开启自动压缩沿用原有提醒语义 ─────────────
