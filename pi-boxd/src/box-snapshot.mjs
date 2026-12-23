@@ -488,19 +488,30 @@ function conversationCreatedAtMs(value) {
   return Number.isFinite(time) ? time : 0;
 }
 
+/** 最后活跃时间统一排序口径（票 #364）：lastActivityAt 优先，缺失/非法回落
+ *  createdAt（老会话没有该字段，#362 起新写入才有）；两者都不可解析视为最旧（0）。
+ *  快照「最近 N 条」与 /api/conversations/query 游标排序共用这一个口径。 */
+function conversationActivityMs(c) {
+  if (c?.lastActivityAt != null) {
+    const time = new Date(c.lastActivityAt).getTime();
+    if (Number.isFinite(time)) return time;
+  }
+  return conversationCreatedAtMs(c?.createdAt);
+}
+
 /**
  * 从全量会话摘要里选出随快照下发的子集：活跃会话 ∪ 最近 recentLimit 条。
- * 排序口径与前端分桶一致（createdAt 降序，缺失视为最旧；同刻按 id 降序），
- * 保证两个客户端看到的「最近 N 条」是同一批。
+ * 排序口径与列表头一致（票 #364）：最后活跃时间降序，缺失回落 createdAt，
+ * 同刻按 id 降序；活跃状态的入选规则不变。保证「最近 N 条」与列表头部的可见项是同一批。
  */
 export function selectSnapshotConversations(conversations, { recentLimit = SNAPSHOT_CONV_RECENT_LIMIT } = {}) {
   const keep = new Set();
   for (const c of conversations) {
     if (ACTIVE_CONVERSATION_STATUSES.has(c.status)) keep.add(String(c.id));
   }
-  const createdAtOf = (c) => conversationCreatedAtMs(c?.createdAt);
   const ranked = [...conversations].sort((a, b) =>
-    createdAtOf(b) - createdAtOf(a) || String(b.id ?? "").localeCompare(String(a.id ?? "")));
+    conversationActivityMs(b) - conversationActivityMs(a)
+    || String(b.id ?? "").localeCompare(String(a.id ?? "")));
   for (const c of ranked.slice(0, recentLimit)) keep.add(String(c.id));
   // 保持入参顺序（扫描序），只过滤不重排：减少 SSE 差量帧里的位置抖动。
   return conversations.filter((c) => keep.has(String(c.id)));
@@ -521,8 +532,8 @@ export function conversationCoverage(allConversations, selectedCount = null) {
  *   GET /api/conversations/query?project=&actorType=&agentPath=&cursor=&limit=
  *   → { conversations: [...], nextCursor: string|null, total }
  * 过滤口径与快照同一扫描管线（同一摘要形状、同一销毁/降级/归属回填过滤，AC-4）；
- * 游标 = 确定性排序（createdAt 升序、缺失视为 0；同刻按 id 升序）上的偏移量字符串；
- * 翻页期间若有新会话插入可能重复/漏项，客户端按 id 去重合并即可（契约如此声明）。
+ * 游标 = 确定性排序（票 #364：最后活跃时间升序、缺失回落 createdAt；同刻按 id 升序）
+ * 上的偏移量字符串；翻页期间若有新会话插入可能重复/漏项，客户端按 id 去重合并即可（契约如此声明）。
  */
 export async function queryConversationSummaries(harness, {
   project = null, actorType = null, agentPath = null, cursor = null, limit = 200,
@@ -532,12 +543,11 @@ export async function queryConversationSummaries(harness, {
   if (project) list = list.filter((c) => c.project === project);
   if (actorType) list = list.filter((c) => c.actorType === actorType);
   if (agentPath) list = list.filter((c) => (c.agentPath ?? c.actorName) === agentPath);
-  const createdAtOf = (c) => conversationCreatedAtMs(c?.createdAt);
   const idOf = (c) => {
     const n = Number(c.id);
     return Number.isSafeInteger(n) ? n : Number.MAX_SAFE_INTEGER;
   };
-  list = [...list].sort((a, b) => createdAtOf(a) - createdAtOf(b)
+  list = [...list].sort((a, b) => conversationActivityMs(a) - conversationActivityMs(b)
     || (idOf(a) - idOf(b) || String(a.id ?? "").localeCompare(String(b.id ?? ""))));
   const total = list.length;
   const maxLimit = Math.min(Math.max(Math.trunc(Number(limit)) || 200, 1), 500);
