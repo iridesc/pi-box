@@ -186,7 +186,10 @@ export function conversationRoutes({harness, context}) {
           },
           context,
         );
-        submission.wait(context).catch(() => {});
+        submission.wait(context).catch(() => {
+          // 判据：引导队列的等待失败不改变提交结果（提交已完成/已失败都会经
+          // 各自路径回报）；这里只是不让登记链路产生 unhandledRejection。
+        });
         // 票 #312：steer 提交登记进引导队列视图，供 /api/steering-queue 展示 placed 态
         // （durable inbox 落库后丢掉 mode 标记，内存登记补齐）。
         if (whenBusy === "steer") {
@@ -333,7 +336,10 @@ export function conversationRoutes({harness, context}) {
           res.writeHead(404, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "会话不存在" }));
         }
-        await conversation.abort(context, { background: true }).catch(() => {});
+        await conversation.abort(context, { background: true }).catch(() => {
+          // 判据：会话已处终态/已被并发 abort 时 abort 会抛——对调用方而言
+          // 「已中止」与「中止成功」等价，保持 200 契约不变。
+        });
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true }));
       },

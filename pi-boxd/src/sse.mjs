@@ -243,12 +243,12 @@ export function installSseHeartbeat(server, { getSnapshot, getSnapshotParts, ...
       try {
         gz?.end();
       } catch {
-        // 忽略
+        // 判据：压缩流已终止（重复 stop/流异常）→ 连接本就在关，丢尾字节无妨。
       }
       try {
         res.end();
       } catch {
-        // 连接已经没了，忽略
+        // 判据：连接已断（客户端先关，EPIPE）→ 无法再收尾，忽略。
       }
     };
     const write = (chunk) => {

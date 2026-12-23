@@ -257,7 +257,10 @@ async function withGroupLock(key, fn) {
     release = resolve;
   });
   locks.set(key, previous.then(() => gate));
-  await previous.catch(() => {});
+  await previous.catch(() => {
+    // 判据：排队只关心"前一个何时结束"，前一个的失败由它自己的调用方承担；
+    // 这里吞掉仅为不阻断排队链，失败不丢。
+  });
   try {
     return await fn();
   } finally {

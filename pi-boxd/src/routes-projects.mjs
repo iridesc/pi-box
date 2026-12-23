@@ -240,7 +240,10 @@ export function projectsRoutes({harness, context}) {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, project: newName, updatedConversations: affected.length }));
         } catch (error) {
-          await rename(newCwd, oldCwd).catch(() => {});
+          await rename(newCwd, oldCwd).catch(() => {
+            // 判据：回滚失败不掩盖真实 error（error 照常上抛）；
+            // 目录状态偏差由下次改名/维护窗口收敛。
+          });
           throw error;
         }
       },
@@ -263,7 +266,10 @@ export function projectsRoutes({harness, context}) {
         const settled = await Promise.race([
           Promise.all(conversationIds.map(async (id) => {
             const conversation = await harness.conversation(id, context);
-            await conversation?.abort(context, { background: true }).catch(() => {});
+            await conversation?.abort(context, { background: true }).catch(() => {
+              // 判据：单个会话 abort 失败（已终态/并发中止）不拖垮整批中止；
+              // 未中止的会话由后续删除流程/维护窗口兜底。
+            });
           })).then(() => true),
           sleep(budgetMs).then(() => false),
         ]);

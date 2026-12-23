@@ -409,7 +409,10 @@ export async function readFilePreview(project, relInput) {
       language: languageFor(target.rel),
     };
   } finally {
-    await handle.close().catch(() => {});
+    // 判据：兜底关闭——读文件已拿到结果，close 失败不影响返回内容。
+    await handle.close().catch(() => {
+      // 判据：见上方注释。
+    });
   }
 }
 
@@ -437,7 +440,10 @@ export async function sendProjectFile(req, res, target, { download = false } = {
         mediaKind = mediaKindOf(sniffed);
       }
     } finally {
-      await handle.close().catch(() => {});
+      // 判据：兜底关闭——嗅探/读取已完成，close 失败不影响响应内容。
+      await handle.close().catch(() => {
+        // 判据：见上方注释。
+      });
     }
   }
   const inline = !download && mediaKind !== null;
@@ -537,7 +543,9 @@ export async function uploadProjectFile(req, { project, dir, name, overwrite = f
     );
     await rename(temp, abs);
   } catch (error) {
-    await unlink(temp).catch(() => {});
+    await unlink(temp).catch(() => {
+      // 判据：写入失败后的回滚清理——temp 已不存在/删不掉时无妨，error 照常上抛。
+    });
     throw error;
   }
   const info = await stat(abs).catch(() => null);

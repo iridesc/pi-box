@@ -62,7 +62,8 @@ async function readLock(lockPath) {
     const parsed = JSON.parse(text);
     if (parsed && typeof parsed === "object") return parsed;
   } catch {
-    /* 坏内容（如半截写入）：当作未知占用者，下面按「不在本机就保守当活着」处理 */
+    // 判据：锁内容不是合法 JSON（半截写入/手工改坏）→ 预期竞态分支：
+    // 当作未知占用者，下面按「不在本机就保守当活着」处理。
   }
   return { raw: text };
 }
@@ -94,7 +95,7 @@ async function removeStaleLock(lockPath, staleOwner) {
   try {
     await unlink(lockPath);
   } catch {
-    /* 已经被人删了也行 */
+    // 判据：锁已被第三方抢先删除（ENOENT）→ 本次接管落空，调用方重试时会看到新锁。
   }
 }
 
@@ -132,8 +133,12 @@ export async function acquireDataDirLock({ dir = DATA_DIR } = {}) {
       await handle.writeFile(JSON.stringify(owner));
     } catch (error) {
       // 写占用者信息失败：把自己刚创建的锁文件删掉，不留下一个“空锁”坑死后来者。
-      await handle.close().catch(() => {});
-      await unlink(lockPath).catch(() => {});
+      await handle.close().catch(() => {
+        // 判据：清理自家锁文件的尽力收尾——已关/IO 失败都无妨。
+      });
+      await unlink(lockPath).catch(() => {
+        // 判据：同上——删不掉也无妨，下一个进程靠 pid 活体检查接管陈旧锁。
+      });
       throw error;
     }
     await handle.close();
@@ -172,7 +177,8 @@ process.once("exit", () => {
     try {
       unlinkSync(lockPath);
     } catch {
-      /* 已被删掉 / 权限问题：留给下一个进程的陈旧锁接管逻辑 */
+      /* 判据：锁已被删掉（ENOENT）/ 权限问题 → 预期分支，
+         留给下一个进程的陈旧锁接管逻辑。 */
     }
   }
 });

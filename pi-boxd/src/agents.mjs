@@ -186,7 +186,8 @@ export function parseHeredityField(raw) {
     const parsed = JSON.parse(text);
     if (Array.isArray(parsed)) return parsed.map((item) => String(item));
   } catch {
-    // 手写裸数组形态：按逗号分隔。
+    // 判据：JSON.parse 抛错 = 手写裸数组形态（`[约定A, 约定B]`），属预期合法输入，
+    // 不是 Bug：落到下面按逗号分隔的兼容分支。
   }
   const inner = text.slice(1, -1).trim();
   if (!inner) return [];
@@ -907,16 +908,16 @@ export async function listProjects() {
     for (const e of entries) {
       if (e.isDirectory() && !e.name.startsWith(".")) projects.add(e.name);
     }
-  } catch {
-    /* PROJECTS_DIR 还不存在时也允许 */
+  } catch (error) {
+    // 判据：ENOENT = PROJECTS_DIR 尚未创建 → 预期分支；其它失败记录供排查，不阻断列表。
+    if (error?.code !== "ENOENT") {
+      console.warn("[agents] 读取项目目录失败，按空列表返回：", error?.message ?? error);
+    }
   }
-  // 元项目独立于 PROJECTS_DIR：当 META_DIR 存在时把 "meta" 加入项目列表
-  try {
-    const metaStat = await stat(META_DIR).catch(() => null);
-    if (metaStat?.isDirectory()) projects.add(META_PROJECT);
-  } catch {
-    /* ignore */
-  }
+  // 元项目独立于 PROJECTS_DIR：当 META_DIR 存在时把 "meta" 加入项目列表。
+  // stat 失败已就地落 null（目录不存在属预期），try 内没有其它抛出点，无需再包一层 catch。
+  const metaStat = await stat(META_DIR).catch(() => null);
+  if (metaStat?.isDirectory()) projects.add(META_PROJECT);
   return [...projects].sort((a, b) => {
     if (a === META_PROJECT) return -1;
     if (b === META_PROJECT) return 1;
@@ -1240,7 +1241,9 @@ export async function saveProjectIcon(projectName, icon) {
   if (normalized === null) {
     delete meta.icon;
     if (Object.keys(meta).length === 0) {
-      await unlink(file).catch(() => {});
+      await unlink(file).catch(() => {
+        // 判据：meta 已空 + icon 已清 → 删掉残留文件；并发删除/已不存在时失败无妨（幂等）。
+      });
       return null;
     }
   } else {

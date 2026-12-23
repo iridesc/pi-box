@@ -45,7 +45,8 @@ export function preferencesRoutes() {
                 });
                 return res.end(body);
               } catch {
-                // 文件缺失时回退到内置图标
+                // 判据：prefs 记为 upload 但图标文件被清理（ENOENT）等 →
+                // 回退到内置图标是预期分支，不影响响应契约。
               }
             }
             try {

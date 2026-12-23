@@ -765,7 +765,7 @@ button.schedule-badge:hover { filter: brightness(1.15); }
 
 /* ── SSE 连接状态：由 <h1>pi-box</h1> 表达（票 #435）──
    ok 态 = header h1 默认蓝（#58a6ff），不另写规则；
-   reconnecting 态 = 橙色（现有 --warn-fg 令牌 #d29922）+ 复用 sse-blink 闪烁。 */
+   reconnecting 态 = 橙色（现有 --warn-fg 令牌，色值只在 :root 定义）+ 复用 sse-blink 闪烁。 */
 header h1.sse-reconnecting {
   color: var(--warn-fg);
   animation: sse-blink 1.2s ease-in-out infinite;
