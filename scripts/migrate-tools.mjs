@@ -22,7 +22,6 @@ const APP_DIR = process.env.PI_BOXD_APP_DIR ?? new URL("../pi-boxd", import.meta
 const {
   WORKSPACE,
   PROJECTS_DIR,
-  GLOBAL_AGENTS_DIR,
   META_AGENTS_DIR,
   META_DIR,
 } = await import(`${APP_DIR}/src/paths.mjs`);
@@ -99,7 +98,6 @@ for (const project of await listProjects()) {
     targets.push({ file: assistantFile, kind: `项目助理（${project}）`, scopeRole: "assistant" });
   }
 }
-for (const file of await listMd(GLOBAL_AGENTS_DIR)) targets.push({ file, kind: "全局 agent", scopeRole: "assistant" });
 for (const file of await listMd(META_AGENTS_DIR)) targets.push({ file, kind: "元项目 agent", scopeRole: "agent" });
 const metaAssistant = join(META_DIR, "assistant.md");
 if ((await readIfExists(metaAssistant)) !== null) targets.push({ file: metaAssistant, kind: "元项目助理", scopeRole: "assistant" });

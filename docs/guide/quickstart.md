@@ -6,7 +6,7 @@
 
 ## 架构
 
-- `/workspace`：用户项目、项目 Agent、全局 Agent 与项目定时任务配置。
+- `/workspace`：用户项目、项目 Agent 与项目定时任务配置。
 - `/home/agent/.pi-boxd`：Durable SQLite、模型配置和应用偏好。
 - `/home/agent/.pi/agent`：MCP 配置、用户 Skills 与相关运行数据。
 - 项目定时任务由 pi-boxd 内置调度器发现，并作为 Durable submission 提交给项目助理；不依赖 Linux cron 或 crontab。
@@ -28,7 +28,7 @@ cp .env.example .env
 podman compose up -d --build
 ```
 
-打开 <http://127.0.0.1:8790>，在系统设置中配置模型厂商、模型、API Key、MCP 与全局 Agent。
+打开 <http://127.0.0.1:8790>，在系统设置中配置模型厂商、模型、API Key 与 MCP。
 
 ## 界面概览
 

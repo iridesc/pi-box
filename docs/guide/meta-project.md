@@ -12,7 +12,7 @@ pi-box 启动时会在 `agent-home/.pi/agent/meta/` 下安装一个**身份特�
 | 创建方式 | UI “+ 新建项目” | 镜像内置，首启自动安装 |
 | 项目助理提示词 | 业务定位、可改 | 写死为管理员身份，UI 不可编辑 |
 | 助理文件权限 | 可改 | `chmod 444`、API 拒绝改写 |
-| Agent | 项目级 + 全局 | 独立库 `meta/agents/*.md`，业务项目助理看不到 |
+| Agent | 项目级 | 独立库 `meta/agents/*.md`，业务项目助理看不到 |
 | Agent 创建 | UI / API 可创建 | 宿主机直接 `write` `.md` |
 | 面向客户 | 交互主题 | 平台管理 |
 | `name === "meta"` | 拒绝 | 占位名 |
@@ -36,7 +36,7 @@ pi-box 启动时会在 `agent-home/.pi/agent/meta/` 下安装一个**身份特�
    - “帮我看看 /workspace 下所有项目状态怎么样”
    - “优化 `test` 项目的助理提示词”
    - “为 `travel` 加一个每天 9 点总结昨日日志的定时任务”
-   - “在全局 Agent 库新建一个 `code-reviewer`”
+   - “在元项目新建一个 `code-reviewer` Agent”
 3. 元项目助理会调 `bash` + 后端 API 读写文件与配置，操作透明可追。
 
 ## 怎么修改元项目助理提示词

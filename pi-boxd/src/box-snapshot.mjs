@@ -609,7 +609,6 @@ export async function boxSnapshot(harness, { staticFresh = false } = {}) {
     ...dynamic,
     agentsByProject: agents.agentsByProject,
     projectIcons: icons.projectIcons,
-    globalAgents: agents.globalAgents,
     metaAgents: agents.metaAgents,
     assistantByProject: assistants.assistantByProject,
     schedulesByProject: schedules.schedulesByProject,

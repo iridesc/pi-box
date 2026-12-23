@@ -81,10 +81,9 @@ GET  /api/system                         容器 / workspace / provider 状态
 GET  /api/projects                       业务项目列表
 POST /api/projects {name}                新建业务项目（不允许 name=meta）
 GET  /api/agents?project=<p>             项目当前可见的 agent（已授权 + 项目内置）
-GET  /api/agents/catalog?project=<p>     项目 agent + 全局候选
+GET  /api/agents/catalog?project=<p>     项目 agent
 POST /api/agents {project?, name, scope, model?, tools?, mcps?, instructions}  保存/创建/更新 agent
 POST /api/agents/delete {name, scope, project?}  删除 agent（locked=true 拒绝）
-GET  /api/global-agents                  全局 agent 库
 GET  /api/assistant?project=<p>          读项目助理
 POST /api/assistant {project, model?, agents?, instructions}  保存项目助理
 GET  /api/schedules?project=<p>          列出项目调度
@@ -182,18 +181,11 @@ Skill = 按需加载的专项说明：系统提示词里只登记名字、描述
 
 1. 校验项目名（`^[a-zA-Z0-9_-]+$`）
 2. `POST /api/projects {name:"<name>"}`（后端自动建目录 + 空 assistant.md + 主会话）
-3. `write` 覆盖 `/workspace/<name>/.pi/assistant.md`（项目定位、是否使用全局 agent、agents 授权、instructions 风格）
+3. `write` 覆盖 `/workspace/<name>/.pi/assistant.md`（项目定位、instructions 风格）
 4. （可选）写 `/workspace/<name>/.pi/agents/<agent>.md` 创建项目级 Agent
 5. （可选）`POST /api/schedules` 配置调度
 6. `GET /api/agents/catalog?project=<name>` 验证
 7. 回复：项目路径、助理提示词首句、可用 agent 清单、下一步建议
-
-### 创建/修改全局 Agent
-
-1. `GET /api/global-agents` 检查重名
-2. `POST /api/agents {name, scope:"global", model?, tools?, mcps?, instructions}`
-3. （可选）在某些业务助理里启用：`POST /api/assistant {project, agents: [..., "<新名>"]}`
-4. 复述新 agent 提示词首句 + 一句话职责 + 所在路径
 
 ### 创建/修改元项目私有 Agent
 
