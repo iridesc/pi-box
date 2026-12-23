@@ -1,0 +1,414 @@
+// 会话读写与消息收发（详情、上下文、提示词、压缩、发送、附件、插话队列与中断）（票 #481：从 routes.mjs 的 buildExtraRoutes 按职责搬出，条目代码原样保留）。
+
+import { queryOf, sendJson } from "./routes-shared.mjs";
+
+import { listProjects } from "./agents.mjs";
+import { buildAttachmentContent, deleteAttachment, readAttachment, saveAttachment } from "./attachments.mjs";
+import { conversationContextSummary, queryConversationSummaries } from "./box-snapshot.mjs";
+import { loadConversationDetail } from "./conversation-detail-read.mjs";
+import { parseDetailCursor } from "./conversation-detail.mjs";
+import { setConversationMeta } from "./extension.mjs";
+import { createRoleConversation } from "./harness.mjs";
+import { DEFAULT_IMAGE_LIMITS, detectImageMime, prepareImageBlocks } from "./image-slices.mjs";
+import { readBody } from "./io.mjs";
+import { mcpConfigCacheStats } from "./mcp-config-cache.mjs";
+import { isConversationPendingDestroy } from "./project-destroy.mjs";
+import { staticCacheStats } from "./snapshot-cache.mjs";
+import { forgetSteer, steeringQueueOf, trackSteer } from "./steering-queue.mjs";
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
+import { AgentDoc } from "@earendil-works/pi-durable";
+import { rename } from "node:fs/promises";
+
+export function conversationRoutes({harness, context}) {
+  return {
+    // 会话详情：尾部优先分页 + 向更早翻页 + 向更新增量（ADR 0006）。旧的一次性全量语义下线。
+    "/api/conversation": {
+      method: "GET",
+      async handler(req, res) {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const id = url.searchParams.get("id");
+        const conversation = id ? await harness.conversation(id, context) : undefined;
+        // ADR 0016（票 #184 AC-3）：已记账待销毁的会话对用户侧即「不存在」（无恢复入口）；
+        // 物理销毁延后到下一个空闲维护窗口，但详情接口立即拒绝。
+        const pendingDestroy = id != null && (await isConversationPendingDestroy(Number(id)));
+        if (!conversation || pendingDestroy) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "会话不存在" }));
+        }
+        const { before, after } = parseDetailCursor(url.searchParams);
+        const detail = await loadConversationDetail(harness, id, context, { before, after });
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(detail));
+      },
+    },
+    // 快照静态块缓存观测（票 #57 AC-1）：命中/未命中/失效次数与 TTL。
+    "/api/snapshot-stats": {
+      method: "GET",
+      async handler(req, res) {
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(staticCacheStats()));
+      },
+    },
+    // MCP 配置读缓存观测（票 #129 AC-1）：命中/未命中/失效/读盘次数与 TTL。
+    "/api/mcp-stats": {
+      method: "GET",
+      async handler(req, res) {
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(mcpConfigCacheStats()));
+      },
+    },
+    // 上下文占用：会话顶部的「上下文 xx%」和压缩按钮靠它。
+    "/api/context": {
+      method: "GET",
+      async handler(req, res) {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const id = url.searchParams.get("id");
+        const conversation = id ? await harness.conversation(id, context) : undefined;
+        if (!conversation) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "会话不存在" }));
+        }
+        const summary = await conversationContextSummary(harness, conversation);
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(summary));
+      },
+    },
+    // 会话提示词查看（票 #176）：按会话 id 回放当前上下文的系统消息，返回当前生效的
+    // 提示词全文与工具清单。全程只读：不写任何会话数据、不触发生成。
+    // 回放口径直接用 pi-ai 的 transcript replay（首个全量基线 + 增量补丁，含 null 删除），
+    // 与平台发送路径同一套函数，保证接口返回与平台回放结果逐字相同。
+    "/api/prompt": {
+      method: "GET",
+      async handler(req, res) {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const id = url.searchParams.get("id");
+        const conversation = id ? await harness.conversation(id, context) : undefined;
+        if (!conversation) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "会话不存在" }));
+        }
+        const view = await conversation.context(context);
+        const messages = view.messages ?? [];
+        const prompt = getCurrentSystemPrompt(messages);
+        const tools = getCurrentTools(messages).map((tool) => ({
+          name: tool.name,
+          description: String(tool.description ?? ""),
+        }));
+        // 会话创建时快照的角色提示词（AgentDoc.instructions）：尚无请求时前端拿它做降级展示（AC-7）。
+        const agent = await harness.snapshot(AgentDoc, Number(conversation.id), context).catch(() => undefined);
+        const ref = agent?.model;
+        sendJson(res, 200, {
+          conversationId: String(conversation.id),
+          model: ref ? `${ref.provider}/${ref.modelId}` : null,
+          prompt,
+          tools,
+          instructions: agent?.instructions ?? null,
+        });
+      },
+    },
+    // 手动压缩：唯一的压缩入口（自动压缩已关）。忙碌时 durable 会排到下一个边界落摘要。
+    "/api/compact": {
+      method: "POST",
+      async handler(req, res) {
+        const { conversationId, instructions } = await readBody(req);
+        const conversation = conversationId ? await harness.conversation(String(conversationId), context) : undefined;
+        if (!conversation) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "会话不存在" }));
+        }
+        const focus = typeof instructions === "string" && instructions.trim() ? instructions.trim() : undefined;
+        // 上下文本来就比「保留的最近上下文」还短时，压缩不会产出摘要——先说清楚，别让用户点了没反应。
+        const summary = await conversationContextSummary(harness, conversation);
+        const used = Number.isFinite(summary.tokens?.measured) ? summary.tokens.measured : summary.tokens?.estimated ?? 0;
+        const keep = Number(process.env.PI_BOX_COMPACT_KEEP_TOKENS ?? "") > 0 ? Number(process.env.PI_BOX_COMPACT_KEEP_TOKENS) : 8000;
+        if (used <= keep) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: true, skipped: `上下文只有 ${Math.round(used)} tokens，比保留窗口（${keep}）还短，没有可压缩的内容` }));
+        }
+        try {
+          const taskId = await conversation.compact(focus, context);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, taskId: String(taskId) }));
+        } catch (error) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+        }
+      },
+    },
+    // 发送消息：whenBusy 决定会话忙碌时是排队（followUp）还是插话引导（steer）。
+    "/api/send": {
+      method: "POST",
+      async handler(req, res) {
+        // 附件走单独的上传端点先落盘，这里只带路径：请求体不用塞 base64，图片那份
+        // 从磁盘读，行为与 read 工具完全一致（同一个 prepareImageBlocks）。
+        const { conversationId, content, whenBusy, attachments } = await readBody(req);
+        const conversation = conversationId ? await harness.conversation(String(conversationId), context) : undefined;
+        if (!conversation) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "会话不存在" }));
+        }
+        const text = String(content ?? "");
+        let payload = text;
+        let entry;
+        if (Array.isArray(attachments) && attachments.length > 0) {
+          const conversationDoc = await harness.snapshot(AgentDoc, conversation.id, context).catch(() => undefined);
+          const cwd = conversationDoc?.cwd;
+          if (!cwd) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ error: "这个会话没有工作目录，无法接收附件" }));
+          }
+          try {
+            const built = await buildAttachmentContent({
+              root: cwd,
+              text,
+              attachments,
+              // 用户消息里的图不会像 read 工具那样被自动缩放，所以在这里按保守上限先缩一遍。
+              prepare: (input) => prepareImageBlocks({ ...input, limits: DEFAULT_IMAGE_LIMITS }),
+            });
+            payload = built.content;
+            // entry.data 只记路径与尺寸，前端靠它渲染缩略图；base64 不落库。
+            entry = { kind: "app.user-attachments", data: { attachments: built.attachments } };
+          } catch (error) {
+            res.writeHead(error.status ?? 500, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ error: error.message }));
+          }
+        }
+        if (!text.trim() && !entry) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "内容为空" }));
+        }
+        const submission = await conversation.submit(
+          {
+            type: "input",
+            content: payload,
+            whenBusy: whenBusy === "steer" ? "steer" : "followUp",
+            ...(entry === undefined ? {} : { entry }),
+          },
+          context,
+        );
+        submission.wait(context).catch(() => {});
+        // 票 #312：steer 提交登记进引导队列视图，供 /api/steering-queue 展示 placed 态
+        // （durable inbox 落库后丢掉 mode 标记，内存登记补齐）。
+        if (whenBusy === "steer") {
+          trackSteer(submission.id, {
+            conversationId: Number(conversation.id),
+            text: payload,
+            ...(entry === undefined ? {} : { attachments: entry.data.attachments }),
+          });
+        }
+        // 票 #149 AC-2 + 票 #152 覆盖语义：人类经「发送消息」入口提交成功 →
+        // 覆盖写 humanIntervened=true（最后一次写入是人类 → 跑完标待读）；
+        // 非人类写入经 refreshLastActivity 覆盖写 false（定时任务 persistent 复用主会话不再误报）。
+        // 票 #362 AC-2：人类消息落库即产生新 entry → 每次成功发送都刷新最后活跃时间。
+        // 写入失败不影响消息投递，只记日志。
+        const numericId = Number(conversation.id);
+        // 存储层 ownerId 要求 number（同 /api/conversation/rename 的口径）。
+        await harness.commit((tx) => setConversationMeta(tx, numericId, {
+          lastActivityAt: new Date().toISOString(),
+          humanIntervened: true,
+        }), context)
+          .catch((error) => console.error(`[send] 写会话元数据（人类介入标记/最后活跃时间）失败：${error}`));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, submissionId: String(submission.id) }));
+      },
+    },
+    // 附件上传：请求体就是文件裸流（同 /api/files/upload 的口径）。
+    // 落盘到 <项目>/.pi-box/uploads/，文件名由后端生成，前端不能指定路径。
+    "/api/attachments/upload": {
+      method: "POST",
+      async handler(req, res) {
+        const params = queryOf(req);
+        try {
+          // 调用方给 conversationId 而不是项目名：工作目录由会话自己决定，
+          // 元项目（没有项目名）也能收附件。
+          const conversationId = params.get("conversationId");
+          const conversation = conversationId ? await harness.conversation(conversationId, context) : undefined;
+          if (!conversation) {
+            res.writeHead(404, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ error: "会话不存在" }));
+          }
+          const doc = await harness.snapshot(AgentDoc, conversation.id, context).catch(() => undefined);
+          if (!doc?.cwd) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ error: "这个会话没有工作目录" }));
+          }
+          const saved = await saveAttachment(req, { root: doc.cwd, name: params.get("name") });
+          sendJson(res, 200, { ok: true, ...saved });
+        } catch (error) {
+          res.writeHead(error.status ?? 500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error.message }));
+        }
+      },
+    },
+    // 附件预览：会话记录里的缩略图走这里。按 conversationId 找 cwd，
+    // 而不是项目名 —— 元项目没有项目名，但它照样能贴图。
+    "/api/attachments/preview": {
+      method: "GET",
+      async handler(req, res) {
+        const params = queryOf(req);
+        try {
+          const conversation = params.get("conversationId")
+            ? await harness.conversation(params.get("conversationId"), context)
+            : undefined;
+          const doc = conversation ? await harness.snapshot(AgentDoc, conversation.id, context).catch(() => undefined) : undefined;
+          if (!doc?.cwd) {
+            res.writeHead(404, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ error: "会话不存在" }));
+          }
+          const { bytes } = await readAttachment(doc.cwd, params.get("path"));
+          const mime = detectImageMime(bytes) ?? "application/octet-stream";
+          res.writeHead(200, { "Content-Type": mime, "Cache-Control": "private, max-age=3600" });
+          res.end(bytes);
+        } catch (error) {
+          res.writeHead(error.status ?? 500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error.message }));
+        }
+      },
+    },
+    // 删除附件（发送失败或用户移除 chip 时调用）。
+    "/api/attachments/delete": {
+      method: "POST",
+      async handler(req, res) {
+        const { conversationId, path } = await readBody(req);
+        try {
+          const conversation = conversationId ? await harness.conversation(String(conversationId), context) : undefined;
+          const doc = conversation ? await harness.snapshot(AgentDoc, conversation.id, context).catch(() => undefined) : undefined;
+          if (!doc?.cwd) {
+            res.writeHead(404, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ error: "会话不存在" }));
+          }
+          await deleteAttachment(doc.cwd, path);
+          sendJson(res, 200, { ok: true });
+        } catch (error) {
+          res.writeHead(error.status ?? 500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error.message }));
+        }
+      },
+    },
+    // 引导队列只读接口（票 #312 AC-1/AC-2）：按会话返回引导（steer）队列，
+    // 按 submissionId 升序（即发送顺序）；会话不存在 → 404。
+    "/api/steering-queue": {
+      method: "GET",
+      async handler(req, res) {
+        const params = queryOf(req);
+        const conversationId = params.get("conversationId");
+        const conversation = conversationId ? await harness.conversation(String(conversationId), context) : undefined;
+        if (!conversation) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "会话不存在" }));
+        }
+        const queue = await steeringQueueOf(harness, context, Number(conversation.id));
+        sendJson(res, 200, { ok: true, queue });
+      },
+    },
+    // 引导撤回接口（票 #312 AC-3）：对 queued 的引导调 durable 撤回；
+    // placed → already_placed，不存在 → not_found，已结算 → settled，都不抛 500。
+    "/api/steering-queue/abort": {
+      method: "POST",
+      async handler(req, res) {
+        const { conversationId, submissionId } = await readBody(req);
+        const id = Number(submissionId);
+        if (!Number.isSafeInteger(id) || id <= 0) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "缺少或非法的 submissionId" }));
+        }
+        const numericConversationId =
+          conversationId == null || conversationId === "" ? undefined : Number(conversationId);
+        if (numericConversationId !== undefined && (!Number.isSafeInteger(numericConversationId) || numericConversationId <= 0)) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "conversationId 无效" }));
+        }
+        const result = await harness.abortSubmission(id, context, numericConversationId);
+        if (result === "aborted") forgetSteer(id);
+        sendJson(res, 200, { ok: true, result });
+      },
+    },
+    // 终止会话：中止当前运行（跨后台边界，撤回排队中的输入）。
+    "/api/abort": {
+      method: "POST",
+      async handler(req, res) {
+        const { conversationId } = await readBody(req);
+        const conversation = conversationId ? await harness.conversation(String(conversationId), context) : undefined;
+        if (!conversation) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "会话不存在" }));
+        }
+        await conversation.abort(context, { background: true }).catch(() => {});
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      },
+    },
+    // 重命名会话（只改显示名，不动角色/项目归属）。
+    // 历史会话按需查询（票 #167 AC-3 接口契约）：快照/SSE 只带「活跃 + 最近 N 条」，
+    // 其余会话由客户端按当前选中 actor 用游标分页拉取。只读，不写任何会话数据。
+    "/api/conversations/query": {
+      method: "GET",
+      async handler(req, res) {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const project = url.searchParams.get("project") || null;
+        const actorType = url.searchParams.get("actorType") || null;
+        const agentPath = url.searchParams.get("agentPath") || null;
+        const cursor = url.searchParams.get("cursor");
+        const limit = url.searchParams.get("limit");
+        try {
+          const result = await queryConversationSummaries(harness, { project, actorType, agentPath, cursor, limit });
+          sendJson(res, 200, result);
+        } catch (error) {
+          sendJson(res, 500, { error: error?.message ?? String(error) });
+        }
+      },
+    },
+    "/api/conversation/rename": {
+      method: "POST",
+      async handler(req, res) {
+        const { conversationId, title } = await readBody(req);
+        const id = conversationId ? String(conversationId) : undefined;
+        const value = String(title ?? "").trim();
+        if (!id || !value) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "缺少 conversationId 或名称" }));
+        }
+        if (value.length > 120) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "名称过长（最多 120 字符）" }));
+        }
+        // 前端拿到的会话 id 是字符串（/api/conversations 返回 String(conv.id)），
+        // 但存储层 document 的 owner 必须是 number —— 传字符串会被 pi-durable
+        // 的 ownerId() 判为非法直接抛 TypeError。
+        const numericId = Number(id);
+        if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "conversationId 无效" }));
+        }
+        const conversation = await harness.conversation(numericId, context);
+        // ADR 0016（票 #184 AC-3）：待销毁会话不提供任何写入口（无恢复/复活路径）。
+        if (!conversation || (await isConversationPendingDestroy(numericId))) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "会话不存在" }));
+        }
+        await harness.commit((tx) => setConversationMeta(tx, numericId, { title: value }), context);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, title: value }));
+      },
+    },
+    // 页面为当前助理或 Agent 新建独立持久会话。
+    "/api/role-conversations": {
+      method: "POST",
+      async handler(req, res) {
+        const { project, actorType, actorName } = await readBody(req);
+        if (!project || !(await listProjects()).includes(project)) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "项目不存在" }));
+        }
+        try {
+          const conversationId = await createRoleConversation(harness, project, actorType, actorName);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, conversationId }));
+        } catch (error) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error.message }));
+        }
+      },
+    },
+  };
+}

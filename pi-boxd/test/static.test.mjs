@@ -127,7 +127,8 @@ test("agent 目录改为按需 API，不再随快照推送", async () => {
   const fs = await import("node:fs/promises");
   const harnessSrc = await fs.readFile("src/harness.mjs", "utf8");
   assert.ok(!harnessSrc.includes("agentCatalogByProject"), "快照不应再构建 agentCatalogByProject");
-  const routesSrc = await fs.readFile("src/routes.mjs", "utf8");
+  // 票 #481：路由按职责拆分，catalog 接口现位于 routes-agents.mjs（仅调整读取路径，断言不变）。
+  const routesSrc = await fs.readFile("src/routes-agents.mjs", "utf8");
   assert.ok(routesSrc.includes('"/api/agents/catalog"'), "应保留按需 catalog 接口");
 });
 
