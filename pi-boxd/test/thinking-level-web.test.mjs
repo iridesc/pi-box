@@ -132,7 +132,7 @@ test("AC-2/AC-3：保存来源时 models[] 条目带 thinkingLevel，内置来�
 });
 
 test("AC-4：两个配置页都在「模型」行下方创建思考等级下拉", () => {
-  for (const name of ["openAssistantEditor", "openAgentEditor"]) {
+  for (const name of ["buildAssistantEditor", "buildAgentEditor"]) {
     const editor = sliceFunction(src, name);
     const modelRow = editor.indexOf('formRow("模型", modelSelect)');
     const thinking = editor.indexOf("appendThinkingLevelSection(container, {");
@@ -145,7 +145,7 @@ test("AC-4：两个配置页都在「模型」行下方创建思考等级下拉"
 });
 
 test("AC-5：两个配置页保存时把 thinkingLevel 随 POST body 提交（跟随默认 = null）", () => {
-  for (const name of ["openAssistantEditor", "openAgentEditor"]) {
+  for (const name of ["buildAssistantEditor", "buildAgentEditor"]) {
     const editor = sliceFunction(src, name);
     assert.ok(
       editor.includes("thinkingLevel: thinkingLevelForm ? thinkingLevelForm.value() : null"),

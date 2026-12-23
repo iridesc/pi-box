@@ -4,6 +4,7 @@ import { REPORT_CACHE_TTL, expandedReportGroups, render, reportGroupsCache, repo
 import { markdownBlock } from "./conversation-body.js";
 import { appendTreeGuides, treeRowPadding } from "./files.js";
 import { el, state } from "./snapshot.js";
+import { claimModal, releaseModal } from "./modal-guard.js";
 
 // 展开左栏内联树时的互斥回调（票 #444 返工 F-5）：与 files.js 同形，注册方在 tree.js。
 let onTreeExpand = null;
@@ -740,6 +741,9 @@ function invalidateReportCaches(project) {
  * 可见性切换是唯一需要二次确认的操作：转公开前先跑敏感扫描并逐项展示。
  */
 function openReportGroupEditor({ project, group = null }) {
+  // 票 #473（AC-1）：同一入口（同组 / 新建）已打开时忽略重复点击。
+  const key = `report-group:${project}:${group?.name ?? "new"}`;
+  if (!claimModal(key)) return;
   const isCreate = !group;
   const overlay = el("div", "drawer-submodal-backdrop");
   const modal = el("div", "drawer-submodal report-group-modal");
@@ -835,7 +839,7 @@ function openReportGroupEditor({ project, group = null }) {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error ?? "操作失败");
         invalidateReportCaches(project);
-        overlay.remove();
+        close();
         render();
         if (target === "public" && data.group.publicSlug) {
           alert(`已公开。链接：\n${location.origin}/r/${data.group.publicSlug}`);
@@ -869,9 +873,11 @@ function openReportGroupEditor({ project, group = null }) {
   modal.appendChild(status);
 
   const actions = el("div", "form-actions");
+  // 所有关闭路径（取消 / 遮罩 / 保存或删除成功）统一走 close，确保释放防重入口。
+  const close = () => { releaseModal(key); overlay.remove(); };
   const cancel = el("button", "btn-secondary", "取消");
   cancel.type = "button";
-  cancel.onclick = () => overlay.remove();
+  cancel.onclick = close;
 
   const submit = el("button", "", isCreate ? "创建" : "保存");
   submit.type = "button";
@@ -908,7 +914,7 @@ function openReportGroupEditor({ project, group = null }) {
         if (!res.ok) throw new Error(data.error ?? "保存失败");
       }
       invalidateReportCaches(project);
-      overlay.remove();
+      close();
       render();
     } catch (error) {
       status.textContent = error.message;
@@ -924,17 +930,22 @@ function openReportGroupEditor({ project, group = null }) {
     remove.onclick = async () => {
       const ok = confirm(`删除报告组「${group.name}」及其全部 ${group.reportCount} 份报告？此操作不可恢复。`);
       if (!ok) return;
+      // 票 #473（AC-3）：删除请求在途期间 disable + 文案变化。
+      remove.disabled = true;
+      remove.textContent = "删除中…";
       try {
         const res = await fetch(`/api/reports/group?${new URLSearchParams({ project, group: group.slug })}`, { method: "DELETE" });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error ?? "删除失败");
         invalidateReportCaches(project);
         expandedReportGroups.delete(`${project}/${group.slug}`);
-        overlay.remove();
+        close();
         render();
       } catch (error) {
         status.textContent = error.message;
         status.className = "form-status error";
+        remove.disabled = false;
+        remove.textContent = "删除报告组";
       }
     };
     // 危险操作放最左，和「保存」隔开，避免误点
@@ -944,7 +955,7 @@ function openReportGroupEditor({ project, group = null }) {
   modal.appendChild(actions);
   overlay.appendChild(modal);
   overlay.onclick = (event) => {
-    if (event.target === overlay) overlay.remove();
+    if (event.target === overlay) close();
   };
   document.body.appendChild(overlay);
   nameInput.focus();

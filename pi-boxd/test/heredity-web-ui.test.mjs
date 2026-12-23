@@ -22,7 +22,7 @@ test("AC-1/AC-2：parseHeredityLines 按行拆分、去首尾空白、忽略空�
 });
 
 test("AC-1（票 #431 合并后）：遗传提示词编辑框并入「💬 提示词」模块，按 asst.heredity 一行一条初始化", () => {
-  const segment = sliceFunction(source, "openAssistantEditor");
+  const segment = sliceFunction(source, "buildAssistantEditor");
   assert.ok(!segment.includes('id: "heredity"'), "遗传提示词不再是独立 section（#431 合并）");
   assert.match(segment, /label: "💬 提示词"/, "heredity 编辑框位于「💬 提示词」模块");
   assert.match(segment, /heredityInput\.value = \(asst\.heredity \?\? \[\]\)\.join\("\\n"\)/,
@@ -30,7 +30,7 @@ test("AC-1（票 #431 合并后）：遗传提示词编辑框并入「💬 提�
 });
 
 test("AC-2/AC-5：助理保存 payload 带 heredity（按行拆分）；400 分支回显后端消息且不关弹窗", () => {
-  const segment = sliceFunction(source, "openAssistantEditor");
+  const segment = sliceFunction(source, "buildAssistantEditor");
   assert.match(segment, /heredity: parseHeredityLines\(heredityInput\.value\)/,
     "POST /api/assistant body 带 heredity 字段（一行一条拆分后的数组；空数组 = 清空语义）");
   const okBranch = segment.indexOf("if (!res.ok)");

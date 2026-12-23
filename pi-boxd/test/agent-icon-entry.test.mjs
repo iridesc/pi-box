@@ -19,7 +19,8 @@ import { WEB_DIR, loadFrontendSource, sliceFunction } from "./frontend-source.mj
 const source = await loadFrontendSource();
 const treeSrc = await readFile(join(WEB_DIR, "js", "tree.js"), "utf8");
 
-const editorSrc = sliceFunction(source, "openAgentEditor");
+// 票 #473：编辑器主体拆到 buildAgentEditor（openAgentEditor 是防重入薄入口），静态断言改切主体。
+const editorSrc = sliceFunction(source, "buildAgentEditor");
 
 // renderAgentNode 是箭头函数（const renderAgentNode = ...），sliceFunction 不适用；
 // 按标记切出它的源码段（定义起 → 首个根的渲染循环前）。

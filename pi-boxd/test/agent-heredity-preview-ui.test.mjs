@@ -12,7 +12,7 @@ const source = await loadFrontendSource();
 // ── AC-1：合并为一个「提示词」模块，独立遗传/生效链模块不再存在 ─────────────
 
 test("AC-1：agent 编辑器不再有独立「🔗 遗传提示词」「🔗 当前生效链」模块", () => {
-  const segment = sliceFunction(source, "openAgentEditor");
+  const segment = sliceFunction(source, "buildAgentEditor");
   assert.ok(!segment.includes('id: "heredity"'), "遗传提示词编辑不再是独立 section");
   assert.ok(!segment.includes('id: "heredity-preview"'), "当前生效链 section 已删除");
   assert.ok(!segment.includes('label: "🔗 遗传提示词"'), "导航里没有独立的遗传提示词入口");
@@ -21,14 +21,14 @@ test("AC-1：agent 编辑器不再有独立「🔗 遗传提示词」「🔗 当
 });
 
 test("AC-1：助理编辑器同样合并，无独立遗传提示词模块", () => {
-  const segment = sliceFunction(source, "openAssistantEditor");
+  const segment = sliceFunction(source, "buildAssistantEditor");
   assert.ok(!segment.includes('id: "heredity"'), "助理编辑器遗传提示词不再是独立 section");
   assert.ok(!segment.includes('label: "🔗 遗传提示词"'), "助理导航里没有独立的遗传提示词入口");
   assert.match(segment, /label: "💬 提示词"/, "助理只保留一个「💬 提示词」模块");
 });
 
 test("AC-1：合并模块自上而下三个文本框（上级 → 下级传播 → 角色）", () => {
-  for (const fn of ["openAgentEditor", "openAssistantEditor"]) {
+  for (const fn of ["buildAgentEditor", "buildAssistantEditor"]) {
     const segment = sliceFunction(source, fn);
     const upstreamAt = segment.indexOf("appendUpstreamHeredityBox(container");
     const heredityAt = segment.indexOf("container.appendChild(heredityInput)");
@@ -82,13 +82,13 @@ test("AC-2：上级框文本保留来源（[来源] 前缀，外→内），不�
 // ── AC-5：助理编辑器不传 path（后端允许缺省） ───────────────────────────────
 
 test("AC-5：助理编辑器以上级链取数不传 path（等价 agentPath:null）", () => {
-  const segment = sliceFunction(source, "openAssistantEditor");
+  const segment = sliceFunction(source, "buildAssistantEditor");
   assert.match(segment, /appendUpstreamHeredityBox\(container, \{ project: proj, path: null, excludeSelf: true \}\)/,
     "助理编辑器 path:null + 排除 self（项目助理层=自己）");
 });
 
 test("AC-5/AC-6：agent 编辑器按自身路径拉链并排除 self；新建 Agent 用上级路径整条作上级", () => {
-  const segment = sliceFunction(source, "openAgentEditor");
+  const segment = sliceFunction(source, "buildAgentEditor");
   assert.match(segment, /existing\?\.path\s*\n?\s*\? \{ path: existing\.path, excludeSelf: true \}/,
     "已落盘 Agent：按自身路径拉取并排除 self 层");
   assert.match(segment, /currentParent\s*\n?\s*\? \{ path: currentParent, excludeSelf: false \}/,
@@ -108,17 +108,17 @@ test("AC-5：预览组件只发 GET 请求，不写回任何字段", () => {
 // ── AC-7：保存仍提交 heredity + instructions，字段不变 ──────────────────────
 
 test("AC-7：两套编辑器保存仍提交 heredity（按行拆分）与 instructions", () => {
-  const agentSegment = sliceFunction(source, "openAgentEditor");
+  const agentSegment = sliceFunction(source, "buildAgentEditor");
   assert.match(agentSegment, /heredity: parseHeredityLines\(heredityInput\.value\)/);
   assert.match(agentSegment, /instructions: prompt/);
-  const asstSegment = sliceFunction(source, "openAssistantEditor");
+  const asstSegment = sliceFunction(source, "buildAssistantEditor");
   assert.match(asstSegment, /heredity: parseHeredityLines\(heredityInput\.value\)/);
   assert.match(asstSegment, /instructions: prompt/);
 });
 
 test("回归：弹窗各 section id 唯一（合并后不互相覆盖）", () => {
   // openSectionedModal 用 section.id 做 Map 键切换 tab；重复 id 会让前一个 tab 永远无法显示。
-  for (const fn of ["openAgentEditor", "openAssistantEditor"]) {
+  for (const fn of ["buildAgentEditor", "buildAssistantEditor"]) {
     const anchor = source.indexOf(`function ${fn}(`);
     const end = source.indexOf("openSectionedModal(", anchor);
     const segment = source.slice(anchor, end);

@@ -4,6 +4,7 @@ import { actorStatusDotPresentation, assistantDisplayNameFor, expandedProjects, 
 import { appendTreeGuides, fileBrowser, fileTreeCollapsed, fileTreeRootOps, renderFileTreeInline, setFileTreeCollapsed, setTreeExpandHook as setFileTreeExpandHook, toggleInlineFileTree, treeRowPadding } from "./files.js";
 import { reportBrowser, renderReportTreeInline, reportTreeCollapsed, setReportTreeCollapsed, setTreeExpandHook as setReportTreeExpandHook, toggleInlineReportTree } from "./reports.js";
 import { openAgentEditor, openAssistantEditor } from "./settings.js";
+import { claimModal, releaseModal } from "./modal-guard.js";
 import { agentsCache, el, state } from "./snapshot.js";
 
 // 票 #444 返工（F-5）：左栏两棵内联树互斥 —— 展开其中一棵就收起另一棵。
@@ -303,8 +304,11 @@ export async function saveEntityIcon({ kind, project, name, scope, icon }) {
   }
 }
 
-/** emoji 选择器弹层。onPick(emoji|null) 由调用方决定保存到哪个实体。 */
+/** emoji 选择器弹层。onPick(emoji|null) 由调用方决定保存到哪个实体。
+ *  票 #473（AC-1）：同一标题的 picker 已打开时忽略重复点击。 */
 export function openIconPicker({ title, current, onPick }) {
+  const key = `icon-picker:${title || "选择图标"}`;
+  if (!claimModal(key)) return;
   const overlay = el("div", "drawer-submodal-backdrop icon-picker-backdrop");
   const modal = el("div", "drawer-submodal icon-picker-modal");
   modal.setAttribute("role", "dialog");
@@ -337,18 +341,20 @@ export function openIconPicker({ title, current, onPick }) {
   modal.appendChild(gridWrap);
 
   const actions = el("div", "form-actions");
+  // 所有关闭路径（关闭按钮 / 提交 / Esc / 遮罩）统一走 close，确保释放防重入口。
+  const close = () => { releaseModal(key); overlay.remove(); };
   const reset = el("button", "btn-secondary", "恢复默认");
   reset.type = "button";
   reset.onclick = () => commit(null);
-  const close = el("button", "btn-secondary", "关闭");
-  close.type = "button";
-  close.onclick = () => overlay.remove();
-  actions.append(reset, close);
+  const closeBtn = el("button", "btn-secondary", "关闭");
+  closeBtn.type = "button";
+  closeBtn.onclick = close;
+  actions.append(reset, closeBtn);
   modal.appendChild(actions);
 
   const commit = async (emoji) => {
     const value = emoji === null ? null : Array.from(String(emoji).trim()).slice(0, ICON_MAX_POINTS).join("") || null;
-    overlay.remove();
+    close();
     try {
       await onPick(value);
       render();
@@ -363,12 +369,12 @@ export function openIconPicker({ title, current, onPick }) {
       const value = input.value.trim();
       if (value) commit(value);
     } else if (event.key === "Escape") {
-      overlay.remove();
+      close();
     }
   };
 
   overlay.onclick = (event) => {
-    if (event.target === overlay) overlay.remove();
+    if (event.target === overlay) close();
   };
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
