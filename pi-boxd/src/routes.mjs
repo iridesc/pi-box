@@ -15,8 +15,8 @@ import { PROVIDER_LIST, getAllProviderModels, validateSourceEntry, isBuiltinProv
 // 票 #205：/api/settings 的 retry 读写校验复用票 #203 的单一事实源。
 import { parseMaxRetries, maxRetriesFromConfig } from "./retry-backoff.mjs";
 import { canonicalAgentPath, normalizeAgentPath } from "./agent-paths.mjs";
+import { buildHeredityChain, loadSystemHeredity, saveSystemHeredity } from "./heredity.mjs";
 import { listProjects, listAgents, listAgentTree, listAgentCatalog, loadAssistant, saveAgentWithRollback, planAgentDeletion, deleteAgentSubtree, saveAssistantFile, renameAssistant, assistantInstructions, resolveAgentModel, validateAgentCandidate, resolveAssistantTools, validateAgentConfig, validateModelRef, toolCatalog, mcpCatalog, ensureSkillReadTool, loadProjectIcon, saveProjectIcon, setAssistantIcon, setAgentIcon, normalizeIcon, normalizeCompactionInput, normalizeHeredity, normalizeThinkingLevel, resolveThinkingLevel, DEFAULT_COMPACTION, compactionForModel, META_ASSISTANT_REQUIRED_TOOLS } from "./agents.mjs";
-import { loadSystemHeredity, saveSystemHeredity } from "./heredity.mjs";
 import { createRoleConversation, renameAgentReferences, syncAfterConfigChange, syncAllConfig } from "./harness.mjs";
 import { conversationContextSummary, queryConversationSummaries } from "./box-snapshot.mjs";
 import { modelGateOf } from "./model-gate-handle.mjs";
@@ -1300,6 +1300,33 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: error.message }));
         }
+      },
+    },
+    // 票 #390：只读「当前生效链」预览。链的计算与运行时注入完全同源
+    //（subagent-extension 的 agent-heredity section 同样调用
+    // buildHeredityChain({ projectName, agentPath })），因此预览即所见即所注入。
+    // 只读端点：不写任何字段、不改变保存行为。
+    "/api/agents/heredity-preview": {
+      method: "GET",
+      async handler(req, res) {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const project = url.searchParams.get("project");
+        const agentPath = url.searchParams.get("path");
+        if (!project || !agentPath) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "缺少 project / path 参数" }));
+        }
+        try {
+          // 路径合法性与读/写同一处口径（agent-paths.mjs），非法路径在拼链前报错。
+          canonicalAgentPath(agentPath);
+        } catch (error) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: error.message }));
+        }
+        // 只含有条目的层，外→内有序；全空返回 []（前端据此显示空态文案）。
+        const chain = await buildHeredityChain({ projectName: project, agentPath });
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ project, path: agentPath, chain }));
       },
     },
     // 助理授权页目录（全局 Agent 库已废除，票 #156：global 恒为空数组）。
