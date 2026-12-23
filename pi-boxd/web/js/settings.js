@@ -3254,12 +3254,15 @@ function appendBackupSection(panel, maintenanceConfig) {
   sec.appendChild(daysRow);
 
   const configStatus = el("div", "form-status");
-  const saveConfig = async (patch) => {
+  // 每次保存都提交完整配置：POST /api/backups/config 会先 normalizeBackupConfig(input)
+  // 再深合并，缺字段会被填成默认值 —— 只发单字段会静默重置另一个字段（票 #450 F-1）。
+  const saveConfig = async () => {
+    const payload = { enabled: enabled.checked, retentionDays: Number(days.value) };
     try {
       const response = await fetch("/api/backups/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
+        body: JSON.stringify(payload),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "未知错误");
@@ -3270,8 +3273,8 @@ function appendBackupSection(panel, maintenanceConfig) {
       configStatus.textContent = `❌ 保存失败：${error.message}`;
     }
   };
-  enabled.onchange = () => saveConfig({ enabled: enabled.checked });
-  days.onchange = () => saveConfig({ retentionDays: Number(days.value) });
+  enabled.onchange = () => saveConfig();
+  days.onchange = () => saveConfig();
   sec.appendChild(configStatus);
 
   // 手动备份按钮 + 状态反馈。

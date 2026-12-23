@@ -10,10 +10,33 @@
 // - AC-5：手动备份只 POST /api/backups，不触发 /api/maintenance/* （不重启）
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
+
+// 隔离数据目录（后端的 /api/backups/config 用例真跑 routes.mjs，会读写 backup.json）：
+// 必须在动态 import 之前设置 env（paths.mjs 在 import 时固化）。
+const ISOLATION_ROOT = await mkdtemp(join(tmpdir(), "pibox-backup-ui-"));
+process.env.PI_BOX_WORKSPACE = join(ISOLATION_ROOT, "workspace");
+process.env.PI_BOX_PROJECTS_DIR = join(ISOLATION_ROOT, "workspace");
+process.env.PI_BOX_META_DIR = join(ISOLATION_ROOT, "meta");
+process.env.PI_BOXD_DATA_DIR = join(ISOLATION_ROOT, "data");
+process.env.PI_BOX_USER_SKILLS_DIR = join(ISOLATION_ROOT, "skills-user");
+process.env.PI_BOX_BUILTIN_SKILLS_DIR = join(ISOLATION_ROOT, "skills-builtin");
+process.env.PI_BOX_MCP_CONFIG = join(ISOLATION_ROOT, "mcp.json");
+await mkdir(join(ISOLATION_ROOT, "workspace"), { recursive: true });
+await mkdir(join(ISOLATION_ROOT, "meta"), { recursive: true });
+if (!process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())
+    || process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd")) {
+  console.error("DATA_DIR 未隔离，拒绝执行");
+  process.exit(1);
+}
+
+test.after(async () => {
+  await rm(ISOLATION_ROOT, { recursive: true, force: true });
+});
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = join(dirname(TEST_DIR), "web");
@@ -303,7 +326,7 @@ test("AC-2：enabled 开关与 retentionDays 从 GET /api/backups 的 config 初
   assert.equal(numbers[0].value, "30");
 });
 
-test("AC-2：勾选/改天数 → POST /api/backups/config（即时保存）", async () => {
+test("AC-2：勾选/改天数 → POST /api/backups/config（即时保存，且每次提交完整配置）", async () => {
   const { section, calls } = makeRuntime({ fetchImpl: defaultFetch() });
   await flush();
   const checkbox = walk(section).find((n) => n.tagName === "input" && n.type === "checkbox");
@@ -316,8 +339,10 @@ test("AC-2：勾选/改天数 → POST /api/backups/config（即时保存）", a
   await flush();
   const posts = calls.filter((c) => c.url === "/api/backups/config" && c.method === "POST");
   assert.equal(posts.length, 2);
-  assert.deepEqual(JSON.parse(posts[0].body), { enabled: false });
-  assert.deepEqual(JSON.parse(posts[1].body), { retentionDays: 0 });
+  // 两次都带齐 enabled + retentionDays：后端 normalizeBackupConfig 会把缺省字段填成默认值，
+  // 单字段提交会静默重置另一个字段（票 #450 F-1）。
+  assert.deepEqual(JSON.parse(posts[0].body), { enabled: false, retentionDays: 7 });
+  assert.deepEqual(JSON.parse(posts[1].body), { enabled: false, retentionDays: 0 });
   assert.match(section.textContent, /已保存/);
 });
 
@@ -338,4 +363,84 @@ test("AC-3：只读展示维护时间；备份 section 不读写 autoBackupAt，
   assert.equal(walk(section).filter((n) => /autoBackupAt/.test(JSON.stringify(n._attrs ?? {}))).length, 0);
   // 整个 settings.js 里除了维护自身的时间输入，不再出现 autoBackupAt。
   assert.equal(settingsSrc.includes("autoBackupAt"), false, "前端不得再出现 autoBackupAt");
+});
+
+// ── AC-2 / F-1 回归：前端保存不静默重置另一个字段（真跑后端 /api/backups/config） ──────
+//
+// 后端 POST /api/backups/config 会先 normalizeBackupConfig(input) 再深合并保存：缺省字段被填成
+// 默认值。所以前端必须每次提交完整 { enabled, retentionDays }；这里把「渲染出来的真实请求」
+// 打到真实路由（routes.mjs 的 /api/backups/config handler），再读回最终配置断言两个字段都在。
+const { buildExtraRoutes } = await import("../src/routes.mjs");
+const { loadBackupConfig } = await import("../src/backup.mjs");
+
+/** 用假 req/res 调真实路由 handler（不监听端口）。 */
+async function callBackupConfigRoute(body) {
+  const routes = buildExtraRoutes(null, null, null);
+  const route = routes["/api/backups/config"];
+  assert.ok(route, "应注册 /api/backups/config 路由");
+  const methods = Array.isArray(route.methods) ? route.methods : [route.method];
+  assert.ok(methods.includes("POST"), "路由应支持 POST");
+  let status = 0;
+  let text = "";
+  const req = {
+    method: "POST",
+    url: "/api/backups/config",
+    headers: { host: "x" },
+    async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)); },
+  };
+  const res = {
+    headersSent: false,
+    writableEnded: false,
+    writeHead(code) { status = code; this.headersSent = true; return this; },
+    end(chunk) { if (chunk !== undefined) text += chunk; this.writableEnded = true; return this; },
+  };
+  await route.handler(req, res);
+  return { status, body: text ? JSON.parse(text) : null };
+}
+
+test("AC-2/F-1：把保留天数改成 30 后再勾掉「启用自动备份」，retentionDays 不被重置", async () => {
+  const { section, calls } = makeRuntime({ fetchImpl: defaultFetch() });
+  await flush();
+  const checkbox = walk(section).find((n) => n.tagName === "input" && n.type === "checkbox");
+  const days = walk(section).find((n) => n.tagName === "input" && n.type === "number");
+
+  // 1) 用户把保留天数改成 30 → 前端发真实请求 → 打到真实后端路由。
+  days.value = "30";
+  days.change();
+  await flush();
+  // 2) 再把「启用自动备份」勾掉。
+  checkbox.checked = false;
+  checkbox.change();
+  await flush();
+
+  const posts = calls.filter((c) => c.url === "/api/backups/config" && c.method === "POST");
+  assert.equal(posts.length, 2, "两次改动各保存一次");
+  let last = null;
+  for (const post of posts) {
+    const result = await callBackupConfigRoute(JSON.parse(post.body));
+    assert.equal(result.status, 200, `真实后端应 200，实际 ${result.status}`);
+    last = result.body.config;
+  }
+  assert.deepEqual(
+    { enabled: last.enabled, retentionDays: last.retentionDays },
+    { enabled: false, retentionDays: 30 },
+    "保存 enabled 不得把 retentionDays 打回默认 7",
+  );
+  // 落盘（backup.json）口径与接口返回一致。
+  const persisted = await loadBackupConfig();
+  assert.deepEqual(
+    { enabled: persisted.enabled, retentionDays: persisted.retentionDays },
+    { enabled: false, retentionDays: 30 },
+    "backup.json 里两个字段都在",
+  );
+});
+
+test("AC-2/F-1：原始「单字段提交」的后果被锁住（后端 normalize 填默认值），说明前端为何必须提交完整配置", async () => {
+  // 先存一个非默认值。
+  await callBackupConfigRoute({ enabled: true, retentionDays: 30 });
+  assert.equal((await loadBackupConfig()).retentionDays, 30);
+  // 单字段提交 enabled（上一版前端的做法）→ retentionDays 被打回默认 7（后端语义，out of scope 不改）。
+  const single = await callBackupConfigRoute({ enabled: false });
+  assert.equal(single.body.config.enabled, false);
+  assert.equal(single.body.config.retentionDays, 7, "后端单字段提交会重置另一个字段（F-1 根因）");
 });
