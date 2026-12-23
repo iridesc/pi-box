@@ -15,7 +15,6 @@
     <h1 class="sse-ok" title="SSE 已连接（15 秒一次心跳）">pi-box</h1>
     <div id="active-agent-strip" class="active-agent-strip hidden" role="group" aria-label="活跃 Agent" title="活跃 Agent"></div>
     <button id="open-settings" title="系统设置（模型 / Skills / MCP / 系统）">⚙ 设置</button>
-    <button id="logout-btn" title="退出登录（清除会话并回到登录页）">退出登录</button>
   </header>
 
   <!-- 维护横幅（票 #188 AC-1/AC-3）：快照带维护标记时显示，维护结束后自动隐藏 -->
@@ -54,6 +53,9 @@
           <button class="drawer-nav-item" data-tab="mcp" type="button">🔌 MCP</button>
           <button class="drawer-nav-item" data-tab="maintenance" type="button">🧰 系统维护</button>
           <button class="drawer-nav-item" data-tab="system" type="button">⚙ 系统</button>
+          <!-- 票 #445：退出登录是整弹窗级操作，常驻导航底部（在 6 个 tab 之后）。
+               刻意不带 drawer-nav-item class，避免被 tab 切换逻辑当成 tab 处理。 -->
+          <button id="logout-btn" type="button" title="退出登录（清除会话并回到登录页）">退出登录</button>
         </nav>
         <section id="drawer-content" class="drawer-content">
           <!-- 模型 Tab：左侧提供商树（提供商 → 模型）+ 右侧详情 -->
