@@ -1336,9 +1336,11 @@ for (const btn of document.querySelectorAll(".drawer-nav-item")) {
  * sections: [{ id, label, render(container) }]，render 可以是异步的（内容稍后补进容器）。
  * releaseKey（票 #473）：传入时，任何关闭路径（× / 遮罩 / Esc / 调用方 close）
  * 都会释放该防重入口 key，保证关掉后可再次打开。
+ * onClose（票 #475 AC-4）：任何关闭路径在 remove + release 之后回调（可缺省），
+ * 调用方用它做关闭后的副作用（如项目设置关闭后 refresh）。
  * 返回 { overlay, modal, foot, show, close }：foot 用来放取消 / 保存等常驻操作按钮。
  */
-function openSectionedModal({ title, sections, releaseKey = null }) {
+export function openSectionedModal({ title, sections, releaseKey = null, onClose = null }) {
   const overlay = el("div", "drawer-submodal-backdrop");
   const modal = el("div", "modal-content modal-settings sectioned-modal");
   modal.setAttribute("role", "dialog");
@@ -1372,7 +1374,11 @@ function openSectionedModal({ title, sections, releaseKey = null }) {
   const foot = el("div", "sectioned-modal-foot");
   modal.appendChild(foot);
 
-  const close = () => { overlay.remove(); if (releaseKey) releaseModal(releaseKey); };
+  const close = () => {
+    overlay.remove();
+    if (releaseKey) releaseModal(releaseKey);
+    if (onClose) onClose();
+  };
   closeBtn.onclick = close;
   overlay.onclick = (event) => { if (event.target === overlay) close(); };
   // Esc 关闭当前弹窗：监听放在 modal 上并阻止冒泡，避免连带关掉底层的系统设置。
