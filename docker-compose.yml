@@ -7,7 +7,7 @@ services:
       # pi-boxd 管理台：127.0.0.1:8790 → 容器 8790
       - "127.0.0.1:8790:8790"
     volumes:
-      # 工作区：项目文件、项目/全局 Agent 与项目定时任务配置
+      # 工作区：项目文件与项目定时任务配置
       - ./workspace:/workspace
       # 应用 HOME：Durable SQLite、模型/MCP 配置、用户 Skills 与会话数据
       - ./agent-home:/home/agent

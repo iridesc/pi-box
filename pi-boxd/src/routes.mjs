@@ -2253,7 +2253,6 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           paths: {
             workspace: PROJECTS_DIR,
             dataDir: DATA_DIR,
-            globalAgents: join(PROJECTS_DIR, ".pi-box", "agents"),
             userSkills: USER_SKILLS_DIR,
             mcp: "/home/agent/.pi/agent/mcp.json",
           },

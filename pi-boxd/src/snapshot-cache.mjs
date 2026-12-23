@@ -66,8 +66,6 @@ export async function buildStaticBlocks() {
     agents: {
       agentsByProject,
       metaAgents: await listAgentTree(META_PROJECT),
-      // 全局 Agent 库已废除（票 #156 / spec #153）。
-      globalAgents: [],
     },
     assistants: { assistantByProject },
     icons: { projectIcons },

@@ -237,7 +237,6 @@ const FIXTURE = {
     "demo": []
   },
   "projectIcons": {},
-  "globalAgents": [],
   "metaAgents": [],
   "assistantByProject": {
     "meta": {
@@ -328,7 +327,7 @@ const FIXTURE = {
   ],
   "mcpCatalog": [],
   "staticVersions": {
-    "agents": "db935ef1390df1fa",
+    "agents": "dd6bfe751df870dc",
     "assistants": "027262b40ad49283",
     "icons": "5d12e3e569e4d2a8",
     "schedules": "edfe813e2fdc6634",

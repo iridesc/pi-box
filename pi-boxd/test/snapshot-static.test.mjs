@@ -145,7 +145,7 @@ test("boxSnapshot 兼容包装：旧字段布局 + staticVersions（/api/state �
   for (const field of [
     "conversations", "taskGraph", "model", "hasKey", "projects", "metaProject", "metaDir",
     "agentsStatus", "assistantStatus", "agentsByProject", "assistantByProject", "projectIcons",
-    "schedulesByProject", "globalAgents", "metaAgents", "availableTools", "toolCatalog", "mcpCatalog",
+    "schedulesByProject", "metaAgents", "availableTools", "toolCatalog", "mcpCatalog",
     "staticVersions",
   ]) {
     assert.ok(field in snapshot, `快照应包含字段 ${field}`);
