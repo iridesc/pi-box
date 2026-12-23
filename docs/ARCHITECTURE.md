@@ -43,14 +43,15 @@ startCleanupScheduler()
 createWebServer({harness, context, getSnapshot, createConversation, extraRoutes, webDir})
 installStaticOptimizer(server)    gzip + ETag + 缓存头（静态资源）
 installApiCompression(server)     API 响应按 Accept-Encoding gzip（JSON/文本，SSE 排除）
-installReportPages(server)        /reports 与公开报告 /r/*
-installBasicAuth(server, {exempt: isPublicReportRequest})
+installReportPages(server)        /reports 与公开报告 /r/*（认证外侧）
+installSessionAuth(server, {exempt: isPublicReportRequest})   服务端会话 cookie 认证 + 退出登录 POST /api/auth/logout（auth.mjs，ADR 0031）
+installLoginRoutes(server)        /login 登录页与 POST /api/auth/login（auth.mjs；装在 installSessionAuth 之后 = 监听器最外层）
 server.listen(PORT)
 ```
 
 两条关键事实：
 
-- **中间件顺序有意义。** 静态优化装在认证内侧（认证仍覆盖静态资源）。API 压缩装在静态优化之后（静态层直接命中就结束，不重复压）、认证之前。报告页必须装在 basicAuth **之前**，否则豁免后的请求还要再穿一层。
+- **中间件顺序有意义。** 静态优化装在认证内侧（认证仍覆盖静态资源）。API 压缩装在静态优化之后（静态层直接命中就结束，不重复压）、认证之前。登录页与登录端点必须装在 `installSessionAuth` **之后**（= 监听器最外层，`installLoginRoutes`），否则未认证请求会先被 302/401 分流拦掉、永远到不了 `/login`；退出登录（`POST /api/auth/logout`）由认证层 `installSessionAuth` 自己处理（auth.mjs）；报告页（`/reports`、`/r/*`）必须装在认证**之前**（外侧），否则豁免后的请求还要再穿一层。
 - **`harness` / `context` 是转发代理（Proxy）。** 数据清理会在同一进程内重建 Harness，代理自动指向新实例。任何模块都不要长期持有 `harness` 的原始引用，只持有代理。
 
 ## 3. 目录布局（容器内）
@@ -77,7 +78,7 @@ server.listen(PORT)
 | `paths.mjs` | 全部路径常量，支持环境变量覆盖。**要加新目录先改这里** |
 | `routes.mjs` | HTTP 路由（`extraRoutes`）。**加 API 就改这里** |
 | `conversation-detail.mjs` | 会话详情的尾部优先分页纯函数（ADR 0006）：条数/体量双闸切批、轮次不切半、游标编解码；读窗口在 `routes.mjs` |
-| `auth.mjs` | HTTP Basic Auth，支持 `exempt` 豁免回调 |
+| `auth.mjs` | 服务端会话 cookie 认证（ADR 0031）：`pisid` 登录会话校验（`<DATA_DIR>/auth-sessions.json` 哈希查表，30 天滑动 TTL）、未认证分流（`/api/*` → 401 JSON 不带 `WWW-Authenticate`，导航 → 302 `/login?next=`）；支持 `exempt` 豁免回调；退出登录 `POST /api/auth/logout` 也在本层处理；`installLoginRoutes`（`/login` 登录页与 `POST /api/auth/login`）同在本文件，必须装在 `installSessionAuth` 之后（= 监听器最外层）；`verifyBasicAuthorization` 保留作回归保护 |
 | `static.mjs` | 静态资源：gzip + ETag + 缓存头 |
 | `compress.mjs` | API 响应压缩层：按 `Accept-Encoding` 对 JSON/文本 gzip（阈值默认 1KB，可配 `PI_BOX_API_COMPRESS_MIN_BYTES`）；SSE、已带 `Content-Encoding` 的响应、以及文件下载/流式响应（带 `Content-Disposition` 或 `Accept-Ranges`，如 `/api/files/raw`）不碰；`Vary` 与既有值合并（不覆盖） |
 | `harness.mjs` | Harness 创建、项目主会话管理、配置同步 |
@@ -164,6 +165,7 @@ server.listen(PORT)
 | 定时任务日志 | `<项目>/.pi/schedule-logs/<id>/` | 文本 |
 | 报告组 | `<项目>/.pi/reports/<组名>/` | JSON meta + md/html |
 | 公开报告索引 | `DATA_DIR/reports-public.json` | JSON |
+| 登录会话 | `DATA_DIR/auth-sessions.json`（0600） | JSON（只存 token 的 sha256 哈希） |
 
 核心原则：**文件即真相。** 没有注册表，没有缓存一致性层。目录里有什么就是什么，读盘即读状态。加数据前先想清楚「能不能不建表」。
 
@@ -316,7 +318,7 @@ Agent 的 frontmatter 写 `reports: [组名]` 才能发布到该组。没绑定�
 2. **`app.js` 末尾的启动入口不能被执行两次。** 文件中部有旧的 `initPrefs(); refresh();`，末尾有路由分支。重复执行会导致 `renderStatus` 读 null。
 3. **报告模式下必须重置 `#view` 的 `className`。** 残留 `view-empty` 会继承 `letter-spacing: 8px`，排版全乱。
 4. **`isPublicReportRequest` 不能写成 `startsWith("/r")`。** 会把 `/reports` 一起豁免掉，内侧页面直接裸奔。只认 `/r` 和 `/r/`。
-5. **静态优化的中间件顺序固定。** 装在 basicAuth 内侧；报告页装在 basicAuth 外侧。
+5. **静态优化的中间件顺序固定。** 装在认证内侧；报告页装在认证外侧；登录页与登录端点装在监听器最外层（`installSessionAuth` 之后），退出登录在认证层内。
 6. **SSE 每帧重绘会冲掉滚动位置和展开状态。** 有状态的列表要加 dirty 标记，别每帧重建。
 7. **元项目 `assistant.md` 是 444。** 直接 `write` 会失败，先想清楚走哪条流程。
 8. **codemode 里的同步忙等杀不掉。** QuickJS 的 busy loop（如 `while (Date.now() - t < ms) {}`）没有中断检查点，worker 线程会一直空转（2026-12-22 事故）。codemode 沙箱没有 timer，这是有意设计；等外部状态（CI checks pending 等）应返回结论由后续调度再查，或在外部 bash 用 `timeout <s> sleep <s>` 带超时等待。详见 `AGENTS.md` 「codemode 硬规则」。
