@@ -34,7 +34,7 @@ export function preserveSnapshotUnderMaintenance(prev, next) {
   const merged = { ...next };
   for (const key of [
     "projects", "conversations",
-    "agentsByProject", "metaAgents",
+    "agentsByProject",
     "assistantByProject", "projectIcons", "projectReportsEnabled", "schedulesByProject", "availableTools",
   ]) {
     if (isEmptyShape(next[key]) && hasLocal(prev[key])) merged[key] = prev[key];
@@ -201,7 +201,7 @@ function mergeConversationDelta(list, conv) {
  *  - 差量帧 { delta, conv?, fields?, removedFields?, static? }：会话集合按变更集合并，
  *    fields 整键覆盖，removedFields 删除本地键（票 #164）；
  *  - 旧版全量快照（既无 dynamic 也无 static 键）原样透传。
- *  静态块的 data 字段名与快照字段名一致（agentsByProject / metaAgents / …），直接并入；
+ *  静态块的 data 字段名与快照字段名一致（agentsByProject / …），直接并入；
  *  未变化的块不动，本地副本保留。 */
 export function mergeSnapshotPayload(prev, payload, held) {
   const heldNext = { ...(held ?? {}) };

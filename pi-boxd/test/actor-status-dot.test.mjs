@@ -168,8 +168,10 @@ test("AC-5：agent 行不再渲染 scope 文字标签（项目/元）", () => {
   assert.ok(!treeSrc.includes('"meta" ? "元" : "项目"'), "scope 文案三元式应已删除");
 });
 
-test("AC-5：上级失效（tree-tag-warn）与抽屉里的 tree-tag 不被误删", () => {
+test("AC-5：上级失效（tree-tag-warn）与锁定标识不被误删", () => {
   assert.ok(treeSrc.includes('tree-tag tree-tag-warn'), "agent 行应保留「上级失效」warn 标签");
-  assert.ok(settingsSrc.includes('"🔒锁"'), "抽屉里的 🔒锁 标签应保持原样");
+  // 票 #451：系统设置「🌐 Agents」tab 已删除，抽屉里的 🔒锁 标签随之消失；
+  // 锁定标识仍在左栏 Agent 行（🔒 按钮）上，不丢能力。
+  assert.ok(treeSrc.includes('a.locked ? "🔒" : "⚙"'), "左栏 Agent 行仍区分锁定项");
   assert.ok(settingsSrc.includes("drawer-tag-"), "抽屉里的 tree-tag drawer-tag-* 应保持原样");
 });

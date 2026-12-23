@@ -262,7 +262,7 @@ test("#168 AC-1：重连场景字节对比（现网量级合成快照：全量�
     `project-${p}`,
     Array.from({ length: 40 }, (_, a) => ({ name: `agent-${p}-${a}`, prompt: "提示词正文".repeat(200) })),
   ])) };
-  const staticVersions = { agents: "v1", metaAgents: "v1" };
+  const staticVersions = { agents: "v1" };
   const fullState = { conversations, ...dynamicOther, ...staticAgents, metaProject: "meta", staticVersions };
   // 旧路径：重连拉一次全量 /api/state。
   const oldBytes = Buffer.byteLength(JSON.stringify(fullState));

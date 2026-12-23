@@ -78,7 +78,7 @@ test("静态块推送：按块映射覆盖对应字段并更新持有版本（AC
   const prev = { agentsByProject: { demo: [] }, toolCatalog: [] };
   const payload = {
     static: {
-      agents: { version: "v2", data: { agentsByProject: { demo: ["new"] }, metaAgents: [] } },
+      agents: { version: "v2", data: { agentsByProject: { demo: ["new"] } } },
       tools: { version: "t1", data: { availableTools: [], toolCatalog: ["x"], mcpCatalog: {} } },
     },
   };
