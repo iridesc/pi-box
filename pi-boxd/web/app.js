@@ -582,19 +582,9 @@ export function render() {
 }
 
 export function renderStatus() {
-  const m = state?.model ?? {};
-  // 票 #188 AC-2：只有明确拿到 hasKey === false 才提示「未配置 API Key」。
+  // 票 #188 AC-2：只有明确拿到 hasKey === false 才禁用新建项目按钮。
   // 维护态兜底快照 / 加载中 hasKey 可能是 undefined，不能把「不知道」当成「没配」。
   const noKey = state?.hasKey === false;
-  const bar = document.getElementById("status-bar");
-  // 内容没变就不动 DOM：SSE 推送频率高，避免每次重建状态栏节点。
-  const signature = `${m.provider}/${m.modelId}|${state?.projects?.length ?? 0}|${noKey}`;
-  if (bar.dataset.signature !== signature) {
-    bar.dataset.signature = signature;
-    bar.innerHTML =
-      `模型 <b style="color:#58a6ff">${m.provider}/${m.modelId}</b> · 项目 ${state?.projects?.length ?? 0}` +
-      (noKey ? ' · <span style="color:#d29922">⚠ 未配置 API Key</span>' : "");
-  }
   document.getElementById("new-project").disabled = noKey;
   renderMaintenanceBanner();
 }

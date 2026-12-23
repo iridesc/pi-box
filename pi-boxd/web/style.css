@@ -40,7 +40,6 @@ header {
   background: #161b22;
 }
 header h1 { font-size: 15px; margin: 0; color: #58a6ff; }
-.status { color: #8b949e; font-size: 12px; }
 .mobile-nav { display: none; }
 #open-settings, #logout-btn {
   background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
@@ -692,10 +691,6 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
   body { font-size: 14px; }
   header { flex: 0 0 auto; gap: 8px; padding: 8px 10px; min-width: 0; }
   header h1 { font-size: 14px; }
-  header .status {
-    flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-    font-size: 10px;
-  }
   #open-settings, #logout-btn { margin-left: 0; padding: 5px 8px; }
 
   .mobile-nav {

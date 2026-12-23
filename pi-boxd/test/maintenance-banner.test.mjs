@@ -3,7 +3,7 @@
 // 覆盖（逐条对应 issue 的 AC）：
 // - AC-1：收到带维护标记的状态数据时，本地已有的项目 / 会话 / 详情数据不被空占位清空
 //         （preserveSnapshotUnderMaintenance），并渲染「维护中（步骤 X）」横幅（renderMaintenanceBanner）。
-// - AC-2：维护期间状态栏不出现「⚠ 未配置 API Key」误报——只有 hasKey === false 才提示（renderStatus）。
+// - AC-2：维护期间「新建项目」按钮不误禁用——只有明确 hasKey === false 才禁用（renderStatus）。
 // - AC-3：维护标记消失后横幅自动隐藏（renderMaintenanceBanner），无标记快照原样透传、
 //         实时数据直接驱动界面（preserveSnapshotUnderMaintenance + diffSnapshot 感知维护标记变化）。
 // - AC-4：refresh() 先判 HTTP 状态码，非 2xx 的响应体不覆盖已有状态。
@@ -136,7 +136,6 @@ function fakeClassList(initial = new Set()) {
 
 function makeFakeDocument() {
   const nodes = {
-    "status-bar": { dataset: {}, innerHTML: "" },
     "new-project": { disabled: false },
     "maintenance-banner": { textContent: "", className: "", classList: fakeClassList(["hidden"]) },
   };
@@ -156,8 +155,8 @@ function buildStatusUi(initialState) {
   return { ...api, doc };
 }
 
-// ── AC-2：状态栏「未配置 API Key」只在真的没配 key 时出现 ─────────────────────
-test("AC-2：维护期间（hasKey=true）状态栏不出现「未配置 API Key」误报", () => {
+// ── AC-2：「新建项目」按钮只在明确 hasKey === false 时禁用（票 #436 后页头状态栏已删除）──
+test("AC-2：维护期间（hasKey=true）新建项目按钮不误禁用", () => {
   const ui = buildStatusUi({
     model: { provider: "p", modelId: "m" },
     hasKey: true,
@@ -165,20 +164,18 @@ test("AC-2：维护期间（hasKey=true）状态栏不出现「未配置 API Key
     maintenance: { step: "cleaning-database" },
   });
   ui.renderStatus();
-  assert.ok(!ui.doc.nodes["status-bar"].innerHTML.includes("未配置"));
+  assert.equal(ui.doc.nodes["new-project"].disabled, false);
 });
 
 test("AC-2：hasKey 未知（undefined，维护兜底/加载中）不当成「没配」", () => {
   const ui = buildStatusUi({ model: { provider: "p", modelId: "m" }, maintenance: { step: "closing-harness" } });
   ui.renderStatus();
-  assert.ok(!ui.doc.nodes["status-bar"].innerHTML.includes("未配置"));
   assert.equal(ui.doc.nodes["new-project"].disabled, false);
 });
 
-test("AC-2：真的没配 key（hasKey=false）才提示，且新建项目按钮禁用", () => {
+test("AC-2：真的没配 key（hasKey=false）时新建项目按钮禁用", () => {
   const ui = buildStatusUi({ model: { provider: "p", modelId: "m" }, hasKey: false });
   ui.renderStatus();
-  assert.ok(ui.doc.nodes["status-bar"].innerHTML.includes("未配置 API Key"));
   assert.equal(ui.doc.nodes["new-project"].disabled, true);
 });
 
