@@ -1,11 +1,13 @@
 // 配置 IO + HTTP body 工具
-import { readFile, writeFile, mkdir, chmod } from "node:fs/promises";
+import { readFile, writeFile, mkdir, chmod, rename } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { DATA_DIR } from "./paths.mjs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { isBuiltinProvider } from "./provider-catalog.mjs";
 import { parseMaxRetries } from "./retry-backoff.mjs";
 import { getMcpConfigCached, invalidateMcpConfigCache, mcpConfigCacheStats } from "./mcp-config-cache.mjs";
+import { DEFAULT_MCP_MAX_OUTPUT_BYTES, normalizeMcpMaxOutputBytes } from "./mcp-output.mjs";
 
 const configPath = join(DATA_DIR, "config.json");
 // MCP server 配置保存在应用 HOME 下，随 agent-home 持久化。
@@ -13,6 +15,9 @@ const configPath = join(DATA_DIR, "config.json");
 const mcpPath = process.env.PI_BOX_MCP_CONFIG || join(homedir(), ".pi", "agent", "mcp.json");
 // UI 偏好
 const prefsPath = join(DATA_DIR, "prefs.json");
+// 全局 MCP 输出最大长度（票 #467 AC-1）：落在 DATA_DIR 下的全局配置，缺省 32KB。
+// 可用 env（PI_BOX_MCP_MAX_OUTPUT_BYTES）覆盖，便于测试/运维不改文件就调阈值。
+const mcpOutputConfigPath = join(DATA_DIR, "mcp-output.json");
 
 // ── 配置结构（version 4）───────────────────────────────────────────────────────
 // 概念只有两层：来源（provider）与模型（model）。端点不是一层，它只是来源的一个
@@ -614,4 +619,42 @@ export async function savePrefs(p) {
   await writeFile(prefsPath, JSON.stringify(normalized, null, 2), "utf-8");
   steerBatchModeCache = normalized.steerBatchMode;
   return normalized;
+}
+
+// ── 全局 MCP 输出最大长度（票 #467 AC-1）──────────────────────────────────
+// 落 DATA_DIR/mcp-output.json：{ "maxOutputBytes": 32768 }。
+// 读不到文件 / 坏 JSON → 默认值；非法值（0/负数/非数字）→ 默认值；超 pi-durable 上限的值夹回上限
+// （normalizeMcpMaxOutputBytes 统一归一化，mcp-output.mjs 与这里共用同一口径）。
+//
+// env 覆盖：PI_BOX_MCP_MAX_OUTPUT_BYTES 优先于文件（便于测试/运维临时改阈值不改文件）。
+export const MCP_MAX_OUTPUT_ENV = "PI_BOX_MCP_MAX_OUTPUT_BYTES";
+
+/** 归一化全局 MCP 输出配置（写入与读取都走这里，保证文件结构稳定、阈值不超 pi-durable 上限）。 */
+export function normalizeMcpOutputConfig(raw) {
+  const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  return { maxOutputBytes: normalizeMcpMaxOutputBytes(source.maxOutputBytes) };
+}
+
+/** 读全局 MCP 输出配置（同步，供 execute 内同步用）；文件不存在/坏 JSON → 默认值。 */
+export function loadMcpOutputConfigSync() {
+  const fromEnv = process.env[MCP_MAX_OUTPUT_ENV];
+  if (fromEnv !== undefined && fromEnv !== "") {
+    return normalizeMcpOutputConfig({ maxOutputBytes: Number(fromEnv) });
+  }
+  try {
+    const raw = JSON.parse(readFileSync(mcpOutputConfigPath, "utf-8"));
+    return normalizeMcpOutputConfig(raw);
+  } catch {
+    return normalizeMcpOutputConfig({});
+  }
+}
+
+/** 保存全局 MCP 输出配置（归一化后写 0600 原子写）。 */
+export async function saveMcpOutputConfig(patch = {}) {
+  const next = normalizeMcpOutputConfig(patch);
+  await mkdir(DATA_DIR, { recursive: true });
+  const temporary = `${mcpOutputConfigPath}.${process.pid}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
+  await rename(temporary, mcpOutputConfigPath);
+  return next;
 }

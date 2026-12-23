@@ -3,7 +3,8 @@ import { resolve } from "node:path";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { McpClient, McpSessionExpiredError, StdioTransport, StreamableHttpTransport, mcpServerSummary, toLlmContent } from "@earendil-works/pi-mcp";
 
-import { loadMcpConfig } from "./io.mjs";
+import { loadMcpConfig, loadMcpOutputConfigSync } from "./io.mjs";
+import { applyMcpOutputLimit } from "./mcp-output.mjs";
 import { PROJECTS_DIR } from "./paths.mjs";
 import { setMcpToolsByServer, mcpToolEntry } from "./tool-catalog.mjs";
 
@@ -149,10 +150,22 @@ function durableTool(serverName, config, fallbackClient, mcpTool, used, clientRe
       });
       // 没有 recovery 钩子（直接调 createDurableMcpTools 的旧调用方）时保持原样：直接调当前连接。
       const result = recover ? await recover(call) : await call();
+      // 票 #467：在返回（交给 pi-durable）之前先判输出字节长度——超限就写文件 + 只返回路径提示，
+      // 不让 pi-durable 的 50KB 截断把全文丢掉（剩下半截 JSON）。不超限时原样返回（AC-3）。
+      const limited = await applyMcpOutputLimit({
+        content: toLlmContent(result),
+        server: serverName,
+        tool: mcpTool.name,
+        maxBytes: loadMcpOutputConfigSync().maxOutputBytes,
+      });
       return {
-        output: toLlmContent(result),
+        output: limited.content,
         isError: result.isError === true,
-        details: { server: serverName, tool: mcpTool.name },
+        details: {
+          server: serverName,
+          tool: mcpTool.name,
+          ...(limited.truncated ? { fullOutputPath: limited.path, outputBytes: limited.bytes } : {}),
+        },
       };
     },
   });
