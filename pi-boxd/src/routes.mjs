@@ -24,7 +24,7 @@ import { ConversationMeta, setConversationMeta } from "./extension.mjs";
 import { invalidateStaticCache, staticCacheStats } from "./snapshot-cache.mjs";
 import { mcpConfigCacheStats } from "./mcp-config-cache.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
-import { deleteSchedule, listSchedules, loadScheduleStore, triggerSchedule, upsertSchedule, findSchedulesPointingToConversation, disableSchedules } from "./schedules.mjs";
+import { deleteSchedule, listSchedules, loadScheduleStore, triggerSchedule, upsertSchedule, findSchedulesPointingToConversation, disableSchedules, setScheduleEnabled } from "./schedules.mjs";
 import { readLogTail, scheduleLogDir, scheduleLogRoot } from "./schedule-log.mjs";
 import { harness as runtimeHarness, context as runtimeContext, mcpBridge as runtimeMcpBridge, clearRecoveryFailure, getMaintenance, getRecoveryState, isMaintenance, restartRuntime } from "./runtime.mjs";
 import { clearDegraded, getDegraded, isDegraded, listDegraded, markDegraded, repairGuidance, requestRecovery } from "./resilience.mjs";
@@ -552,6 +552,33 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
           res.end(JSON.stringify({ ok: true }));
         } catch (error) {
           res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error.message }));
+        }
+      },
+    },
+    // 票 #454 AC-2：只改 enabled 的端点（启用/停用开关）。
+    // 与 POST /api/schedules 分开：后者走 upsertSchedule，要求全量字段。
+    "/api/schedules/enabled": {
+      method: "POST",
+      async handler(req, res) {
+        const { project, id, enabled } = await readBody(req);
+        if (!project || !(await listProjects()).includes(project)) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "项目不存在" }));
+        }
+        if (typeof enabled !== "boolean") {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "enabled 必须是布尔值" }));
+        }
+        try {
+          const schedule = await setScheduleEnabled(project, id, enabled);
+          invalidateStaticCache();
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, schedule }));
+        } catch (error) {
+          // 任务不存在 → 404；落盘等其它失败 → 500（不假装成“不存在”）。
+          const notFound = error?.message === "定时任务不存在";
+          res.writeHead(notFound ? 404 : 500, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: error.message }));
         }
       },
