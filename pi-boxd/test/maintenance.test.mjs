@@ -175,7 +175,8 @@ test("票 #449 AC-4：UI 的 tab id / 显示名 / 接口路径全部改成 maint
 });
 
 test("票 #449 AC-1：后端不再有旧的 cleanup 符号 / 路由", async () => {
-  const routes = await readFile(new URL("../src/routes.mjs", import.meta.url), "utf-8");
+  // 票 #481：路由按职责拆分，维护路由现位于 routes-maintenance.mjs（仅调整读取路径，断言不变）。
+  const routes = await readFile(new URL("../src/routes-maintenance.mjs", import.meta.url), "utf-8");
   assert.equal(routes.includes("/api/cleanup/"), false, "旧路由应全部改名");
   for (const path of ["status", "config", "logs", "database", "orphans"]) {
     assert.ok(routes.includes(`"/api/maintenance/${path}"`), `应存在 /api/maintenance/${path}`);
