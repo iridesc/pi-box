@@ -1639,6 +1639,11 @@ body.mode-reports #file-upload-btn { display: none; }
   border-top: 1px solid #21262d;
 }
 
+/* 项目树 Agent 行（票 #442）：竖向层级引导线直接复用 #371 的
+   .active-agent-guide 线样式，行自身只做定位锚点；
+   列位由 tree.js 按祖先列（根列 28px、逐级 +16px）写入 left。 */
+.tree-agent-node { position: relative; }
+
 /* 项目设置弹窗：内容比普通表单宽，Agent 行和定时任务卡片需要横向空间 */
 .project-settings-modal { width: min(880px, calc(94vw)); max-width: min(94vw, 880px); }
 .project-settings-body .view-form { padding: 0; }

@@ -65,7 +65,37 @@ export function renderTree() {
     root.appendChild(row);
     if (!open) continue;
 
-    // 助理
+    // 项目文件浏览入口（第二栏变文件树，第四栏变预览）
+    const filesNode = el("div", "tree-item tree-files");
+    filesNode.classList.add("tree-level-1");
+    filesNode.appendChild(el("span", "tree-arrow", ""));
+    // 不用 📄（那是一个文档，而这里是浏览整个项目的文件集合），
+    // 也不用 🗂️/📂（黄色文件夹系，和项目行的 📁 撞色，看着像又一个子文件夹）。
+    // 🗄️ 是灰色文件柜：语义是“存放文件的地方”，且视觉重量弱于父项，层级更清楚。
+    filesNode.appendChild(el("span", "tree-label", "🗄️ 文件"));
+    if (selected?.type === "files" && selected.project === proj) filesNode.classList.add("selected");
+    filesNode.onclick = () => openProjectFiles(proj);
+    root.appendChild(filesNode);
+
+    // 报告入口：和「文件」同构 —— 左栏一行，点开在第二栏展示报告组。
+    // 票 #452：仅当项目启用了报告功能才渲染（默认关，无空占位）。
+    if (state?.projectReportsEnabled?.[proj] === true) {
+      const reportsNode = el("div", "tree-item tree-reports");
+      reportsNode.classList.add("tree-level-1");
+      reportsNode.appendChild(el("span", "tree-arrow", ""));
+      reportsNode.appendChild(el("span", "tree-label", "📊 报告"));
+      if (selected?.type === "reports" && selected.project === proj) reportsNode.classList.add("selected");
+      reportsNode.onclick = () => openProjectReports(proj);
+      root.appendChild(reportsNode);
+    }
+
+    // divider 之下是一棵 Agent 树（票 #442）：助理是根，直属 / 更深层级
+    // Agent 逐级往下挂。身份用 path（相对助理根的路径）：根层 path === name，
+    // 所以存量行为不变；嵌套的同名 Agent 靠 path 区分，不会互相覆盖。
+    const agents = agentsCache[proj] ?? [];
+    root.appendChild(el("div", "tree-divider"));
+
+    // 助理（Agent 树的根，tree-level-1 = 28px 缩进）
     const aNode = el("div", "tree-item tree-assistant");
     aNode.classList.add("tree-level-1");
     const selectedConversation = selected?.type === "conversation" ? (state?.conversations ?? []).find((item) => item.id === selected.id) : null;
@@ -101,35 +131,6 @@ export function renderTree() {
     };
     root.appendChild(aNode);
 
-    // 项目文件浏览入口（第二栏变文件树，第四栏变预览）
-    const filesNode = el("div", "tree-item tree-files");
-    filesNode.classList.add("tree-level-1");
-    filesNode.appendChild(el("span", "tree-arrow", ""));
-    // 不用 📄（那是一个文档，而这里是浏览整个项目的文件集合），
-    // 也不用 🗂️/📂（黄色文件夹系，和项目行的 📁 撞色，看着像又一个子文件夹）。
-    // 🗄️ 是灰色文件柜：语义是“存放文件的地方”，且视觉重量弱于父项，层级更清楚。
-    filesNode.appendChild(el("span", "tree-label", "🗄️ 文件"));
-    if (selected?.type === "files" && selected.project === proj) filesNode.classList.add("selected");
-    filesNode.onclick = () => openProjectFiles(proj);
-    root.appendChild(filesNode);
-
-    // 报告入口：和「助理 / 文件」同构 —— 左栏一行，点开在第二栏展示报告组。
-    // 票 #452：仅当项目启用了报告功能才渲染（默认关，无空占位）。
-    if (state?.projectReportsEnabled?.[proj] === true) {
-      const reportsNode = el("div", "tree-item tree-reports");
-      reportsNode.classList.add("tree-level-1");
-      reportsNode.appendChild(el("span", "tree-arrow", ""));
-      reportsNode.appendChild(el("span", "tree-label", "📊 报告"));
-      if (selected?.type === "reports" && selected.project === proj) reportsNode.classList.add("selected");
-      reportsNode.onclick = () => openProjectReports(proj);
-      root.appendChild(reportsNode);
-    }
-
-    // Agent（助理的直属 + 更深层级）：按父子树缩进展示。
-    // 身份用 path（相对助理根的路径）：根层 path === name，所以存量行为不变；
-    // 嵌套的同名 Agent 靠 path 区分，不会互相覆盖。
-    const agents = agentsCache[proj] ?? [];
-    root.appendChild(el("div", "tree-divider"));
     if (agents.length === 0) {
       // 票 #158：元项目与业务项目同一套管理入口，都在助理配置弹窗里新建直属 Agent。
       const hint = el("div", "tree-agent-empty tree-level-1", "在助理的配置弹窗里新建直属 Agent");
@@ -142,8 +143,17 @@ export function renderTree() {
     }
     const agentsByPath = new Map(agents.map((a) => [a.path, a]));
     const renderAgentNode = (a, depth) => {
-      const n = el("div", "tree-item tree-level-1");
-      if (depth > 1) n.style.paddingLeft = `${28 + (depth - 1) * 16}px`;
+      const n = el("div", "tree-item tree-agent-node");
+      // 缩进：助理根 28px，直属 Agent（depth=2）44px，逐级 +16px。
+      n.style.paddingLeft = `${28 + (depth - 1) * 16}px`;
+      // 竖向层级引导线（票 #442）：每个祖先一段 1px 竖线，复用 #371 的
+      // .active-agent-guide 线样式；列位对齐本树缩进（根列 28px、逐级 +16px），
+      // 绝对定位不占布局（行内锚点见 style.css .tree-agent-node）。
+      for (let i = 0; i < depth - 1; i += 1) {
+        const line = el("span", "active-agent-guide");
+        line.style.left = `${28 + i * 16}px`;
+        n.appendChild(line);
+      }
       const isSel = (selected?.type === "actor" && selected.project === proj && selected.actorType === "agent"
         && (selected.actorName === a.path || selected.agentPath === a.path))
         || (selectedConversation?.project === proj && selectedConversation.actorType === "agent"
@@ -204,8 +214,9 @@ export function renderTree() {
         if (child) renderAgentNode(child, depth + 1);
       }
     };
+    // depth 从 2 起：depth=1 是助理根（上方 aNode），Agent 树从根的下一层开始。
     for (const a of agents.filter((agent) => agent.parentPath === null)) {
-      renderAgentNode(a, 1);
+      renderAgentNode(a, 2);
     }
 
   }

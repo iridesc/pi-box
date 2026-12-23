@@ -1,0 +1,239 @@
+// 票 #442：左栏项目树把助理挪到 divider 下作为 Agent 树根 + 层级缩进 + 引导线。
+//
+// 覆盖 AC：
+// - AC-1 / AC-6：渲染顺序 —— 文件/报告留在 divider 之前，助理挪到 divider
+//   之后、直属 Agent 之前（报告行受 #457 开关约束，默认关；这里显式打开以验证顺序）；
+// - AC-2：缩进 —— 助理（树根）28px（tree-level-1），直属 Agent 44px、
+//   孙 Agent 60px……每级 +16px；
+// - AC-3：引导线 —— 每个祖先一段 1px 竖线（数量 = 深度-1，列位按 16px
+//   步长，根列 28px 对齐本树缩进），线样式复用 #371 的 .active-agent-guide，
+//   行锚点 .tree-agent-node 为 position:relative；
+// - AC-4：空态提示（tree-agent-empty）仍留 divider 下面；
+// - AC-5：点击助理行 / Agent 行 / ⚙ 的选中与配置行为不变。
+//
+// 沿用既有前端单测 seam（同 active-sessions-modal.test.mjs 口径）：
+// 从前端源码按函数/常量名切出真实实现，注入最小假 DOM 与计数桩，不引入浏览器。
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { WEB_DIR, loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
+
+const source = await loadFrontendSource();
+const css = await readFile(join(WEB_DIR, "style.css"), "utf8");
+
+/** 切一个顶层 `const NAME = ...;` 声明（单行常量）。 */
+function sliceConst(name) {
+  const re = new RegExp(`^(?:export )?const ${name} = [^\\n]*?;`, "m");
+  const match = re.exec(source);
+  assert.ok(match, `前端源码里找不到常量 ${name}`);
+  return match[0].replace(/^export /, "");
+}
+
+// 真实实现（逐字切片）：renderTree 及其在本文件内的依赖；
+// 浏览器边界（弹窗 / 选中 / 刷新）用计数桩替换。
+const runtimeSource = `
+  ${sliceConst("DEFAULT_ICONS")}
+  ${sliceFunction(source, "el")}
+  ${sliceFunction(source, "actorStatusDotNode")}
+  ${sliceFunction(source, "iconOf")}
+  ${sliceFunction(source, "iconButton")}
+  ${sliceFunction(source, "renderTree")}
+  return { DEFAULT_ICONS, el, actorStatusDotNode, iconOf, iconButton, renderTree };
+`;
+
+/** 最小假 DOM：只覆盖 renderTree 用到的元素形状（className / style /
+ *  classList.add / setAttribute / appendChild / onclick）。 */
+function makeFakeDom() {
+  const createElement = (tag) => {
+    const node = {
+      tagName: tag,
+      className: "",
+      textContent: "",
+      title: "",
+      style: {},
+      attrs: {},
+      children: [],
+      appendChild(child) { node.children.push(child); return child; },
+      setAttribute(name, value) { node.attrs[name] = value; },
+    };
+    node.classList = {
+      add(...names) {
+        const set = new Set(node.className.split(/\s+/).filter(Boolean));
+        for (const name of names) set.add(name);
+        node.className = [...set].join(" ");
+      },
+    };
+    return node;
+  };
+  const treeRoot = createElement("div");
+  // renderTree 以 root.innerHTML = "" 清空重画；假 DOM 同步清掉子节点。
+  Object.defineProperty(treeRoot, "innerHTML", {
+    get: () => "",
+    set(value) { if (value === "") treeRoot.children.length = 0; },
+  });
+  return { document: { createElement, getElementById: (id) => (id === "tree" ? treeRoot : null) }, treeRoot };
+}
+
+// 三层 Agent 树：w1（直属）→ sub（孙）→ leaf（曾孙）。
+const AGENTS = [
+  { path: "w1", name: "worker", parentPath: null, children: ["w1/sub"], scope: "project", locked: false },
+  { path: "w1/sub", name: "sub", parentPath: "w1", children: ["w1/sub/leaf"], scope: "project", locked: false },
+  { path: "w1/sub/leaf", name: "leaf", parentPath: "w1/sub", children: [], scope: "project", locked: false },
+];
+
+/** 跑一次 renderTree：返回树根子节点序列 + 各计数桩记录。 */
+function renderTreeOnce({ agents = AGENTS, selected = null, reportsEnabled = { "proj-a": true } } = {}) {
+  const { document, treeRoot } = makeFakeDom();
+  const calls = { setSelected: [], setMobilePanel: [], openAssistantEditor: [], openAgentEditor: [], openProjectFiles: [], openProjectReports: [] };
+  const state = {
+    projects: ["proj-a"],
+    metaProject: null,
+    projectIcons: {},
+    assistantByProject: { "proj-a": { icon: null } },
+    assistantStatus: {},
+    agentsStatus: {},
+    projectReportsEnabled: reportsEnabled,
+    conversations: [],
+  };
+  const noop = () => {};
+  const runtime = new Function(
+    "document", "state", "selected", "expandedProjects", "agentsCache",
+    "unreadConversations", "render", "saveExpandedProjects", "setMobilePanel",
+    "setSelected", "openProjectSettings", "openProjectFiles", "openProjectReports",
+    "openAssistantEditor", "openAgentEditor", "openIconPicker", "saveEntityIcon",
+    "actorStatusDotPresentation", "assistantDisplayNameFor",
+    runtimeSource,
+  )(
+    document, state, selected, new Set(["proj-a"]), { "proj-a": agents },
+    null, noop, noop,
+    (panel) => calls.setMobilePanel.push(panel),
+    (sel) => calls.setSelected.push(sel),
+    noop,
+    (proj) => calls.openProjectFiles.push(proj),
+    (proj) => calls.openProjectReports.push(proj),
+    (proj) => calls.openAssistantEditor.push(proj),
+    (opts) => calls.openAgentEditor.push(opts),
+    noop, noop,
+    () => null, () => "项目助理",
+  );
+  runtime.renderTree();
+  return { rows: treeRoot.children, calls };
+}
+
+/** 按特征 class 给每行定身份。 */
+function rowSignature(node) {
+  const c = node.className;
+  if (c.includes("tree-project")) return "project";
+  if (c.includes("tree-files")) return "files";
+  if (c.includes("tree-reports")) return "reports";
+  if (c.includes("tree-divider")) return "divider";
+  if (c.includes("tree-assistant")) return "assistant";
+  if (c.includes("tree-agent-node")) return "agent";
+  if (c.includes("tree-agent-empty")) return "empty-hint";
+  throw new Error(`未识别的行 class：${c}`);
+}
+
+const labelOf = (node) => node.children.find((c) => c.className === "tree-label")?.textContent ?? null;
+const guidesOf = (node) => node.children.filter((c) => c.className === "active-agent-guide");
+const click = (node) => node.onclick({ stopPropagation: () => {} });
+
+test("AC-1/AC-6：渲染顺序 —— 文件/报告在 divider 之前，助理挪到 divider 之后、直属 Agent 之前", () => {
+  const { rows } = renderTreeOnce();
+  assert.deepEqual(
+    rows.map(rowSignature),
+    ["project", "files", "reports", "divider", "assistant", "agent", "agent", "agent"],
+    "展开项目后的行序列：助理不再与文件/报告同组，而是 divider 下的 Agent 树根",
+  );
+  assert.equal(labelOf(rows[4]), "项目助理", "divider 后第一行是助理");
+  assert.equal(labelOf(rows[5]), "worker", "助理之后是直属 Agent（w1）");
+});
+
+test("AC-2：缩进 —— 助理 28px（tree-level-1），直属 44 / 孙 60 / 曾孙 76，每级 +16px", () => {
+  const { rows } = renderTreeOnce();
+  const assistant = rows.find((n) => n.className.includes("tree-assistant"));
+  // 助理是树根：28px 来自 tree-level-1 class，不写行内 padding。
+  assert.ok(assistant.className.split(/\s+/).includes("tree-level-1"), "助理保留 tree-level-1（28px 根缩进）");
+  assert.equal(assistant.style.paddingLeft, undefined, "助理不写行内 padding（由 class 给 28px）");
+  const agents = rows.filter((n) => n.className.includes("tree-agent-node"));
+  assert.deepEqual(
+    agents.map((n) => n.style.paddingLeft),
+    ["44px", "60px", "76px"],
+    "直属 Agent 44px、孙 60px、曾孙 76px（步长 16px）",
+  );
+});
+
+test("AC-3：引导线 —— 数量 = 深度-1、列位按 16px 步长（根列 28px），助理根不画线", () => {
+  const { rows } = renderTreeOnce();
+  const assistant = rows.find((n) => n.className.includes("tree-assistant"));
+  assert.equal(guidesOf(assistant).length, 0, "助理（树根）不画自己的线");
+  const agents = rows.filter((n) => n.className.includes("tree-agent-node"));
+  const guideColumns = (node) => guidesOf(node).map((g) => g.style.left);
+  assert.deepEqual(guideColumns(agents[0]), ["28px"], "直属 Agent 画 1 段（根列）");
+  assert.deepEqual(guideColumns(agents[1]), ["28px", "44px"], "孙 Agent 画 2 段（根列 + 直属列）");
+  assert.deepEqual(guideColumns(agents[2]), ["28px", "44px", "60px"], "曾孙 Agent 画 3 段");
+});
+
+test("AC-3：线样式复用 #371 的 .active-agent-guide（同色值/线宽/不占布局），行锚点 position:relative", () => {
+  assert.match(
+    css,
+    /\.active-agent-guide\s*\{[^}]*position:\s*absolute[^}]*width:\s*1px[^}]*background:\s*#30363d[^}]*pointer-events:\s*none/s,
+    ".active-agent-guide 保持 #371 的线参数（1px / #30363d / 绝对定位不占布局）",
+  );
+  assert.match(css, /\.tree-agent-node\s*\{\s*position:\s*relative;\s*\}/, "Agent 行是引导线的定位锚点");
+});
+
+test("AC-4：空态提示仍留 divider 下面", () => {
+  const { rows } = renderTreeOnce({ agents: [] });
+  assert.deepEqual(rows.map(rowSignature), ["project", "files", "reports", "divider", "assistant", "empty-hint"]);
+  const hint = rows.find((n) => n.className.includes("tree-agent-empty"));
+  assert.ok(rows.indexOf(hint) > rows.findIndex((n) => n.className.includes("tree-divider")), "空态提示在 divider 之后");
+});
+
+test("AC-5：交互不变 —— 点助理行选中项目助理、点 Agent 行选中该 Agent、⚙ 打开编辑器", () => {
+  const { rows, calls } = renderTreeOnce();
+  const assistant = rows.find((n) => n.className.includes("tree-assistant"));
+  click(assistant);
+  assert.deepEqual(calls.setSelected.at(-1), {
+    type: "actor", project: "proj-a", actorType: "assistant", actorName: "助理",
+  }, "点助理行 → setSelected actor/assistant");
+
+  const worker = rows.filter((n) => n.className.includes("tree-agent-node"))[0];
+  click(worker);
+  assert.deepEqual(calls.setSelected.at(-1), {
+    type: "actor", project: "proj-a", actorType: "agent",
+    actorName: "w1", agentPath: "w1", agentDepth: undefined,
+  }, "点 Agent 行 → setSelected actor/agent（path 为身份）");
+
+  // ⚙：助理行打开助理编辑器，Agent 行打开 Agent 编辑器。
+  const assistantGear = assistant.children.find((c) => c.className === "tree-settings");
+  click(assistantGear);
+  assert.deepEqual(calls.openAssistantEditor, ["proj-a"], "助理 ⚙ → openAssistantEditor(proj)");
+  const workerGear = worker.children.find((c) => c.className === "tree-settings");
+  click(workerGear);
+  assert.equal(calls.openAgentEditor.length, 1, "Agent ⚙ → openAgentEditor 一次");
+  assert.equal(calls.openAgentEditor[0].existing.path, "w1", "openAgentEditor 收到被点的 Agent");
+
+  // 文件 / 报告入口行为不变。
+  click(rows.find((n) => n.className.includes("tree-files")));
+  click(rows.find((n) => n.className.includes("tree-reports")));
+  assert.deepEqual(calls.openProjectFiles, ["proj-a"], "文件行 → openProjectFiles");
+  assert.deepEqual(calls.openProjectReports, ["proj-a"], "报告行 → openProjectReports");
+});
+
+// 票 #457 的报告开关：未启用时报告行不渲染（无空占位），启用了才出现；
+// 开关不影响 divider / 助理 / Agent 树的行顺序。
+test("AC-1/AC-6：报告入口随 #457 开关显隐，divider + Agent 树结构不变", () => {
+  const off = renderTreeOnce({ reportsEnabled: {} });
+  assert.deepEqual(
+    off.rows.map(rowSignature),
+    ["project", "files", "divider", "assistant", "agent", "agent", "agent"],
+    "报告开关关闭（默认）→ 无报告行，divider 之下仍是助理 + Agent 树",
+  );
+  const on = renderTreeOnce({ reportsEnabled: { "proj-a": true } });
+  assert.deepEqual(
+    on.rows.map(rowSignature),
+    ["project", "files", "reports", "divider", "assistant", "agent", "agent", "agent"],
+    "报告开关开启 → 报告行回到 divider 之前",
+  );
+});
