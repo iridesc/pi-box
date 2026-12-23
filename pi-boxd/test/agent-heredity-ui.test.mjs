@@ -21,18 +21,15 @@ test("AC-3/AC-5：parseHeredityLines 按行拆分、去首尾空白、忽略空�
   assert.deepEqual(parseHeredityLines(null), [], "null → 空数组");
 });
 
-test("AC-1/AC-2：openAgentEditor 渲染遗传提示词 tab，文本框按 existing.heredity 初始化", () => {
+test("AC-1/AC-2（票 #431 合并后）：遗传提示词编辑框在「💬 提示词」模块内，按 existing.heredity 初始化", () => {
   const anchor = source.indexOf("function openAgentEditor(");
   assert.ok(anchor >= 0, "找不到 openAgentEditor");
   const segment = source.slice(anchor, anchor + 16000);
-  assert.match(segment, /id: "heredity"/, "sections 里有 heredity tab");
-  assert.match(segment, /label: "🔗 遗传提示词"/, "tab 标签为「🔗 遗传提示词」");
+  // 票 #431：不再有独立「🔗 遗传提示词」tab，heredity 编辑框并入「💬 提示词」模块。
+  assert.ok(!segment.includes('id: "heredity"'), "遗传提示词不再是独立 section（#431 合并）");
+  assert.match(segment, /label: "💬 提示词"/, "heredity 编辑框位于「💬 提示词」模块");
   assert.match(segment, /heredityInput\.value = \(existing\?\.heredity \?\? \[\]\)\.join\("\\n"\)/,
     "文本框按 existing.heredity 一行一条初始化（null → 空文本框）");
-  // heredity tab 与「💬 提示词」tab 并列：源码里 heredity 段在 prompt 段之前紧邻。
-  const heredityAt = segment.indexOf('id: "heredity"');
-  const promptAt = segment.indexOf('label: "💬 提示词"');
-  assert.ok(heredityAt >= 0 && promptAt > heredityAt, "遗传提示词 tab 与提示词 tab 并列");
 });
 
 test("AC-3/AC-6：保存 payload 带 heredity（按行拆分），错误分支回显后端消息且不关弹窗", () => {

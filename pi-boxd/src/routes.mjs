@@ -1307,27 +1307,32 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
     //（subagent-extension 的 agent-heredity section 同样调用
     // buildHeredityChain({ projectName, agentPath })），因此预览即所见即所注入。
     // 只读端点：不写任何字段、不改变保存行为。
+    // 票 #431（AC-5）：path 允许缺省/为空 —— 助理没有 agent path，
+    // 等价于 buildHeredityChain({ projectName, agentPath: null })（agents.mjs 已有同口径调用）；
+    // 已有带 path 的调用行为不变。
     "/api/agents/heredity-preview": {
       method: "GET",
       async handler(req, res) {
         const url = new URL(req.url, `http://${req.headers.host}`);
         const project = url.searchParams.get("project");
         const agentPath = url.searchParams.get("path");
-        if (!project || !agentPath) {
+        if (!project) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "缺少 project / path 参数" }));
+          return res.end(JSON.stringify({ error: "缺少 project 参数" }));
         }
-        try {
-          // 路径合法性与读/写同一处口径（agent-paths.mjs），非法路径在拼链前报错。
-          canonicalAgentPath(agentPath);
-        } catch (error) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: error.message }));
+        if (agentPath) {
+          try {
+            // 路径合法性与读/写同一处口径（agent-paths.mjs），非法路径在拼链前报错。
+            canonicalAgentPath(agentPath);
+          } catch (error) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ error: error.message }));
+          }
         }
         // 只含有条目的层，外→内有序；全空返回 []（前端据此显示空态文案）。
-        const chain = await buildHeredityChain({ projectName: project, agentPath });
+        const chain = await buildHeredityChain({ projectName: project, agentPath: agentPath || null });
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-        res.end(JSON.stringify({ project, path: agentPath, chain }));
+        res.end(JSON.stringify({ project, path: agentPath || null, chain }));
       },
     },
     // 助理授权页目录（全局 Agent 库已废除，票 #156：global 恒为空数组）。

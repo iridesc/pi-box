@@ -106,14 +106,38 @@ test("AC-2：所有层都没有条目时返回空数组（前端据此显示空�
 
 // ── 入参边界：缺参 / 非法路径 ───────────────────────────────────────────────
 
-test("缺 project 或 path 参数 → 400", async () => {
-  assert.equal((await getPreview("?project=demo")).status, 400);
+test("缺 project 参数 → 400（path 已允许缺省，票 #431 AC-5）", async () => {
   assert.equal((await getPreview("?path=x")).status, 400);
+  assert.equal((await getPreview("")).status, 400);
 });
 
 test("非法 Agent 路径 → 400（与读写同一处校验口径）", async () => {
   const res = await getPreview("?project=demo&path=..%2F..");
   assert.equal(res.status, 400);
+});
+
+// ── 票 #431（AC-5/AC-6）：助理路径 —— path 允许缺省，助理层标 self ────────────
+
+test("#431 AC-5：缺 path → 200，链与 buildHeredityChain({ agentPath: null }) 一致（助理路径）", async () => {
+  await saveSystemHeredity(["系统约定-外"]);
+  await saveAssistantFile("demo", {
+    tools: ["read"], mcps: [], agents: [], instructions: "助理PROMPT", heredity: ["助理约定"],
+  });
+  const res = await getPreview("?project=demo");
+  assert.equal(res.status, 200);
+  const payload = JSON.parse(res.body);
+  assert.equal(payload.path, null);
+  const expected = await buildHeredityChain({ projectName: "demo", agentPath: null });
+  assert.deepEqual(payload.chain, expected, "缺 path 必须等价于 agentPath:null 的直调结果");
+});
+
+test("#431 AC-6：助理路径下「项目助理」层标 self:true（前端上级框据此排除）", async () => {
+  const payload = JSON.parse((await getPreview("?project=demo")).body);
+  const assistantLayer = payload.chain.find((l) => l.source === "项目助理");
+  assert.ok(assistantLayer, "链里有项目助理层");
+  assert.equal(assistantLayer.self, true, "助理路径下助理层就是自己");
+  // 上级 = 排除 self 后只剩系统层（与前端 excludeSelfHeredityLayers 同口径）。
+  assert.deepEqual(payload.chain.filter((l) => !l.self).map((l) => l.source), ["系统"]);
 });
 
 // ── AC-4（后端侧）：保存后重新查询，预览反映最新内容 ────────────────────────

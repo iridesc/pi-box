@@ -21,10 +21,10 @@ test("AC-1/AC-2：parseHeredityLines 按行拆分、去首尾空白、忽略空�
   assert.deepEqual(parseHeredityLines(null), [], "null → 空数组");
 });
 
-test("AC-1：openAssistantEditor 渲染遗传提示词 tab，文本框按 asst.heredity 一行一条初始化", () => {
+test("AC-1（票 #431 合并后）：遗传提示词编辑框并入「💬 提示词」模块，按 asst.heredity 一行一条初始化", () => {
   const segment = sliceFunction(source, "openAssistantEditor");
-  assert.match(segment, /id: "heredity"/, "sections 里有 heredity tab");
-  assert.match(segment, /label: "🔗 遗传提示词"/, "tab 标签为「🔗 遗传提示词」");
+  assert.ok(!segment.includes('id: "heredity"'), "遗传提示词不再是独立 section（#431 合并）");
+  assert.match(segment, /label: "💬 提示词"/, "heredity 编辑框位于「💬 提示词」模块");
   assert.match(segment, /heredityInput\.value = \(asst\.heredity \?\? \[\]\)\.join\("\\n"\)/,
     "文本框按 asst.heredity 一行一条初始化（null → 空文本框）");
 });

@@ -537,6 +537,8 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
 .cfg-textarea:focus { outline: none; border-color: #58a6ff; }
 /* 票 #388（AC-2）/#389（AC-1/AC-3）：遗传提示词一行一条，行距放宽便于逐行扫读。 */
 .agent-heredity-input { min-height: 180px; line-height: 1.8; }
+/* 票 #431（AC-2）：上级遗传提示词只读框，样式与另两个框一致（复用 .cfg-textarea）。 */
+.agent-upstream-heredity-input { min-height: 96px; line-height: 1.8; cursor: default; }
 .checkbox-box { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; }
 .checkbox-item { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; }
 .muted { color: #8b949e; font-size: 12px; }
@@ -842,7 +844,9 @@ button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-all
 .sectioned-modal-foot .form-status { margin-right: auto; }
 /* 提示词模块：输入框铺满右侧空间，长提示词也能舒展着改
    （用 :not(.hidden) 避免盖掉 .drawer-tab.hidden 的 display:none） */
-.sectioned-modal .drawer-tab.agent-prompt-tab:not(.hidden) { display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+/* 票 #431：提示词模块合并为三个文本框（上级只读 / 下级传播 / 角色），
+   内容总高超出时整块滚动，不再裁切（原 overflow:hidden 只适合单框铺满）。 */
+.sectioned-modal .drawer-tab.agent-prompt-tab:not(.hidden) { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
 .agent-prompt-count { text-align: right; font-size: 11px; }
 
 /* ── 提示词编辑区：透明 textarea 叠在 hljs 高亮层上（Markdown 源码边写边着色） ── */
@@ -1750,15 +1754,6 @@ body.sessions-collapsed #panel-sessions .panel-head,
 body.sessions-collapsed #panel-sessions .scroll { display: none; }
 body.sessions-collapsed #panel-sessions .panel-collapse-strip { display: flex; }
 
-/* ── 当前生效链预览（票 #390）：只读，无输入控件 ── */
-.heredity-preview { display: flex; flex-direction: column; gap: 8px; }
-.heredity-preview-layer {
-  padding: 6px 8px;
-  border: 1px solid #30363d;
-  border-radius: 6px;
-}
-.heredity-preview-tag { margin-left: 0; margin-right: 6px; color: #58a6ff; }
-.heredity-preview-source { font-size: 11px; }
-.heredity-preview-entries { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
-.heredity-preview-empty,
-.heredity-preview-error { font-size: 12px; }
+/* 票 #431：原「当前生效链」预览（票 #390）的层/标签规则已无消费方，删除；
+   上级遗传提示词空态文案保留小字号。 */
+.heredity-upstream-empty { font-size: 12px; }
