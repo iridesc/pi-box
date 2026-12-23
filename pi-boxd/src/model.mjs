@@ -111,6 +111,8 @@ export async function initProvider() {
     }
   }
   // 自建来源：不要求 API Key，只要 baseUrl + 模型定义有效就加载。
+  // 票 #440：0 模型的空壳来源可合法保存，但 customProviders 只返回
+  // models 非空的来源 → 空壳不会进入 sources，不会解析出无 modelId 的默认模型。
   for (const id of customProviders(cfg)) {
     try {
       const entry = customProviderConfig(cfg, id);

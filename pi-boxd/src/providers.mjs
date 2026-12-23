@@ -104,7 +104,7 @@ function normalizeModelDef(raw) {
  *
  * id 决定语义：
  *   - id 在内置目录里 → 修改该内置来源（只需 apiKey / baseUrl 覆盖 / enabledModels 白名单）
- *   - id 不在内置目录 → 自建来源（必须 baseUrl + api + 至少一个模型定义）
+ *   - id 不在内置目录 → 自建来源（必须 baseUrl + api；模型可为空，票 #440）
  *
  * id 不允许改（它被 agent frontmatter 与存量会话的 provider/modelId 引用）。
  */
@@ -138,7 +138,8 @@ export function validateSourceEntry(id, input, { existing = null } = {}) {
     };
   }
 
-  // 自建来源：必须自带 baseUrl、协议与模型定义。
+  // 自建来源：必须自带 baseUrl 与协议；模型允许为空（票 #440：
+  // 空壳提供商可以先保存，之后再添加模型）。
   if (!/^https?:\/\/.+/i.test(baseUrl)) throw new Error("Base URL 必须以 http:// 或 https:// 开头");
   if (!CUSTOM_API_LOADERS[api]) throw new Error(`未知协议：${api}（支持：${CUSTOM_API_LIST.join("、")}）`);
   const rawModels = Array.isArray(raw.models)
@@ -148,7 +149,6 @@ export function validateSourceEntry(id, input, { existing = null } = {}) {
     const def = normalizeModelDef(m);
     return [def.id, def];
   })).values()];
-  if (models.length === 0) throw new Error("至少填写一个模型 ID");
   return {
     ...baseRest,
     name,

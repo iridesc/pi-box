@@ -428,7 +428,8 @@ export function configuredProviders(cfg) {
   );
 }
 
-/** 所有有效的自建来源 id（baseUrl 与模型列表都非空才可用）。 */
+/** 所有可加载的自建来源 id（baseUrl 与模型列表都非空；票 #440 后空壳
+ * 来源可合法保存，但没有模型可注册，运行时不加载）。 */
 export function customProviders(cfg) {
   return Object.keys(cfg?.providers ?? {}).filter((id) => {
     if (isBuiltinProvider(id)) return false;
