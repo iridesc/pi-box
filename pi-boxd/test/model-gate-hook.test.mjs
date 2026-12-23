@@ -16,18 +16,28 @@ const readConfig = async () => LIMITS;
 
 /** 桩 HookApi：conversationId / taskId / snapshot / getTask。 */
 function stubApi({ conversationId, taskId = 1, agent = { model: { provider: "faux", modelId: "faux-1" } }, abortRequested = false }) {
+  const isAborted = typeof abortRequested === "function" ? abortRequested : () => abortRequested;
   return {
     conversationId,
     taskId,
+    agent,
     async snapshot(token, id) {
       // 只按 AgentDoc 的 kind 分支：其它（LiveDoc 等）在 hook 里不读。
       if ((token?.definition?.kind ?? token?.kind) === "pi.agent") return agent;
       return {};
     },
     async getTask() {
-      return { abortRequested };
+      return { abortRequested: isAborted() };
     },
   };
+}
+
+/** 给 promise 加超时（避免回归时测试挂死）。 */
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} 超时 ${ms}ms`)), ms)),
+  ]);
 }
 
 const ctx = { abortSignal: undefined };
@@ -160,6 +170,86 @@ test("空值：读不到模型的会话不阻塞（返回 undefined 而不是抛
   const noModel = stubApi({ conversationId: 50, agent: {} });
   assert.equal(await beforeRequest({ messages: [] }, noModel, ctx), undefined);
   assert.equal(gate.gate.isHolder(KEY, "50"), false);
+  gate.close();
+});
+
+// —— 票 #456 回归：排队等额度时目标模型变了 ——
+
+test("AC-1：排队中换了目标模型 → 撤旧排队、用新 key 重新取（新模型不阻塞就立刻放行）", async () => {
+  const gate = createModelGateExtension({ readConfig, pollMs: 10 });
+  const holderApi = stubApi({ conversationId: 60 });
+  await handlerOf(gate, "pi.generation", "beforeRequest")({ messages: [] }, holderApi, ctx);
+  assert.equal(gate.gate.isHolder(KEY, "60"), true, "60 占着 faux/faux-1 的唯一一份额度");
+
+  const waiterApi = stubApi({ conversationId: 61 });
+  const pending = handlerOf(gate, "pi.generation", "beforeRequest")({ messages: [] }, waiterApi, ctx);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(gate.gate.waitingKeyOf("61"), KEY, "61 在旧 key 上排队");
+
+  // 换模型：faux/faux-2 没有配上限（不阻塞）。
+  waiterApi.agent.model = { provider: "faux", modelId: "faux-2" };
+  const NEW_KEY = gateKey("faux", "faux-2");
+  await withTimeout(pending, 2_000, "换模型后应立刻放行");
+  const held = gate.holdingSnapshot().find((h) => h.owner === "61");
+  assert.equal(held?.key, NEW_KEY, "拿额度用的 key 是新模型");
+  assert.equal(gate.gate.isHolder(KEY, "61"), false, "没有占旧 key 的额度");
+  assert.equal(gate.gate.waitingKeyOf("61"), null, "旧 key 上的排队已撤销");
+  assert.equal(gate.gate.isHolder(KEY, "60"), true, "已在跑的持有者不受影响（不被抢占）");
+  gate.close();
+});
+
+test("AC-2：排队中模型没变 → 继续按 FIFO 等原 key 的额度", async () => {
+  const gate = createModelGateExtension({ readConfig, pollMs: 10 });
+  const holderApi = stubApi({ conversationId: 62 });
+  const afterRun = handlerOf(gate, "pi.generation", "afterRun");
+  await handlerOf(gate, "pi.generation", "beforeRequest")({ messages: [] }, holderApi, ctx);
+
+  const waiterApi = stubApi({ conversationId: 63 });
+  const pending = handlerOf(gate, "pi.generation", "beforeRequest")({ messages: [] }, waiterApi, ctx);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(gate.gate.waitingKeyOf("63"), KEY, "模型没变 → 仍等原 key");
+  assert.equal(gate.gate.isHolder(KEY, "63"), false, "等待期间不占额度");
+
+  await afterRun({ reason: "answer" }, holderApi, ctx);
+  await withTimeout(pending, 2_000, "额度释放后应立刻拿到");
+  assert.equal(gate.gate.isHolder(KEY, "63"), true, "拿到的是原 key 的额度");
+  gate.close();
+});
+
+test("AC-3：换模型后 afterRun 归还的是拿额度那个 key（旧 key 的额度不泄漏）", async () => {
+  const gate = createModelGateExtension({ readConfig });
+  const api = stubApi({ conversationId: 64 });
+  await handlerOf(gate, "pi.generation", "beforeRequest")({ messages: [] }, api, ctx);
+  assert.equal(gate.gate.isHolder(KEY, "64"), true, "先拿到旧 key 的额度");
+
+  // 运行期间换成新模型：afterRun 现读到的是新模型，但归还必须用拿额度时的旧 key。
+  api.agent.model = { provider: "faux", modelId: "faux-2" };
+  await handlerOf(gate, "pi.generation", "afterRun")({ reason: "answer" }, api, ctx);
+  assert.equal(gate.gate.isHolder(KEY, "64"), false, "旧 key 的额度已归还（不泄漏）");
+  assert.equal(gate.gate.isHolder(gateKey("faux", "faux-2"), "64"), false, "没有把额度还到新 key 上");
+  gate.close();
+});
+
+test("AC-5：排队期间换模型 + 被中止 → 仍抛 WAIT_ABORTED，且不占任何额度", async () => {
+  let aborted = false;
+  const gate = createModelGateExtension({ readConfig, pollMs: 10 });
+  const holderApi = stubApi({ conversationId: 65 });
+  await handlerOf(gate, "pi.generation", "beforeRequest")({ messages: [] }, holderApi, ctx);
+
+  const waiterApi = stubApi({ conversationId: 66, abortRequested: () => aborted });
+  const pending = handlerOf(gate, "pi.generation", "beforeRequest")({ messages: [] }, waiterApi, ctx);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(gate.gate.waitingKeyOf("66"), KEY);
+
+  waiterApi.agent.model = { provider: "faux", modelId: "faux-2" };
+  aborted = true;
+  await assert.rejects(
+    () => withTimeout(pending, 2_000, "中止应立刻结束等待"),
+    (error) => error.code === WAIT_ABORTED,
+    "换模型不影响中止语义：仍抛 WAIT_ABORTED",
+  );
+  assert.equal(gate.gate.isHolder(gateKey("faux", "faux-2"), "66"), false, "被中止的等待者不占额度");
+  assert.equal(gate.gate.waitingKeyOf("66"), null, "被中止的等待者不再排队");
   gate.close();
 });
 
