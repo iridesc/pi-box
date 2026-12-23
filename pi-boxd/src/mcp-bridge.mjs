@@ -10,6 +10,32 @@ import { setMcpToolsByServer, mcpToolEntry } from "./tool-catalog.mjs";
 
 const NAME_RE = /^[A-Za-z0-9_-]+$/;
 const EXPOSURES = new Set(["codemode", "codemode-deferred", "deferred", "direct", "hidden"]);
+const RETAINS = new Set(["head", "tail"]);
+
+/**
+ * 校验一份 outputLimits（票 #466）：形状以 pi-durable 的 `outputLimits(tool)` 为准 ——
+ * `{ maxBytes?, maxLines?, retain? }`（`retain` 只认 "head"/"tail"）。
+ * 口径：**非法值报错**（与 exposure 校验一致，配置写错必须看得见），未识别的字段也报错（防手滑写错 key 后静默失效）。
+ * 返回只含识别字段的新对象（不透传多余 key）。
+ */
+export function validateOutputLimits(value, what) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`MCP ${what} 的 outputLimits 必须是对象：${JSON.stringify(value)}`);
+  }
+  const out = {};
+  for (const [key, v] of Object.entries(value)) {
+    if (key === "maxBytes" || key === "maxLines") {
+      if (!Number.isInteger(v) || v <= 0) throw new Error(`MCP ${what} 的 outputLimits.${key} 必须是正整数：${v}`);
+      out[key] = v;
+    } else if (key === "retain") {
+      if (!RETAINS.has(v)) throw new Error(`MCP ${what} 的 outputLimits.retain 只支持 head/tail：${v}`);
+      out.retain = v;
+    } else {
+      throw new Error(`MCP ${what} 的 outputLimits 含未知字段：${key}`);
+    }
+  }
+  return out;
+}
 
 function expandValue(value) {
   if (typeof value !== "string") return value;
@@ -31,7 +57,20 @@ export function validatePublicMcpConfig(name, config) {
   for (const [pattern, toolExposure] of Object.entries(config.toolExposure ?? {})) {
     if (!EXPOSURES.has(toolExposure)) throw new Error(`MCP "${name}" 的工具规则 ${pattern} exposure 无效：${toolExposure}`);
   }
-  return { ...config, exposure };
+  // outputLimits（server 级）与 toolOutputLimits（per-tool 级，形状与 toolExposure 对齐：工具名或 * 模式 → limits）。
+  const outputLimits = config.outputLimits === undefined
+    ? undefined
+    : validateOutputLimits(config.outputLimits, `"${name}"`);
+  const toolOutputLimits = {};
+  for (const [pattern, limits] of Object.entries(config.toolOutputLimits ?? {})) {
+    toolOutputLimits[pattern] = validateOutputLimits(limits, `"${name}" 的工具 ${pattern}`);
+  }
+  return {
+    ...config,
+    exposure,
+    ...(outputLimits === undefined ? {} : { outputLimits }),
+    ...(Object.keys(toolOutputLimits).length === 0 ? {} : { toolOutputLimits }),
+  };
 }
 
 /** 传输对象工厂（可注入：测试用假传输，不必真连远程 MCP）。 */
@@ -107,6 +146,26 @@ function exposureFor(config, toolName) {
 }
 
 /**
+ * 一个工具生效的 outputLimits（票 #466）：**per-tool 覆盖 server 级，逐字段合并**
+ * （server 配 maxBytes、tool 配 maxLines → 两者都生效）；匹配方式与 toolExposure 对齐
+ * （精确名优先，其次 * 模式）。都没配 → 返回 undefined，**不传给 defineTool** = 吃
+ * pi-durable 默认（50KB / 2000 行），行为不变（AC-4）。
+ */
+export function outputLimitsFor(config, toolName) {
+  const overrides = config.toolOutputLimits ?? {};
+  let toolLimits;
+  if (Object.hasOwn(overrides, toolName)) {
+    toolLimits = overrides[toolName];
+  } else {
+    for (const [pattern, limits] of Object.entries(overrides)) {
+      if (pattern.includes("*") && globMatches(pattern, toolName)) { toolLimits = limits; break; }
+    }
+  }
+  const merged = { ...(config.outputLimits ?? {}), ...(toolLimits ?? {}) };
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+/**
  * 会话过期错误识别（票 #139）：
  * Streamable HTTP 的 session 被服务端回收后，客户端带旧 `Mcp-Session-Id` 再调 → HTTP 404 →
  * 上游 `StreamableHttpTransport.checkResponse` 抛 `McpSessionExpiredError`（`McpHttpError` 子类，
@@ -127,6 +186,8 @@ function durableTool(serverName, config, fallbackClient, mcpTool, used, clientRe
   if (exposure === "hidden") return null;
   const name = toolName(serverName, mcpTool.name, used);
   used.add(name);
+  // 生效的 outputLimits：per-tool 覆盖 server 级；都没配 → 不传 = pi-durable 默认（票 #466 AC-2/AC-4）。
+  const limits = outputLimitsFor(config, mcpTool.name);
   // 每个 server 一个共享的连接引用对象（重连后写进同一个对象，既有工具定义立即用上新连接）。
   const ref = clientRef ?? { client: fallbackClient };
   return defineTool({
@@ -141,6 +202,7 @@ function durableTool(serverName, config, fallbackClient, mcpTool, used, clientRe
     },
     annotations: mcpTool.annotations,
     replay: "unsafe",
+    ...(limits === undefined ? {} : { outputLimits: limits }),
     ...(exposure === "codemode" ? { callers: ["tools"] } : {}),
     ...(exposure === "deferred" ? { deferred: true } : {}),
     async execute(args, api) {
@@ -151,12 +213,17 @@ function durableTool(serverName, config, fallbackClient, mcpTool, used, clientRe
       // 没有 recovery 钩子（直接调 createDurableMcpTools 的旧调用方）时保持原样：直接调当前连接。
       const result = recover ? await recover(call) : await call();
       // 票 #467：在返回（交给 pi-durable）之前先判输出字节长度——超限就写文件 + 只返回路径提示，
-      // 不让 pi-durable 的 50KB 截断把全文丢掉（剩下半截 JSON）。不超限时原样返回（AC-3）。
+      // 不让 pi-durable 的截断把全文丢掉（剩下半截 JSON）。不超限时原样返回（AC-3）。
+      // 与票 #466（outputLimits）共存：工具显式配了 outputLimits.maxBytes 时，该工具的兜底阈值
+      // 就是 maxBytes 本身（没到配置上限不触发兜底，#466 AC-3 完整内联；超过时仍落盘防
+      // pi-durable 静默截断）；没配的工具维持全局兜底（默认 32KB，夹在 pi-durable 默认上限内）。
+      const toolMaxBytes = limits?.maxBytes;
       const limited = await applyMcpOutputLimit({
         content: toLlmContent(result),
         server: serverName,
         tool: mcpTool.name,
-        maxBytes: loadMcpOutputConfigSync().maxOutputBytes,
+        maxBytes: toolMaxBytes ?? loadMcpOutputConfigSync().maxOutputBytes,
+        ...(toolMaxBytes === undefined ? {} : { maxBytesCap: toolMaxBytes }),
       });
       return {
         output: limited.content,
@@ -477,6 +544,15 @@ export class McpDurableBridge {
       const state = this.status.get(name);
       const connected = enabled && state?.connected === true;
       const tools = this.toolsByServer.get(name) ?? [];
+      // 生效的 server 级 outputLimits（票 #466 AC-5）：配置非法/未配 → null，不让状态目录抛错。
+      let outputLimits = null;
+      if (enabled) {
+        try {
+          outputLimits = validatePublicMcpConfig(name, raw).outputLimits ?? null;
+        } catch {
+          outputLimits = null;
+        }
+      }
       out.push({
         server: name,
         enabled,
@@ -487,7 +563,9 @@ export class McpDurableBridge {
         sessionExpired: enabled && state?.sessionExpired === true,
         // 模型在 codemode 段里看到的这一行（票 #465）：已连接的取正式 namespace，未连接的取 pending 文案。
         namespaceDescription: connected ? state.namespaceDescription : McpDurableBridge.pendingNamespaceDescription(name),
-        tools: tools.map((tool) => mcpToolEntry(name, tool)),
+        outputLimits,
+        // per-tool 生效值（server 级 + per-tool 逐字段合并后）直接读工具定义上已生效的 limits。
+        tools: tools.map((tool) => ({ ...mcpToolEntry(name, tool), outputLimits: tool.outputLimits ?? null })),
       });
     }
     return out;
