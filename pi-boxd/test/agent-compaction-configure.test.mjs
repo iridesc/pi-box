@@ -4,12 +4,12 @@
 // - AC-1：会话创建/同步时（项目助理会话同步、子 agent 会话同步、subagent spawn 的新子会话、定时任务会话、
 //         手动会话创建）都会把经 resolveCompactionSettings 换算的 compaction 传给 configure；
 // - AC-2：Agent 定义改了压缩配置后，同步路径（syncProjectAssistant / syncSubagentInstances）会把新的
-//         compaction 写进去；未配置的会话不受影响；
-// - AC-3：全局 harness 的 settings.compaction.enabled 仍为 false（不变）；per-conversation 的 enabled: true
-//         能越过它（断言固定该覆盖行为）；
+//         compaction 写进去；未声明压缩的 Agent 按默认开启（票 #530）写入默认换算值；
+// - AC-3：全局 harness 的 settings.compaction.enabled 为 true（票 #530 默认开）；per-conversation
+//         的 enabled: false 能越过它（显式关仍有效，断言固定该覆盖行为）；
 // - AC-4：配置存百分比、换算在 configure 时发生：同一会话模型换了（窗口变化），下次 configure 按新窗口重算；
 // - AC-5：configure 传的 compaction 不覆盖别的字段；未配置压缩的会话其它会话配置不变；
-//         配置为禁用时「不写 compaction」（不传该字段 = 不动会话既有配置），测试固定该选择。
+//         显式禁用时写入会话级 enabled:false（压过全局开，票 #530 AC-4），测试固定该选择。
 //
 // 隔离：全部数据目录 / MCP 配置指向 mkdtemp 临时目录（不碰生产 /home/agent/.pi-boxd、不监听端口）。
 import test from "node:test";
@@ -133,32 +133,28 @@ test("AC-1/AC-4：项目助理定义启用压缩 → 项目主会话按当前模
   );
 });
 
-// ── AC-3：全局 harness compaction.enabled 仍为 false；会话级 enabled:true 能越过 ──────────
-test("AC-3：全局 harness 的 settings.compaction.enabled 仍为 false；会话级 enabled:true 越过它", async () => {
-  // 1) 源码层断言：createHarness 仍传 settings.compaction.enabled = false（票 #204 把 settings
-  //    收进 harnessSettings()；票 #312 改为函数式传入让 steerBatchMode 即时生效，
-  //    接线意图不变：settings 仍出自 harnessSettings()；全局 compaction 开关不变）。
+// ── AC-3：全局 harness compaction.enabled 为 true（票 #530）；会话级 enabled:false 能越过 ──────────
+test("AC-3：全局 harness 的 settings.compaction.enabled 为 true（票 #530）；会话级 enabled:false 越过它", async () => {
+  // 1) 源码层断言：createHarness 仍传 settings.compaction.enabled = true（票 #204 把 settings
+  //    收进 harnessSettings()；票 #312 改为函数式传入让 steerBatchMode 即时生效；
+  //    票 #530 把全局 compaction 开关改为默认开）。
   const harnessSource = await readFile(new URL("../src/harness.mjs", import.meta.url), "utf-8");
   assert.match(harnessSource, /settings:\s*\(\)\s*=>\s*harnessSettings\(\)/, "createHarness 应仍传 harnessSettings()（函数式）");
-  assert.match(harnessSource, /compaction:\s*\{\s*enabled:\s*false/, "全局 harness 的 compaction.enabled 应仍为 false");
+  assert.match(harnessSource, /compaction:\s*\{\s*enabled:\s*true/, "全局 harness 的 compaction.enabled 应为 true（票 #530）");
 
-  // 2) 会话级 enabled:true 可持久化（configure 接受，读回来就是 enabled:true）。
-  const id = await createRoleConversation(harness, PROJECT, "assistant");
-  const state = await agentStateOf(id);
-  assert.equal(state.compaction?.enabled, true, "助理会话级 compaction.enabled 应为 true（越过全局 false）");
-
-  // 3) 用 durable 的合并语义固定覆盖行为：会话级字段胜过全局（enabled 取 true 而不是全局 false）。
+  // 2) 用 durable 的合并语义固定覆盖行为：会话级 enabled:false 胜过全局 enabled:true
+  //    （票 #530 AC-4：默认开不等于强制开，显式关仍然有效）。
   const { compactionPolicy } = await import("../node_modules/@earendil-works/pi-durable/dist/harness/compaction.js");
   const model = models.getModel("faux", "faux-1");
   assert.equal(model.contextWindow, 128000);
   const policy = compactionPolicy(
-    { compaction: { enabled: false, keepRecentTokens: 8000 } }, // harness 全局（enabled:false）
+    { compaction: { enabled: true, keepRecentTokens: 8000 } }, // harness 全局（票 #530：enabled:true）
     { provider: "faux", modelId: "faux-1" },
-    state.compaction, // 会话级（enabled:true）
+    { enabled: false }, // 会话级显式关（autoCompaction: false 写入的形状）
   );
-  assert.equal(policy.enabled, true, "会话级 enabled:true 必须越过全局 enabled:false");
-  assert.equal(policy.reserveTokens, 25600);
-  assert.equal(policy.backgroundTokens, 25600);
+  assert.equal(policy.enabled, false, "会话级 enabled:false 必须越过全局 enabled:true（显式关仍有效）");
+  // 全局的 keepRecentTokens 仍作为字段级回落保留。
+  assert.equal(policy.keepRecentTokens, 8000);
 });
 
 // ── AC-1：手动会话创建（createRoleConversation，助理与 Agent 两种角色） ─────────────────
@@ -234,7 +230,7 @@ test("AC-1：subagent spawn 的新子会话按该 Agent 定义换算 compaction�
 });
 
 // ── AC-2：Agent 定义改压缩配置 → syncSubagentInstances 写入新换算值；未配置会话不受影响 ───
-test("AC-2：syncSubagentInstances 在定义改压缩配置后写入新换算值；未配置压缩的 Agent 会话不受影响", async () => {
+test("AC-2：syncSubagentInstances 在定义改压缩配置后写入新换算值；未声明的 Agent 按默认开写入默认换算值", async () => {
   // worker 定义改成 70/50/20 后同步（先把 worker 的手动会话建出来）。
   await saveAgentFile(PROJECT, "worker", "project", { tools: ["read"], instructions: "WORKER", compaction: C_90_80_30 });
   await saveAssistantFile(PROJECT, {
@@ -260,19 +256,19 @@ test("AC-2：syncSubagentInstances 在定义改压缩配置后写入新换算值
     assert.equal(state.instructions, "WORKER v2");
   }
 
-  // 未配置压缩的 Agent（plain）：同步后不应被写入 compaction，别的字段照常刷新。
+  // 未声明压缩的 Agent（plain）：票 #530 起默认开启 → 按默认 90/80/30 换算写入，别的字段照常刷新。
   // 新建的 task-owned 会话会先从上级会话复制 pi.agent（durable 语义，可能带上上级的 compaction），
-  // 所以这里把 plain 会话的 compaction 显式清成「未配置」状态（configure null = 清除），再看同步会不会写入。
+  // 所以这里把 plain 会话的 compaction 显式清成「未声明」状态（configure null = 清除），再看创建/同步会不会写入。
   await saveAgentFile(PROJECT, "plain", "project", { tools: ["read"], instructions: "PLAIN" });
   const [mainBeforePlain] = await conversationsOf((meta) => meta.project === PROJECT && meta.actorType === "assistant" && meta.source === "main");
   await (await harness.conversation(mainBeforePlain, context)).configure({ compaction: null }, context);
   const plainConv = await createRoleConversation(harness, PROJECT, "agent", "plain");
   const before = await agentStateOf(plainConv);
-  assert.equal(before.compaction, undefined, "未配置压缩的会话（上级也无压缩）创建后不应有 compaction");
+  assert.deepEqual(before.compaction, W_90_80_30_128K, "默认开（票 #530）：未声明的 Agent 创建时写入默认换算 compaction");
   await saveAgentFile(PROJECT, "plain", "project", { tools: ["read"], instructions: "PLAIN v2" });
   await syncSubagentInstances(harness, PROJECT, "plain");
   const after = await agentStateOf(plainConv);
-  assert.equal(after.compaction, undefined, "未配置压缩的会话同步后仍不应被写入 compaction");
+  assert.deepEqual(after.compaction, W_90_80_30_128K, "同步后 compaction 仍为默认换算值（未声明字段保留）");
   assert.equal(after.instructions, "PLAIN v2", "同步仍写入其它字段");
 });
 
@@ -295,8 +291,7 @@ test("AC-2：syncProjectAssistant（syncAfterConfigChange）在助理定义改�
     assert.match(state.instructions, /助理PROMPT v2/);
   }
 
-  // AC-5：助理定义改成「禁用」→ 同步不传 compaction，既有压缩配置保持不变（不被覆盖 / 不清空）。
-  const beforeDisable = await agentStateOf(assistantIds[0]);
+  // AC-4（票 #530）：助理定义改成「显式禁用」→ 同步写入会话级 enabled:false（压过全局开）。
   await saveAssistantFile(PROJECT, {
     model: "faux/faux-1",
     tools: ["read"], mcps: [], agents: ["worker", "spawned", "plain"],
@@ -305,7 +300,7 @@ test("AC-2：syncProjectAssistant（syncAfterConfigChange）在助理定义改�
   });
   await syncAfterConfigChange(harness, { scope: "project", projectName: PROJECT, agentName: null });
   const afterDisable = await agentStateOf(assistantIds[0]);
-  assert.deepEqual(afterDisable.compaction, beforeDisable.compaction, "禁用时不传 compaction：会话既有压缩配置保持不变");
+  assert.deepEqual(afterDisable.compaction, { enabled: false }, "显式禁用：会话级写入 enabled:false（压过全局开，AC-4）");
   assert.match(afterDisable.instructions, /助理PROMPT v3/, "别的字段照常更新");
 
   // 恢复：助理定义重新启用压缩并同步（后续用例继续用启用态）。
@@ -355,7 +350,7 @@ test("AC-4：同一会话换成大窗口模型后，下次同步（configure）�
 });
 
 // ── AC-1：定时任务会话（resolveScheduleRole 直接返回值 + 真实 triggerSchedule 的 ephemeral 会话） ──
-test("AC-1：定时任务会话（resolveScheduleRole）带换算后的 compaction；未启用时 config 里不带 compaction 键", async () => {
+test("AC-1：定时任务会话（resolveScheduleRole）带换算后的 compaction；未声明时按默认开带默认换算值（票 #530）", async () => {
   await saveAssistantFile(PROJECT, {
     model: "faux/faux-1", tools: ["read"], mcps: [], agents: ["worker", "spawned", "plain", "window"],
     compaction: C_90_80_30, instructions: "助理PROMPT",
@@ -369,9 +364,9 @@ test("AC-1：定时任务会话（resolveScheduleRole）带换算后的 compacti
     enabled: true, reserveTokens: 38400, keepRecentTokens: 25600, backgroundTokens: 25600,
   });
 
-  // 未配置压缩的 Agent：config 里没有 compaction 键（不写 = 保持会话既有配置）。
+  // 未声明压缩的 Agent（plain）：票 #530 起默认开 → config 里带默认换算值（90/80/30 @ 128000）。
   const plainRole = await resolveScheduleRole(PROJECT, "agent:plain");
-  assert.equal("compaction" in plainRole.config, false, "未启用压缩时不应带 compaction 键");
+  assert.deepEqual(plainRole.config.compaction, W_90_80_30_128K, "默认开：未声明的 Agent 也带默认换算的 compaction");
 });
 
 test("AC-1：定时任务 ephemeral 会话通过真实 triggerSchedule 创建时，pi.agent 里带 compaction", async () => {
@@ -398,18 +393,21 @@ test("AC-1：定时任务 ephemeral 会话通过真实 triggerSchedule 创建时
 });
 
 // ── AC-5：未配置压缩的会话其它配置不变；传 compaction 不覆盖别的字段 ────────────────────
-test("AC-5：模型窗口未知（模型未注册 / 定义未启用）时 compactionForModel 返回 null（不写、不阻断）", () => {
+test("AC-5：模型窗口未知时 compactionForModel 返回 null（不写、不阻断）；显式禁用返回 { enabled:false }（票 #530 AC-4）", () => {
   const def = { compaction: { enabled: true } };
   assert.equal(compactionForModel(def, { provider: "nope", modelId: "missing" }), null);
   assert.equal(compactionForModel(def, null), null);
   assert.equal(contextWindowOfModel({ provider: "nope", modelId: "missing" }), null);
-  // 定义未启用 → 即使窗口已知也返回 null。
-  assert.equal(compactionForModel({ compaction: {} }, { provider: "faux", modelId: "faux-1" }), null);
+  // 定义未声明（默认开，票 #530）→ 窗口已知时按默认 90/80/30 换算。
+  assert.deepEqual(compactionForModel({ compaction: {} }, { provider: "faux", modelId: "faux-1" }), W_90_80_30_128K);
+  // 显式禁用 → { enabled: false }（会话级显式关压过全局开；与窗口是否已知无关）。
+  assert.deepEqual(compactionForModel({ compaction: { enabled: false } }, { provider: "faux", modelId: "faux-1" }), { enabled: false });
+  assert.deepEqual(compactionForModel({ compaction: { enabled: false } }, { provider: "nope", modelId: "missing" }), { enabled: false });
   // 启用了且有窗口 → 换算值。
   assert.deepEqual(compactionForModel(def, { provider: "faux", modelId: "faux-1" }), W_90_80_30_128K);
 });
 
-test("AC-5：未配置压缩的新项目主会话（POST /api/projects 创建）没有 compaction 字段，其它字段正常", async () => {
+test("AC-5：助理未声明压缩的新项目主会话（POST /api/projects 创建）按默认开写入默认换算值，其它字段正常（票 #530）", async () => {
   const NEW = "fresh-project";
   const routes = buildExtraRoutes(harness, context, mcpBridge);
   assert.ok(routes["/api/projects"], "应有 /api/projects 路由");
@@ -430,7 +428,7 @@ test("AC-5：未配置压缩的新项目主会话（POST /api/projects 创建）
   assert.equal(status, 200, `创建项目应成功，实际 ${status} ${body}`);
   const { conversationId } = JSON.parse(body);
   const state = await agentStateOf(conversationId);
-  assert.equal(state.compaction, undefined, "助理未配置压缩 → 新项目主会话不应写 compaction");
+  assert.deepEqual(state.compaction, W_90_80_30_128K, "助理未声明压缩 → 默认开，新项目主会话写入默认换算（票 #530）");
   assert.ok(state.cwd?.endsWith(NEW), "cwd 应指向新项目");
   assert.ok(Array.isArray(state.tools) && state.tools.length > 0, "默认工具集应照常写入");
   assert.equal(typeof state.instructions, "string");

@@ -58,7 +58,8 @@ const context = BACKGROUND_CONTEXT;
 export { context };
 
 /** 会话的自动压缩配置（票 #112）：按该会话当前目标模型的 contextWindow 换算 Agent 定义上的百分比配置；
- *  未启用 / 模型窗口未知 → null（configure 不传 compaction = 不改动会话既有配置）。 */
+ *  显式禁用 → { enabled: false }（会话级显式关压过全局开关，票 #530 AC-4）；
+ *  模型窗口未知 → null（configure 不传 compaction = 不改动会话既有配置）。 */
 function compactionFor(def, modelRef) {
   return compactionForModel(def, modelRef);
 }
@@ -73,8 +74,8 @@ function envTokens(name, fallback) {
  * 传给 Harness.open 的 settings（票 #204）：
  * - retry: { maxRetries: 0 } 显式关掉 durable 的全局重试（durable 默认 3 次），
  *   重试改由 withProviderRetry 包装按 provider 配置执行；
- * - 关掉自动压缩：durable 的阈值压缩与溢出恢复压缩都受这个开关控制，pi-box 只用
- *   「会话顶部手动压缩」这一条路。上下文超限时宁可让请求直接报错，也不悄悄改历史。
+ * - 自动压缩默认开启（票 #530，与上游一致）：durable 的阈值压缩与溢出恢复压缩都受这个开关控制，
+ *   Agent 定义用 autoCompaction: false 显式关掉（会话级 enabled:false 会压过这个全局开关）。
  *   keepRecentTokens 决定手动压缩保留多少最近上下文（默认 8k，durable 默认是 20k）：
  *   用户主动点压缩多半是为了让请求体真的小下来，留 20k 等于白点。
  * - steeringMode 由偏好 steerBatchMode 驱动（票 #312）：每次使用时现读，
@@ -84,7 +85,7 @@ function envTokens(name, fallback) {
 export function harnessSettings() {
   return {
     retry: { maxRetries: 0 },
-    compaction: { enabled: false, keepRecentTokens: envTokens("PI_BOX_COMPACT_KEEP_TOKENS", 8000) },
+    compaction: { enabled: true, keepRecentTokens: envTokens("PI_BOX_COMPACT_KEEP_TOKENS", 8000) },
     steeringMode: steerBatchMode(),
   };
 }
@@ -175,7 +176,7 @@ export async function createHarness() {
         console.error(`[harness report] ${report?.kind ?? "unknown"}`,
           error instanceof Error ? (error.stack ?? error.message) : (error ?? ""));
       },
-      // 完整 settings（关掉 durable 全局重试 + 关掉自动压缩，见 harnessSettings 注释，票 #204）。
+      // 完整 settings（关掉 durable 全局重试 + 自动压缩全局开关，见 harnessSettings 注释，票 #204 / #530）。
       // 函数式传入：durable 每次使用时现读，steerBatchMode 切换即时生效（票 #312 AC-5）。
       settings: () => harnessSettings(),
     },

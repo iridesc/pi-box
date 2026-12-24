@@ -84,7 +84,7 @@ async function runOne() {
 test("AC-1：Harness.open 的 settings 显式 retry.maxRetries=0", () => {
   const settings = harnessSettings();
   assert.equal(settings.retry?.maxRetries, 0, "durable 全局重试必须显式关掉（默认是 3）");
-  assert.equal(settings.compaction?.enabled, false, "自动压缩仍保持关闭");
+  assert.equal(settings.compaction?.enabled, true, "自动压缩默认开启（票 #530）");
 });
 
 test("AC-2/AC-3/AC-8（端到端）：可重试错误 2 次后成功 → faux 恰好收到 3 个请求，运行完成", async () => {
