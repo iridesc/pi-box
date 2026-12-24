@@ -1175,6 +1175,8 @@ header h1.sse-reconnecting {
   width: 100%; min-width: 0; resize: vertical; font-family: ui-monospace, monospace;
 }
 .drawer-submodal .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+/* 票 #512：Skill 上传 drop 区拖拽悬停时高亮，提示可放文件。 */
+.skill-upload-drop.dragover { outline: 2px dashed #58a6ff; outline-offset: 4px; border-radius: 4px; }
 .project-delete-modal { width: 480px; }
 .delete-warning { margin-bottom: 14px; padding: 10px; color: #ffb4ad; background: rgba(248, 81, 73, .1); border: 1px solid rgba(248, 81, 73, .45); border-radius: 5px; }
 .confirm-name-input { width: 100%; margin-top: 8px; background: #0d1117; border: 1px solid #30363d; border-radius: 4px; color: #c9d1d9; padding: 7px 10px; font-family: inherit; }
