@@ -38,6 +38,9 @@ header {
   padding: 8px 14px;
   border-bottom: 1px solid #21262d;
   background: #161b22;
+  /* 票 #518：strip 绝对定位的锚点；两侧预留量供 strip 的 max-width 自适应（窄屏媒体块内覆盖）。 */
+  position: relative;
+  --active-strip-side-reserve: 200px;
 }
 header h1 { font-size: 15px; margin: 0; color: #58a6ff; }
 .mobile-nav { display: none; }
@@ -706,7 +709,8 @@ button.schedule-badge:hover { filter: brightness(1.15); }
 @media (max-width: 760px) {
   html, body { height: 100%; height: 100dvh; overflow: hidden; }
   body { font-size: 14px; }
-  header { flex: 0 0 auto; gap: 8px; padding: 8px 10px; min-width: 0; }
+  header { flex: 0 0 auto; gap: 8px; padding: 8px 10px; min-width: 0;
+    --active-strip-side-reserve: 150px; }
   header h1 { font-size: 14px; }
   #open-settings { margin-left: 0; padding: 5px 8px; }
 
@@ -1672,8 +1676,14 @@ body.mode-reports #file-upload-btn { display: none; }
    不加纵向 padding），超宽横向滚动（AC-5）。overflow-x:auto 会裁掉越界像素，
    所以角标收在头像盒子边界内。 */
 .active-agent-strip {
+  /* 票 #518：绝对定位脱离 flex 流——不挤压 h1 / 设置按钮，
+     top/left:50% + translate(-50%,-50%) 相对 header 整行居中（窄屏同理）；
+     宽度上限 = 100% − 两侧预留（--active-strip-side-reserve 随断点覆盖），
+     超宽沿用 overflow-x:auto 横向滚动。 */
+  position: absolute; top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
   display: flex; align-items: center; gap: 6px;
-  min-width: 0; max-width: 100%;
+  min-width: 0; max-width: calc(100% - var(--active-strip-side-reserve));
   white-space: nowrap; overflow-x: auto; overflow-y: hidden;
   scrollbar-width: thin;
 }
