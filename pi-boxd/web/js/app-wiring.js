@@ -1,5 +1,5 @@
 import { actorFromSelection, expandedProjects, saveExpandedProjects, setMobilePanel, setSelected } from "../app.js";
-import { fileBrowser, isFileDrag, loadFileDir, openFilePreview, pendingUploadDir, uploadFiles } from "./files.js";
+import { fileBrowser, isFileDrag, loadFileDir, openFilePreview, pendingUploadDir, setPendingUploadDir, uploadFiles } from "./files.js";
 import { refresh, render } from "./render-pipeline.js";
 import { trackPendingConversation } from "./session-list.js";
 
@@ -39,7 +39,7 @@ if (fileUploadInput) {
     const target = pendingUploadDir;
     const files = [...fileUploadInput.files];
     fileUploadInput.value = "";
-    pendingUploadDir = null;
+    setPendingUploadDir(null);
     if (!target || files.length === 0) return;
     if (fileBrowser !== target.fb) return;
     await uploadFiles(files, target.dir);

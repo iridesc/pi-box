@@ -1,4 +1,4 @@
-import { composerCache, conversationDisplayTitle, draftCache, selected } from "../app.js";
+import { composerCache, conversationDisplayTitle, draftCache, selected, setSelected } from "../app.js";
 import { conversationDetailCache, conversationRenderCache, optimisticSends } from "./conversation-body.js";
 import { updateTitleBadge } from "./notifications.js";
 import { refresh } from "./render-pipeline.js";
@@ -105,7 +105,7 @@ function forgetDeletedConversation(id) {
   optimisticSends.delete(key);
   // 票 #167：历史会话缓存里可能还持有已删会话的陈旧条目，立即摘除。
   dropConversationFromHistoryCaches(key);
-  if (selected?.type === "conversation" && String(selected.id) === key) selected = null;
+  if (selected?.type === "conversation" && String(selected.id) === key) setSelected(null);
   if (unreadConversations.delete(key)) saveUnread();
   updateTitleBadge();
 }
