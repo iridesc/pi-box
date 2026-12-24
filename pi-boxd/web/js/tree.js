@@ -86,6 +86,8 @@ export function renderTree() {
     const fileIsOpen = filesFb !== null && !fileTreeCollapsed;
     const filesNode = el("div", "tree-item tree-files");
     filesNode.classList.add("tree-level-1");
+    // 票 #491 AC-3：文件子树的根 —— 用引导线（项目分支列竖段 + 横线）连回项目行。
+    appendTreeGuides(filesNode, 1);
     filesNode.appendChild(el("span", "tree-arrow", fileIsOpen ? "▼" : "▶"));
     filesNode.appendChild(el("span", "tree-label", "🗄️ 文件"));
     if (selected?.type === "files" && selected.project === proj) filesNode.classList.add("selected");
@@ -136,7 +138,9 @@ export function renderTree() {
     const aSel = (selected?.type === "actor" && selected.project === proj && selected.actorType === "assistant")
       || (selectedConversation?.project === proj && selectedConversation.actorType === "assistant");
     if (aSel) aNode.classList.add("selected");
-    aNode.appendChild(el("span", "tree-arrow", ""));
+    // 票 #491 AC-3/AC-7：助理行是 Agent 树的根 —— 引导线连回项目行；
+    // 不可展开，不再留空箭头占位（对齐由引导线承担）。
+    appendTreeGuides(aNode, 1);
     const asstIcon = iconButton(iconOf("assistant", proj), "点击修改图标", () => {
       openIconPicker({
         title: `助理图标 · ${proj}`,
@@ -190,7 +194,7 @@ export function renderTree() {
         || (selectedConversation?.project === proj && selectedConversation.actorType === "agent"
           && (selectedConversation.agentPath ?? selectedConversation.actorName) === a.path);
       if (isSel) n.classList.add("selected");
-      n.appendChild(el("span", "tree-arrow", ""));
+      // 票 #491 AC-7：Agent 行不可展开，不留空箭头占位。
       const avatarText = a.icon || DEFAULT_ICONS.agent;
       const scopeLabel = a.scope === "meta" ? "元项目 Agent" : "项目 Agent";
       const pathHint = a.parentPath
