@@ -47,21 +47,21 @@ export function render() {
   renderActiveAgentStrip();
   renderActiveSessionsModal(); // 票 #96/#277：弹窗开着时随全量重绘同步更新
   renderTree();
+  // 三视图互斥（票 #495 AC-2）：真 else 链，一支渲染完不再往第二栏写别的内容。
+  // 门禁都以 selected.type 为准（filePanelOpen / reportPanelOpen）。
   if (filesMode) {
     // 文件模式（票 #444）：文件树已内联到左栏（renderTree 内画）；这里只由
     // renderFilePanels 管第二栏元信息 + 第四栏预览。SSE 周期刷新不重绘整树，
     // 避免丢滚动位置和图片重载。ensureFileBrowser 幂等（fileBrowser 已为该项目的实例）。
     ensureFileBrowser(fileBrowser.project);
     renderFilePanels();
-    return;
-  }
-  if (reportsMode) {
+  } else if (reportsMode) {
     // 报告模式（票 #444）：报告树在左栏内联（renderTree 内画）；第二栏是选中项元信息、第三栏是引导/统计。
     renderReportsPanels();
-    return;
+  } else {
+    renderSessions();
+    renderView();
   }
-  renderSessions();
-  renderView();
 }
 
 export function renderStatus() {
