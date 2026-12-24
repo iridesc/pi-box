@@ -19,6 +19,7 @@ import { steerQueueCache, syncSteerQueue } from "./js/steer-queue.js";
 import { actorIcon } from "./js/tree.js";
 import { unreadConversations } from "./js/unread.js";
 import { renderView } from "./js/views.js";
+import "./js/add-source-panel.js"; // provider 表单接线（副作用导入，#515：#482 拆分漏接线）
 import "./js/app-wiring.js"; // 模块级交互接线（副作用导入）
 export { refresh, render, renderStatus } from "./js/render-pipeline.js";
 
