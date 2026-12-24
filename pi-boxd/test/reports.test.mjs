@@ -216,8 +216,9 @@ test("公开索引可重建，且拒绝不符条件的条目", async () => {
   await createGroup(PROJECT, { name: group });
   const pub = await setGroupVisibility(PROJECT, group, "public");
 
-  // 模拟索引文件丢失
-  await writeFile(join(root, "data", "reports-public.json"), '{"version":1,"entries":{}}\n', "utf-8");
+  // 模拟索引丢失（票 #528：索引在 durable 文档里，清空文档值等价于旧「索引文件丢失」）
+  const { ReportsPublicDoc, writeSingletonDoc } = await import("../src/config-docs.mjs");
+  await writeSingletonDoc(ReportsPublicDoc, { version: 1, entries: {} });
   assert.equal(await resolvePublicGroup(pub.publicSlug), null);
   await rebuildPublicIndex();
   const index = await loadPublicIndex();

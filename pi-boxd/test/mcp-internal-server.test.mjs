@@ -35,7 +35,7 @@ const { mcpCatalog, resolveAgentTools } = await import("../src/tool-catalog.mjs"
 const { createHarness } = await import("../src/harness.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { installSessionAuth } = await import("../src/auth.mjs");
-const { createMcpToken, mcpTokensFile } = await import("../src/mcp-tokens.mjs");
+const { createMcpToken } = await import("../src/mcp-tokens.mjs");
 const { isMcpEndpointRequest } = await import("../src/mcp-server.mjs");
 const { isPublicReportRequest } = await import("../src/report-pages.mjs");
 
@@ -61,12 +61,11 @@ const server = createServer((req, res) => {
 });
 installSessionAuth(server, {
   password: "test-password",
-  sessionsDir: join(root, "sessions"),
   exempt: (req) => isMcpEndpointRequest(req) || isPublicReportRequest(req),
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
-const { token } = await createMcpToken(mcpTokensFile(), { name: "test" });
+const { token } = await createMcpToken({ name: "test" });
 
 test.after(async () => {
   server.closeAllConnections?.();

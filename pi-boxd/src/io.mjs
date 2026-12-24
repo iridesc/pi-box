@@ -1,6 +1,5 @@
 // 配置 IO + HTTP body 工具
 import { readFile, writeFile, mkdir, chmod, rename } from "node:fs/promises";
-import { readFileSync } from "node:fs";
 import { DATA_DIR } from "./paths.mjs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
@@ -8,16 +7,15 @@ import { isBuiltinProvider } from "./provider-catalog.mjs";
 import { parseMaxRetries } from "./retry-backoff.mjs";
 import { getMcpConfigCached, invalidateMcpConfigCache, mcpConfigCacheStats } from "./mcp-config-cache.mjs";
 import { DEFAULT_MCP_MAX_OUTPUT_BYTES, normalizeMcpMaxOutputBytes } from "./mcp-output.mjs";
+import { PrefsDoc, McpOutputDoc, snapshotConfigDoc, writeSingletonDoc } from "./config-docs.mjs";
 
 const configPath = join(DATA_DIR, "config.json");
 // MCP server 配置保存在应用 HOME 下，随 agent-home 持久化。
 // PI_BOX_MCP_CONFIG 仅供测试隔离：指向临时空配置，避免测试连真实 MCP server。
 const mcpPath = process.env.PI_BOX_MCP_CONFIG || join(homedir(), ".pi", "agent", "mcp.json");
-// UI 偏好
-const prefsPath = join(DATA_DIR, "prefs.json");
-// 全局 MCP 输出最大长度（票 #467 AC-1）：落在 DATA_DIR 下的全局配置，缺省 32KB。
-// 可用 env（PI_BOX_MCP_MAX_OUTPUT_BYTES）覆盖，便于测试/运维不改文件就调阈值。
-const mcpOutputConfigPath = join(DATA_DIR, "mcp-output.json");
+// UI 偏好与全局 MCP 输出上限已迁到 durable 文档（票 #528）：见 config-docs.mjs 的
+// PrefsDoc / McpOutputDoc，这里不再保留文件路径。env 覆盖
+// （PI_BOX_MCP_MAX_OUTPUT_BYTES）仍优先于存储值，便于测试/运维不改存储就调阈值。
 
 // ── 配置结构（version 4）───────────────────────────────────────────────────────
 // 概念只有两层：来源（provider）与模型（model）。端点不是一层，它只是来源的一个
@@ -554,7 +552,7 @@ function normalizeAppIcon(icon) {
   return { type: "default" };
 }
 
-/** 大图切块参数的取值范围。越界的一律夹回区间，不让手改的 prefs.json 写坏切片逻辑。 */
+/** 大图切块参数的取值范围。越界的一律夹回区间，不让手改的偏好存储写坏切片逻辑。 */
 const IMAGE_TILE_LIMITS = Object.freeze({
   tileEdge: { min: 128, max: 8192 },
   overlapRatio: { min: 0, max: 0.5 },
@@ -576,7 +574,7 @@ function normalizeImageTiles(raw) {
   };
 }
 
-/** 补齐默认值并做字段校验（写入与读取都走这里，保证 prefs.json 结构稳定） */
+/** 补齐默认值并做字段校验（写入与读取都走这里，保证 prefs 结构稳定） */
 function normalizePrefs(raw) {
   const merged = { ...DEFAULT_PREFS, ...(raw && typeof raw === "object" ? raw : {}) };
   const title = typeof merged.appTitle === "string" ? merged.appTitle.trim() : "";
@@ -595,7 +593,7 @@ function normalizePrefs(raw) {
 }
 
 // steerBatchMode 的同步内存副本：durable 的 HarnessOptions.settings 函数是同步调用的，
-// 读不到异步 prefs；loadPrefs / savePrefs 是唯一写入口，进程内始终与 prefs.json 一致。
+// 读不到异步存储；loadPrefs / savePrefs 是唯一写入口，进程内始终与 durable 文档一致。
 let steerBatchModeCache = DEFAULT_PREFS.steerBatchMode;
 
 /** 当前 steerBatchMode（同步）；loadPrefs / savePrefs 未跑过时是默认值 "all"。 */
@@ -604,19 +602,13 @@ export function steerBatchMode() {
 }
 
 export async function loadPrefs() {
-  let prefs;
-  try {
-    prefs = normalizePrefs(JSON.parse(await readFile(prefsPath, "utf-8")));
-  } catch {
-    prefs = normalizePrefs({});
-  }
+  const prefs = normalizePrefs((await snapshotConfigDoc(PrefsDoc)) ?? {});
   steerBatchModeCache = prefs.steerBatchMode;
   return prefs;
 }
 export async function savePrefs(p) {
   const normalized = normalizePrefs(p);
-  await mkdir(DATA_DIR, { recursive: true });
-  await writeFile(prefsPath, JSON.stringify(normalized, null, 2), "utf-8");
+  await writeSingletonDoc(PrefsDoc, normalized);
   steerBatchModeCache = normalized.steerBatchMode;
   return normalized;
 }
@@ -629,32 +621,24 @@ export async function savePrefs(p) {
 // env 覆盖：PI_BOX_MCP_MAX_OUTPUT_BYTES 优先于文件（便于测试/运维临时改阈值不改文件）。
 export const MCP_MAX_OUTPUT_ENV = "PI_BOX_MCP_MAX_OUTPUT_BYTES";
 
-/** 归一化全局 MCP 输出配置（写入与读取都走这里，保证文件结构稳定、阈值不超 pi-durable 上限）。 */
+/** 归一化全局 MCP 输出配置（写入与读取都走这里，保证结构稳定、阈值不超 pi-durable 上限）。 */
 export function normalizeMcpOutputConfig(raw) {
   const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   return { maxOutputBytes: normalizeMcpMaxOutputBytes(source.maxOutputBytes) };
 }
 
-/** 读全局 MCP 输出配置（同步，供 execute 内同步用）；文件不存在/坏 JSON → 默认值。 */
-export function loadMcpOutputConfigSync() {
+/** 读全局 MCP 输出配置（env 覆盖优先；文档无值 → 默认值）。 */
+export async function loadMcpOutputConfig() {
   const fromEnv = process.env[MCP_MAX_OUTPUT_ENV];
   if (fromEnv !== undefined && fromEnv !== "") {
     return normalizeMcpOutputConfig({ maxOutputBytes: Number(fromEnv) });
   }
-  try {
-    const raw = JSON.parse(readFileSync(mcpOutputConfigPath, "utf-8"));
-    return normalizeMcpOutputConfig(raw);
-  } catch {
-    return normalizeMcpOutputConfig({});
-  }
+  return normalizeMcpOutputConfig((await snapshotConfigDoc(McpOutputDoc)) ?? {});
 }
 
-/** 保存全局 MCP 输出配置（归一化后写 0600 原子写）。 */
+/** 保存全局 MCP 输出配置（归一化后写 durable 文档）。 */
 export async function saveMcpOutputConfig(patch = {}) {
   const next = normalizeMcpOutputConfig(patch);
-  await mkdir(DATA_DIR, { recursive: true });
-  const temporary = `${mcpOutputConfigPath}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
-  await rename(temporary, mcpOutputConfigPath);
+  await writeSingletonDoc(McpOutputDoc, next);
   return next;
 }

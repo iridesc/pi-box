@@ -53,7 +53,10 @@ const {
   headSummary,
 } = await import("../src/mcp-output.mjs");
 const ioMod = await import("../src/io.mjs");
-const { loadMcpOutputConfigSync, saveMcpOutputConfig, MCP_MAX_OUTPUT_ENV } = ioMod;
+const { loadMcpOutputConfig, saveMcpOutputConfig, MCP_MAX_OUTPUT_ENV } = ioMod;
+// 票 #528：全局 MCP 输出配置存 durable 文档（测试用独立内存 Session）。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
 const { MCP_OUTPUT_DIR } = await import("../src/paths.mjs");
 
 test.after(async () => {
@@ -162,26 +165,20 @@ test("AC-1：normalizeMcpMaxOutputBytes —— 非法值回落默认，超上限
   assert.equal(normalizeMcpMaxOutputBytes(99999999), MAX_MCP_OUTPUT_BYTES_CAP, "配得再大也不能超 pi-durable 上限（AC-5）");
 });
 
-test("AC-1：全局配置落 DATA_DIR/mcp-output.json；读写往返 + env 覆盖优先", async () => {
-  // 缺省：无文件时读默认值。
-  const before = loadMcpOutputConfigSync();
+test("AC-1：全局配置存 durable 文档；读写往返 + env 覆盖优先", async () => {
+  // 缺省：无文档值时读默认值。
+  const before = await loadMcpOutputConfig();
   assert.equal(before.maxOutputBytes, DEFAULT_MCP_MAX_OUTPUT_BYTES);
 
   const saved = await saveMcpOutputConfig({ maxOutputBytes: 4096 });
   assert.equal(saved.maxOutputBytes, 4096);
-  const onDisk = JSON.parse(await readFile(join(process.env.PI_BOXD_DATA_DIR, "mcp-output.json"), "utf-8"));
-  assert.equal(onDisk.maxOutputBytes, 4096);
-  assert.equal(loadMcpOutputConfigSync().maxOutputBytes, 4096);
+  assert.equal((await loadMcpOutputConfig()).maxOutputBytes, 4096);
 
-  // env 覆盖优先于文件。
+  // env 覆盖优先于存储值。
   process.env[MCP_MAX_OUTPUT_ENV] = "2048";
-  assert.equal(loadMcpOutputConfigSync().maxOutputBytes, 2048);
+  assert.equal((await loadMcpOutputConfig()).maxOutputBytes, 2048);
   delete process.env[MCP_MAX_OUTPUT_ENV];
-  assert.equal(loadMcpOutputConfigSync().maxOutputBytes, 4096, "删掉 env 后回到文件值");
-
-  // 坏 JSON → 默认值（兜底不能被坏配置关掉）。
-  await writeFile(join(process.env.PI_BOXD_DATA_DIR, "mcp-output.json"), "{not-json", "utf-8");
-  assert.equal(loadMcpOutputConfigSync().maxOutputBytes, DEFAULT_MCP_MAX_OUTPUT_BYTES);
+  assert.equal((await loadMcpOutputConfig()).maxOutputBytes, 4096, "删掉 env 后回到存储值");
 
   // 恢复默认（避免影响后续用例）。
   await saveMcpOutputConfig({ maxOutputBytes: DEFAULT_MCP_MAX_OUTPUT_BYTES });
@@ -326,7 +323,7 @@ test("AC-1/AC-5：threshold 配置配得再大也被夹在 pi-durable 上限以�
   const tool = registry.snapshot().extension("mcp:demo")?.tools.find((t) => t.name === "mcp__demo__big");
   // 配一个离谱的大阈值（100MB）。
   await saveMcpOutputConfig({ maxOutputBytes: 100 * 1024 * 1024 });
-  assert.equal(loadMcpOutputConfigSync().maxOutputBytes, MAX_MCP_OUTPUT_BYTES_CAP);
+  assert.equal((await loadMcpOutputConfig()).maxOutputBytes, MAX_MCP_OUTPUT_BYTES_CAP);
 
   transports[0].lastText = "y".repeat(PI_DURABLE_MAX_BYTES + 100);
   const result = await tool.execute({}, { output() {} });

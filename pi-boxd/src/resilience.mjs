@@ -8,11 +8,9 @@
 //
 // 本模块只管「状态」和「指引」；真正的快照容错在 harness.boxSnapshot，运行时重建在 runtime.mjs，
 // 备份在 backup.mjs。依赖方向：harness → resilience（不反向），runtime 注册恢复触发器。
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DATA_DIR } from "./paths.mjs";
-
-const DEGRADED_PATH = join(DATA_DIR, "degraded.json");
+import { DegradedDoc, snapshotConfigDoc, writeSingletonDoc } from "./config-docs.mjs";
 
 /** 降级登记表：conversation id（字符串）→ { id, project, error, at, isolated }。 */
 const degraded = new Map();
@@ -34,34 +32,32 @@ export function requestRecovery(info = {}) {
   return recoveryTrigger(info) ?? null;
 }
 
-/** 从磁盘载入降级登记表（进程启动 / 重建时调用）。损坏的文件按空处理。 */
+/** 从 durable 文档载入降级登记表（进程启动 / 重建时调用；票 #528）。
+ *  文档无值 = 空表；读取异常按空表处理（不阻断启动）。
+ *
+ *  注意：**不清空内存**——撞坏会话时 durable 会话会整体 failed，那一轮
+ *  markDegraded 的落库可能写不进去（只进了内存）；下一轮重建 harness 后
+ *  载入文档时把内存里的事实合并保留，降级标记才不会丢。 */
 export async function loadDegraded() {
   try {
-    const raw = JSON.parse(await readFile(DEGRADED_PATH, "utf-8"));
-    degraded.clear();
-    for (const [id, record] of Object.entries(raw ?? {})) {
+    const raw = await snapshotConfigDoc(DegradedDoc);
+    for (const [id, record] of Object.entries(raw?.records ?? {})) {
       if (record && typeof record === "object") degraded.set(String(id), { ...record, id: String(id) });
     }
   } catch (error) {
-    // 判据：ENOENT = 从未发生过降级（预期）；文件坏掉（手改/半截写入）属异常，
-    // 静默按空表会抹掉降级事实，如实记录供排查，不阻断启动。
-    if (error?.code !== "ENOENT") {
-      console.warn("[degraded] 降级登记表读取失败，按空表处理：", error?.message ?? error);
-    }
+    // 判据：存储未就绪 / 文档损坏属异常，如实记录供排查，不阻断启动。
+    console.warn("[degraded] 降级登记表读取失败，保留内存登记：", error?.message ?? error);
   }
   return degraded;
 }
 
-/** 把降级登记表写到磁盘（0600，tmp+rename 原子写）。写失败不影响内存里的登记。 */
+/** 把降级登记表写进 durable 文档。写失败不影响内存里的登记。 */
 async function persistDegraded() {
   try {
-    await mkdir(DATA_DIR, { recursive: true });
-    const temporary = `${DEGRADED_PATH}.${process.pid}.tmp`;
     const payload = Object.fromEntries([...degraded].map(([id, record]) => [id, record]));
-    await writeFile(temporary, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
-    await rename(temporary, DEGRADED_PATH);
+    await writeSingletonDoc(DegradedDoc, { records: payload });
   } catch (error) {
-    console.error("[resilience] 降级登记表写盘失败:", error?.message ?? error);
+    console.error("[resilience] 降级登记表写入失败:", error?.message ?? error);
   }
 }
 

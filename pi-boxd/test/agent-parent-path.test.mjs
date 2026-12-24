@@ -19,6 +19,11 @@ await mkdir(join(root, "workspace", "demo"), { recursive: true });
 await mkdir(join(root, "meta"), { recursive: true });
 
 const { boxSnapshot } = await import("../src/box-snapshot.mjs");
+
+// 票 #528：配置文档存储绑定（本文件不起完整 harness，用独立内存 Session）。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
+
 const { directParentAgentPath } = await import("../src/agent-parent.mjs");
 const { projectCwd } = await import("../src/paths.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");

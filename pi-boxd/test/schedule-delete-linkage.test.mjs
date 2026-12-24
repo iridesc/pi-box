@@ -192,10 +192,32 @@ test("AC-4：停用写入失败时删除仍成功，失败项如实回传", asyn
   assert.equal(c1res.status, 200);
   const c1 = JSON.parse(c1res.body).schedule.id;
 
-  // 破坏保存路径：saveScheduleStore 写 `schedules.json.<pid>.tmp`，
-  // 预先在同名位置放一个目录 → writeFile EISDIR → 停用写入失败。
-  const tmpBlocker = join(WORKSPACE, PROJECT_C, ".pi", `schedules.json.${process.pid}.tmp`);
-  await mkdir(tmpBlocker, { recursive: true });
+  // 票 #528：store 已迁 durable 文档，旧的 EISDIR 文件注入不再适用——
+  // 改为包装 commit 的 tx：pibox.schedule-stores 文档「读放行、写拒绝」
+  // （等价于旧实现「读文件成功、保存 schedules.json 失败」：内存里已算出的
+  // 停用清单进入 failed 回传，落库失败）。其它文档（记账账本等）照常提交。
+  const originalCommit = harness.commit;
+  harness.commit = function (change, ctx, options) {
+    return originalCommit.call(this, async (tx) => change(new Proxy(tx, {
+      get(target, prop) {
+        if (prop === "doc") {
+          return async (token, ...rest) => {
+            const draft = await target.doc(token, ...rest);
+            if (token?.definition?.kind !== "pibox.schedule-stores") return draft;
+            return new Proxy(draft, {
+              set() { throw new Error("注入的停用写入失败"); },
+              get(inner, key) {
+                const value = Reflect.get(inner, key, inner);
+                return typeof value === "function" ? value.bind(inner) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    })), ctx, options);
+  };
 
   const del = await call("/api/conversation/delete", { method: "POST", body: { conversationId: ids[PROJECT_C] } });
   assert.equal(del.status, 200, `停用失败不应让删除失败：${del.body}`);
@@ -207,6 +229,7 @@ test("AC-4：停用写入失败时删除仍成功，失败项如实回传", asyn
   assert.equal(result.scheduleDisableFailures[0].name, "C-task");
   assert.ok(result.scheduleDisableFailures[0].error, "失败项应带错误信息");
   // 记账主路径仍然完成（先记账后隐藏的语义不被停用失败影响）
+  harness.commit = originalCommit;
   assert.ok(await isConversationPendingDestroy(ids[PROJECT_C]), "删除记账应已落盘");
 });
 

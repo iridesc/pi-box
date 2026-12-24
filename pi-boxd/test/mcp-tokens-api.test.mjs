@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { createIsolatedTestEnv } from "./helpers/isolated-env.mjs";
 
 const root = createIsolatedTestEnv("pibox-mcp-tokens-api-");
@@ -14,14 +14,19 @@ const { installSessionAuth } = await import("../src/auth.mjs");
 const { createSession } = await import("../src/auth-sessions.mjs");
 const { mcpTokensRoutes } = await import("../src/routes-mcp-tokens.mjs");
 const { mcpEndpointRoutes, isMcpEndpointRequest } = await import("../src/mcp-server.mjs");
-const { hashMcpToken, mcpTokensFile } = await import("../src/mcp-tokens.mjs");
+const { hashMcpToken, loadMcpTokens } = await import("../src/mcp-tokens.mjs");
+// 票 #528：token 与登录会话都存 durable 文档（测试用独立内存 Session）。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
 
 test.after(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
 const PASSWORD = "s3cret-test";
-const TOKENS_FILE = mcpTokensFile();
+
+/** token 存储的当前快照（原读 mcp-tokens.json 文件的等义替代）。 */
+const tokensRaw = async () => JSON.stringify(await loadMcpTokens());
 
 // 与 index.mjs 相同的装配顺序：/api/mcp-tokens + /mcp → installSessionAuth（/mcp 豁免）。
 async function withStack(fn) {
@@ -47,12 +52,11 @@ async function withStack(fn) {
   installSessionAuth(server, {
     username: "pi",
     password: PASSWORD,
-    sessionsDir: process.env.PI_BOXD_DATA_DIR,
     exempt: (req) => isMcpEndpointRequest(req),
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const { token: sessionToken } = await createSession(process.env.PI_BOXD_DATA_DIR, { username: "pi" });
+  const { token: sessionToken } = await createSession({ username: "pi" });
   try {
     await fn({ base, cookie: `pisid=${sessionToken}` });
   } finally {
@@ -78,7 +82,7 @@ test("AC-7: 未登录一律 401（GET/POST/PATCH/DELETE 都不能管理 token）
   });
 });
 
-test("AC-3/AC-7: 创建 → 响应带一次明文；落盘只有 hash；GET 列表无明文无 hash", async () => {
+test("AC-3/AC-7: 创建 → 响应带一次明文；入库只有 hash；GET 列表无明文无 hash", async () => {
   await withStack(async ({ base, cookie }) => {
     const created = await jsonFetch(base, "/api/mcp-tokens", {
       method: "POST", headers: { "Content-Type": "application/json", cookie },
@@ -92,10 +96,10 @@ test("AC-3/AC-7: 创建 → 响应带一次明文；落盘只有 hash；GET 列�
     assert.equal(record.lastUsedAt, null);
     assert.equal(record.hash, undefined, "创建响应也不回传 hash");
 
-    // AC-3：落盘 <DATA_DIR>/mcp-tokens.json 里只有 hash，没有明文。
-    const raw = await readFile(TOKENS_FILE, "utf8");
-    assert.ok(!raw.includes(token), "落盘不得含 token 明文");
-    assert.ok(raw.includes(hashMcpToken(token)), "落盘应只存 sha256 hash");
+    // AC-3：durable 文档里只有 hash，没有明文（票 #528）。
+    const raw = await tokensRaw();
+    assert.ok(!raw.includes(token), "入库不得含 token 明文");
+    assert.ok(raw.includes(hashMcpToken(token)), "入库应只存 sha256 hash");
 
     // AC-7：列表响应不含 hash 字段、不含明文。
     const list = await jsonFetch(base, "/api/mcp-tokens", { headers: { cookie } });
@@ -125,7 +129,7 @@ test("AC-4: 重命名只改 name，hash 不变，响应无明文", async () => {
     assert.equal(updated.name, "new-name");
     assert.equal(updated.hash, undefined, "重命名响应不得回传 hash");
 
-    const raw = await readFile(TOKENS_FILE, "utf8");
+    const raw = await tokensRaw();
     assert.ok(raw.includes(hashMcpToken(token)), "重命名后 hash 不变（原 token 仍可用）");
     assert.ok(raw.includes("new-name"));
   });

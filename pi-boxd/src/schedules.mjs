@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import { Cron } from "croner";
 
 import { loadEnabledAgentDef } from "./agents.mjs";
@@ -9,6 +7,11 @@ import { ScheduleCommandTask } from "./extension.mjs";
 import { ConversationMeta } from "./conversation-meta.mjs";
 import { findProjectConversation, ensureProjectConversation } from "./project-conversation.mjs";
 import { projectCwd, projectFromCwd } from "./paths.mjs";
+import {
+  ScheduleStores,
+  snapshotConfigDoc,
+  updateFamilyDoc,
+} from "./config-docs.mjs";
 
 const DEFAULT_MAX_RUNS = 300;
 const DEFAULT_TIMEZONE = process.env.TZ || "Asia/Shanghai";
@@ -22,31 +25,11 @@ const DEFAULT_LOG_RETENTION_DAYS = 7;
 const MAX_LOG_RETENTION_DAYS = 365;
 const MAX_COMMAND_TIMEOUT_SEC = 86_400;
 
-// schedules.json 的读-改-写必须在进程内串行：appendRun / finalizeRun / upsert / delete
-// 并发时会互相覆盖（丢失更新），run 终态回写可能因此静默丢失（票 #46）。
-const storeWriteChains = new Map(); // project → 链尾 Promise
-
-async function withScheduleStoreLock(project, fn) {
-  const previous = storeWriteChains.get(project) ?? Promise.resolve();
-  const current = previous.then(fn, fn); // 前一个失败不影响本次
-  const tail = current.catch(() => {
-    // 判据：tail 只用于把失败"消化"成已完成，避免后续链上的 unhandledRejection；
-    // 真实失败经 current 传播给本次调用方，不丢。
-  });
-  storeWriteChains.set(project, tail);
-  try {
-    return await current;
-  } finally {
-    if (storeWriteChains.get(project) === tail) storeWriteChains.delete(project);
-  }
-}
+// 票 #528：schedules.json 已迁到 durable 文档 ScheduleStores（key = 项目名）。
+// 读-改-写放进同一个 commit（Session 提交线串行），原来的进程内串行锁
+// （withScheduleStoreLock / storeWriteChains，票 #46）随之删除。
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function schedulePath(project) {
-  // 元项目不在 PROJECTS_DIR 下，必须和日志/助理一样走 projectCwd。
-  return join(projectCwd(project), ".pi", "schedules.json");
-}
 
 function normalizeStore(raw) {
   return {
@@ -56,20 +39,13 @@ function normalizeStore(raw) {
   };
 }
 
-export async function loadScheduleStore(project) {
-  try {
-    return normalizeStore(JSON.parse(await readFile(schedulePath(project), "utf-8")));
-  } catch {
-    return normalizeStore();
-  }
+/** 把 draft（commit 内的可变视图）转成普通 JSON 值，供纯函数式改写。 */
+function plainStore(draft) {
+  return JSON.parse(JSON.stringify(draft));
 }
 
-async function saveScheduleStore(project, store) {
-  const file = schedulePath(project);
-  await mkdir(dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(normalizeStore(store), null, 2)}\n`, "utf-8");
-  await rename(temporary, file);
+export async function loadScheduleStore(project) {
+  return normalizeStore(await snapshotConfigDoc(ScheduleStores, project));
 }
 
 export function nextScheduleRun(schedule, after = new Date()) {
@@ -339,27 +315,29 @@ export async function upsertSchedule(project, input) {
     const def = await loadEnabledAgentDef(project, agentName);
     if (!def) throw new Error(`Agent“${agentName}”不存在或未在当前项目启用`);
   }
-  return withScheduleStoreLock(project, async () => {
-    const store = await loadScheduleStore(project);
+  let schedule = null;
+  await updateFamilyDoc(ScheduleStores, project, normalizeStore(), (draft) => {
+    const store = normalizeStore(plainStore(draft));
     const index = input.id ? store.schedules.findIndex((item) => item.id === input.id) : -1;
     const now = new Date().toISOString();
-    const schedule = index >= 0
+    schedule = index >= 0
       ? { ...store.schedules[index], ...clean, updatedAt: now, cursorAt: now }
       : { id: randomUUID(), ...clean, createdAt: now, updatedAt: now, cursorAt: now };
     if (index >= 0) store.schedules[index] = schedule;
     else store.schedules.push(schedule);
-    await saveScheduleStore(project, store);
-    return { ...schedule, kind: scheduleKind(schedule), description: scheduleDescription(schedule), nextRunAt: nextScheduleRun(schedule) };
+    draft.schedules = store.schedules;
+    draft.runs = store.runs;
   });
+  return { ...schedule, kind: scheduleKind(schedule), description: scheduleDescription(schedule), nextRunAt: nextScheduleRun(schedule) };
 }
 
 export async function deleteSchedule(project, id) {
-  return withScheduleStoreLock(project, async () => {
-    const store = await loadScheduleStore(project);
-    const length = store.schedules.length;
-    store.schedules = store.schedules.filter((item) => item.id !== id);
-    if (store.schedules.length === length) throw new Error("定时任务不存在");
-    await saveScheduleStore(project, store);
+  const store = await loadScheduleStore(project);
+  if (!store.schedules.some((item) => item.id === id)) throw new Error("定时任务不存在");
+  await updateFamilyDoc(ScheduleStores, project, normalizeStore(), (draft) => {
+    const current = normalizeStore(plainStore(draft));
+    draft.schedules = current.schedules.filter((item) => item.id !== id);
+    draft.runs = current.runs;
   });
 }
 
@@ -404,23 +382,24 @@ export async function disableSchedules(project, ids) {
   const result = { disabled: [], failed: [] };
   const wanted = new Set((ids ?? []).map(String));
   if (!project || wanted.size === 0) return result;
-  await withScheduleStoreLock(project, async () => {
-    const store = await loadScheduleStore(project);
-    for (const schedule of store.schedules) {
-      if (!wanted.has(String(schedule.id)) || schedule.enabled === false) continue;
-      schedule.enabled = false;
-      schedule.updatedAt = new Date().toISOString();
-      result.disabled.push({ id: schedule.id, name: schedule.name });
-    }
-    if (result.disabled.length === 0) return;
-    try {
-      await saveScheduleStore(project, store);
-    } catch (error) {
-      // 整份 store 一次写入：写失败时全部停用项都算失败，如实回传。
-      result.failed = result.disabled.map((item) => ({ ...item, error: error?.message ?? String(error) }));
-      result.disabled = [];
-    }
-  });
+  try {
+    await updateFamilyDoc(ScheduleStores, project, normalizeStore(), (draft) => {
+      const store = normalizeStore(plainStore(draft));
+      for (const schedule of store.schedules) {
+        if (!wanted.has(String(schedule.id)) || schedule.enabled === false) continue;
+        schedule.enabled = false;
+        schedule.updatedAt = new Date().toISOString();
+        result.disabled.push({ id: schedule.id, name: schedule.name });
+      }
+      if (result.disabled.length === 0) return;
+      draft.schedules = store.schedules;
+      draft.runs = store.runs;
+    });
+  } catch (error) {
+    // 整份 store 一次写入：写失败时全部停用项都算失败，如实回传。
+    result.failed = result.disabled.map((item) => ({ ...item, error: error?.message ?? String(error) }));
+    result.disabled = [];
+  }
   return result;
 }
 
@@ -434,36 +413,45 @@ export async function disableSchedules(project, ids) {
  */
 export async function setScheduleEnabled(project, id, enabled) {
   if (typeof enabled !== "boolean") throw new Error("enabled 必须是布尔值");
-  return withScheduleStoreLock(project, async () => {
-    const store = await loadScheduleStore(project);
-    const schedule = store.schedules.find((item) => item.id === id);
-    if (!schedule) throw new Error("定时任务不存在");
+  const existing = (await loadScheduleStore(project)).schedules.find((item) => item.id === id);
+  if (!existing) throw new Error("定时任务不存在");
+  let updated = null;
+  await updateFamilyDoc(ScheduleStores, project, normalizeStore(), (draft) => {
+    const current = normalizeStore(plainStore(draft));
+    const schedule = current.schedules.find((item) => item.id === id);
+    if (!schedule) return;
     schedule.enabled = enabled;
     schedule.updatedAt = new Date().toISOString();
-    await saveScheduleStore(project, store);
-    return { ...schedule, kind: scheduleKind(schedule), description: scheduleDescription(schedule), nextRunAt: nextScheduleRun(schedule) };
+    updated = schedule;
+    draft.schedules = current.schedules;
+    draft.runs = current.runs;
   });
+  return { ...updated, kind: scheduleKind(updated), description: scheduleDescription(updated), nextRunAt: nextScheduleRun(updated) };
 }
 
-/** 落盘 run 记录（票 #46：必须在 createTask 之前，任务可能在记录落盘前就到终态出口）。 */
+/** 落库 run 记录（票 #46：必须在 createTask 之前，任务可能在记录落库前就到终态出口）。 */
 async function recordRun(project, run) {
-  await withScheduleStoreLock(project, async () => {
-    const store = await loadScheduleStore(project);
+  const config = await loadMaintenanceConfig();
+  const maxEntries = config.runs?.maxEntries ?? DEFAULT_MAX_RUNS;
+  await updateFamilyDoc(ScheduleStores, project, normalizeStore(), (draft) => {
+    const store = normalizeStore(plainStore(draft));
     store.runs.unshift(run);
-    const config = await loadMaintenanceConfig();
-    store.runs = store.runs.slice(0, config.runs?.maxEntries ?? DEFAULT_MAX_RUNS);
-    await saveScheduleStore(project, store);
+    store.runs = store.runs.slice(0, maxEntries);
+    draft.schedules = store.schedules;
+    draft.runs = store.runs;
   });
 }
 
-/** run 落盘后回写调度器元信息（lastRunAt / cursorAt / once 停用）；任务不存在时静默跳过。 */
+/** run 落库后回写调度器元信息（lastRunAt / cursorAt / once 停用）；任务不存在时静默跳过。 */
 async function applyRunScheduleUpdate(project, run, update) {
   if (!update) return;
-  await withScheduleStoreLock(project, async () => {
-    const store = await loadScheduleStore(project);
+  await updateFamilyDoc(ScheduleStores, project, normalizeStore(), (draft) => {
+    const store = normalizeStore(plainStore(draft));
     const schedule = store.schedules.find((item) => item.id === run.scheduleId);
-    if (schedule) Object.assign(schedule, update);
-    await saveScheduleStore(project, store);
+    if (!schedule) return;
+    Object.assign(schedule, update);
+    draft.schedules = store.schedules;
+    draft.runs = store.runs;
   });
 }
 
@@ -551,27 +539,32 @@ export async function triggerSchedule(harness, context, project, schedule, optio
 }
 
 /** 定时任务结束时回写运行记录（由 durable task 的 phase 调用，失败不影响任务本身）。
- *  票 #46：找不到记录时限时重试（记录可能晚于终态出现）；写入与 appendRun 串行，避免丢失更新。 */
+ *  票 #46：找不到记录时限时重试（记录可能晚于终态出现）；票 #528：回写本身是
+ *  单个 commit 的原子读-改-写，不再需要与 appendRun 串行。 */
 export async function finalizeRun(project, runId, patch) {
   if (!runId) return;
   try {
-    await withScheduleStoreLock(project, async () => {
-      const deadline = Date.now() + FINALIZE_RETRY_BUDGET_MS;
-      for (;;) {
-        const store = await loadScheduleStore(project);
-        const run = store.runs.find((item) => item.id === runId);
-        if (run) {
-          Object.assign(run, patch, { finishedAt: new Date().toISOString() });
-          await saveScheduleStore(project, store);
-          return;
-        }
+    const deadline = Date.now() + FINALIZE_RETRY_BUDGET_MS;
+    for (;;) {
+      const store = await loadScheduleStore(project);
+      if (!store.runs.some((item) => item.id === runId)) {
         if (Date.now() >= deadline) {
           console.error(`[schedule] 运行记录未出现，放弃回写 ${project}/${runId}`);
           return;
         }
         await sleep(FINALIZE_RETRY_INTERVAL_MS);
+        continue;
       }
-    });
+      await updateFamilyDoc(ScheduleStores, project, normalizeStore(), (draft) => {
+        const current = normalizeStore(plainStore(draft));
+        const run = current.runs.find((item) => item.id === runId);
+        if (!run) return; // 存在性检查后恰好被摘除：no-op，语义与旧实现一致
+        Object.assign(run, patch, { finishedAt: new Date().toISOString() });
+        draft.schedules = current.schedules;
+        draft.runs = current.runs;
+      });
+      return;
+    }
   } catch (error) {
     console.error(`[schedule] 回写运行记录失败 ${project}/${runId}:`, error?.message ?? error);
   }

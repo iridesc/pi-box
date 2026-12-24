@@ -12,6 +12,7 @@ import { CodemodeSandboxWithDefaultTimeout } from "./codemode-sandbox.mjs";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { initAgentDefStore, migrateAgentDefinitionsFromFileLayer } from "./agent-def-store.mjs";
+import { bindConfigDocs, migrateLegacyConfigFiles } from "./config-docs.mjs";
 import { MODEL_GATE } from "./model-gate-handle.mjs";
 import { TOOL_WATCHDOG } from "./tool-watchdog-handle.mjs";
 import { createToolWatchdogRunner } from "./tool-watchdog.mjs";
@@ -93,9 +94,6 @@ export function harnessSettings() {
 /** 装好 pi-box 扩展的 Harness + 全局对象。返回时 PiBoxExtension 已注册。 */
 export async function createHarness() {
   await mkdir(DATA_DIR, { recursive: true });
-  // 先把 prefs.json 读进内存（steerBatchMode 的同步副本），
-  // 否则 Harness 首次读 settings 时只能用默认值。
-  await loadPrefs();
   // 数据目录的跨进程独占（票 #73 / ADR 0009）：第二个进程打开同一目录立即失败并报出占用者。
   // 同一进程内重复获取（维护窗口关掉 harness 再重建）是幂等的，不误判成被他人占用。
   await acquireDataDirLock(DATA_DIR);
@@ -182,6 +180,21 @@ export async function createHarness() {
     },
     context,
   );
+
+  // 配置文档存储绑定（票 #528）：Harness 打开后立即绑定，随后做旧 JSON 文件
+  // 的一次性导入迁移；再把 prefs 读进内存（steerBatchMode 的同步副本，
+  // harnessSettings 每次使用时现读，绑定前的默认值窗口不会漏到流量上）。
+  bindConfigDocs({ harness, context });
+  try {
+    const { imported } = await migrateLegacyConfigFiles();
+    if (imported.length > 0) {
+      console.log(`[config-docs] 已把 ${imported.length} 份旧 JSON 配置导入 durable 文档（旧文件保留）`);
+    }
+  } catch (error) {
+    // 判据：迁移失败不阻断启动——旧文件保留在原地（数据没丢），下次启动重试。
+    console.error("[config-docs] 旧 JSON 配置导入失败（旧文件保留，下次启动重试）:", error?.message ?? error);
+  }
+  await loadPrefs();
 
   // 闸门挂在 harness 本身上（非枚举 symbol）：转发代理也能读到（AC-10，见 MODEL_GATE 注释）。
   Object.defineProperty(harness, MODEL_GATE, { value: modelGate });

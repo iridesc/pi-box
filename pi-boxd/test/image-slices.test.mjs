@@ -22,6 +22,10 @@ import {
   prepareImageBlocks,
   SLICE_POLICY,
 } from "../src/image-slices.mjs";
+// 票 #528：配置文档存储绑定（本文件不起 harness，用独立内存 Session）。
+import { bindTestConfigDocs } from "./helpers/config-store.mjs";
+
+bindTestConfigDocs();
 
 const require = createRequire(import.meta.url);
 initSync({ module: await readFile(require.resolve("@silvia-odwyer/photon/photon_rs_bg.wasm")) });

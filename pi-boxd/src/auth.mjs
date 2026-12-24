@@ -1,7 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DATA_DIR } from "./paths.mjs";
 import { SESSION_TTL_MS, validateSession, deleteSession, createSession } from "./auth-sessions.mjs";
 
 function safeEqual(actual, expected) {
@@ -91,15 +90,15 @@ function sameOriginWrite(req) {
  * 的入口。豁免判定只能用极窄的前缀（/r/），具体 slug 是否有效由路由自己校验，
  * 否则一个构造的路径就能绕过认证读到任意文件。
  *
- * options.sessionsDir / ttlMs 可注入（测试隔离）；缺省用 DATA_DIR 与 30 天 TTL。
+ * options.ttlMs 可注入（测试隔离）；缺省 30 天 TTL。
+ * 票 #528：登录会话在 durable 文档里，sessionsDir 注入点随之取消。
  */
 export function installSessionAuth(server, options = {}) {
   const username = options.username ?? process.env.PI_BOX_AUTH_USERNAME ?? "pi";
   const password = options.password ?? process.env.PI_BOX_AUTH_PASSWORD ?? "";
   const exempt = typeof options.exempt === "function" ? options.exempt : null;
-  const sessionsDir = options.sessionsDir ?? DATA_DIR;
   const ttlMs = options.ttlMs ?? SESSION_TTL_MS;
-  // 续期写盘节流阀（票 #406）：默认 60s；测试用 0 让每次续期都落盘。
+  // 续期落库节流阀（票 #406）：默认 60s；测试用 0 让每次续期都落库。
   const renewIntervalMs = options.renewIntervalMs;
   // 密码为空 = 认证关闭（票 #376 AC-8）：完全放行，不 302、不设 cookie，与现状一致。
   if (!password) return { enabled: false, username };
@@ -150,7 +149,7 @@ export function installSessionAuth(server, options = {}) {
     }
 
     const token = parseSessionCookie(req);
-    const session = token ? await validateSession(sessionsDir, token, { ttlMs, renewIntervalMs }) : null;
+    const session = token ? await validateSession(token, { ttlMs, renewIntervalMs }) : null;
 
     // 登出（票 #376 AC-7）：删服务端会话 + 清 cookie。未登录时走 AC-4 同一分流，
     // 不额外开豁免。
@@ -159,7 +158,7 @@ export function installSessionAuth(server, options = {}) {
         unauthorized(req, res, url);
         return;
       }
-      await deleteSession(sessionsDir, token);
+      await deleteSession(token);
       res.writeHead(200, {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
@@ -248,12 +247,11 @@ async function readLoginBody(req) {
  * - 其余路径原样交给内侧 handler。
  *
  * login.html 由本路由直接返回（AC-7 二选一），响应 no-store，不进静态缓存。
- * username / password / sessionsDir / ttlMs 可注入（测试隔离）。 */
+ * username / password / ttlMs 可注入（测试隔离）。 */
 export function installLoginRoutes(server, options = {}) {
   const username = options.username ?? process.env.PI_BOX_AUTH_USERNAME ?? "pi";
   const password = options.password ?? process.env.PI_BOX_AUTH_PASSWORD ?? "";
   const webDir = options.webDir;
-  const sessionsDir = options.sessionsDir ?? DATA_DIR;
   const ttlMs = options.ttlMs ?? SESSION_TTL_MS;
   const renewIntervalMs = options.renewIntervalMs;
   const handlers = server.listeners("request");
@@ -270,7 +268,7 @@ export function installLoginRoutes(server, options = {}) {
     // 认证关闭：没有登录这回事，直接回首页（AC-4）。
     if (!password) return redirect(res, "/");
     const token = parseSessionCookie(req);
-    const session = token ? await validateSession(sessionsDir, token, { ttlMs, renewIntervalMs }) : null;
+    const session = token ? await validateSession(token, { ttlMs, renewIntervalMs }) : null;
     // 已登录：不再显示登录页，直接去 next（非法回落 /）。
     if (session) return redirect(res, safeNext(url.searchParams.get("next") ?? ""));
     const template = await readFile(join(webDir, LOGIN_PAGE_FILE), "utf8");
@@ -290,7 +288,7 @@ export function installLoginRoutes(server, options = {}) {
       res.end(renderLoginPage(template, { next: body.next || "/", error: true }));
       return;
     }
-    const { token } = await createSession(sessionsDir, { username });
+    const { token } = await createSession({ username });
     res.writeHead(302, {
       Location: safeNext(body.next || "/"),
       "Set-Cookie": sessionCookie(token, { maxAgeSeconds: Math.floor(ttlMs / 1000) }),

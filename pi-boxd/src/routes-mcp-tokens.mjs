@@ -17,7 +17,6 @@ import {
   createMcpToken,
   deleteMcpToken,
   loadMcpTokens,
-  mcpTokensFile,
   renameMcpToken,
   setMcpTokenEnabled,
 } from "./mcp-tokens.mjs";
@@ -52,7 +51,7 @@ export function mcpTokensRoutes() {
       methods: ["GET", "POST", "PATCH", "DELETE"],
       async handler(req, res) {
         if (req.method === "GET") {
-          const tokens = await loadMcpTokens(mcpTokensFile());
+          const tokens = await loadMcpTokens();
           return sendJson(res, 200, { tokens: tokens.map(publicRecord) });
         }
 
@@ -62,7 +61,7 @@ export function mcpTokensRoutes() {
           if (name === null) {
             return sendJson(res, 400, { error: `name 必填且不超过 ${NAME_MAX_LENGTH} 字符` });
           }
-          const { token, record } = await createMcpToken(mcpTokensFile(), { name });
+          const { token, record } = await createMcpToken({ name });
           // token 明文的唯一出口（AC-3）：只在这个响应里出现，落盘只有 hash。
           return sendJson(res, 200, { token, record: publicRecord(record) });
         }
@@ -71,7 +70,7 @@ export function mcpTokensRoutes() {
         if (req.method === "DELETE") {
           const queryId = new URL(req.url, "http://local").searchParams.get("id");
           if (!queryId) return sendJson(res, 400, { error: "缺少 id" });
-          const deleted = await deleteMcpToken(mcpTokensFile(), queryId);
+          const deleted = await deleteMcpToken(queryId);
           if (!deleted) return sendJson(res, 404, { error: `token 不存在：${queryId}` });
           return sendJson(res, 200, { ok: true, deleted: queryId });
         }
@@ -87,12 +86,12 @@ export function mcpTokensRoutes() {
           if (name === null) {
             return sendJson(res, 400, { error: `name 必须是非空且不超过 ${NAME_MAX_LENGTH} 字符的字符串` });
           }
-          const updated = await renameMcpToken(mcpTokensFile(), id, name);
+          const updated = await renameMcpToken(id, name);
           if (!updated) return sendJson(res, 404, { error: `token 不存在：${id}` });
           return sendJson(res, 200, { token: publicRecord(updated) });
         }
         if (typeof body.enabled === "boolean") {
-          const updated = await setMcpTokenEnabled(mcpTokensFile(), id, body.enabled);
+          const updated = await setMcpTokenEnabled(id, body.enabled);
           if (!updated) return sendJson(res, 404, { error: `token 不存在：${id}` });
           return sendJson(res, 200, { token: publicRecord(updated) });
         }

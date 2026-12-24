@@ -20,12 +20,10 @@
 //
 // 与 runtime-guard.mjs（票 #72）的分工：那边管「派生子进程的环境隔离」（断掉继承路径），
 // 这边管「工具执行前的显式路径访问判定」。两者互不依赖。
-import { appendFile, mkdir, readFile, realpath } from "node:fs/promises";
+import { appendFile, mkdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { DATA_DIR, META_PROJECT } from "./paths.mjs";
-
-/** 豁免名单文件名（平台配置，放 DATA_DIR 下；由管理员/用户手工或经运维流程维护）。 */
-export const GUARD_EXEMPTIONS_FILE = "guard-exemptions.json";
+import { GuardExemptionsDoc, snapshotConfigDoc } from "./config-docs.mjs";
 /** 审计留痕文件（JSONL，追加写）：每次拒绝记一条，含会话标识与被拒路径（AC-4）。 */
 export const GUARD_AUDIT_FILE = "guard-audit.jsonl";
 
@@ -134,15 +132,15 @@ export async function findProtectedCommandPaths(command, { cwd, dataDir = DATA_D
 // ── 豁免名单（AC-5：平台配置，运行期即时生效，只放宽读） ──────────────────
 
 /**
- * 读豁免名单：<DATA_DIR>/guard-exemptions.json。
- * 结构：{ "exemptions": [ { "project": "demo", "path": "/…/prefs.json", "ops": ["read"] } ] }
- * 每次判定现读（无缓存）→ 运行期变更即时生效。条目非法/文件缺失 → 视为无豁免；
+ * 读豁免名单：durable 文档 GuardExemptionsDoc（原 <DATA_DIR>/guard-exemptions.json，票 #528）。
+ * 值形状：{ "exemptions": [ { "project": "demo", "path": "/…/prefs.json", "ops": ["read"] } ] }
+ * 每次判定现读（无缓存）→ 运行期变更即时生效。条目非法/文档无值 → 视为无豁免；
  * ops 里只有 "read" 有意义，"write" 及其他操作一律忽略（豁免只放宽读，不放宽写）。
  */
-export async function loadGuardExemptions({ dataDir = DATA_DIR } = {}) {
+export async function loadGuardExemptions() {
   let parsed;
   try {
-    parsed = JSON.parse(await readFile(join(dataDir, GUARD_EXEMPTIONS_FILE), "utf8"));
+    parsed = await snapshotConfigDoc(GuardExemptionsDoc);
   } catch {
     return [];
   }
@@ -161,9 +159,9 @@ export async function loadGuardExemptions({ dataDir = DATA_DIR } = {}) {
  * 某项目对某个真实目标路径是否持有「读」豁免。豁免路径同样走规范化 + realpath，
  * 目标等于豁免路径或落在豁免路径（目录）之下即命中。
  */
-export async function isExemptRead({ project, target, cwd, dataDir = DATA_DIR } = {}) {
+export async function isExemptRead({ project, target, cwd } = {}) {
   if (typeof project !== "string" || typeof target !== "string") return false;
-  const exemptions = await loadGuardExemptions({ dataDir });
+  const exemptions = await loadGuardExemptions();
   if (exemptions.length === 0) return false;
   const realTarget = await realpathDeep(target);
   for (const entry of exemptions) {
@@ -215,7 +213,7 @@ export function denyCommandMessage(hits) {
     `[平台路径守卫] 已拒绝这次命令调用：命令里引用了受保护路径：${shown}\n` +
     `原因：命令类调用无法区分读与写，触碰平台数据目录/凭据文件一律拒绝，并已记入审计。\n` +
     `替代做法：只读查看请改用 read 工具（元项目数据目录可直接读；业务项目/凭据文件需平台管理员在 ` +
-    `${GUARD_EXEMPTIONS_FILE} 里加 read 豁免后由 read 工具读取），或走平台 API。` +
+    `豁免名单（pibox.guard-exemptions 文档）里加 read 豁免后由 read 工具读取），或走平台 API。` +
     `read 豁免只放宽 read 工具、不适用于命令类调用——命令即使引用已豁免路径也一律拒绝。`
   );
 }
@@ -270,7 +268,7 @@ export async function evaluateToolCall({ tool, args, project, cwd, conversationI
   if (!info.protected) return { allow: true };
 
   const exempted =
-    op === "read" ? await isExemptRead({ project, target: info.real, cwd, dataDir }) : false;
+    op === "read" ? await isExemptRead({ project, target: info.real, cwd }) : false;
   const verdict = guardVerdict({ project, kind: info.kind, op, exempted });
   if (verdict.allow) return { allow: true };
 

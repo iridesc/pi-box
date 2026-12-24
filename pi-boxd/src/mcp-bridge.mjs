@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { McpClient, McpSessionExpiredError, StdioTransport, StreamableHttpTransport, mcpServerSummary, toLlmContent } from "@earendil-works/pi-mcp";
 
-import { loadMcpConfig, loadMcpOutputConfigSync } from "./io.mjs";
+import { loadMcpConfig, loadMcpOutputConfig } from "./io.mjs";
 import { applyMcpOutputLimit } from "./mcp-output.mjs";
 import { PROJECTS_DIR } from "./paths.mjs";
 import { setMcpToolsByServer, mcpToolEntry } from "./tool-catalog.mjs";
@@ -292,7 +292,7 @@ function durableTool(serverName, config, fallbackClient, mcpTool, used, clientRe
         content: toLlmContent(result),
         server: serverName,
         tool: mcpTool.name,
-        maxBytes: toolMaxBytes ?? loadMcpOutputConfigSync().maxOutputBytes,
+        maxBytes: toolMaxBytes ?? (await loadMcpOutputConfig()).maxOutputBytes,
         ...(toolMaxBytes === undefined ? {} : { maxBytesCap: toolMaxBytes }),
       });
       return {

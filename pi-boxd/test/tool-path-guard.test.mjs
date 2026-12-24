@@ -62,8 +62,14 @@ const {
   resolveGuardPath,
   realpathDeep,
   GUARD_AUDIT_FILE,
-  GUARD_EXEMPTIONS_FILE,
 } = await import("../src/tool-path-guard.mjs");
+// 票 #528：豁免名单存 durable 文档 GuardExemptionsDoc（测试用独立内存 Session）。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+const { GuardExemptionsDoc, writeSingletonDoc } = await import("../src/config-docs.mjs");
+bindTestConfigDocs();
+
+/** 写豁免名单文档（等价旧「写 guard-exemptions.json」）。 */
+const writeExemptions = (exemptions) => writeSingletonDoc(GuardExemptionsDoc, { exemptions });
 const { createPathGuardExtension } = await import("../src/path-guard-extension.mjs");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 
@@ -221,45 +227,43 @@ test("extractCommandTokens 切分保守且不吞受保护 token", () => {
 // ── AC-5：豁免名单 ──────────────────────────────────────────────────────
 
 test("AC-5 豁免只放宽读、运行期即时生效；写豁免条目被忽略", async () => {
-  const file = join(dataDir, GUARD_EXEMPTIONS_FILE);
   const prefs = join(dataDir, "prefs.json");
 
   // 初始无豁免 → 业务读拒绝。
   assert.equal((await evaluateToolCall({ tool: "read", args: { path: prefs }, project: "demo", ...opts })).allow, false);
 
   // 写入 read 豁免 → 同一判定立即放行（不重启、无缓存）。
-  await writeFile(file, JSON.stringify({ exemptions: [{ project: "demo", path: prefs, ops: ["read"] }] }));
+  await writeExemptions([{ project: "demo", path: prefs, ops: ["read"] }]);
   assert.equal((await evaluateToolCall({ tool: "read", args: { path: prefs }, project: "demo", ...opts })).allow, true);
 
   // 写不放宽：同一豁免下业务写仍拒绝；把 ops 改成只有 write 的条目也被忽略。
   assert.equal((await evaluateToolCall({ tool: "write", args: { path: prefs }, project: "demo", ...opts })).allow, false);
-  await writeFile(file, JSON.stringify({ exemptions: [{ project: "demo", path: prefs, ops: ["write"] }] }));
+  await writeExemptions([{ project: "demo", path: prefs, ops: ["write"] }]);
   assert.equal((await evaluateToolCall({ tool: "read", args: { path: prefs }, project: "demo", ...opts })).allow, false);
 
   // 豁免不跨项目。
-  await writeFile(file, JSON.stringify({ exemptions: [{ project: "demo", path: prefs, ops: ["read"] }] }));
+  await writeExemptions([{ project: "demo", path: prefs, ops: ["read"] }]);
   assert.equal((await evaluateToolCall({ tool: "read", args: { path: prefs }, project: "other", ...opts })).allow, false);
 
   // 豁免可以覆盖到目录（子路径全放行读），且可以放宽凭据读（元项目）。
-  await writeFile(file, JSON.stringify({ exemptions: [
+  await writeExemptions([
     { project: "demo", path: dataDir, ops: ["read"] },
     { project: "meta", path: join(dataDir, "config.json"), ops: ["read"] },
-  ] }));
+  ]);
   assert.equal((await evaluateToolCall({ tool: "read", args: { path: join(dataDir, "anything.txt") }, project: "demo", ...opts })).allow, true);
   assert.equal((await evaluateToolCall({ tool: "read", args: { path: join(dataDir, "config.json") }, project: "meta", ...opts })).allow, true);
   // 凭据写即使在凭据读豁免下仍拒绝。
   assert.equal((await evaluateToolCall({ tool: "write", args: { path: join(dataDir, "config.json") }, project: "meta", ...opts })).allow, false);
 
-  // 删除豁免文件 → 立即回到默认拒绝。
-  await rm(file);
+  // 清空豁免名单 → 立即回到默认拒绝。
+  await writeExemptions([]);
   assert.equal((await evaluateToolCall({ tool: "read", args: { path: prefs }, project: "demo", ...opts })).allow, false);
 });
 
 test("F-1 回归：read 豁免不适用于命令类——重定向写/rm/cp 在豁免下仍被拒并留审计", async () => {
-  const file = join(dataDir, GUARD_EXEMPTIONS_FILE);
   const prefs = join(dataDir, "prefs.json");
   // 前提：prefs.json 已有 read 豁免，且 read 工具确实放行（豁免本身生效）。
-  await writeFile(file, JSON.stringify({ exemptions: [{ project: "demo", path: prefs, ops: ["read"] }] }));
+  await writeExemptions([{ project: "demo", path: prefs, ops: ["read"] }]);
   assert.equal((await evaluateToolCall({ tool: "read", args: { path: prefs }, project: "demo", ...opts })).allow, true);
 
   // 写形态全部被拒：重定向写、rm、cp 覆盖写、追加重定向——无论业务项目还是元项目。
@@ -287,18 +291,16 @@ test("F-1 回归：read 豁免不适用于命令类——重定向写/rm/cp 在�
 
   // 干净命令（不触碰受保护面）不受影响。
   assert.equal((await evaluateToolCall({ tool: "bash", args: { command: `ls ${projectDir}` }, project: "demo", ...opts })).allow, true);
-  await rm(file);
+  await writeExemptions([]);
 });
 
-test("AC-5 豁免名单解析容错：坏 JSON / 非法条目视为无豁免", async () => {
-  const file = join(dataDir, GUARD_EXEMPTIONS_FILE);
-  await writeFile(file, "{ not json");
-  assert.deepEqual(await loadGuardExemptions({ dataDir }), []);
-  await writeFile(file, JSON.stringify({ exemptions: [null, { project: 1 }, { project: "demo", path: "/x", ops: "read" }, { project: "demo", path: "/x" }] }));
-  assert.deepEqual(await loadGuardExemptions({ dataDir }), []);
-  await writeFile(file, JSON.stringify({ exemptions: [{ project: "demo", path: "/x", ops: ["read", "write"] }] }));
-  assert.deepEqual(await loadGuardExemptions({ dataDir }), [{ project: "demo", path: "/x", ops: ["read"] }]);
-  await rm(file);
+test("AC-5 豁免名单解析容错：非法条目视为无豁免", async () => {
+  // 票 #528：名单在 durable 文档里（坏 JSON 文件不复存在）；非法条目过滤语义保持。
+  await writeExemptions([null, { project: 1 }, { project: "demo", path: "/x", ops: "read" }, { project: "demo", path: "/x" }]);
+  assert.deepEqual(await loadGuardExemptions(), []);
+  await writeExemptions([{ project: "demo", path: "/x", ops: ["read", "write"] }]);
+  assert.deepEqual(await loadGuardExemptions(), [{ project: "demo", path: "/x", ops: ["read"] }]);
+  await writeExemptions([]);
   assert.equal(await isExemptRead({ project: "demo", target: join(dataDir, "prefs.json"), ...opts }), false);
 });
 

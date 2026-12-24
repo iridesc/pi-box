@@ -31,6 +31,11 @@ const {
   selectSnapshotConversations,
   boxSnapshot,
 } = await import("../src/box-snapshot.mjs");
+
+// 票 #528：配置文档存储绑定（本文件不起完整 harness，用独立内存 Session）。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
+
 const { AgentDoc } = await import("@earendil-works/pi-durable");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 const { projectCwd } = await import("../src/paths.mjs");

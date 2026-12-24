@@ -43,12 +43,23 @@ const {
   saveSystemHeredity,
   buildHeredityChain,
   renderAgentHeredityPrompt,
-  SYSTEM_HEREDITY_FILE,
 } = await import("../src/heredity.mjs");
+// 票 #528：系统级遗传提示词存 durable 文档 HeredityDoc。
+const { HeredityDoc, writeSingletonDoc } = await import("../src/config-docs.mjs");
 const { createSubagentExtension } = await import("../src/subagent-extension.mjs");
 const { extension: SubagentExtension } = createSubagentExtension();
 
 const hereditySection = SubagentExtension.sections.find((s) => s.key === "agent-heredity");
+
+// ── 拼接与注入的公共夹具 ──────────────────────────────────────────────────
+
+const chainProject = "hered-chain";
+const chainCwd = join(root, "workspace", chainProject);
+await mkdir(chainCwd, { recursive: true });
+await saveAssistantFile(chainProject, { tools: ["read"], instructions: "我是助理", heredity: ["助理约定A"] });
+await saveAgentFile(chainProject, "lead", "project", { tools: ["read"], instructions: "第一层", heredity: ["Lead约定"] });
+await saveAgentFile(chainProject, "sibling", "project", { tools: ["read"], instructions: "兄弟", heredity: ["兄弟约定"] });
+await saveAgentFile(chainProject, "worker", "project", { tools: ["read"], instructions: "第二层", heredity: ["Worker约定"] }, "lead/worker");
 const project = "hered-tree";
 const cwd = join(root, "workspace", project);
 await mkdir(cwd, { recursive: true });
@@ -130,15 +141,12 @@ test("AC-2：saveAssistantFile 未传 heredity 时同样保留", async () => {
 // ── AC-3：系统级配置读写 ──────────────────────────────────────────────────
 
 test("AC-3：系统遗传提示词读写往返；清空后为 null；非法值报错", async () => {
-  // 起点：文件还不存在
-  await unlink(SYSTEM_HEREDITY_FILE).catch(() => {});
+  // 起点：清空（票 #528：durable 文档 HeredityDoc，不再有 heredity.json 文件）
+  await saveSystemHeredity(null);
   assert.equal(await loadSystemHeredity(), null);
 
   assert.deepEqual(await saveSystemHeredity(["系统约定S1", "系统约定S2"]), ["系统约定S1", "系统约定S2"]);
   assert.deepEqual(await loadSystemHeredity(), ["系统约定S1", "系统约定S2"]);
-
-  // 独立于项目：文件落在 DATA_DIR 下
-  assert.equal(SYSTEM_HEREDITY_FILE, join(process.env.PI_BOXD_DATA_DIR, "heredity.json"));
 
   // 清空
   assert.equal(await saveSystemHeredity(null), null);
@@ -149,15 +157,6 @@ test("AC-3：系统遗传提示词读写往返；清空后为 null；非法值�
   await assert.rejects(saveSystemHeredity(["", "x"]), /不能为空/);
 });
 
-// ── 拼接与注入的公共夹具 ──────────────────────────────────────────────────
-
-const chainProject = "hered-chain";
-const chainCwd = join(root, "workspace", chainProject);
-await mkdir(chainCwd, { recursive: true });
-await saveAssistantFile(chainProject, { tools: ["read"], instructions: "我是助理", heredity: ["助理约定A"] });
-await saveAgentFile(chainProject, "lead", "project", { tools: ["read"], instructions: "第一层", heredity: ["Lead约定"] });
-await saveAgentFile(chainProject, "sibling", "project", { tools: ["read"], instructions: "兄弟", heredity: ["兄弟约定"] });
-await saveAgentFile(chainProject, "worker", "project", { tools: ["read"], instructions: "第二层", heredity: ["Worker约定"] }, "lead/worker");
 
 // ── AC-4：Agent 会话注入段 = 系统 → 项目根 → 祖先链 → 自己（外→内） ──────
 // 注意：系统级配置在 AC-3 用例里被清空过且不会自动恢复，链路断言依赖它，
@@ -251,9 +250,10 @@ test("AC-7：某层定义文件缺失时跳过该层，不阻断会话", async (
   assert.match(text, /B约定/);
 });
 
-test("AC-7：系统配置文件损坏时按空处理，不阻断其它层", async () => {
+test("AC-7：系统配置内容非法时按空处理，不阻断其它层", async () => {
+  // 票 #528：文档里不再有「坏 JSON 文件」；等义注入 = 文档值结构非法。
   await saveSystemHeredity(["系统约定"]);
-  await writeFile(SYSTEM_HEREDITY_FILE, "{ 坏掉的 JSON", "utf-8");
+  await writeSingletonDoc(HeredityDoc, { entries: [42] });
   assert.equal(await loadSystemHeredity(), null);
   const chain = await buildHeredityChain({ projectName: chainProject, agentPath: "lead/worker" });
   assert.deepEqual(chain.map((layer) => layer.source), ["项目助理", "lead", "lead/worker"]);

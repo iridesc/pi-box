@@ -10,7 +10,7 @@ import { cleanDatabase, dueForAutoMaintenance, loadMaintenanceConfig, pruneAllLo
 import { pruneExpiredSessions } from "./auth-sessions.mjs";
 import { DATA_DIR } from "./paths.mjs";
 import { backupDatabase, dueForAutoBackup, loadBackupConfig } from "./backup.mjs";
-import { cleanDestroyedProjects, cleanOrphanConversations } from "./project-destroy.mjs";
+import { cleanDestroyedProjects, cleanOrphanConversations, loadPendingDestroy, savePendingDestroy } from "./project-destroy.mjs";
 import { reconcileOnBoot, createHarness, syncAllConfig, closeModelGate, closeToolWatchdog } from "./harness.mjs";
 import { boxSnapshot, boxSnapshotParts } from "./box-snapshot.mjs";
 import { listProjects } from "./agents.mjs";
@@ -84,16 +84,18 @@ export function isMaintenance() {
 }
 
 async function boot() {
-  // 票 #84（follow-up #75 评审）：boot 入口先从磁盘载入降级登记表 —— 进程重启后已知坏会话
-  // 直接跳过（不用重新撞一遍 failed 才重建 harness），启动重试预算只花在**新**坏会话上；
-  // 人工隔离标记（isolated:true）也不会因为重启丢内存而被自动标记覆盖。损坏文件按空表处理，安全。
-  await loadDegraded();
   // 会话级故障隔离（票 #75）：启动对账时若撞上坏会话，它会被标成降级（从正常列表隔离）；
   // 但那次失败已经把刚开的 durable 会话打成 failed —— 关掉、重建 harness 再来一次（这次跳过降级会话）。
   // 最多重试 3 次（对应最多 3 个坏会话），避免坏数据把启动卡死。
+  //
+  // 票 #84 / 票 #528：降级登记表在 durable 文档里（createHarness 已绑定存储），载入挪到
+  // 每次 createHarness 之后：进程重启后已知坏会话直接跳过（不用重新撞一遍 failed 才
+  // 重建 harness），启动重试预算只花在**新**坏会话上；人工隔离标记（isolated:true）
+  // 也不会因为重启丢内存而被自动标记覆盖（文档里存着）。
   for (let attempt = 0; ; attempt += 1) {
     const rt = await createHarness();
     try {
+      await loadDegraded();
       await reconcileOnBoot(rt.harness);
       rt.harness.resume();
       // 票 #209 AC-8：重启后闸门账本清空，按 durable 的活跃运行重建（恢复出来的未完成运行计入占用）。
@@ -162,6 +164,23 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
       }
     }
 
+    // 1.5) durable 文档在 Harness 关闭期间不可用（票 #528）：待销毁账本与
+    // 维护配置（数据库清理的保留期回落）都在关库前读好；账本摘账回写挪到
+    // finally 重建之后。
+    step("reading-config-docs");
+    let pendingRecords = [];
+    try {
+      pendingRecords = await loadPendingDestroy();
+    } catch (error) {
+      console.error("[maintenance] 待销毁账本读取失败，本轮跳过物理销毁:", error?.message ?? error);
+    }
+    let maintenanceConfig = null;
+    try {
+      maintenanceConfig = await loadMaintenanceConfig();
+    } catch (error) {
+      console.error("[maintenance] 维护配置读取失败，清理按缺省值执行:", error?.message ?? error);
+    }
+
     // 2) 关闭 Harness（含 Storage；WAL 在此 TRUNCATE，之后才轮到 VACUUM 独占）
     step("closing-harness");
     if (previous) {
@@ -182,12 +201,13 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
       // 清理与 VACUUM（那是每日清理的职责）；单次销毁只做账本内的删除（步骤 4）。
       if (reason !== "project-destroy") {
         step("cleaning-database");
-        cleaned = await cleanDatabase({ retentionDays, vacuum });
+        cleaned = await cleanDatabase({ retentionDays, vacuum, config: maintenanceConfig });
       }
 
-      // 4) 已删项目的离线物理清理（ADR 0004：按待销毁记录清库，成功后摘账；幂等）
+      // 4) 已删项目的离线物理清理（ADR 0004：按待销毁记录清库；幂等）。
+      // 票 #528：账本只读不写——摘账在 finally 重建 Harness 后回写。
       step("cleaning-destroyed-projects");
-      destroyed = await cleanDestroyedProjects();
+      destroyed = await cleanDestroyedProjects(pendingRecords);
 
       // 5) 人工确认的孤儿会话清理（票 #42）：只删请求时明确携带的会话 id；幂等。
       if (orphanConversationIds?.length > 0) {
@@ -205,6 +225,23 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
       console.error("[maintenance] 重建 Harness 失败，重试一次:", error?.message ?? error);
       await sleep(1000);
       await boot();
+    }
+    // 票 #528：维护窗口内 durable 文档不可用，两类回写都挪到重建之后——
+    // ① 物理清理的摘账（库打开成功才回写；失败记录留到下一轮重试）；
+    // ② 数据库清理的 lastRuns 记录。
+    if (destroyed?.ledgerUpdated) {
+      try {
+        await savePendingDestroy(destroyed.failedRecords);
+      } catch (error) {
+        destroyed.error = `清理完成但摘账失败：${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    if (cleaned) {
+      try {
+        await recordMaintenanceRun("database", cleaned);
+      } catch (error) {
+        console.error("[maintenance] lastRuns.database 回写失败:", error?.message ?? error);
+      }
     }
     maintenance = null;
   }
@@ -452,7 +489,7 @@ export function startMaintenanceScheduler({ intervalMs = 60_000 } = {}) {
       // 登录会话过期清理：每天到点一次（在线）；文件不存在 / 读失败不影响其它清理（票 #447 AC-7）。
       if (dueForAutoMaintenance({ autoMaintenance: config.database.autoMaintenance, autoMaintenanceAt: config.database.autoMaintenanceAt }, config.lastRuns.authSessions)) {
         try {
-          const removed = await pruneExpiredSessions(DATA_DIR);
+          const removed = await pruneExpiredSessions();
           await recordMaintenanceRun("authSessions", { at: new Date().toISOString(), removed });
           if (removed > 0) console.log(`[maintenance] 自动清理登录会话：删除 ${removed} 个过期条目`);
         } catch (error) {

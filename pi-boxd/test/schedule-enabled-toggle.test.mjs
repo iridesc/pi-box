@@ -38,8 +38,10 @@ await mkdir(join(root, "workspace", PROJECT), { recursive: true });
 
 const { setScheduleEnabled, listSchedules, nextScheduleRun } = await import("../src/schedules.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+const { ScheduleStores, writeFamilyDoc, snapshotConfigDoc } = await import("../src/config-docs.mjs");
 
-const STORE_PATH = join(root, "workspace", PROJECT, ".pi", "schedules.json");
+bindTestConfigDocs();
 
 /** 写一份包含两条任务的定时任务 store（一条启用、一条停用）。 */
 async function seedStore() {
@@ -76,13 +78,12 @@ async function seedStore() {
       cursorAt: "2026-01-01T00:00:00.000Z",
     },
   ];
-  await mkdir(join(root, "workspace", PROJECT, ".pi"), { recursive: true });
-  await writeFile(STORE_PATH, JSON.stringify({ version: 1, schedules, runs: [] }, null, 2), "utf-8");
+  await writeFamilyDoc(ScheduleStores, PROJECT, { version: 1, schedules, runs: [] });
   return schedules;
 }
 
 async function readStore() {
-  return JSON.parse(await readFile(STORE_PATH, "utf-8"));
+  return snapshotConfigDoc(ScheduleStores, PROJECT);
 }
 
 // ── AC-2 / AC-3 / AC-5：后端「只改 enabled」 ─────────────────────────

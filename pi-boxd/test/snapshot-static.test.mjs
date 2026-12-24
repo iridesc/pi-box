@@ -26,6 +26,10 @@ const { projectCwd } = await import("../src/paths.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 const { Subagents } = await import("../src/extension.mjs");
+// 票 #528：项目元信息存 durable 文档 ProjectMetas（测试用独立内存 Session）。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+const { ProjectMetas, writeFamilyDoc } = await import("../src/config-docs.mjs");
+bindTestConfigDocs();
 
 test.after(async () => { await rm(root, { recursive: true, force: true }); });
 
@@ -98,10 +102,8 @@ test("静态块带版本号；内容不变版本稳定，内容变化版本变�
   // 内容未变：重建后版本号不变（SSE 因此不会重传）。
   const rebuilt = await buildStaticBlocks();
   assert.deepEqual(rebuilt.versions, first.versions);
-  // 改一个静态源文件（项目图标属于 meta 文件）→ agents 块内容变化 → 版本变化。
-  const iconFile = join(root, "workspace", "demo", ".pi", "project.json");
-  await mkdir(join(root, "workspace", "demo", ".pi"), { recursive: true });
-  await writeFile(iconFile, `${JSON.stringify({ icon: "🚀" })}\n`, "utf-8");
+  // 改一个静态源（票 #528：项目图标在元信息文档里）→ icons 块内容变化 → 版本变化。
+  await writeFamilyDoc(ProjectMetas, "demo", { icon: "🚀" });
   const changed = await buildStaticBlocks();
   assert.notEqual(changed.versions.icons, first.versions.icons, "图标文件变化应反映在 icons 版本号上");
   assert.equal(changed.versions.agents, first.versions.agents, "无关块版本不受影响");

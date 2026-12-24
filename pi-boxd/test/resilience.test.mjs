@@ -367,8 +367,10 @@ test("降级登记表落盘并可在重启后读回（不会反复撞坏会话�
   await loadDegraded();
   assert.ok(listDegraded().some((item) => String(item.id) === "9999"), "从 disk 读回降级登记");
   assert.equal(getDegraded(9999)?.id, "9999");
-  const info = await stat(join(DATA_DIR, "degraded.json"));
-  assert.ok(info.size > 0, "降级登记表写在数据目录里");
+  // 票 #528：登记表在 durable 文档里（session.sqlite），不再有 degraded.json。
+  const { DegradedDoc, snapshotConfigDoc } = await import("../src/config-docs.mjs");
+  const doc = await snapshotConfigDoc(DegradedDoc);
+  assert.ok(doc?.records?.["9999"], "降级登记应写进 durable 文档");
   await clearDegraded(9999);
 });
 

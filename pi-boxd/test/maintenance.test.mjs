@@ -24,6 +24,18 @@ const {
   pruneAllLogs,
   saveMaintenanceConfig,
 } = await import("../src/maintenance.mjs");
+// 票 #528：维护配置存 durable 文档（测试用独立内存 Session）；
+// 旧 cleanup.json → 文档的一次性迁移在 config-docs.mjs。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+const { BACKGROUND_CONTEXT } = await import("@earendil-works/chord/context");
+const {
+  MaintenanceDoc,
+  ScheduleStores,
+  migrateLegacyConfigFiles,
+  snapshotConfigDoc,
+  writeFamilyDoc,
+} = await import("../src/config-docs.mjs");
+const testSession = bindTestConfigDocs();
 
 test.after(async () => {
   await rm(root, { recursive: true, force: true });
@@ -115,11 +127,13 @@ test("票 #447 AC-6：各条维护路径共用同一个 due 判定（无各自�
   assert.ok(backupAt > 0 && logsAt > backupAt, "备份必须排在日志清理之前");
 });
 
-test("票 #449 AC-3：旧 cleanup.json 迁移到 maintenance.json（旧字段名映射，旧值不丢）", async () => {
+test("票 #449 AC-3 / 票 #528：旧 cleanup.json 一次性迁移进 durable 文档（旧字段名映射，旧值不丢）", async () => {
   const dataDir = process.env.PI_BOXD_DATA_DIR;
   const legacyPath = join(dataDir, "cleanup.json");
   const newPath = join(dataDir, "maintenance.json");
-  // 清掉前面用例写入的新文件，放一份旧格式的配置文件。
+  // 前置：文档无值（退役前面用例写入的值）、maintenance.json 不存在，
+  // 放一份旧格式的配置文件。
+  await testSession.commit(async (tx) => { await tx.retireDoc(MaintenanceDoc); }, BACKGROUND_CONTEXT);
   await rm(newPath, { force: true });
   await writeFile(
     legacyPath,
@@ -133,6 +147,12 @@ test("票 #449 AC-3：旧 cleanup.json 迁移到 maintenance.json（旧字段名
     "utf-8",
   );
 
+  const { imported } = await migrateLegacyConfigFiles();
+  assert.ok(imported.includes("pibox.maintenance"), "cleanup.json 应被导入文档");
+
+  const stored = await snapshotConfigDoc(MaintenanceDoc);
+  assert.ok(stored, "文档应有值");
+
   const migrated = await loadMaintenanceConfig();
   // 旧值不得丢：时间点、开关、保留期、runs、lastRuns 全部保住。
   assert.equal(migrated.database.autoMaintenanceAt, "04:45", "旧 autoCleanAt 应映射到 autoMaintenanceAt");
@@ -145,14 +165,11 @@ test("票 #449 AC-3：旧 cleanup.json 迁移到 maintenance.json（旧字段名
   assert.equal(migrated.runs.maxEntries, 42);
   assert.equal(migrated.lastRuns.logs.removedFiles, 7);
 
-  // 新文件已生成，且里面是新字段名（不再是 autoCleanAt）。
-  const written = JSON.parse(await readFile(newPath, "utf-8"));
-  assert.equal(written.database.autoMaintenanceAt, "04:45");
-  assert.equal(written.database.autoCleanAt, undefined, "新文件不应再写旧字段名");
-  assert.equal(written.database.autoClean, undefined, "新文件不应再写旧字段名");
   // 旧文件保留在原地（只读迁移，不删用户文件）。
   assert.ok((await stat(legacyPath)).isFile(), "旧 cleanup.json 应保留");
-  // 再读一次走的是新文件，结果一致（不会重复迁移）。
+  // 幂等：再迁一次不重复导入（文档已有值）。
+  const second = await migrateLegacyConfigFiles();
+  assert.equal(second.imported.includes("pibox.maintenance"), false, "重复启动不重复导入");
   assert.equal((await loadMaintenanceConfig()).database.autoMaintenanceAt, "04:45");
 });
 
@@ -183,7 +200,9 @@ test("票 #449 AC-1：后端不再有旧的 cleanup 符号 / 路由", async () =
   }
   const maintenance = await readFile(new URL("../src/maintenance.mjs", import.meta.url), "utf-8");
   assert.equal(maintenance.includes("CLEANUP_CONFIG_FILE"), false, "旧常量名应已改名");
-  assert.match(maintenance, /MAINTENANCE_CONFIG_FILE/);
+  // 票 #528：维护配置的读写在 durable 文档；旧文件路径只剩 config-docs 的迁移入口。
+  const configDocs = await readFile(new URL("../src/config-docs.mjs", import.meta.url), "utf-8");
+  assert.match(configDocs, /MAINTENANCE_CONFIG_FILE/);
 });
 
 test("日志清理：按全局天数删除，任务级保留天数优先", async () => {
@@ -201,11 +220,12 @@ test("日志清理：按全局天数删除，任务级保留天数优先", async
   const oldGlobal = await makeLog("sched-keep7", "20200101-000000.log", 10);
   const newGlobal = await makeLog("sched-keep7", "20200102-000000.log", 1);
   const oldKeep30 = await makeLog("sched-keep30", "20200103-000000.log", 10);
-  // 任务级保留 30 天的任务，10 天前的日志不该删
-  await writeFile(
-    join(root, "workspace", project, ".pi", "schedules.json"),
-    JSON.stringify({ version: 1, schedules: [{ id: "sched-keep30", log: { retentionDays: 30 } }], runs: [] }),
-  );
+  // 任务级保留 30 天的任务，10 天前的日志不该删（票 #528：种子写进 schedule-stores 文档）
+  await writeFamilyDoc(ScheduleStores, project, {
+    version: 1,
+    schedules: [{ id: "sched-keep30", log: { retentionDays: 30 } }],
+    runs: [],
+  });
 
   await saveMaintenanceConfig({ logs: { retentionDays: 7 } });
   const result = await pruneAllLogs({ projects: [project] });

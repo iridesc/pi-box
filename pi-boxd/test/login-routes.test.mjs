@@ -25,7 +25,11 @@ const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "web");
 const SRC_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 
 const { installSessionAuth, installLoginRoutes, LOGIN_ERROR_TEXT } = await import("../src/auth.mjs");
-const { loadSessions, createSession } = await import("../src/auth-sessions.mjs");
+const { loadSessions, createSession, hashToken } = await import("../src/auth-sessions.mjs");
+// 票 #528：会话存储是 durable 文档（测试用独立内存 Session），
+// 不再有按目录隔离的会话文件——断言改为「按哈希键计数」。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
 
 test.after(async () => {
   await rm(root, { recursive: true, force: true });
@@ -36,7 +40,7 @@ const PASSWORD = "s3cret-test";
 
 /** 与 index.mjs 相同的装配顺序：内层业务 handler → 认证 → 登录路由（最外层）。
  * 内层 handler：/r/* 返回公开报告，其余返回 ok —— 用来观察各层是否放行。 */
-async function withStack(fn, { password = PASSWORD, sessionsDir } = {}) {
+async function withStack(fn, { password = PASSWORD } = {}) {
   const server = createServer();
   server.on("request", (req, res) => {
     const pathname = new URL(req.url, "http://inner.local").pathname;
@@ -51,11 +55,10 @@ async function withStack(fn, { password = PASSWORD, sessionsDir } = {}) {
   installSessionAuth(server, {
     username: USERNAME,
     password,
-    sessionsDir,
     ttlMs: 60_000,
     exempt: (req) => new URL(req.url, "http://inner.local").pathname.startsWith("/r/"),
   });
-  installLoginRoutes(server, { username: USERNAME, password, webDir: WEB_DIR, sessionsDir });
+  installLoginRoutes(server, { username: USERNAME, password, webDir: WEB_DIR });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
@@ -99,8 +102,7 @@ test("AC-2: 未登录 GET /login 返回 200 登录页（next 回填 + 无长缓�
 });
 
 test("AC-2: 已登录（有效会话）GET /login 302 到校验后的 next；非法 next 回落 /", async () => {
-  const dir = join(root, "get-logged-in");
-  const { token } = await createSession(dir, { username: USERNAME, now: Date.now(), ttlMs: 60_000 });
+  const { token } = await createSession({ username: USERNAME, now: Date.now(), ttlMs: 60_000 });
   await withStack(async (base) => {
     const ok = await fetch(`${base}/login?next=${encodeURIComponent("/projects")}`, {
       redirect: "manual", headers: { cookie: `pisid=${token}` },
@@ -118,13 +120,13 @@ test("AC-2: 已登录（有效会话）GET /login 302 到校验后的 next；非
       redirect: "manual", headers: { cookie: `pisid=${token}` },
     });
     assert.equal(none.headers.get("location"), "/", "无 next 时应回 /");
-  }, { sessionsDir: dir });
+  });
 });
 
 // ---------- AC-3：POST /api/auth/login ----------
 
 test("AC-3: urlencoded 正确凭据 → 建会话 + Set-Cookie（属性同 #376 AC-3）+ 302 到 next", async () => {
-  const dir = join(root, "post-form");
+  const before = Object.keys(await loadSessions()).length;
   await withStack(async (base) => {
     const res = await fetch(`${base}/api/auth/login`, {
       method: "POST", redirect: "manual",
@@ -138,17 +140,18 @@ test("AC-3: urlencoded 正确凭据 → 建会话 + Set-Cookie（属性同 #376 
     assert.match(setCookie, /^pisid=[^;]+; HttpOnly; Path=\/; SameSite=Lax/, "cookie 属性应与 #376 AC-3 一致");
     assert.match(setCookie, /Max-Age=\d+/);
     const token = setCookie.split("=")[1].split(";")[0];
-    const sessions = await loadSessions(dir);
-    assert.equal(Object.keys(sessions).length, 1, "应创建 1 个会话");
-    assert.equal(sessions[Object.keys(sessions)[0]].username, USERNAME);
+    const sessions = await loadSessions();
+    assert.equal(Object.keys(sessions).length, before + 1, "应创建 1 个会话");
+    assert.ok(sessions[hashToken(token)], "新会话应以 token 哈希为键");
+    assert.equal(sessions[hashToken(token)].username, USERNAME);
     // 下发的 cookie 立即可用：带着它访问 /api/state 应 200。
     const api = await fetch(`${base}/api/state`, { headers: { cookie: `pisid=${token}` } });
     assert.equal(api.status, 200);
-  }, { sessionsDir: dir });
+  });
 });
 
 test("AC-3: JSON 请求体同样可登录；非法 next 回落 /", async () => {
-  const dir = join(root, "post-json");
+  const before = Object.keys(await loadSessions()).length;
   await withStack(async (base) => {
     const res = await fetch(`${base}/api/auth/login`, {
       method: "POST", redirect: "manual",
@@ -157,12 +160,12 @@ test("AC-3: JSON 请求体同样可登录；非法 next 回落 /", async () => {
     });
     assert.equal(res.status, 302);
     assert.equal(res.headers.get("location"), "/", "协议相对 URL 应回落 /");
-    assert.equal(Object.keys(await loadSessions(dir)).length, 1);
-  }, { sessionsDir: dir });
+    assert.equal(Object.keys(await loadSessions()).length, before + 1);
+  });
 });
 
 test("AC-3: 凭据错误 → 登录页 + 「用户名或密码错误」，不分叉、无 WWW-Authenticate、不建会话", async () => {
-  const dir = join(root, "post-wrong");
+  const before = Object.keys(await loadSessions()).length;
   await withStack(async (base) => {
     const post = (body) => fetch(`${base}/api/auth/login`, {
       method: "POST", redirect: "manual",
@@ -184,14 +187,14 @@ test("AC-3: 凭据错误 → 登录页 + 「用户名或密码错误」，不分
     // 两种失败的响应体完全相同 —— 无法据此区分是用户名错还是密码错。
     assert.equal(wrongUsernameText, wrongPasswordText, "错误响应不得区分用户名/密码");
 
-    assert.deepEqual(await loadSessions(dir), {}, "凭据错误不得创建会话");
-  }, { sessionsDir: dir });
+    assert.equal(Object.keys(await loadSessions()).length, before, "凭据错误不得创建会话");
+  });
 });
 
 // ---------- AC-4：认证关闭 ----------
 
 test("AC-4: 认证关闭时 GET /login 与 POST /api/auth/login 都 302 到 /，不创建会话", async () => {
-  const dir = join(root, "auth-off");
+  const before = Object.keys(await loadSessions()).length;
   await withStack(async (base) => {
     const get = await fetch(`${base}/login`, { redirect: "manual" });
     assert.equal(get.status, 302);
@@ -205,8 +208,8 @@ test("AC-4: 认证关闭时 GET /login 与 POST /api/auth/login 都 302 到 /，
     });
     assert.equal(post.status, 302);
     assert.equal(post.headers.get("location"), "/");
-    assert.deepEqual(await loadSessions(dir), {}, "认证关闭时不得创建会话");
-  }, { password: "", sessionsDir: dir });
+    assert.equal(Object.keys(await loadSessions()).length, before, "认证关闭时不得创建会话");
+  }, { password: "" });
 });
 
 // ---------- AC-6：装配顺序（源码断言）+ 外侧可达性 ----------

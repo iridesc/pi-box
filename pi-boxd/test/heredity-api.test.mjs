@@ -3,7 +3,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, mkdir, readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -29,7 +28,8 @@ const { initProvider } = await import("../src/model.mjs");
 const { createHarness } = await import("../src/harness.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { saveAgentFile } = await import("../src/agents.mjs");
-const { SYSTEM_HEREDITY_FILE } = await import("../src/heredity.mjs");
+// 票 #528：系统级遗传提示词存 durable 文档 HeredityDoc（原 DATA_DIR/heredity.json）。
+const { HeredityDoc, snapshotConfigDoc } = await import("../src/config-docs.mjs");
 
 await initProvider();
 const { harness, context, mcpBridge } = await createHarness();
@@ -203,7 +203,7 @@ test("AC-4 POST /api/assistant 非法 heredity 返回 400 + 可读消息", async
 // ── AC-5：/api/heredity 系统级读写 ──
 
 test("AC-5 GET /api/heredity 未设置时返回空数组", async () => {
-  assert.equal(existsSync(SYSTEM_HEREDITY_FILE), false, "前置条件：heredity.json 不存在");
+  assert.equal((await snapshotConfigDoc(HeredityDoc))?.entries ?? null, null, "前置条件：文档未设置");
   const res = await call(routes()["/api/heredity"], {
     method: "GET", url: "/api/heredity", headers: { host: "x" },
   });
@@ -218,22 +218,22 @@ test("AC-5 POST /api/heredity 保存条目数组并落盘，GET 读回", async (
   });
   assert.equal(res.status, 200);
   assert.deepEqual(JSON.parse(res.body).heredity, ["系统约定A", "系统约定B"]);
-  const onDisk = JSON.parse(await readFile(SYSTEM_HEREDITY_FILE, "utf-8"));
-  assert.deepEqual(onDisk, ["系统约定A", "系统约定B"]);
+  const stored = (await snapshotConfigDoc(HeredityDoc))?.entries;
+  assert.deepEqual(stored, ["系统约定A", "系统约定B"]);
   const got = await call(routes()["/api/heredity"], {
     method: "GET", url: "/api/heredity", headers: { host: "x" },
   });
   assert.deepEqual(JSON.parse(got.body).heredity, ["系统约定A", "系统约定B"]);
 });
 
-test("AC-5 POST /api/heredity 空数组 / null 清空（heredity.json 删除）", async () => {
+test("AC-5 POST /api/heredity 空数组 / null 清空（文档 entries 置空）", async () => {
   for (const body of [{ heredity: [] }, { heredity: null }]) {
     const res = await call(routes()["/api/heredity"], {
       method: "POST", headers: { host: "x" }, body,
     });
     assert.equal(res.status, 200);
     assert.deepEqual(JSON.parse(res.body).heredity, []);
-    assert.equal(existsSync(SYSTEM_HEREDITY_FILE), false, `body=${JSON.stringify(body)} 应删除文件`);
+    assert.equal((await snapshotConfigDoc(HeredityDoc))?.entries ?? null, null, `body=${JSON.stringify(body)} 应清空文档`);
     const got = await call(routes()["/api/heredity"], {
       method: "GET", url: "/api/heredity", headers: { host: "x" },
     });
@@ -253,5 +253,5 @@ test("AC-5 POST /api/heredity 非法输入 400 + 与 Agent 定义同口径的错
     assert.equal(res.status, 400);
     assert.match(JSON.parse(res.body).error, new RegExp(expected));
   }
-  assert.equal(existsSync(SYSTEM_HEREDITY_FILE), false, "校验失败不应落盘");
+  assert.equal((await snapshotConfigDoc(HeredityDoc))?.entries ?? null, null, "校验失败不应写库");
 });
