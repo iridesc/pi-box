@@ -88,8 +88,8 @@ test("AC-1：引导线不再各写一套常量与列位公式 —— 三棵树�
   assert.doesNotMatch(activeSessionsSrc, /\(node\.depth - 1\) \* 16/, "active-sessions.js 不再手算 (depth-1)*16");
   assert.doesNotMatch(activeSessionsSrc, /\(i \+ 1\) \* 16/, "active-sessions.js 不再手算 (i+1)*16");
   assert.match(activeSessionsSrc, /treeRowPadding\(node\.depth\)/, "弹窗会话行缩进走 treeRowPadding");
-  assert.match(activeSessionsSrc, /appendTreeGuides\(nodeEl, node\.depth, node\.guides\)/, "弹窗引导线走 appendTreeGuides");
-  assert.match(treeSrc, /appendTreeGuides\(n, depth\)/, "Agent 行引导线走 appendTreeGuides");
+  assert.match(activeSessionsSrc, /appendTreeGuides\(nodeEl, node\.depth, node\.guides, nextDepth\)/, "弹窗引导线走 appendTreeGuides（票 #500：传下一行深度）");
+  assert.match(treeSrc, /appendTreeGuides\(n, depth, null, agentNextDepth/, "Agent 行引导线走 appendTreeGuides（票 #500：传下一行深度）");
 });
 
 // ── AC-2 / AC-3：横线 + 根行连接（真实实现 + 假 DOM） ────────────────────────
@@ -122,9 +122,64 @@ test("AC-2/AC-3：骨架段淡化（活跃会话弹窗）—— 骨架祖先的�
   assert.ok(!elbowOf(rowLive).className.includes("skeleton"), "全 live → 横线不淡化");
 });
 
-test("AC-3：tree.js 里 tree-files / tree-assistant 行接入引导线（appendTreeGuides(x, 1)）", () => {
-  assert.match(treeSrc, /appendTreeGuides\(filesNode, 1\)/, "🗄️ 文件 行连回项目行");
-  assert.match(treeSrc, /appendTreeGuides\(aNode, 1\)/, "助理行连回项目行");
+test("AC-3：tree.js 里 tree-files / tree-assistant 行接入引导线（票 #500 等义改写：传下一行深度）", () => {
+  assert.match(treeSrc, /appendTreeGuides\(filesNode, 1, null, 1\)/, "🗄️ 文件 行连回项目行，下方还有同层行 → 竖段通高（├）");
+  assert.match(treeSrc, /appendTreeGuides\(aNode, 1, null, null\)/, "助理行连回项目行，是项目分支列末行 → 竖段 └ 收口");
+});
+
+// ── 票 #500：末行竖段 └ 收口（L 形），非末行通高（├） ────────────────
+//
+// 几何规则：层级 L 祖先的子项线延续 ⟺ 扁平树序里下一行深度 ≥ L+1；
+// 不延续时竖段 bottom:50%（在横线 top:50% 处收口，└ 形），
+// 不再通高（top:0;bottom:0）穿过横线成「卜」形。
+
+test("#500 AC-1：末行（无后续行）竖段在横线处收口 —— depth≥2 行全部 └", () => {
+  const row = appendTreeGuides(makeNode("div"), 3, null, null);
+  const guides = guidesOf(row);
+  assert.deepEqual(guides.map((g) => g.style.left), ["28px", "44px"], "列位公式不变");
+  assert.deepEqual(guides.map((g) => g.style.bottom), ["50%", "50%"],
+    "子树末行：两段竖线都在横线处收口（└），不穿出成「卜」");
+});
+
+test("#500 AC-2：还有后续兄弟的行竖段通高（├），与下一行共享同一竖线列", () => {
+  // depth=2 行，下一行同深度（兄弟）：28px 竖段通高。
+  const sib = appendTreeGuides(makeNode("div"), 2, null, 2);
+  assert.equal(guidesOf(sib)[0].style.bottom, undefined, "非末行：竖线通高（bottom 不下收）");
+  // depth=3 行，下一行深度 2（叔伯行）：根列（28px，层级 1）延续，
+  // 直属列（44px，层级 2）在本行子树结束 → 只有末段收口。
+  const mixed = appendTreeGuides(makeNode("div"), 3, null, 2);
+  assert.deepEqual(guidesOf(mixed).map((g) => g.style.bottom), [undefined, "50%"],
+    "外层列延续（下一行仍在根子树内）、内层列收口");
+  // depth=3 行，下一行是子行（深度 3）：两列都延续。
+  const childNext = appendTreeGuides(makeNode("div"), 3, null, 3);
+  assert.deepEqual(guidesOf(childNext).map((g) => g.style.bottom), [undefined, undefined],
+    "后面还有本行子树 / 同层行：全部通高");
+});
+
+test("#500 AC-1：depth=1 行项目分支竖段 —— 末行 └ 收口、有后续同层行时通高", () => {
+  const last = appendTreeGuides(makeNode("div"), 1, null, null);
+  assert.equal(rootStubOf(last).style.bottom, "50%", "项目分支列末行（如助理行）：竖段 └ 收口");
+  assert.equal(elbowOf(last).style.left, "12px", "横线仍从项目分支列出发（几何不变）");
+  const more = appendTreeGuides(makeNode("div"), 1, null, 1);
+  assert.equal(rootStubOf(more).style.bottom, undefined, "下方还有同层行：竖段通高（├）");
+});
+
+test("#500：不传 nextDepth 保持 #491 通高行为（报告树等未传参调用方不受影响）", () => {
+  const row = appendTreeGuides(makeNode("div"), 2);
+  assert.equal(guidesOf(row)[0].style.bottom, undefined, "缺省参数：竖线保持通高");
+  const row1 = appendTreeGuides(makeNode("div"), 1);
+  assert.equal(rootStubOf(row1).style.bottom, undefined, "depth=1 缺省参数：竖段保持通高");
+});
+
+test("#500 AC-3：三棵树都传入「下一行深度」（文件树递归 / 弹窗扁平序 / Agent 树 DFS）", () => {
+  assert.match(filesSrc, /appendTreeGuides\(row, depth, null, isLast && !childRowsFollow \? outerNextDepth : depth\)/,
+    "文件树：末位条目看外层后续行深度，其余通高");
+  assert.match(filesSrc, /appendFileRows\(container, fb, item\.path, depth \+ 1, isLast \? outerNextDepth : depth\)/,
+    "文件树嵌套目录：后续行深度逐层下传");
+  assert.match(activeSessionsSrc, /const nextDepth = p \+ 1 < section\.nodes\.length \? section\.nodes\[p \+ 1\]\.depth : null/,
+    "弹窗：DFS 扁平序取下一节点深度");
+  assert.match(treeSrc, /agentNextDepth\.set\(flat\[i\]\.path, i \+ 1 < flat\.length \? flat\[i \+ 1\]\.depth : null\)/,
+    "Agent 树：DFS 展平后逐行记录下一行深度");
 });
 
 // ── AC-4：文件树子项相对根行 ─────────────────────────────────────────────────

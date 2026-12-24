@@ -333,20 +333,33 @@ export function treeRowPadding(depth) {
  *  - 每个子行在最后一根竖线列画一段 10px 横线（.tree-guide-elbow，├─ 的横，
  *    接在竖线上指向行内容，AC-2）；depth=1 时横线起点 = 项目分支列；
  *  - depth=1（tree-files / tree-assistant / 弹窗根会话行）额外在项目分支列
- *    treeRowPadding(0)=12px 画一段通高竖段（.tree-guide-root），
- *    使项目行 → 子树根不断线（AC-3）；
+ *    treeRowPadding(0)=12px 画一段竖段（.tree-guide-root），
+ *    使项目行 → 子树根不断线（AC-3）；票 #500 起按 nextDepth 决定
+ *    通高（├）还是在横线处收口（└）；
  *  - guideStates（仅活跃会话弹窗）：长度 depth-1 的 "live"/"skeleton" 数组，
- *    骨架祖先的竖段与横线淡化（AC-5）。 */
-export function appendTreeGuides(row, depth, guideStates = null) {
+ *    骨架祖先的竖段与横线淡化（AC-5）；
+ *  - nextDepth（票 #500）：扁平树序里本行之后一行的深度，null = 无后续行
+ *    （不传 = 调用方不提供该信息，竖段保持 #491 的通高行为）。
+ *    竖线覆盖「该祖先的子项区间」：层级 L 祖先的子项线延续 ⟺ 下一行深度
+ *    ≥ L+1（DFS 序里离开子树后不再回来，只看下一行即可判定）。不延续时
+ *    竖段在横线处收口（bottom:50%，└ / L 形），不再通高穿过横线成「卜」形；
+ *    延续时通高（├），与下一行共享同一竖线列。 */
+export function appendTreeGuides(row, depth, guideStates = null, nextDepth) {
+  // 层级 L 的竖段是否延续到下一行（票 #500 AC-1/AC-2）。
+  const continues = (level) => nextDepth === undefined
+    || (nextDepth != null && nextDepth >= level + 1);
   for (let i = 0; i < depth - 1; i += 1) {
     const skeleton = guideStates?.[i] === "skeleton";
     const line = el("span", `active-agent-guide${skeleton ? " active-agent-guide-skeleton" : ""}`);
     line.style.left = `${treeRowPadding(i + 1)}px`;
+    // 无后续行：竖段在横线（top:50%）处收口，呈 └ 形。
+    if (!continues(i + 1)) line.style.bottom = "50%";
     row.appendChild(line);
   }
   if (depth === 1) {
     const stub = el("span", "tree-guide-root");
     stub.style.left = `${treeRowPadding(0)}px`;
+    if (!continues(0)) stub.style.bottom = "50%";
     row.appendChild(stub);
   }
   const elbowSkeleton = guideStates?.[depth - 2] === "skeleton";
@@ -650,7 +663,10 @@ async function deleteFileEntry(fb, item) {
   }
 }
 
-function appendFileRows(container, fb, rel, depth) {
+/** 渲染一个目录的条目行。outerNextDepth（票 #500）：本目录条目渲染完之后，
+ *  树里后续第一行的深度（无后续 = null）——用于判定末位条目的引导竖段
+ *  是否收口（└）。 */
+function appendFileRows(container, fb, rel, depth, outerNextDepth = null) {
   const node = fb.dirs.get(rel);
   const indent = treeRowPadding(depth);
   if (node?.error) {
@@ -675,14 +691,22 @@ function appendFileRows(container, fb, rel, depth) {
     container.appendChild(row);
     return;
   }
-  for (const item of node.items) {
+  for (let idx = 0; idx < node.items.length; idx += 1) {
+    const item = node.items[idx];
     const isDir = item.type === "dir";
     const open = isDir && fb.expanded.has(item.path);
     const row = el("div", isDir ? "file-row file-row-dir" : "file-row file-row-file");
     row.style.paddingLeft = `${indent}px`;
     row.dataset.path = item.path;
+    // 票 #500：本行之后一行的深度 —— 非末位条目、或展开目录后面还会画子行
+    // （有条目 / 有新建输入行）时，下一行深度 ≥ 本行深度，各列竖段全部延续；
+    // 末位且无子行时看调用方传入的后续行深度（无后续 = null → 竖段 └ 收口）。
+    const isLast = idx === node.items.length - 1;
+    const childRowsFollow = isDir && open
+      && ((fb.dirs.get(item.path)?.items?.length ?? 0) > 0
+        || (fb.edit?.type === "mkdir" && fb.edit.dir === item.path));
     // 竖向层级引导线（票 #444）：与 Agent 树同一套 #442 参数，数量 = 深度-1。
-    appendTreeGuides(row, depth);
+    appendTreeGuides(row, depth, null, isLast && !childRowsFollow ? outerNextDepth : depth);
     if (!isDir && fb.selected === item.path) row.classList.add("selected");
     if (isDir && fb.currentDir === item.path) row.classList.add("file-row-current");
     // 票 #491 AC-7：文件行不留空箭头占位，对齐由引导线承担。
@@ -725,7 +749,9 @@ function appendFileRows(container, fb, rel, depth) {
     container.appendChild(row);
     if (isDir) attachDirDropTarget(row, fb, item.path);
     if (isDir && open) {
-      appendFileRows(container, fb, item.path, depth + 1);
+      // 嵌套目录条目渲染完后的后续第一行：非末位目录后面是其兄弟行（depth），
+      // 末位目录后面是更外层的后续行（outerNextDepth）。
+      appendFileRows(container, fb, item.path, depth + 1, isLast ? outerNextDepth : depth);
       if (fb.edit?.type === "mkdir" && fb.edit.dir === item.path) {
         container.appendChild(mkdirInputRow(fb, item.path, depth + 1));
       }

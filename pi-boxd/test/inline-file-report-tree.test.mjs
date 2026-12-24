@@ -475,6 +475,22 @@ test("AC-6：文件树引导线 —— 数量 = 深度-1、列位 28 + 16*i（�
   assert.match(css, /\.file-row\s*\{[^}]*position:\s*relative/s, ".file-row 是引导线的定位锚点");
 });
 
+test("票 #500 AC-1/AC-2：文件树末行竖段 └ 收口、非末行通高（真实渲染链路）", () => {
+  const { runtime, fb } = makeFileRuntime();
+  const root = makeNode("div");
+  runtime.renderFileTreeInline(root, fb, "demo");
+  const rows = root.children.filter((n) => n.className.includes("file-row"));
+  const byPath = new Map(rows.map((n) => [n.dataset.path, n]));
+  // 根目录条目序：src（展开）、README.md、.git（末位、收起）。
+  assert.equal(guidesOf(byPath.get(".git"))[0].style.bottom, "50%",
+    ".git 是根目录末位条目：28px 竖段在横线处收口（└）");
+  assert.equal(guidesOf(byPath.get("src"))[0].style.bottom, undefined,
+    "src 后面还有兄弟行：竖段通高（├）");
+  // app.js 是 src 的末位子项：内层列（44px）收口，外层列（28px）延续（README 还在）。
+  assert.deepEqual(guidesOf(byPath.get("src/app.js")).map((g) => g.style.bottom), [undefined, "50%"],
+    "src 末位子项：外层列延续、内层列收口");
+});
+
 test("AC-6：报告树引导线 —— 组行 depth=2 一段、报告行 depth=3 两段（列位 28 / 44）", () => {
   const api = makeReportRuntime();
   const runtime = api.renderTree();
