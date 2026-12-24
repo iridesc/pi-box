@@ -9,8 +9,6 @@ import { iconOf } from "./tree.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
-export let expandedProjectSchedules = new Set();
-
 export function renderProjectForm(view) {
   const oldName = selected.project;
   if (!state.projects.includes(oldName)) {
@@ -65,28 +63,18 @@ export function openProjectSettings(project) {
   shell.foot.appendChild(closeBtn);
 }
 
-/** 定时任务 details 块：列表 + 新建入口 + 异步刷新（票 #475 从 buildProjectSettings 拆出）。 */
+/** 定时任务区块：标题行 + 列表 + 新建入口 + 异步刷新（票 #475 从 buildProjectSettings 拆出）。
+ * 票 #490：去掉 details/summary 折叠交互，区块常驻展开，expandedProjectSchedules 一并删除。 */
 export function buildScheduleSection(parent, oldName) {
-  const scheduleSection = el("details", "project-schedules");
-  scheduleSection.open = expandedProjectSchedules.has(oldName);
-  scheduleSection.ontoggle = () => {
-    if (scheduleSection.open) expandedProjectSchedules.add(oldName);
-    else expandedProjectSchedules.delete(oldName);
-  };
-  const summary = el("summary", "project-schedules-summary");
-  const summaryTitle = el("span", "project-schedules-title", "定时任务");
+  const scheduleSection = el("div", "project-schedules");
+  const header = el("div", "project-schedules-header");
+  const headerTitle = el("span", "project-schedules-title", "定时任务");
   const count = el("span", "project-schedules-count", String((schedulesCache[oldName] ?? []).length));
   const addSchedule = el("button", "btn-primary project-schedules-add", "＋ 新建定时任务");
   addSchedule.type = "button";
-  addSchedule.onclick = (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    expandedProjectSchedules.add(oldName);
-    scheduleSection.open = true;
-    openScheduleEditor(oldName);
-  };
-  summary.append(summaryTitle, count, addSchedule);
-  scheduleSection.appendChild(summary);
+  addSchedule.onclick = () => openScheduleEditor(oldName);
+  header.append(headerTitle, count, addSchedule);
+  scheduleSection.appendChild(header);
   scheduleSection.appendChild(el("div", "muted schedule-intro", "任务分三类：只执行命令（不调用模型）、只调用模型、先执行命令再把输出交给模型。运行日志与退出码可在卡片上的「日志」里查看。"));
   const scheduleList = el("div", "schedule-list project-schedule-list");
   fillScheduleList(scheduleList, oldName, schedulesCache[oldName] ?? []);

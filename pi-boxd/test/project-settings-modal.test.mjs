@@ -317,14 +317,17 @@ test("AC-4：报告功能 section 有默认关的勾选框；打开后可再开�
   assert.equal(findAll(rt.document.body, "drawer-submodal-backdrop").length, 1, "关掉后可再次打开");
 });
 
-test("AC-4：定时任务 section 有 details 列表与「＋ 新建定时任务」入口", () => {
+test("AC-4：定时任务 section 常驻展开（无折叠）且有「＋ 新建定时任务」入口", () => {
   const rt = makeRuntime();
   rt.openProjectSettings("demo");
   const schedulesTab = findAll(openModal(rt), "drawer-tab")[2];
-  const details = findByTag(schedulesTab, "DETAILS");
-  assert.equal(details.length, 1, "应有定时任务 details 块");
-  assert.ok(findAll(details[0], "project-schedule-list").length === 1, "应有任务列表容器");
-  const addBtn = findByTag(details[0], "BUTTON").find((b) => b.textContent.includes("新建定时任务"));
+  // 票 #490（人决策 seq=3 豁免 DETAILS 断言）：去掉 details/summary 折叠语义，改断言常驻区块。
+  assert.equal(findByTag(schedulesTab, "DETAILS").length, 0, "定时任务区块不应再有 details 折叠");
+  assert.equal(findByTag(schedulesTab, "SUMMARY").length, 0, "定时任务区块不应再有 summary");
+  const section = findAll(schedulesTab, "project-schedules");
+  assert.equal(section.length, 1, "应有定时任务区块");
+  assert.ok(findAll(section[0], "project-schedule-list").length === 1, "应有任务列表容器");
+  const addBtn = findByTag(section[0], "BUTTON").find((b) => b.textContent.includes("新建定时任务"));
   assert.ok(addBtn, "应有「＋ 新建定时任务」按钮");
   addBtn.onclick({ preventDefault() {}, stopPropagation() {} });
   assert.deepEqual(rt.calls.scheduleEditors, ["demo"], "新建按钮应打开定时任务编辑器");
@@ -373,14 +376,16 @@ test("AC-3：第三栏仍是单列 view-form project-settings-form，内容与�
   assert.equal(view.childNodes.length, 1, "第三栏容器里只有一个 form");
   const form = view.childNodes[0];
   assert.ok(String(form.className).split(" ").includes("project-settings-form"), "form class 不变");
-  // 单列堆叠顺序：项目名称行 → hint → 操作条（保存/删除）→ 报告开关行 → hint → 定时任务 details。
+  // 单列堆叠顺序：项目名称行 → hint → 操作条（保存/删除）→ 报告开关行 → hint → 定时任务区块。
   const rows = findAll(form, "form-row");
   assert.equal(rows.length, 2, "仍是两个 form-row（项目名称 / 报告功能）");
   assert.equal(rows[0].querySelectorAll("label")[0].textContent, "项目名称");
   assert.equal(rows[1].querySelectorAll("label")[0].textContent, "启用报告功能");
   const buttons = findByTag(form, "BUTTON").map((b) => b.textContent);
   assert.ok(buttons.includes("保存项目名称") && buttons.includes("删除项目"), "保存 / 删除按钮仍在 form 内");
-  assert.equal(findByTag(form, "DETAILS").length, 1, "定时任务 details 仍在第三栏里");
+  // 票 #490（人决策 seq=3 豁免 DETAILS 断言）：定时任务区块不再是 details，常驻第三栏。
+  assert.equal(findByTag(form, "DETAILS").length, 0, "定时任务区块不再使用 details");
+  assert.equal(findAll(form, "project-schedules").length, 1, "定时任务区块仍在第三栏里");
   // renderProjectForm 源码未被改动（仍走 view-head + buildProjectSettings）。
   const renderFn = sliceFn("renderProjectForm");
   assert.match(renderFn, /el\("span", "view-title"/, "第三栏仍是 view-head + view-title");

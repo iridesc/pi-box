@@ -1,7 +1,6 @@
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 import { formRow, refresh, render, scheduleAssistantRoleLabel, selected, setMobilePanel, setSelected } from "../app.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
-import { expandedProjectSchedules } from "./project-form.js";
 import { el, schedulesCache, state } from "./snapshot.js";
 import { formatDateTime } from "./views.js";
 
@@ -100,7 +99,12 @@ export function fillScheduleList(body, project, schedules) {
         : "项目助理";
       const sessionLabel = schedule.llm.session === "persistent" ? "沿用助理会话" : "每次新建会话";
       card.appendChild(el("div", "muted schedule-session-mode", `LLM：${agentLabel} · ${sessionLabel}`));
-      card.appendChild(el("div", "schedule-prompt", schedule.llm.prompt));
+      // 票 #490 AC-4/AC-5：LLM 段提示词默认只展示前 120 字符，超长以 … 结尾；
+      // 全文仅在定时任务编辑弹窗中查看，卡片上不提供展开入口。
+      const displayPrompt = schedule.llm.prompt.length > 120
+        ? `${schedule.llm.prompt.slice(0, 120)}…`
+        : schedule.llm.prompt;
+      card.appendChild(el("div", "schedule-prompt", displayPrompt));
     } else if (!schedule.command?.run) {
       card.appendChild(el("div", "schedule-prompt", schedule.prompt || ""));
     }
@@ -494,7 +498,6 @@ export function openScheduleEditor(project, existing = null) {
       if (!response.ok) return status.textContent = `❌ ${(await response.json()).error}`;
       dismiss();
       setSelected({ type: "project", project });
-      expandedProjectSchedules.add(project);
       await reloadSchedules(project);
       render();
     };
@@ -529,7 +532,6 @@ export function openScheduleEditor(project, existing = null) {
     }
     dismiss();
     setSelected({ type: "project", project, scheduleId: result.schedule.id });
-    expandedProjectSchedules.add(project);
     await reloadSchedules(project);
     render();
   };
