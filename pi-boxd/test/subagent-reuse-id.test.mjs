@@ -324,3 +324,14 @@ test("AC-7：工具 description 写明 spawn 必填 session 与强制/倾向声�
   assert.match(convDesc, /spawn/, "conversation 参数说明覆盖 spawn 场景");
   assert.match(convDesc, /session=reuse/, "conversation 在 spawn 下与 session=reuse 配合");
 });
+
+// ── 票 #497：description 写明 spawn/send 异步语义与禁止等待 ────────────────
+
+test("票 #497：工具 description 写明 spawn/send 异步、结果自动回流、禁止 sleep/反复 status 轮询等待", () => {
+  assert.match(tool.description, /spawn\/send 是异步的/, "总描述写明 spawn/send 异步语义");
+  assert.match(tool.description, /调用立刻返回/, "总描述写明调用立刻返回");
+  assert.match(tool.description, /自动回流到你的会话/, "总描述写明结果自动回流");
+  assert.match(tool.description, /不可能在同一次工具调用里等到结果/, "总描述写明同一次调用内不可能等到结果");
+  assert.match(tool.description, /禁止用 sleep \/ 自旋 \/ 反复 status 轮询等待/, "总描述明确禁止 sleep/自旋/反复 status 轮询");
+  assert.match(tool.description, /白占一个并发槽位/, "总描述说明禁止等待的原因（并发槽位）");
+});
