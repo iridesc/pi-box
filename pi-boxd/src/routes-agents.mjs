@@ -28,7 +28,7 @@ export function agentsRoutes({harness, mcpBridge}) {
           res.writeHead(200, { "Content-Type": "application/json" });
           // 返回整棵树：每个条目带 path / parentPath / depth / children。
           // 票 #113 AC-2：每个节点带 compaction（文件里声明的压缩字段；未配置时为 {}）。
-          // defaults 给出默认值（禁用 / 90 / 80 / 30），供界面展示默认。
+          // defaults 给出默认值（开启 / 90 / 80 / 30，票 #530），供界面展示默认。
           res.end(JSON.stringify({ project, agents: await listAgentTree(project), compactionDefaults: DEFAULT_COMPACTION }));
           return;
         }

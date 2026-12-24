@@ -92,23 +92,26 @@ test("AC-3：会话启用了自动压缩 → /api/context 摘要透出该会话�
   assert.ok(Math.abs((summary.contextWindow - summary.compaction.reserveTokens) / summary.contextWindow - 0.8) < 1e-9);
 });
 
-test("AC-2：未配置压缩的会话 → compaction.enabled=false（前端回落原有 80/95 提醒语义）", async () => {
+test("AC-2：未声明压缩的会话 → 默认开启（票 #530），摘要透出默认换算阈值", async () => {
   const PLAIN = "context-compaction-plain";
   await mkdir(join(process.env.PI_BOX_WORKSPACE, PLAIN), { recursive: true });
   await saveAssistantFile(PLAIN, {
     model: "faux/faux-1",
     tools: ["read"], mcps: [], agents: [],
-    instructions: "未配置压缩的助理",
+    instructions: "未声明压缩的助理",
   });
   await createProjectConversation(harness, PLAIN, context);
   const [mainId] = await conversationsOf((meta) => meta.project === PLAIN && meta.actorType === "assistant" && meta.source === "main");
   assert.ok(mainId, "应有项目主会话");
   const agentState = await harness.snapshot(AgentDoc, mainId, context);
-  assert.equal(agentState.compaction, undefined, "未配置压缩 → 会话不写 compaction（#112 的 AC-5）");
+  // 默认开（票 #530）：未声明 → 按默认 90/80/30 换算写入（#112 的接线不变，只是默认值翻了）。
+  assert.deepEqual(agentState.compaction, {
+    enabled: true, reserveTokens: 12800, keepRecentTokens: 38400, backgroundTokens: 12800,
+  }, "默认开：未声明压缩 → 会话写入默认换算");
 
   const conversation = await harness.conversation(mainId, context);
   const summary = await conversationContextSummary(harness, conversation);
-  assert.deepEqual(summary.compaction, { enabled: false, reserveTokens: null, backgroundTokens: null });
+  assert.deepEqual(summary.compaction, { enabled: true, reserveTokens: 12800, backgroundTokens: 12800 });
   // 占用摘要其它字段不受影响
   assert.equal(typeof summary.ratio, "number");
   assert.deepEqual(summary.compactions, []);

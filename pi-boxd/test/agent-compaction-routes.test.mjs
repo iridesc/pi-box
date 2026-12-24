@@ -6,7 +6,7 @@
 //         （非整数 / 越界 / 端点 0 与 100 / 非数字 → 400 并说明原因）；合法值写进定义。
 //         区间口径（票 #113 返工 F-1）：保存层 / 解析层 / 换算层统一为 1~99。
 // - AC-2：GET /api/agents（agent 树）与 GET /api/assistant 读回 compaction 字段，
-//         未配置时为 {}，并附 compactionDefaults（禁用 / 90 / 80 / 30）供界面展示默认。
+//         未配置时为 {}，并附 compactionDefaults（开启 / 90 / 80 / 30，票 #530）供界面展示默认。
 // - AC-3：保存时未传 compaction（旧客户端）不抹掉已有配置；只改一个压缩字段不影响其它压缩字段。
 // - AC-4：带压缩配置保存后读回等价配置（与 #111 的往返一致）。
 import test from "node:test";
@@ -229,8 +229,8 @@ test("AC-2：GET /api/agents 读回压缩字段；未配置时为 {}，并给出
   const byPath = new Map(payload.agents.map((a) => [a.path, a]));
   assert.deepEqual(byPath.get("plain").compaction, {});
   assert.deepEqual(byPath.get("tuned").compaction, { enabled: true, threshold: 88, backgroundStart: 66, keepRatio: 12 });
-  // 默认值供界面展示「默认 90/80/30」
-  assert.deepEqual(payload.compactionDefaults, { enabled: false, threshold: 90, backgroundStart: 80, keepRatio: 30 });
+  // 默认值供界面展示「默认 90/80/30，默认开」（票 #530）
+  assert.deepEqual(payload.compactionDefaults, { enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 });
   assert.deepEqual(payload.compactionDefaults, DEFAULT_COMPACTION);
 });
 
@@ -246,7 +246,7 @@ test("AC-2：GET /api/assistant 读回压缩字段；未配置时为 {}，并给
   assert.equal(empty.status, 200);
   const emptyPayload = JSON.parse(empty.body);
   assert.deepEqual(emptyPayload.assistant.compaction, {});
-  assert.deepEqual(emptyPayload.compactionDefaults, { enabled: false, threshold: 90, backgroundStart: 80, keepRatio: 30 });
+  assert.deepEqual(emptyPayload.compactionDefaults, { enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 });
 
   await saveAssistantFile(project, {
     model: null, tools: ["read"],

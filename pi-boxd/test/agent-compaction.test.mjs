@@ -2,20 +2,21 @@
 //
 // 覆盖：
 // - AC-1：parseAgentDef 解析 autoCompaction / compactionThreshold / backgroundCompactionStart /
-//         compactionKeepRatio；未声明 = 禁用、阈值 90、起点 80、保留 30（默认语义由 resolveCompactionSettings 补齐）。
+//         compactionKeepRatio；未声明 = 开启、阈值 90、起点 80、保留 30（默认语义由 resolveCompactionSettings
+//         补齐；默认开启来自票 #530，此前默认为禁用）。
 // - AC-2：serializeAgentDef 往返等价；未设置的字段不落盘（与 sessionMode / heredity 同一风格）；
 //         保存路径未传 compaction 时保留文件里已有的值。
 // - AC-3：resolveCompactionSettings(def, contextWindow) 纯函数（按人类决策 A 修正后的公式）：
 //           reserveTokens      = round(W × (1 − 阈值%))
 //           backgroundTokens   = max(0, round(W × (1 − 起点%)) − reserveTokens)
 //           keepRecentTokens   = round(W × 保留比例%)
-//         未启用返回 null（调用方据此不覆盖会话压缩配置）。
+//         未声明 → 按默认开启换算（票 #530）；显式 enabled:false 返回 null（显式关仍有效）。
 // - AC-4：128k / 200k / 1M 窗口边界；百分比为 0 / 100 / 越界 / 小数 / 非数字：
 //         保存路径明确报错（normalizeCompaction，区间 1~99，与解析层 / 换算层同一口径，票 #113 返工 F-1），
 //         换算层（resolveCompactionSettings）对端点 0 / 100 同样抛 RangeError（端点无合法换算语义），
 //         手写文件解析宽松回落默认值（写清并在测试中固定）。
 // - AC-5：未声明压缩配置的旧定义解析/序列化结果不含任何压缩字段（字节级不变），
-//         且 resolveCompactionSettings 返回 null（默认行为不变）。
+//         换算时按默认开启补齐（票 #530：此前默认禁用、返回 null）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
@@ -71,15 +72,20 @@ test("AC-1：parseAgentDef 解析四个自动压缩字段", () => {
   assert.deepEqual(def.compaction, { enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 });
 });
 
-test("AC-1：未声明时 compaction 为空对象（默认语义 = 禁用 / 90 / 80 / 30 在换算时补齐）", () => {
+test("AC-1：未声明时 compaction 为空对象（默认语义 = 开启 / 90 / 80 / 30 在换算时补齐，票 #530）", () => {
   const def = parseAgentDef(md("model: faux/faux-1"));
   assert.deepEqual(def.compaction, {});
-  assert.equal(DEFAULT_COMPACTION.enabled, false);
+  assert.equal(DEFAULT_COMPACTION.enabled, true);
   assert.equal(DEFAULT_COMPACTION.threshold, 90);
   assert.equal(DEFAULT_COMPACTION.backgroundStart, 80);
   assert.equal(DEFAULT_COMPACTION.keepRatio, 30);
-  // 没声明 autoCompaction → 未启用 → 换算返回 null（AC-3 的「未启用返回 null」）
-  assert.equal(resolveCompactionSettings(def, 131072), null);
+  // 没声明 autoCompaction → 默认开启（票 #530）→ 按默认 90 / 80 / 30 换算。
+  assert.deepEqual(resolveCompactionSettings(def, 131072), {
+    enabled: true,
+    reserveTokens: 13107,
+    keepRecentTokens: 39322,
+    backgroundTokens: 13107,
+  });
 });
 
 test("AC-1：只声明开关（autoCompaction: true）时其余三个百分比取默认 90 / 80 / 30", () => {
@@ -225,10 +231,17 @@ test("AC-3：起点 > 阈值时 backgroundTokens 恒为 0（不为负）", () =>
   assert.equal(resolveCompactionSettings(def, 1048576).backgroundTokens, 0);
 });
 
-test("AC-3：未启用 / null / 无配置 → 返回 null", () => {
-  assert.equal(resolveCompactionSettings(null, 131072), null);
-  assert.equal(resolveCompactionSettings({}, 131072), null);
-  assert.equal(resolveCompactionSettings({ compaction: {} }, 131072), null);
+test("AC-3：无配置 / 空配置 → 按默认开启换算（票 #530）；显式 enabled:false → 返回 null（AC-4 显式关仍有效）", () => {
+  const defaultResolved = {
+    enabled: true,
+    reserveTokens: 13107,
+    keepRecentTokens: 39322,
+    backgroundTokens: 13107,
+  };
+  assert.deepEqual(resolveCompactionSettings(null, 131072), defaultResolved);
+  assert.deepEqual(resolveCompactionSettings({}, 131072), defaultResolved);
+  assert.deepEqual(resolveCompactionSettings({ compaction: {} }, 131072), defaultResolved);
+  // 显式关掉仍然是关（默认开不等于强制开，票 #530 AC-4）。
   assert.equal(resolveCompactionSettings({ compaction: { enabled: false } }, 131072), null);
 });
 
@@ -352,9 +365,15 @@ test("AC-5：未声明压缩配置的旧定义序列化不新增任何压缩字�
   assert.deepEqual(again.compaction, {});
 });
 
-test("AC-5：未声明压缩配置 → resolveCompactionSettings 返回 null（不会覆盖会话压缩配置）", () => {
+test("AC-5：未声明压缩配置 → 按默认开启换算（票 #530；此前默认禁用、返回 null）", () => {
   const legacy = parseAgentDef(md("model: faux/faux-1\ntools: [read]"));
-  assert.equal(resolveCompactionSettings(legacy, 131072), null);
-  assert.equal(resolveCompactionSettings(legacy, 200000), null);
-  assert.equal(resolveCompactionSettings(legacy, 1048576), null);
+  assert.deepEqual(resolveCompactionSettings(legacy, 131072), {
+    enabled: true, reserveTokens: 13107, keepRecentTokens: 39322, backgroundTokens: 13107,
+  });
+  assert.deepEqual(resolveCompactionSettings(legacy, 200000), {
+    enabled: true, reserveTokens: 20000, keepRecentTokens: 60000, backgroundTokens: 20000,
+  });
+  assert.deepEqual(resolveCompactionSettings(legacy, 1048576), {
+    enabled: true, reserveTokens: 104858, keepRecentTokens: 314573, backgroundTokens: 104857,
+  });
 });

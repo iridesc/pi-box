@@ -106,7 +106,7 @@ export function conversationRoutes({harness, context}) {
         });
       },
     },
-    // 手动压缩：唯一的压缩入口（自动压缩已关）。忙碌时 durable 会排到下一个边界落摘要。
+    // 手动压缩：会话顶部的压缩入口（自动压缩默认已开，票 #530）。忙碌时 durable 会排到下一个边界落摘要。
     "/api/compact": {
       method: "POST",
       async handler(req, res) {
