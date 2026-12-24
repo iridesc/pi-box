@@ -642,7 +642,8 @@ button.schedule-badge:hover { filter: brightness(1.15); }
 .schedule-prompt { margin: 8px 0; white-space: pre-wrap; color: #c9d1d9; }
 .schedule-actions { display: flex; gap: 8px; margin-top: 10px; }
 .project-schedules { margin-top: 22px; padding-top: 4px; border-top: 1px solid #30363d; }
-.project-schedules-summary { display: flex; align-items: center; gap: 8px; padding: 12px 0; color: #e6edf3; cursor: pointer; list-style-position: inside; }
+/* 票 #490：定时任务区块去掉折叠，标题行不再是 <summary>，改常驻头部样式。 */
+.project-schedules-header { display: flex; align-items: center; gap: 8px; padding: 12px 0; color: #e6edf3; }
 .project-schedules-title { font-weight: 600; }
 .project-schedules-count { min-width: 20px; padding: 1px 6px; border-radius: 10px; text-align: center; color: #8b949e; background: #21262d; font-size: 11px; }
 .project-schedules-add { margin-left: auto; }
