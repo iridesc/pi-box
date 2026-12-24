@@ -7,10 +7,14 @@
 //
 // 文件只有一份，角色配置只存名字（frontmatter: skills: [a, b]）。
 // system prompt 里只放 name / description / 绝对路径，正文由模型按需用 read 读取（懒加载）。
+import { createWriteStream } from "node:fs";
 import { readdir, readFile, writeFile, mkdir, rm, stat, access } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { pipeline } from "node:stream/promises";
 import { PROJECTS_DIR, META_PROJECT } from "./paths.mjs";
+import { readZip } from "./zip.mjs";
 
 /** Skill 正文只能通过 read / bash 加载；配置了 skill 却没有读取手段时，保存会被拒绝。 */
 export const SKILL_READ_TOOL = "read";
@@ -356,6 +360,113 @@ export async function installSkill({ name, content, files = [], overwrite = fals
   const installed = await loadSkill(skillName, null);
   if (!installed) throw new Error("写入失败：重新扫描后找不到该 skill");
   return installed;
+}
+
+// ── 裸流上传（票 #511） ─────────────────────────────────────────────────
+
+// 请求体原始字节上限：解压后的合法上限是 MAX_TOTAL_BYTES（zip.mjs 与 installSkill 各自强制），
+// 再加 64KB 余量容纳 zip 结构开销（每条目 30 字节 local header + 46 字节中央目录 + EOCD），
+// 防止「恰好合法的 1MB 大包」被结构性开销顶出误拒。
+const MAX_RAW_UPLOAD_BYTES = MAX_TOTAL_BYTES + 64 * 1024;
+const TEMP_UPLOAD_PREFIX = ".pi-box-skill-upload-";
+const ZIP_LOCAL_SIGNATURE = 0x04034b50; // PK\x03\x04
+
+/** 严格 UTF-8 解码：非法字节序列、NUL 或替换字符都视为二进制内容（AC-6）。 */
+function decodeSkillText(buffer, what) {
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+  } catch {
+    throw new Error(`skill 只支持文本文件：${what} 不是合法 UTF-8`);
+  }
+  if (text.includes("\u0000") || text.includes("\uFFFD")) {
+    throw new Error(`skill 只支持文本文件：${what} 含二进制内容`);
+  }
+  return text;
+}
+
+/** 旧 JSON 形态一律拒绝（AC-2）：Content-Type 是 JSON，或 body 能解析成对象。 */
+function assertNotLegacyJson(req, buffer) {
+  const message = "接口已改为直接上传文件：请 POST 文件原始字节（skill 包 zip / SKILL.md），参数走 query（overwrite=1）";
+  const contentType = String(req.headers?.["content-type"] ?? "");
+  if (contentType.toLowerCase().includes("application/json")) throw new Error(message);
+  let value;
+  try {
+    value = JSON.parse(buffer.toString("utf8"));
+  } catch {
+    return; // 不是合法 JSON → 按字节分流继续
+  }
+  if (value && typeof value === "object") throw new Error(message);
+}
+
+/** 前 4 字节 = PK\x03\x04 → zip（AC-3：只看字节，不看文件名 / Content-Type）。 */
+function isZipBytes(buffer) {
+  return buffer.length >= 4 && buffer.readUInt32LE(0) === ZIP_LOCAL_SIGNATURE;
+}
+
+/**
+ * zip 包 → { content, files }（AC-5 / AC-6）：
+ * SKILL.md 允许在根或唯一一层包装目录（<dir>/SKILL.md）；
+ * 找不到 / 多个 / 超过一层包装 / 包装目录外有条目 / 任一文件非文本 → 抛错。
+ */
+function parseSkillZip(buffer) {
+  const entries = readZip(buffer);
+  const skillEntries = entries.filter((entry) => basename(entry.path) === "SKILL.md");
+  if (skillEntries.length === 0) throw new Error("zip 包里找不到 SKILL.md");
+  if (skillEntries.length > 1) throw new Error(`zip 包里有 ${skillEntries.length} 个 SKILL.md，一个包只允许一个`);
+  const skillPath = skillEntries[0].path;
+  const segments = skillPath.split("/");
+  if (segments.length > 2) throw new Error("SKILL.md 在 zip 包里嵌套过深：包装目录最多一层");
+  const prefix = segments.length === 2 ? `${segments[0]}/` : "";
+  const files = [];
+  let content;
+  for (const entry of entries) {
+    if (entry.path === skillPath) {
+      content = decodeSkillText(entry.data, skillPath);
+      continue;
+    }
+    if (prefix && !entry.path.startsWith(prefix)) {
+      throw new Error(`zip 条目 ${entry.path} 不在包装目录 ${segments[0]} 内：SKILL.md 只能包一层`);
+    }
+    const path = prefix ? entry.path.slice(prefix.length) : entry.path;
+    files.push({ path, content: decodeSkillText(entry.data, entry.path) });
+  }
+  return { content, files };
+}
+
+/**
+ * 裸流上传编排（票 #511）：请求体是文件原始字节，参数走 query。
+ * 字节流先写到 USER_SKILLS_DIR 之外的临时文件（成功 / 失败都删除，AC-7），
+ * 按字节分流 zip / md，全部校验通过后才调 installSkill 一次性落盘（AC-8）。
+ * 返回落盘后的 skill 条目；任何失败抛错（路由层转 400）。
+ */
+export async function importSkillStream(req, { overwrite = false } = {}) {
+  const temp = join(tmpdir(), `${TEMP_UPLOAD_PREFIX}${randomUUID()}`);
+  try {
+    let size = 0;
+    await pipeline(
+      req,
+      async function* limit(source) {
+        for await (const chunk of source) {
+          size += chunk.length;
+          if (size > MAX_RAW_UPLOAD_BYTES) {
+            throw new Error(`上传内容超过 ${MAX_RAW_UPLOAD_BYTES / 1024}KB 上限`);
+          }
+          yield chunk;
+        }
+      },
+      createWriteStream(temp, { flags: "wx", mode: 0o600 }),
+    );
+    const buffer = await readFile(temp);
+    assertNotLegacyJson(req, buffer);
+    const { content, files } = isZipBytes(buffer)
+      ? parseSkillZip(buffer)
+      : { content: decodeSkillText(buffer, "SKILL.md"), files: [] };
+    return await installSkill({ content, files, overwrite });
+  } finally {
+    // 收尾强制性：成功 / 失败都要删临时文件（AC-7）；force 容忍未创建成功的情况。
+    await rm(temp, { force: true });
+  }
 }
 
 /** 删除用户库里的 skill（内置 / 项目来源不可通过 UI 删除）。 */
