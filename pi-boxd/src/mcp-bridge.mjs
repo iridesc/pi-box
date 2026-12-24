@@ -8,6 +8,8 @@ import { applyMcpOutputLimit } from "./mcp-output.mjs";
 import { PROJECTS_DIR } from "./paths.mjs";
 import { setMcpToolsByServer, mcpToolEntry } from "./tool-catalog.mjs";
 import { PI_BOX_MCP_TOOL_DEFINITIONS, createPiBoxToolCallers, executePiBoxTool } from "./mcp-server.mjs";
+import { ConversationMeta } from "./conversation-meta.mjs";
+import { logMcpCall } from "./mcp-audit.mjs";
 
 const NAME_RE = /^[A-Za-z0-9_-]+$/;
 const EXPOSURES = new Set(["codemode", "codemode-deferred", "deferred", "direct", "hidden"]);
@@ -57,19 +59,47 @@ export function isInternalPiBoxServer(config) {
   return config?.url === INTERNAL_PI_BOX_URL;
 }
 
+/** 从调用会话的 meta 解析 caller 的 Agent 路径（票 #507 审计 caller）。
+ *  会话降级/缺 meta/无会话身份 → null：审计信息缺失不打断调用（同 #507 AC-5 精神）。 */
+async function internalCallerAgentPath(runtime, conversationId) {
+  if (conversationId === undefined || conversationId === null) return null;
+  try {
+    // pi-durable 的 snapshot 只收数字会话 id（callers 里的会话 id 都是字符串形式）。
+    const id = Number(conversationId);
+    if (!Number.isSafeInteger(id)) return null;
+    const meta = await runtime.harness.snapshot(ConversationMeta, id, runtime.context);
+    return meta?.agentPath ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** 内部直连的「客户端」：只实现 callTool / close，不经任何传输层。
  *  pi-box 运行时（harness）在 createHarness 里晚于 bridge 创建，所以延迟到
  *  工具执行时才解析并缓存 callers；工具定义本身是静态的，连接时即可用。 */
 function internalPiBoxClient(getPiBoxRuntime) {
   let callers = null;
+  let runtime = null;
   return {
-    async callTool(name, args) {
+    async callTool(name, args, opts) {
       if (callers === null) {
-        const runtime = getPiBoxRuntime?.();
+        runtime = getPiBoxRuntime?.();
         if (!runtime) throw new Error("内部 MCP server 无法解析 pi-box 运行时（bridge 未注入 getPiBoxRuntime）");
         callers = createPiBoxToolCallers(runtime);
       }
-      return executePiBoxTool(callers, name, args);
+      // 内部路径审计埋点（票 #507）：每次调用结束追加一行审计；
+      // caller 身份 = 调用会话的 agentPath（opts.caller 由 durableTool 从 api.conversationId 透传）。
+      const startedAt = Date.now();
+      const result = await executePiBoxTool(callers, name, args);
+      const ok = result.isError !== true;
+      await logMcpCall({
+        caller: { kind: "internal", agentPath: await internalCallerAgentPath(runtime, opts?.caller?.conversationId) },
+        tool: name,
+        ok,
+        durationMs: Date.now() - startedAt,
+        ...(ok ? {} : { error: result.content?.[0]?.text }),
+      });
+      return result;
     },
     async close() {},
   };
@@ -247,6 +277,8 @@ function durableTool(serverName, config, fallbackClient, mcpTool, used, clientRe
       const call = () => (ref.client ?? fallbackClient).callTool(mcpTool.name, args, {
         timeoutMs: (config.timeout ?? 60) * 1000,
         onProgress: (progress) => api.output(`MCP ${serverName}/${mcpTool.name}: ${progress.progress}${progress.total ? `/${progress.total}` : ""}\n`),
+        // 仅内部直连（票 #507 审计）：透传调用会话 id 供解析 agentPath；外部 McpClient 不消费该字段。
+        ...(isInternalPiBoxServer(config) ? { caller: { conversationId: api.conversationId } } : {}),
       });
       // 没有 recovery 钩子（直接调 createDurableMcpTools 的旧调用方）时保持原样：直接调当前连接。
       const result = recover ? await recover(call) : await call();

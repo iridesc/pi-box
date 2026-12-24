@@ -15,6 +15,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { authenticateMcpToken, mcpTokensFile } from "./mcp-tokens.mjs";
+import { logMcpCall } from "./mcp-audit.mjs";
 import { listProjects } from "./project-list.mjs";
 import { queryConversationSummaries } from "./box-snapshot.mjs";
 import { loadConversationDetail } from "./conversation-detail-read.mjs";
@@ -284,13 +285,27 @@ export function mcpEndpointRoutes({ harness, context, tokensFile = mcpTokensFile
     }
   }
 
-  async function handleToolCall(message) {
+  /** 外部路径审计埋点（票 #507）：每次 tools/call 结束（成功/失败/未知工具）追加一行审计。
+   *  caller 由认证结果构造（只带 tokenId，AC-6）；logMcpCall 自身保证写入失败不打断（AC-5）。 */
+  async function handleToolCall(message, caller) {
     const params = message.params;
     const name = params?.name;
+    const startedAt = Date.now();
     if (!TOOL_BY_NAME.has(name)) {
-      return rpcError(message.id, -32602, `未知工具：${String(name)}`);
+      const response = rpcError(message.id, -32602, `未知工具：${String(name)}`);
+      await logMcpCall({ caller, tool: String(name), ok: false, durationMs: Date.now() - startedAt, error: response.error.message });
+      return response;
     }
-    return rpcResult(message.id, await executePiBoxTool(callers, name, params.arguments ?? {}));
+    const result = await executePiBoxTool(callers, name, params.arguments ?? {});
+    const ok = result.isError !== true;
+    await logMcpCall({
+      caller,
+      tool: name,
+      ok,
+      durationMs: Date.now() - startedAt,
+      ...(ok ? {} : { error: result.content?.[0]?.text }),
+    });
+    return rpcResult(message.id, result);
   }
 
   function handleInitialize(params) {
@@ -302,8 +317,8 @@ export function mcpEndpointRoutes({ harness, context, tokensFile = mcpTokensFile
     };
   }
 
-  /** 处理一条 JSON-RPC 请求（有 id）；通知在调用方分流。 */
-  async function dispatch(message) {
+  /** 处理一条 JSON-RPC 请求（有 id）；通知在调用方分流。caller 只被 tools/call 消费。 */
+  async function dispatch(message, caller) {
     switch (message.method) {
       case "initialize":
         return rpcResult(message.id, handleInitialize(message.params));
@@ -312,13 +327,13 @@ export function mcpEndpointRoutes({ harness, context, tokensFile = mcpTokensFile
       case "tools/list":
         return rpcResult(message.id, { tools: PI_BOX_MCP_TOOL_DEFINITIONS });
       case "tools/call":
-        return handleToolCall(message);
+        return handleToolCall(message, caller);
       default:
         return rpcError(message.id, -32601, `方法不存在：${message.method}`);
     }
   }
 
-  async function handlePost(req, res) {
+  async function handlePost(req, res, caller) {
     let raw;
     try {
       raw = await readBody(req);
@@ -364,7 +379,7 @@ export function mcpEndpointRoutes({ harness, context, tokensFile = mcpTokensFile
         // 未知通知也按规范忽略。
         continue;
       }
-      responses.push(await dispatch(message));
+      responses.push(await dispatch(message, caller));
     }
 
     if (responses.length === 0) {
@@ -383,6 +398,8 @@ export function mcpEndpointRoutes({ harness, context, tokensFile = mcpTokensFile
     // 认证在一切分流之前：401 响应不带 WWW-Authenticate（AC-3）。
     const record = await authenticateMcpToken(req.headers.authorization, tokensFile);
     if (!record) return sendJson(res, 401, { error: "unauthorized" });
+    // 审计 caller（票 #507 AC-2）：外部来源只记 tokenId，不记 token 明文（AC-6）。
+    const caller = { kind: "token", tokenId: record.id };
 
     if (req.method === "GET") {
       // 不提供 SSE 流：按 Streamable HTTP 语义回 405。
@@ -397,7 +414,7 @@ export function mcpEndpointRoutes({ harness, context, tokensFile = mcpTokensFile
       res.writeHead(200, { "Cache-Control": "no-store" });
       return res.end();
     }
-    if (req.method === "POST") return handlePost(req, res);
+    if (req.method === "POST") return handlePost(req, res, caller);
     return sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "POST, DELETE" });
   }
 
