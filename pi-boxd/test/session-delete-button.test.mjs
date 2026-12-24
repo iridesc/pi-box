@@ -219,6 +219,9 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
     appPrefs: { appTitle: "pi-box · 多 Agent 平台" },
     DEFAULT_APP_TITLE: "pi-box · 多 Agent 平台",
     selected: null,
+    // 票 #482：拆分后 forgetDeletedConversation 经 app.js 的 setSelected 写入口更新选中态，
+    // 沙箱注入同形 shim（直接写 context，与 vm 内全局 selected 同步），断言口径不变。
+    setSelected: (v) => { context.selected = v; },
     state: { conversations: [] },
     console,
   };

@@ -1,7 +1,12 @@
 // #327 拆分：快照与增量渲染——快照差异比对 / 差量帧合并 / 增量应用到界面。
 // 全局快照状态（state / agentsCache / schedulesCache）也住在这里：写入口收敛为 adoptSnapshot / applySnapshotFrame / applyResyncedSnapshot。
 
-import { SSE_DELTA_VERSION, convHistoryCache, notifyConversationFinished, prunePendingConversations, renderActiveAgentStrip, renderActiveSessionsModal, renderSessions, renderStatus, renderView, selected, trackUnreadConversations } from "../app.js";
+import { SSE_DELTA_VERSION, renderSessions, renderStatus, selected } from "../app.js";
+import { renderActiveAgentStrip, renderActiveSessionsModal } from "./active-sessions.js";
+import { notifyConversationFinished } from "./notifications.js";
+import { convHistoryCache, prunePendingConversations } from "./session-list.js";
+import { trackUnreadConversations } from "./unread.js";
+import { renderView } from "./views.js";
 import { ensureFileBrowser, fileBrowser, filePanelOpen, renderFilePanels } from "./files.js";
 import { refreshReportCachesIfStale, renderReportsPanels, reportPanelOpen } from "./reports.js";
 import { maybeRefreshConversationDetail, observeConversationDetailStaleness } from "./sse.js";

@@ -1,0 +1,353 @@
+import { parseHeredityLines } from "./agent-editor.js";
+import { APP_ICON_MODES, DEFAULT_APP_TITLE, appIconHref, applyBranding, savePrefsPatch } from "./branding.js";
+import { helpTip } from "./help-tip.js";
+import { appendCompletionReminderSwitches } from "./settings.js";
+import { el } from "./snapshot.js";
+
+// 票 #482：app.js / settings.js 拆分后的职责模块。
+
+export async function renderDrawerSystem(panel) {
+  const sys = await (await fetch("/api/system")).json();
+  const prefs = await (await fetch("/api/prefs")).json();
+  panel.innerHTML = "";
+  // 容器信息
+  const sec1 = el("div", "drawer-section");
+  sec1.appendChild(el("h3", "", "📦 容器"));
+  const info = el("table", "kv-table");
+  for (const [k, v] of Object.entries(sys.container)) {
+    const tr = el("tr");
+    tr.appendChild(el("td", "k", k));
+    tr.appendChild(el("td", "v", String(v)));
+    info.appendChild(tr);
+  }
+  sec1.appendChild(info);
+  panel.appendChild(sec1);
+  // 路径
+  const sec2 = el("div", "drawer-section");
+  sec2.appendChild(el("h3", "", "📁 路径"));
+  const paths = el("table", "kv-table");
+  for (const [k, v] of Object.entries(sys.paths)) {
+    const tr = el("tr");
+    tr.appendChild(el("td", "k", k));
+    tr.appendChild(el("td", "v", v));
+    paths.appendChild(tr);
+  }
+  sec2.appendChild(paths);
+  panel.appendChild(sec2);
+  // 凭据总览
+  const sec3 = el("div", "drawer-section");
+  sec3.appendChild(el("h3", "", "🔐 凭据总览"));
+  for (const p of sys.providers) {
+    const row = el("div", "kv-row");
+    row.appendChild(el("span", "", `${p.label} (${p.id})`));
+    const tag = el("span", p.configured ? "tag tag-ok" : "tag tag-warn");
+    tag.textContent = p.configured ? "已配置" : "未配置";
+    row.appendChild(tag);
+    sec3.appendChild(row);
+  }
+  panel.appendChild(sec3);
+  // 偏好
+  const sec4 = el("div", "drawer-section");
+  sec4.appendChild(el("h3", "", "🎨 偏好"));
+  const densityRow = el("div", "form-row");
+  densityRow.appendChild(el("label", "", "密度"));
+  const densitySel = document.createElement("select");
+  for (const v of ["comfortable", "compact"]) {
+    const o = document.createElement("option");
+    o.value = v; o.textContent = v === "comfortable" ? "舒适" : "紧凑";
+    if (v === prefs.density) o.selected = true;
+    densitySel.appendChild(o);
+  }
+  densitySel.onchange = async () => {
+    await fetch("/api/prefs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ density: densitySel.value }) });
+    document.body.classList.toggle("density-compact", densitySel.value === "compact");
+  };
+  densityRow.appendChild(densitySel);
+  sec4.appendChild(densityRow);
+  const themeRow = el("div", "form-row");
+  themeRow.appendChild(el("label", "", "主题"));
+  const themeSel = document.createElement("select");
+  for (const v of ["dark", "light"]) {
+    const o = document.createElement("option");
+    o.value = v; o.textContent = v === "dark" ? "深色" : "浅色";
+    if (v === prefs.theme) o.selected = true;
+    themeSel.appendChild(o);
+  }
+  themeSel.onchange = async () => {
+    await fetch("/api/prefs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ theme: themeSel.value }) });
+    document.body.classList.toggle("theme-light", themeSel.value === "light");
+  };
+  themeRow.appendChild(themeSel);
+  sec4.appendChild(themeRow);
+
+  appendCompletionReminderSwitches(sec4, prefs);
+
+  // 大图处理：边长阈值 + 重叠率。比例正常（宽高比 ≤ 1.85）的图直接缩放到边长阈值；
+  // 长条图（> 1.85）先切成正方形块再缩放。
+  const tileEdgeRow = el("div", "form-row");
+  tileEdgeRow.appendChild(el("label", "", "图片边长"));
+  const tileEdgeInput = document.createElement("input");
+  tileEdgeInput.type = "number";
+  tileEdgeInput.min = "128";
+  tileEdgeInput.max = "8192";
+  tileEdgeInput.step = "1";
+  tileEdgeInput.value = String(prefs.imageTiles?.tileEdge ?? 1568);
+  tileEdgeInput.title =
+    "图片进上下文时缩放后的长边（像素）。1568 是 Anthropic 协议的服务端长边上限，交付后再也不会被缩。";
+  tileEdgeRow.appendChild(tileEdgeInput);
+  sec4.appendChild(tileEdgeRow);
+
+  const overlapRow = el("div", "form-row");
+  overlapRow.appendChild(el("label", "", "切块重叠"));
+  const overlapInput = document.createElement("input");
+  overlapInput.type = "number";
+  overlapInput.min = "0";
+  overlapInput.max = "50";
+  overlapInput.step = "1";
+  overlapInput.value = String(Math.round((prefs.imageTiles?.overlapRatio ?? 0.15) * 100));
+  overlapInput.title = "长条图切成方块时，相邻块之间的重叠比例（%）。";
+  overlapRow.appendChild(overlapInput);
+  sec4.appendChild(overlapRow);
+
+  const tileHint = el("div", "muted", "");
+  const renderTileHint = () => {
+    const tiles = prefs.imageTiles ?? {};
+    tileHint.textContent = `缩放到长边 ${tiles.tileEdge ?? 1568}px；宽高比 > 1.85 的长条图会切成正方形块，相邻块重叠 ${Math.round((tiles.overlapRatio ?? 0.15) * 100)}%。下次读图生效。`;
+  };
+  renderTileHint();
+  const saveTilePrefs = async () => {
+    const edge = Number(tileEdgeInput.value);
+    const overlap = Number(overlapInput.value) / 100;
+    if (!Number.isFinite(edge) || !Number.isFinite(overlap)) return;
+    const saved = await savePrefsPatch({
+      imageTiles: { tileEdge: Math.round(edge), overlapRatio: Math.round(overlap * 1000) / 1000 },
+    });
+    prefs.imageTiles = saved.imageTiles;
+    tileEdgeInput.value = String(saved.imageTiles.tileEdge);
+    overlapInput.value = String(Math.round(saved.imageTiles.overlapRatio * 100));
+    renderTileHint();
+  };
+  tileEdgeInput.onchange = saveTilePrefs;
+  overlapInput.onchange = saveTilePrefs;
+  sec4.appendChild(tileHint);
+  panel.appendChild(sec4);
+
+  // 品牌：浏览器标签页标题 + 图标（品牌名 h1 不可修改）
+  const sec5 = el("div", "drawer-section");
+  const brandTitle = el("h3", "", "🏷 品牌");
+  brandTitle.appendChild(helpTip("只影响浏览器标签页的标题与图标；页面左上角品牌名固定为 pi-box。"));
+  sec5.appendChild(brandTitle);
+
+  const titleRow = el("div", "form-row");
+  titleRow.appendChild(el("label", "", "页面标题"));
+  const titleInput = document.createElement("input");
+  titleInput.type = "text";
+  titleInput.maxLength = 120;
+  titleInput.placeholder = DEFAULT_APP_TITLE;
+  titleInput.value = prefs.appTitle ?? "";
+  titleRow.appendChild(titleInput);
+  sec5.appendChild(titleRow);
+
+  const iconRow = el("div", "form-row");
+  iconRow.appendChild(el("label", "", "图标"));
+  const iconBox = el("div", "brand-icon");
+  const preview = document.createElement("img");
+  preview.className = "brand-icon-preview";
+  preview.alt = "图标预览";
+  iconBox.appendChild(preview);
+
+  const iconSel = document.createElement("select");
+  for (const [value, label] of APP_ICON_MODES) {
+    const o = document.createElement("option");
+    o.value = value;
+    o.textContent = label;
+    iconSel.appendChild(o);
+  }
+  iconBox.appendChild(iconSel);
+
+  const emojiInput = document.createElement("input");
+  emojiInput.type = "text";
+  emojiInput.className = "brand-emoji";
+  emojiInput.maxLength = 8;
+  emojiInput.placeholder = "🚀";
+  iconBox.appendChild(emojiInput);
+
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.className = "brand-file";
+  fileInput.accept = ".png,.jpg,.jpeg,.webp,.svg,.ico,image/png,image/jpeg,image/webp,image/svg+xml,image/x-icon";
+  iconBox.appendChild(fileInput);
+  iconRow.appendChild(iconBox);
+  sec5.appendChild(iconRow);
+
+  // 待保存的图标草稿：{ kind: "emoji", emoji } | { kind: "upload", dataUrl, href } | null
+  let iconDraft = null;
+  const currentIcon = () => prefs.appIcon ?? { type: "default" };
+
+  function renderIconPreview() {
+    let icon = currentIcon();
+    if (iconSel.value === "emoji") icon = { type: "emoji", emoji: emojiInput.value.trim() };
+    else if (iconSel.value === "upload") icon = iconDraft?.kind === "upload" ? { type: "upload", version: 0 } : currentIcon();
+    preview.src = iconDraft?.kind === "upload" && iconSel.value === "upload" ? iconDraft.href : appIconHref(icon);
+  }
+  function syncIconMode() {
+    const mode = iconSel.value;
+    emojiInput.classList.toggle("hidden", mode !== "emoji");
+    fileInput.classList.toggle("hidden", mode !== "upload");
+    if (mode === "emoji" && !emojiInput.value) {
+      emojiInput.value = currentIcon().type === "emoji" ? currentIcon().emoji : "";
+    }
+    if (mode === "upload" && currentIcon().type === "upload") iconDraft = null;
+    renderIconPreview();
+  }
+
+  iconSel.value = ["default", "emoji", "upload"].includes(currentIcon().type) ? currentIcon().type : "default";
+  iconSel.onchange = syncIconMode;
+  emojiInput.oninput = renderIconPreview;
+  fileInput.onchange = () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    if (file.size > 512 * 1024) {
+      status.className = "form-status err";
+      status.textContent = "❌ 图标不能超过 512KB";
+      fileInput.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      iconDraft = { kind: "upload", dataUrl: String(reader.result), href: String(reader.result) };
+      renderIconPreview();
+      status.className = "form-status";
+      status.textContent = `已选择 ${file.name}，点「保存」后生效`;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const brandActions = el("div", "form-actions");
+  const status = el("div", "form-status");
+  brandActions.appendChild(status);
+  const resetIcon = el("button", "btn-secondary", "恢复默认图标");
+  resetIcon.type = "button";
+  resetIcon.onclick = async () => {
+    try {
+      const r = await fetch("/api/branding/icon", { method: "DELETE" });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "恢复失败");
+      prefs.appIcon = data.appIcon;
+      iconDraft = null;
+      fileInput.value = "";
+      iconSel.value = "default";
+      syncIconMode();
+      applyBranding(prefs);
+      status.className = "form-status ok";
+      status.textContent = "✅ 已恢复默认图标";
+    } catch (error) {
+      status.className = "form-status err";
+      status.textContent = `❌ ${error.message}`;
+    }
+  };
+  brandActions.appendChild(resetIcon);
+  const saveBrand = el("button", "", "保存");
+  saveBrand.type = "button";
+  saveBrand.onclick = async () => {
+    status.className = "form-status";
+    status.textContent = "保存中…";
+    try {
+      let appIcon = currentIcon();
+      const mode = iconSel.value;
+      if (mode === "upload") {
+        if (iconDraft?.kind === "upload") {
+          const r = await fetch("/api/branding/icon", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dataUrl: iconDraft.dataUrl }),
+          });
+          const data = await r.json();
+          if (!r.ok) throw new Error(data.error || "图标上传失败");
+          appIcon = data.appIcon;
+        } else if (appIcon.type !== "upload") {
+          throw new Error("请先选择图标文件");
+        }
+      } else if (mode === "emoji") {
+        const emoji = emojiInput.value.trim();
+        if (!emoji) throw new Error("请填写 Emoji");
+        appIcon = { type: "emoji", emoji };
+      } else {
+        if (appIcon.type === "upload") await fetch("/api/branding/icon", { method: "DELETE" });
+        appIcon = { type: "default" };
+      }
+      const saved = await savePrefsPatch({ appTitle: titleInput.value.trim(), appIcon });
+      prefs.appTitle = saved.appTitle;
+      prefs.appIcon = saved.appIcon;
+      iconDraft = null;
+      syncIconMode();
+      applyBranding(prefs);
+      status.className = "form-status ok";
+      status.textContent = "✅ 已保存";
+    } catch (error) {
+      status.className = "form-status err";
+      status.textContent = `❌ ${error.message}`;
+    }
+  };
+  brandActions.appendChild(saveBrand);
+  sec5.appendChild(brandActions);
+  panel.appendChild(sec5);
+
+  // 票 #389（AC-3/AC-4/AC-5）：系统级遗传提示词（DATA_DIR/heredity.json，
+  // 平台配置）——链拼接的最外层，对所有项目的 Agent 生效。一行一条；
+  // 全部清空后保存 = 不再参与拼接（后端删除 heredity.json）。
+  // 放在「⚙ 系统」tab 内作小节：低频平台配置，与偏好/品牌同类，
+  // 复用本 tab 既有加载链路与 form-status 状态位，不新增顶级导航项。
+  const secHeredity = el("div", "drawer-section");
+  const sysHeredityTitle = el("h3", "", "🔗 系统级遗传提示词");
+  sysHeredityTitle.appendChild(helpTip("平台级约定：位于遗传链最外层，对所有项目的所有 Agent 生效。一行一条；全部清空后保存将不再参与拼接。"));
+  secHeredity.appendChild(sysHeredityTitle);
+  const heredityTextarea = document.createElement("textarea");
+  heredityTextarea.className = "cfg-textarea agent-heredity-input";
+  heredityTextarea.rows = 6;
+  heredityTextarea.placeholder = "一行一条约定，例如：所有回复使用简体中文";
+  const heredityStatus = el("div", "form-status");
+  const hereditySave = el("button", "", "保存");
+  hereditySave.type = "button";
+  hereditySave.onclick = async () => {
+    hereditySave.disabled = true;
+    heredityStatus.className = "form-status";
+    heredityStatus.textContent = "保存中…";
+    try {
+      const r = await fetch("/api/heredity", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ heredity: parseHeredityLines(heredityTextarea.value) }),
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "保存失败");
+      heredityStatus.className = "form-status ok";
+      heredityStatus.textContent = (data.heredity ?? []).length > 0
+        ? "✅ 已保存"
+        : "✅ 已清空，不再参与链拼接";
+    } catch (error) {
+      // 票 #389（AC-5）：后端 400 + error 回显，不静默失败。
+      heredityStatus.className = "form-status err";
+      heredityStatus.textContent = `❌ ${error.message}`;
+    } finally {
+      hereditySave.disabled = false;
+    }
+  };
+  const heredityActions = el("div", "form-actions");
+  heredityActions.append(heredityStatus, hereditySave);
+  secHeredity.append(heredityTextarea, heredityActions);
+  panel.appendChild(secHeredity);
+  // 读回当前条目；读失败只在本小节内报错，不阻断系统 tab 其它小节（AC-6）。
+  fetch("/api/heredity").then(async (r) => {
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || "读取失败");
+    heredityTextarea.value = (data.heredity ?? []).join("\n");
+  }).catch((error) => {
+    heredityStatus.className = "form-status err";
+    heredityStatus.textContent = `❌ 遗传提示词读取失败：${error.message}`;
+  });
+
+  syncIconMode();
+  // 应用偏好（标题 / 图标 / 主题 / 密度）
+  applyBranding(prefs);
+}

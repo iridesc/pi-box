@@ -34,7 +34,9 @@ test("app.js 支持 gzip 且体积显著变小", async () => {
     const rawLen = Number(raw.headers.get("content-length"));
     const gzLen = Number(res.headers.get("content-length"));
     assert.ok(gzLen < rawLen / 2, `gzip 后应明显更小：${gzLen} vs ${rawLen}`);
-    assert.ok(rawLen > 100_000, `app.js 原始体积应大于 100KB，实际 ${rawLen}`);
+    // #482 拆分后 app.js 是组合入口（≤800 行、约 38KB），原「>100KB」体积前提不再成立；
+    // 保留下限断言以维持本用例「文件有实质体积、gzip 对比有意义」的意图。
+    assert.ok(rawLen > 10_000, `app.js 原始体积应大于 10KB，实际 ${rawLen}`);
   } finally {
     server.close();
   }

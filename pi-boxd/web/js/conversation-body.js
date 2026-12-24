@@ -1,7 +1,8 @@
 // #327 拆分：会话正文渲染——详情缓存（尾部/翻页/增量合并）、Markdown、耗时、分片前插与增量 patch。
 
-import { formatMessageTime, selected } from "../app.js";
-import { formatBytes } from "./settings.js";
+import { selected } from "../app.js";
+import { formatBytes } from "./format-bytes.js";
+import { formatMessageTime } from "./views.js";
 import { el, isActiveConversationStatus } from "./snapshot.js";
 
 // conversation id -> 会话详情（ADR 0006 尾部优先分页协议）：

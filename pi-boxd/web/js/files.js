@@ -1,9 +1,10 @@
 // #327 拆分：文件浏览与预览——第二栏文件树 / 第四栏预览、上传（含拖拽）。
 // 从 web/app.js 原样搬出（票 #327 纯搬家），逻辑不变。
 
-import { formatDateTime, render, selected, setMobilePanel, setSelected } from "../app.js";
+import { render, selected, setMobilePanel, setSelected } from "../app.js";
 import { markdownBlock } from "./conversation-body.js";
-import { formatBytes } from "./settings.js";
+import { formatBytes } from "./format-bytes.js";
+import { formatDateTime } from "./views.js";
 import { el } from "./snapshot.js";
 
 // ─── 项目文件浏览（第二栏：文件树 / 第四栏：预览） ─────────────────────────
@@ -894,6 +895,11 @@ function renderTextPreview(body, preview) {
 
 /** 文件选择器：选完直接传到指定目录。 */
 export let pendingUploadDir = null;
+
+/** pendingUploadDir 的写入口（票 #482 拆分）：模块外经此更新，不直接改导入绑定。 */
+export function setPendingUploadDir(next) {
+  pendingUploadDir = next;
+}
 
 function pickFilesFor(fb, dir) {
   const input = document.getElementById("file-upload-input");
