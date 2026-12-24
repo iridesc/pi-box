@@ -218,29 +218,52 @@ test("AC-3：status 传 conversation → 只看那一场会话", async () => {
 
 // ── AC-4 / AC-5：回流文本带会话标识、去重按会话 ────────────────────────────
 
+/** 假 runtime 的固定时钟（Harness now()）。 */
+const FAKE_NOW = 1_700_000_000_000;
+
 /**
- * 跑一次 ReporterTask 的 deliver 阶段（假 runtime）：`answer` 是该会话给出的答复。
- * 返回 deliver 提交的 checkpoint（含回流文本）。
+ * 跑一次 ReporterTask 的 deliver + collect 两个阶段（假 runtime）：
+ * deliver 投递并挂起（sleeping），collect 读结算信号并算出回流文本。
+ * `answer` 是该会话给出的答复；`readSignalImpl` 可替换 collect 读到的信号（缺省为「已回答」）。
+ * 返回 { sleeping, submitted, outcome }：sleeping 是 deliver 提交的睡眠状态，
+ * submitted 是投递给子会话的草案（含 notify），outcome 是 collect 提交的 checkpoint（含回流文本）。
  */
-async function deliverFor(conversationId, answer, state) {
-  const deliver = ReporterTask.definition.phases.deliver;
+async function deliverFor(conversationId, answer, state, reporterId = 1, readSignalImpl) {
+  const { deliver, collect } = ReporterTask.definition.phases;
+  let sleeping;
+  let submitted;
   let outcome;
   const runtime = {
     conversationId: 44,
+    taskId: reporterId,
+    now: () => FAKE_NOW,
     conversation: async () => ({
-      submit: async () => ({ wait: async () => ({ status: "input", type: "input", answer }) }),
+      submit: async (draft) => {
+        submitted = draft;
+        // 故意不返回 wait()：若回归到「phase 内 await submission.wait()」会直接报错。
+      },
     }),
-    // deliver 不把 commit 的返回值透出来：在假 commit 里接住它（就是下一步的 checkpoint）。
+    // 上游的结算信号：缺省给「已回答」的值。
+    readSignal: readSignalImpl ?? (async () => ({ kind: "value", value: { status: "done", type: "input", answer } })),
+    // commit 不把返回值透出来：在假 commit 里接住它（就是下一步的 checkpoint）。
     commit: async (change) => {
-      outcome = await change({
+      const next = await change({
         doc: async () => state,
         entry: async () => ({ model: [{ role: "assistant", content: [{ type: "text", text: "答案正文" }] }] }),
       });
+      if (next?.status === "sleeping") sleeping = next;
+      else if (next !== undefined) outcome = next;
     },
   };
-  const reporter = { id: 1, input: { name: "web", conversationId, message: "go", followUp: false }, state: {} };
+  const reporter = {
+    id: reporterId,
+    input: { name: "web", conversationId, message: "go", followUp: false },
+    state: { checkpoint: { phase: "deliver" } },
+  };
   await deliver(reporter, runtime, {});
-  return outcome;
+  reporter.state = { checkpoint: sleeping.checkpoint };
+  await collect(reporter, runtime, {});
+  return { sleeping, submitted, outcome };
 }
 
 test("AC-4/AC-5：回流文本带来源会话标识；同名两场会话各自答复都回流、不互吞", async () => {
@@ -257,16 +280,72 @@ test("AC-4/AC-5：回流文本带来源会话标识；同名两场会话各自�
 
   // 两场会话给出同一个答案字符串（去重若按 Agent 名算，后一场就会被吞掉）。
   const for500 = await deliverFor(500, "answer-same", state);
-  assert.match(for500.checkpoint.report, /\[Agent web 回复（会话 #500）\] 答案正文/, "回流文本带来源会话标识 #500");
+  assert.match(for500.outcome.checkpoint.report, /\[Agent web 回复（会话 #500）\] 答案正文/, "回流文本带来源会话标识 #500");
   const for501 = await deliverFor(501, "answer-same", state);
-  assert.match(for501.checkpoint.report, /\[Agent web 回复（会话 #501）\] 答案正文/, "回流文本带来源会话标识 #501");
+  assert.match(for501.outcome.checkpoint.report, /\[Agent web 回复（会话 #501）\] 答案正文/, "回流文本带来源会话标识 #501");
   // AC-5：同一答案字符串在两场会话里各自回流（去重按会话，不按 Agent 名）
   assert.deepEqual(state.agents.web.sessions["500"].reported, ["answer-same"]);
   assert.deepEqual(state.agents.web.sessions["501"].reported, ["answer-same"]);
   // 同一场会话收到重复答案 → 去重生效（不再回流）
   const again500 = await deliverFor(500, "answer-same", state);
-  assert.equal(again500.checkpoint.report, undefined, "同一场会话的同一答案不重复回流");
+  assert.equal(again500.outcome.checkpoint.report, undefined, "同一场会话的同一答案不重复回流");
   // 另一场会话再给新答案 → 仍然能回流
   const next501 = await deliverFor(501, "answer-new", state);
-  assert.match(next501.checkpoint.report, /\[Agent web 回复（会话 #501）\] 答案正文/);
+  assert.match(next501.outcome.checkpoint.report, /\[Agent web 回复（会话 #501）\] 答案正文/);
+});
+
+// ── 票 #524：notify + sleeping（park），等待不占 invocation ─────────────
+
+test("AC-1/AC-2/AC-3：投递带 notify，任务睡在唯一 key 上且带 until（默认 2 小时）", async () => {
+  const state = { agents: {}, reporters: {} };
+  const one = await deliverFor(500, "answer-a", state, 11);
+  const two = await deliverFor(501, "answer-b", state, 12);
+
+  // AC-1：投递带 notify（结算时把信号投给本 reporter 任务），且不再靠 wait 阻塞——
+  // deliver 阶段提交的是 sleeping 状态，不是 running。
+  assert.equal(one.sleeping.status, "sleeping", "deliver 提交 sleeping（不占 invocation）");
+  assert.deepEqual(one.submitted.notify, { taskId: 11, key: "answered-11" }, "notify 指向本任务与本次 key");
+  assert.equal(one.submitted.requestId, "pibox-reporter:11", "requestId 仍按 reporter id（幂等不变）");
+
+  // AC-2：key 按 reporter 任务一一对应，两个任务不共用 key。
+  assert.deepEqual(two.submitted.notify, { taskId: 12, key: "answered-12" });
+  assert.notEqual(one.submitted.notify.key, two.submitted.notify.key, "不同 reporter 的 key 不同");
+
+  // AC-3：sleeping 带 until（默认常量 2 小时）+ 睡在 SubmissionSettled 的 key 上。
+  assert.equal(one.sleeping.until, FAKE_NOW + 2 * 60 * 60 * 1000, "until = now + 默认 2 小时上限");
+  assert.deepEqual(one.sleeping.signals, [{ signal: "pi.submission-settled", key: "answered-11" }]);
+  assert.deepEqual(one.sleeping.checkpoint, { phase: "collect", key: "answered-11" }, "醒来后进入 collect 读信号");
+});
+
+test("AC-3：PI_BOX_REPORTER_TIMEOUT_MS 覆盖 until；非法值显式报错，不静默退默认", async () => {
+  process.env.PI_BOX_REPORTER_TIMEOUT_MS = "5000";
+  try {
+    const overridden = await deliverFor(600, "answer-ov", { agents: {}, reporters: {} }, 13);
+    assert.equal(overridden.sleeping.until, FAKE_NOW + 5000, "until = now + 覆盖值");
+  } finally {
+    delete process.env.PI_BOX_REPORTER_TIMEOUT_MS;
+  }
+  // 非法值（例如写了 "2h"）必须报错——静默退回 2 小时会把配置错误藏起来。
+  process.env.PI_BOX_REPORTER_TIMEOUT_MS = "2h";
+  try {
+    await assert.rejects(
+      deliverFor(601, "answer-x", { agents: {}, reporters: {} }, 14),
+      /PI_BOX_REPORTER_TIMEOUT_MS/,
+      "非法值应显式报错，而不是隐式退默认",
+    );
+  } finally {
+    delete process.env.PI_BOX_REPORTER_TIMEOUT_MS;
+  }
+});
+
+test("AC-4：醒来的三种情况都有出路——expired → 等待超时，undefined → 等待结果丢失", async () => {
+  const state = { agents: {}, reporters: {} };
+  // expired（睡到 until 上限仍无回答；上游醒来时会把没值的 key 标 expired）→ 超时回流。
+  const expired = await deliverFor(700, undefined, state, 21, async () => ({ kind: "expired" }));
+  assert.equal(expired.outcome.status, "running", "expired 后进入 report phase，不挂死");
+  assert.match(expired.outcome.checkpoint.report, /\[Agent web 等待超时（会话 #700）\]/);
+  // undefined（既没值也没过期的兜底）→ 明确按失败回流，不静默丢。
+  const lost = await deliverFor(701, undefined, state, 22, async () => undefined);
+  assert.equal(lost.outcome.status, "running");
+  assert.match(lost.outcome.checkpoint.report, /\[Agent web 失败（会话 #701）: 等待结果丢失\]/);
 });
