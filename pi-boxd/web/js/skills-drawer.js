@@ -95,7 +95,8 @@ export async function renderDrawerSkills(panel) {
   await render();
 }
 
-/** 上传 SKILL.md（可选附带整目录的 scripts / references）。 */
+/** 上传 Skill（票 #512）：单一文件输入框（.zip/.md，支持拖放），
+ *  拖入只记成待上传文件，点「上传」才把 File 裸流提交到 /api/skills/upload。 */
 function openSkillUpload(onDone) {
   // 票 #473（AC-1）：同一入口已打开时忽略重复点击；关闭后释放。
   const key = "skill-upload";
@@ -106,30 +107,12 @@ function openSkillUpload(onDone) {
   modal.setAttribute("aria-modal", "true");
   modal.appendChild(el("h3", "", "上传 Skill"));
 
-  const nameInput = document.createElement("input");
-  nameInput.type = "text";
-  nameInput.placeholder = "pdf-tools（小写字母、数字、连字符）";
-  modal.appendChild(formRow("名称", nameInput));
-
   const picker = document.createElement("input");
   picker.type = "file";
-  picker.accept = ".md";
-  modal.appendChild(formRow("选择文件", picker));
-
-  modal.appendChild(el("div", "form-label", "SKILL.md 内容（含 frontmatter）"));
-  const content = document.createElement("textarea");
-  content.className = "cfg-textarea";
-  content.rows = 12;
-  content.placeholder = "---\nname: pdf-tools\ndescription: 从 PDF 提取文本与表格。读取、转换或检查 PDF 时使用。\n---\n\n# PDF tools\n……";
-  modal.appendChild(content);
-
-  const dirPicker = document.createElement("input");
-  dirPicker.type = "file";
-  dirPicker.multiple = true;
-  dirPicker.setAttribute("webkitdirectory", "");
-  modal.appendChild(formRow("附带目录", dirPicker));
-  const dirHint = el("div", "muted drawer-row-desc", "可选：选中 skill 目录整个上传 scripts/、references/ 等附属文件（仅支持文本文件；SKILL.md 以左侧内容为准）。");
-  modal.appendChild(dirHint);
+  picker.accept = ".md,.zip";
+  const dropZone = formRow("Skill 文件", picker);
+  dropZone.classList.add("skill-upload-drop");
+  modal.appendChild(dropZone);
 
   const overwriteRow = el("label", "agent-option");
   const overwrite = document.createElement("input");
@@ -154,65 +137,51 @@ function openSkillUpload(onDone) {
   cancel.onclick = close;
   overlay.onclick = (event) => { if (event.target === overlay) close(); };
 
-  // 选了 SKILL.md 就填进 textarea；frontmatter 的 name 自动回填到名称框。
-  picker.onchange = async () => {
-    const file = picker.files?.[0];
+  // 票 #512（AC-3）：input.files 只读，拖入的文件记成闭包里的待上传 File，不自动上传。
+  let pendingFile = null;
+  // 点选新文件时以点选为准，清掉拖入待上传，避免两份候选打架。
+  picker.onchange = () => { pendingFile = null; };
+  dropZone.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    dropZone.classList.add("dragover");
+  });
+  dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+  dropZone.addEventListener("drop", (event) => {
+    dropZone.classList.remove("dragover");
+    const file = event.dataTransfer?.files?.[0];
     if (!file) return;
-    content.value = await file.text();
-    autoFillName();
-  };
-  const autoFillName = () => {
-    if (nameInput.value.trim()) return;
-    const declared = content.value.match(/^---\r?\n[\s\S]*?^name:\s*([^\n]+)/m);
-    if (declared) nameInput.value = declared[1].trim();
-  };
-  content.onblur = autoFillName;
-
-  let attached = [];
-  dirPicker.onchange = async () => {
-    const files = [...(dirPicker.files ?? [])];
-    attached = [];
-    let skippedSkillMd = 0;
-    for (const file of files) {
-      // webkitRelativePath 形如 pdf-tools/scripts/a.sh → 去掉顶层目录名
-      const relative = (file.webkitRelativePath || file.name).split("/").slice(1).join("/") || file.name;
-      const base = relative.split("/").pop();
-      if (base === "SKILL.md") {
-        // 目录里可能包含多个 skill；第一个充当正文，其余忽略（避免把别人的 SKILL.md 当附属文件上传）。
-        if (!content.value.trim()) content.value = await file.text();
-        else skippedSkillMd += 1;
-        autoFillName();
-        continue;
-      }
-      attached.push({ path: relative, content: await file.text() });
-    }
-    const notes = [];
-    if (attached.length) notes.push(`将一并上传 ${attached.length} 个附属文件：${attached.map((file) => file.path).join("、")}`);
-    if (skippedSkillMd) notes.push(`忽略 ${skippedSkillMd} 个额外的 SKILL.md`);
-    dirHint.textContent = notes.length ? notes.join("；") : "未选择附属文件。";
-  };
+    pendingFile = file;
+    status.textContent = `已选择 ${file.name}，点「上传」提交。`;
+    event.preventDefault();
+  });
 
   submit.onclick = async () => {
+    const file = pendingFile ?? picker.files?.[0];
+    if (!file) {
+      // 票 #512（AC-7）：没有文件不发请求。
+      status.className = "form-status err";
+      status.textContent = "请选择或拖入 .zip / .md 文件";
+      return;
+    }
     status.className = "form-status";
     status.textContent = "上传中…";
     submit.disabled = true;
-    const response = await fetch("/api/skills/upload", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: nameInput.value.trim() || undefined,
-        content: content.value,
-        files: attached,
-        overwrite: overwrite.checked,
-      }),
-    });
-    submit.disabled = false;
-    if (!response.ok) {
-      status.className = "form-status err";
-      status.textContent = `❌ ${(await response.json()).error || "上传失败"}`;
-      return;
+    try {
+      // 票 #512（AC-4）：body 直接是 File 裸流；不发 JSON、不设 Content-Type（交给浏览器按 File 生成）。
+      const response = await fetch(`/api/skills/upload?overwrite=${overwrite.checked ? "1" : "0"}`, {
+        method: "POST",
+        body: file,
+      });
+      if (!response.ok) {
+        // 票 #512（AC-6）：状态行显示后端 error 文案，弹窗不关。
+        status.className = "form-status err";
+        status.textContent = `❌ ${(await response.json()).error || "上传失败"}`;
+        return;
+      }
+      close();
+      if (onDone) await onDone();
+    } finally {
+      submit.disabled = false;
     }
-    close();
-    if (onDone) await onDone();
   };
 }
