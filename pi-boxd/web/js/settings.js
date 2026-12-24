@@ -7,7 +7,7 @@ import { COMPACTION_DEFAULTS, COMPACTION_PERCENT_RANGE, deriveCompactionForm, re
 import { formatBytes } from "./format-bytes.js";
 import { helpTip } from "./help-tip.js";
 import { THINKING_LEVEL_ALL, applyModelSettings, cfgCurrentSource, cfgEnabledModels, cfgModelThinkingLevels, cfgNewSource, cfgSourceModels, collectModelLimits, parseSourceRetryInput, sourceById } from "./model-source-form.js";
-import { requestNotifyPermission, setAppPrefs, updateTitleBadge } from "./notifications.js";
+import { appPrefs, requestNotifyPermission, setAppPrefs, updateTitleBadge } from "./notifications.js";
 
 import { el } from "./snapshot.js";
 import { formatDateTime } from "./views.js";

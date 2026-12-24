@@ -1,4 +1,4 @@
-import { setAppPrefs, updateTitleBadge } from "./notifications.js";
+import { appPrefs, setAppPrefs, updateTitleBadge } from "./notifications.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
