@@ -9,9 +9,13 @@ import { dirname, join } from "node:path";
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 export const WEB_DIR = join(dirname(TEST_DIR), "web");
 
-/** 拆分后的前端脚本清单（与 index.html / app.js 的引用一致）。 */
+/** 拆分后的前端脚本清单（与 index.html / app.js 的引用一致）。
+ *  票 #482：app.js / settings.js 再拆分后新增的职责模块一并入清单（仅扩充清单，
+ *  不改任何断言口径；拼接源码仍覆盖全部前端脚本）。 */
 export const FRONTEND_SCRIPT_FILES = [
   "app.js",
+  "js/render-pipeline.js",
+  "js/app-wiring.js",
   "js/snapshot.js",
   "js/tree.js",
   "js/files.js",
@@ -20,6 +24,34 @@ export const FRONTEND_SCRIPT_FILES = [
   "js/help-tip.js",
   "js/settings.js",
   "js/sse.js",
+  "js/active-sessions.js",
+  "js/add-source-panel.js",
+  "js/agent-editor.js",
+  "js/assistant-editor.js",
+  "js/backup-section.js",
+  "js/branding.js",
+  "js/column-resize.js",
+  "js/compaction-form.js",
+  "js/context-usage.js",
+  "js/conversation-actions.js",
+  "js/editor-skeleton.js",
+  "js/format-bytes.js",
+  "js/mcp-drawer.js",
+  "js/mcp-picker.js",
+  "js/model-source-form.js",
+  "js/notifications.js",
+  "js/panel-collapse.js",
+  "js/project-form.js",
+  "js/prompt-modal.js",
+  "js/schedules.js",
+  "js/sectioned-modal.js",
+  "js/session-list.js",
+  "js/settings-tabs.js",
+  "js/skills-drawer.js",
+  "js/steer-queue.js",
+  "js/system-drawer.js",
+  "js/unread.js",
+  "js/views.js",
 ];
 
 /** 全部前端脚本的拼接源码（文件之间以空行分隔）。 */

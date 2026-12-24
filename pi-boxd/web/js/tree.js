@@ -1,9 +1,12 @@
 // #327 拆分：项目树与实体图标——第一栏项目树渲染 + emoji 实体图标的读取 / 保存 / 选择器。
 
-import { actorStatusDotPresentation, assistantDisplayNameFor, expandedProjects, openProjectSettings, render, saveExpandedProjects, selected, setMobilePanel, setSelected, unreadConversations } from "../app.js";
+import { assistantDisplayNameFor, expandedProjects, render, saveExpandedProjects, selected, setMobilePanel, setSelected } from "../app.js";
 import { appendTreeGuides, fileBrowser, fileTreeCollapsed, fileTreeRootOps, renderFileTreeInline, setFileTreeCollapsed, setTreeExpandHook as setFileTreeExpandHook, toggleInlineFileTree, treeRowPadding } from "./files.js";
 import { reportBrowser, renderReportTreeInline, reportTreeCollapsed, setReportTreeCollapsed, setTreeExpandHook as setReportTreeExpandHook, toggleInlineReportTree } from "./reports.js";
-import { openAgentEditor, openAssistantEditor } from "./settings.js";
+import { openAgentEditor } from "./agent-editor.js";
+import { openAssistantEditor } from "./assistant-editor.js";
+import { openProjectSettings } from "./project-form.js";
+import { actorStatusDotPresentation, unreadConversations } from "./unread.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { agentsCache, el, state } from "./snapshot.js";
 

@@ -1,6 +1,8 @@
 // #327 拆分：SSE 与连接自愈——连接建立 / 心跳 / 看门狗 / 退避重连 / 全量兜底。
 
-import { DETAIL_POLL_ACTIVE_MS, SSE_DELTA_VERSION, detailRefreshState, loadContextSummary, renderView, selected } from "../app.js";
+import { DETAIL_POLL_ACTIVE_MS, SSE_DELTA_VERSION, detailRefreshState, selected } from "../app.js";
+import { loadContextSummary } from "./context-usage.js";
+import { renderView } from "./views.js";
 import { conversationDetailCache, loadConversationDetail } from "./conversation-body.js";
 import { applyResyncedSnapshot, applySnapshotFrame, heldStaticVersions, isActiveConversationStatus, state } from "./snapshot.js";
 
