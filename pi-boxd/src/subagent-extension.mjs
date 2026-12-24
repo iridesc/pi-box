@@ -7,7 +7,7 @@
 // 层级纪律：每个会话通过 ConversationMeta.agentPath 知道自己是谁；
 //   只能派发到自己的直属 Agent（assertDirectChild），答案经 Reporter 逐级回流。
 import { bool, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
-import { AssistantEntry, LiveDoc, configure, defineDoc, defineExtension, defineTask, defineTool, section } from "@earendil-works/pi-durable";
+import { AssistantEntry, LiveDoc, SubmissionSettled, configure, defineDoc, defineExtension, defineTask, defineTool, section } from "@earendil-works/pi-durable";
 import {
   answerText,
   forcedSessionModeBase,
@@ -120,27 +120,81 @@ export const AnchorTask = defineTask({
 
 // Reporter：投递一条消息给Agent，等答案，把答案回流给主会话
 
+/**
+ * Reporter 等子 Agent 回答的上限（毫秒，Harness 时钟）：sleeping 的 until。
+ * 兜底而非常态——信号先到就立即醒；到点还没回答，按「等待超时」文案回流。
+ * 可用 PI_BOX_REPORTER_TIMEOUT_MS 覆盖（正整数毫秒）。
+ */
+const DEFAULT_REPORTER_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+
+/** 读等待上限：未设置用默认常量；设置了但非法（如 "2h"）直接报错，不静默退回默认。 */
+function reporterTimeoutMs() {
+  const raw = process.env.PI_BOX_REPORTER_TIMEOUT_MS;
+  if (raw === undefined || raw === "") return DEFAULT_REPORTER_TIMEOUT_MS;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(`PI_BOX_REPORTER_TIMEOUT_MS 必须是正整数毫秒（当前 ${JSON.stringify(raw)}）`);
+  }
+  return value;
+}
+
 export const ReporterTask = defineTask({
   name: "pibox.reporter",
   version: 1,
   initial: () => ({ phase: "deliver" }),
   phases: {
+    /**
+     * 票 #524：投递后**不占 invocation** 地等答案。
+     * 做法：投递时带上 notify（结算时把 SubmissionSettled 信号直接投到本任务），
+     * 随即把任务提交成 sleeping（睡在那个 key 上），子 Agent 回答了才唤醒。
+     * key 与本 reporter 任务一一对应（`answered-<taskId>`）：上游一个 key 只能被一次
+     * sleep 消费，重投又要给子 Agent 重发消息，所以这里一次投递一个 key、不换 key。
+     */
     deliver: async (reporter, runtime, ctx) => {
-      const { name, conversationId, message, followUp } = reporter.input;
+      const { conversationId, message, followUp } = reporter.input;
       const subagent = await runtime.conversation(conversationId, ctx);
       const request = { type: "input", content: message, whenBusy: followUp ? "followUp" : "steer" };
-      const submission = await subagent.submit({ ...request, requestId: `pibox-reporter:${reporter.id}` }, ctx);
+      const key = `answered-${reporter.id}`;
+      await subagent.submit({
+        ...request,
+        requestId: `pibox-reporter:${reporter.id}`,
+        notify: { taskId: runtime.taskId, key },
+      }, ctx);
       // 票 #362 AC-2：派发消息落库即产生新 entry → 刷新该子会话的最后活跃时间。
       await refreshLastActivity(runtime, conversationId, ctx);
-      const settled = await submission.wait(ctx);
+      // sleeping：等待期间不占 invocation（上游 checkSleep：until 或非空 signals 至少一个）。
+      await runtime.commit(() => ({
+        status: "sleeping",
+        signals: [SubmissionSettled.key(key)],
+        until: runtime.now() + reporterTimeoutMs(),
+        checkpoint: { phase: "collect", key },
+      }), ctx);
+    },
+    /**
+     * 醒来后读结算信号，三种情况都要有出路（票 #524 AC-4）：
+     * - value：子 Agent 回答了（或回答失败），走原来的回流逻辑；
+     * - expired：等到了上限还没回答 → 按「等待超时」回流；
+     * - undefined：信号没到（既没值也没过期）→ 按「等待结果丢失」回流，不静默丢。
+     */
+    collect: async (reporter, runtime, ctx) => {
+      const { name, conversationId } = reporter.input;
+      const { key } = reporter.state.checkpoint;
+      const signal = await runtime.readSignal(SubmissionSettled, key, ctx);
       await runtime.commit(async (tx) => {
         const next = (report) => ({ status: "running", checkpoint: { phase: "report", report } });
+        if (signal?.kind === "expired") {
+          return next(`[Agent ${name} 等待超时（会话 #${conversationId}）]`);
+        }
+        if (signal === undefined) {
+          return next(`[Agent ${name} 失败（会话 #${conversationId}）: 等待结果丢失]`);
+        }
+        const settled = signal.value;
         if (settled.status === "unanswered") {
           return next(settled.reason === "aborted" ? undefined : `[Agent ${name} 失败（会话 #${conversationId}）: ${settled.reason}]`);
         }
         if (settled.type !== "input") return next();
-        const st = await tx.doc(Subagents, runtime.conversationId);
-        const agent = st.agents[name];
+        const registry = await tx.doc(Subagents, runtime.conversationId);
+        const agent = registry.agents[name];
         // AC-5：已回流答案去重按会话计算（同名多会话不能互相吞掉回流）。
         const session = agent?.sessions?.[String(conversationId)]
           ?? (agent?.conversationId === conversationId ? agent : undefined);
