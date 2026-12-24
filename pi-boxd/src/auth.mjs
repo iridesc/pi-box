@@ -141,7 +141,8 @@ export function installSessionAuth(server, options = {}) {
 
     // CSRF（票 #376 AC-6）：写请求校验 Origin。/api/auth/login 自身豁免 ——
     // 登录端点的密码校验与防滥用由 ticket 2 负责，这里不越权。
-    const isWrite = req.method === "POST" || req.method === "PUT" || req.method === "DELETE";
+    // 票 #505：PATCH 也是写（/api/mcp-tokens 重命名/启停），纳入同源校验。
+    const isWrite = req.method === "POST" || req.method === "PUT" || req.method === "PATCH" || req.method === "DELETE";
     if (isWrite && url.pathname !== "/api/auth/login" && !sameOriginWrite(req)) {
       res.writeHead(403, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       res.end(JSON.stringify({ error: "csrf_rejected" }));

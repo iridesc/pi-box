@@ -65,6 +65,17 @@ export async function deleteMcpToken(tokensFile, id) {
   return true;
 }
 
+/** 重命名 token（票 #505 AC-4）：只改 name，不动 hash/lastUsedAt/enabled。
+ *  返回更新后的记录，找不到返回 null。 */
+export async function renameMcpToken(tokensFile, id, name) {
+  const tokens = await loadMcpTokens(tokensFile);
+  const record = tokens.find((item) => item.id === id);
+  if (!record) return null;
+  record.name = String(name ?? "");
+  await saveMcpTokens(tokensFile, tokens);
+  return record;
+}
+
 /** 启用/停用 token；返回更新后的记录，找不到返回 null。
  * 不动 lastUsedAt —— 它是「最后使用时间」，不是管理操作痕迹。 */
 export async function setMcpTokenEnabled(tokensFile, id, enabled) {

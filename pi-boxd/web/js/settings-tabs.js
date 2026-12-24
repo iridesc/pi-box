@@ -1,3 +1,4 @@
+import { renderDrawerMcpTokens } from "./mcp-tokens-drawer.js";
 import { closeActiveSessionsModal } from "./active-sessions.js";
 import { renderDrawerMcp } from "./mcp-drawer.js";
 import { reloadModelSettings, renderDrawerMaintenance } from "./settings.js";
@@ -23,7 +24,7 @@ export async function switchSettingsTab(tab) {
   for (const btn of document.querySelectorAll(".drawer-nav-item")) {
     btn.classList.toggle("active", btn.dataset.tab === tab);
   }
-  for (const id of ["tab-models", "tab-skills", "tab-mcp", "tab-maintenance", "tab-system"]) {
+  for (const id of ["tab-models", "tab-skills", "tab-mcp", "tab-mcp-tokens", "tab-maintenance", "tab-system"]) {
     document.getElementById(id).classList.toggle("hidden", id !== `tab-${tab}`);
   }
   if (tab === "models") return;
@@ -32,6 +33,7 @@ export async function switchSettingsTab(tab) {
     settingsLoadedTabs.add(tab);
     if (tab === "skills") await renderDrawerSkills(panel);
     if (tab === "mcp") await renderDrawerMcp(panel);
+    if (tab === "mcp-tokens") await renderDrawerMcpTokens(panel);
     if (tab === "maintenance") await renderDrawerMaintenance(panel);
     if (tab === "system") await renderDrawerSystem(panel);
   }
