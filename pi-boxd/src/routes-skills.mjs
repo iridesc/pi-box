@@ -1,7 +1,7 @@
 // 技能扫描、上传、开关与卸载（票 #481：从 routes.mjs 的 buildExtraRoutes 按职责搬出，条目代码原样保留）。
 
 import { readBody } from "./io.mjs";
-import { BUILTIN_SKILLS_DIR, USER_SKILLS_DIR, installSkill, projectSkillsDir, removeSkill, scanSkills, setSkillEnabled, skillUsage } from "./skills.mjs";
+import { BUILTIN_SKILLS_DIR, USER_SKILLS_DIR, importSkillStream, projectSkillsDir, removeSkill, scanSkills, setSkillEnabled, skillUsage } from "./skills.mjs";
 
 export function skillsRoutes() {
   return {
@@ -24,12 +24,14 @@ export function skillsRoutes() {
         }));
       },
     },
-    // 上传：{ name?, content, files?: [{path, content}], overwrite? } → 落到用户库
+    // 上传（票 #511）：请求体是文件原始字节流（zip / SKILL.md），参数走 query：overwrite=1 可选。
     "/api/skills/upload": {
       method: "POST",
       async handler(req, res) {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const overwrite = url.searchParams.get("overwrite") === "1";
         try {
-          const skill = await installSkill(await readBody(req));
+          const skill = await importSkillStream(req, { overwrite });
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, skill }));
         } catch (error) {
