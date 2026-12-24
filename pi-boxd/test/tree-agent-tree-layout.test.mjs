@@ -193,6 +193,25 @@ test("AC-3：线样式复用 #371 的 .active-agent-guide（同色值/线宽/不
   assert.match(css, /\.tree-agent-node\s*\{\s*position:\s*relative;\s*\}/, "Agent 行是引导线的定位锚点");
 });
 
+test("票 #500 AC-1：助理行项目分支竖段 └ 收口，子树末行各列竖段收口、非末行通高", () => {
+  const { rows } = renderTreeOnce();
+  const assistant = rows.find((n) => n.className.includes("tree-assistant"));
+  const stub = assistant.children.find((c) => c.className === "tree-guide-root");
+  assert.equal(stub.style.bottom, "50%", "助理行是项目分支列（12px）末行：竖段 └ 收口，不穿成「卜」");
+  const files = rows.find((n) => n.className.includes("tree-files"));
+  const filesStub = files.children.find((c) => c.className === "tree-guide-root");
+  assert.equal(filesStub.style.bottom, undefined, "文件行下方还有同层行：竖段通高（├）");
+  // Agent 链 w1 → sub → leaf：w1 / sub 后面还有后续行（通高），
+  // leaf 是整棵树末行：三段竖线全部收口。
+  const agents = rows.filter((n) => n.className.includes("tree-agent-node"));
+  assert.deepEqual(guidesOf(agents[0]).map((g) => g.style.bottom), [undefined],
+    "w1（直属）后面还有子树 / 兄弟位：通高");
+  assert.deepEqual(guidesOf(agents[1]).map((g) => g.style.bottom), [undefined, undefined],
+    "sub 后面还有 leaf：通高");
+  assert.deepEqual(guidesOf(agents[2]).map((g) => g.style.bottom), ["50%", "50%", "50%"],
+    "leaf 是子树末行：各列竖段都在横线处收口（└）");
+});
+
 test("AC-4：空态提示仍留 divider 下面", () => {
   const { rows } = renderTreeOnce({ agents: [] });
   assert.deepEqual(rows.map(rowSignature), ["project", "files", "reports", "divider", "assistant", "empty-hint"]);

@@ -87,7 +87,8 @@ export function renderTree() {
     const filesNode = el("div", "tree-item tree-files");
     filesNode.classList.add("tree-level-1");
     // 票 #491 AC-3：文件子树的根 —— 用引导线（项目分支列竖段 + 横线）连回项目行。
-    appendTreeGuides(filesNode, 1);
+    // 票 #500：下面还有同层行（报告行 / 助理行，depth=1），竖段通高（├）。
+    appendTreeGuides(filesNode, 1, null, 1);
     filesNode.appendChild(el("span", "tree-arrow", fileIsOpen ? "▼" : "▶"));
     filesNode.appendChild(el("span", "tree-label", "🗄️ 文件"));
     if (selected?.type === "files" && selected.project === proj) filesNode.classList.add("selected");
@@ -140,7 +141,9 @@ export function renderTree() {
     if (aSel) aNode.classList.add("selected");
     // 票 #491 AC-3/AC-7：助理行是 Agent 树的根 —— 引导线连回项目行；
     // 不可展开，不再留空箭头占位（对齐由引导线承担）。
-    appendTreeGuides(aNode, 1);
+    // 票 #500 AC-1：助理是项目分支列（12px）的末行（下方 Agent 树画在
+    // 28px 列、不画 12px 列），竖段在横线处 └ 收口，不再向下穿出成「卜」。
+    appendTreeGuides(aNode, 1, null, null);
     const asstIcon = iconButton(iconOf("assistant", proj), "点击修改图标", () => {
       openIconPicker({
         title: `助理图标 · ${proj}`,
@@ -180,6 +183,26 @@ export function renderTree() {
       root.appendChild(hint);
     }
     const agentsByPath = new Map(agents.map((a) => [a.path, a]));
+    // 票 #500：Agent 树按 DFS 展平成行序列（与活跃会话弹窗的节点序列同构），
+    // 记录每行「之后一行的深度」：appendTreeGuides 据此判定各列竖段
+    // 是通高（├，还有后续行）还是在横线处收口（└，子树末行）。
+    const agentNextDepth = new Map();
+    {
+      const flat = [];
+      const walkPlan = (a, rowDepth) => {
+        flat.push({ path: a.path, depth: rowDepth });
+        for (const childPath of a.children ?? []) {
+          const child = agentsByPath.get(childPath);
+          if (child) walkPlan(child, rowDepth + 1);
+        }
+      };
+      for (const a of agents) {
+        if (a.parentPath === null) walkPlan(a, 2);
+      }
+      for (let i = 0; i < flat.length; i += 1) {
+        agentNextDepth.set(flat[i].path, i + 1 < flat.length ? flat[i + 1].depth : null);
+      }
+    }
     const renderAgentNode = (a, depth) => {
       const n = el("div", "tree-item tree-agent-node");
       // 缩进：助理根 28px，直属 Agent（depth=2）44px，逐级 +16px。
@@ -188,7 +211,8 @@ export function renderTree() {
       // .active-agent-guide 线样式；列位对齐本树缩进（根列 28px、逐级 +16px），
       // 绝对定位不占布局（行内锚点见 style.css .tree-agent-node）。
       // 与文件树 / 报告树共用同一个 appendTreeGuides，不各做一套。
-      appendTreeGuides(n, depth);
+      // 票 #500：传入 DFS 序里下一行的深度，末行 / 子树末行竖段 └ 收口。
+      appendTreeGuides(n, depth, null, agentNextDepth.get(a.path) ?? null);
       const isSel = (selected?.type === "actor" && selected.project === proj && selected.actorType === "agent"
         && (selected.actorName === a.path || selected.agentPath === a.path))
         || (selectedConversation?.project === proj && selectedConversation.actorType === "agent"

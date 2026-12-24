@@ -350,13 +350,17 @@ export function renderActiveSessionsModal() {
     head.appendChild(el("span", "active-sessions-project-icon", iconOf("project", section.project)));
     head.appendChild(el("span", "active-sessions-project-name", section.project || "未知项目"));
     sectionEl.appendChild(head);
-    for (const node of section.nodes) {
+    for (let p = 0; p < section.nodes.length; p += 1) {
+      const node = section.nodes[p];
       const nodeEl = el("div", `active-agent-node${node.skeleton ? " active-agent-node-skeleton" : " active-agent-node-live"}`);
       // 票 #491 AC-1/AC-5：项目行是分区树根（depth 0），会话行缩进与引导线列位
       // 都走与左栏两棵树共用的 treeRowPadding / appendTreeGuides：竖线列位与缩进对齐，
       // 根会话行在项目分支列补竖段连回项目行，骨架祖先的段淡化。
       nodeEl.style.paddingLeft = `${treeRowPadding(node.depth)}px`;
-      appendTreeGuides(nodeEl, node.depth, node.guides);
+      // 票 #500：节点序列已是 DFS 扁平序 —— 传下一行深度，
+      // 子树末行 / 末位节点的竖段在横线处 └ 收口，不再通高成「卜」。
+      const nextDepth = p + 1 < section.nodes.length ? section.nodes[p + 1].depth : null;
+      appendTreeGuides(nodeEl, node.depth, node.guides, nextDepth);
       nodeEl.appendChild(el("span", "active-agent-node-icon", node.icon));
       nodeEl.appendChild(el("span", "active-agent-node-name", node.name));
       if (!node.skeleton) {
