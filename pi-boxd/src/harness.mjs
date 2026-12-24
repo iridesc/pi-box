@@ -138,7 +138,9 @@ export async function createHarness() {
 
   // MCP 工具先注册为独立 extension（每个 server 自己声明 codemode namespace，连不上的由
   // bridge 以 pending namespace 声明）；codemode/tool_search 使用 Durable 的嵌套工具机制调用它们。
-  const mcpBridge = new McpDurableBridge(registry);
+  // getPiBoxRuntime 延迟绑定（票 #506）：内部 server（url: internal://pi-box）的工具执行时
+  // 才解析 harness，此处 harness 尚未创建，闭包在调用时已初始化。
+  const mcpBridge = new McpDurableBridge(registry, { getPiBoxRuntime: () => ({ harness, context }) });
   await mcpBridge.reload();
   // 票 #380：用带默认超时的沙箱——生产 codemode 走 start() 确定性路径，上游对
   // 未声明 timeout_ms 的脚本没有超时，busy loop 会让 worker 无限空转、额度不释放。

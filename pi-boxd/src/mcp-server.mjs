@@ -35,8 +35,11 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 
 // ---------- 工具定义（AC-6：只含这 7 个，无文件读写/改配/删除类） ----------
+//
+// 单一事实来源：外部 /mcp 端点与内部进程内直连（票 #506）共用这份定义，
+// 内外不会出现「两套工具」的漂移（#506 AC-6）。
 
-const TOOL_DEFINITIONS = [
+export const PI_BOX_MCP_TOOL_DEFINITIONS = [
   {
     name: "list_projects",
     description: "列出 pi-box 中的全部项目（业务项目 + 元项目 meta）。",
@@ -122,7 +125,7 @@ const TOOL_DEFINITIONS = [
   },
 ];
 
-const TOOL_BY_NAME = new Map(TOOL_DEFINITIONS.map((tool) => [tool.name, tool]));
+const TOOL_BY_NAME = new Map(PI_BOX_MCP_TOOL_DEFINITIONS.map((tool) => [tool.name, tool]));
 
 function requireString(args, key) {
   const value = args?.[key];
@@ -143,8 +146,9 @@ function optionalCursor(value) {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
-/** tools/call 分发：每个工具都复用既有实现模块，不重复造轮子（AC-7）。 */
-function createToolCallers({ harness, context }) {
+/** tools/call 分发：每个工具都复用既有实现模块，不重复造轮子（AC-7）。
+ *  导出给内部进程内直连（票 #506）：直连与 HTTP 端点走同一份实现。 */
+export function createPiBoxToolCallers({ harness, context }) {
   return {
     async list_projects() {
       return { projects: await listProjects() };
@@ -209,6 +213,17 @@ function createToolCallers({ harness, context }) {
   };
 }
 
+/** 执行一次工具调用 → MCP ToolResult。HTTP 端点与内部直连共用（票 #506）：
+ *  工具执行失败是协议内的正常结果（isError），不是协议错误，内外语义一致。 */
+export async function executePiBoxTool(callers, name, args) {
+  try {
+    const payload = await callers[name](args ?? {});
+    return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] };
+  } catch (error) {
+    return { content: [{ type: "text", text: String(error?.message ?? error) }], isError: true };
+  }
+}
+
 // ---------- JSON-RPC 与 HTTP 处理 ----------
 
 function rpcError(id, code, message) {
@@ -259,7 +274,7 @@ export function isMcpEndpointRequest(req) {
  * harness / context / tokensFile 可注入（测试隔离）；缺省 token 文件在 DATA_DIR。
  */
 export function mcpEndpointRoutes({ harness, context, tokensFile = mcpTokensFile() } = {}) {
-  const callers = createToolCallers({ harness, context });
+  const callers = createPiBoxToolCallers({ harness, context });
   // sessionId → { lastSeenAt }。仅进程内存：重启后客户端重新 initialize 即可。
   const sessions = new Map();
 
@@ -275,16 +290,7 @@ export function mcpEndpointRoutes({ harness, context, tokensFile = mcpTokensFile
     if (!TOOL_BY_NAME.has(name)) {
       return rpcError(message.id, -32602, `未知工具：${String(name)}`);
     }
-    try {
-      const payload = await callers[name](params.arguments ?? {});
-      return rpcResult(message.id, { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] });
-    } catch (error) {
-      // 工具执行失败是协议内的正常结果（isError），不是 HTTP/JSON-RPC 错误。
-      return rpcResult(message.id, {
-        content: [{ type: "text", text: String(error?.message ?? error) }],
-        isError: true,
-      });
-    }
+    return rpcResult(message.id, await executePiBoxTool(callers, name, params.arguments ?? {}));
   }
 
   function handleInitialize(params) {
@@ -304,7 +310,7 @@ export function mcpEndpointRoutes({ harness, context, tokensFile = mcpTokensFile
       case "ping":
         return rpcResult(message.id, {});
       case "tools/list":
-        return rpcResult(message.id, { tools: TOOL_DEFINITIONS });
+        return rpcResult(message.id, { tools: PI_BOX_MCP_TOOL_DEFINITIONS });
       case "tools/call":
         return handleToolCall(message);
       default:

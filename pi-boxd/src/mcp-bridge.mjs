@@ -7,6 +7,7 @@ import { loadMcpConfig, loadMcpOutputConfigSync } from "./io.mjs";
 import { applyMcpOutputLimit } from "./mcp-output.mjs";
 import { PROJECTS_DIR } from "./paths.mjs";
 import { setMcpToolsByServer, mcpToolEntry } from "./tool-catalog.mjs";
+import { PI_BOX_MCP_TOOL_DEFINITIONS, createPiBoxToolCallers, executePiBoxTool } from "./mcp-server.mjs";
 
 const NAME_RE = /^[A-Za-z0-9_-]+$/;
 const EXPOSURES = new Set(["codemode", "codemode-deferred", "deferred", "direct", "hidden"]);
@@ -44,6 +45,34 @@ function expandValue(value) {
 
 function resolvedRecord(record = {}) {
   return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, expandValue(value)]));
+}
+
+/** 保留标记（票 #506 AC-1）：url 写这个值的 server 是「pi-box 自己」，走进程内直连，
+ *  不建 HTTP/stdio 连接、不校验 token，工具集与外部 /mcp 端点同源（AC-6）。
+ *  它落在 validatePublicMcpConfig 的 url 分支里天然放行（非空字符串，与 command 互斥）。 */
+export const INTERNAL_PI_BOX_URL = "internal://pi-box";
+
+/** 该配置是否为 pi-box 内部 server（保留标记精确匹配；其它 internal:// 前缀仍按普通 url 处理）。 */
+export function isInternalPiBoxServer(config) {
+  return config?.url === INTERNAL_PI_BOX_URL;
+}
+
+/** 内部直连的「客户端」：只实现 callTool / close，不经任何传输层。
+ *  pi-box 运行时（harness）在 createHarness 里晚于 bridge 创建，所以延迟到
+ *  工具执行时才解析并缓存 callers；工具定义本身是静态的，连接时即可用。 */
+function internalPiBoxClient(getPiBoxRuntime) {
+  let callers = null;
+  return {
+    async callTool(name, args) {
+      if (callers === null) {
+        const runtime = getPiBoxRuntime?.();
+        if (!runtime) throw new Error("内部 MCP server 无法解析 pi-box 运行时（bridge 未注入 getPiBoxRuntime）");
+        callers = createPiBoxToolCallers(runtime);
+      }
+      return executePiBoxTool(callers, name, args);
+    },
+    async close() {},
+  };
 }
 
 export function validatePublicMcpConfig(name, config) {
@@ -268,6 +297,9 @@ export class McpDurableBridge {
     this.transportFor = options.transportFor ?? transportFor;
     // 连接对象工厂（可注入）。
     this.createClient = options.createClient ?? ((opts) => new McpClient(opts));
+    // pi-box 运行时提供者（内部 server 直连用，票 #506）：() => ({ harness, context })，
+    // 工具执行时才解析（内部 server 的 harness 晚于 bridge 创建）。
+    this.getPiBoxRuntime = options.getPiBoxRuntime ?? null;
     // 声明「连不上的 server 的 namespace」的扩展（pending）；连接状态每次变化后重建。
     this.pendingExtension = null;
   }
@@ -325,15 +357,23 @@ export class McpDurableBridge {
     let transport = null;
     try {
       const config = validatePublicMcpConfig(name, rawConfig);
-      client = this.createClient({ name: "pi-box", version: "0.1.0", requestTimeoutMs: (config.timeout ?? 60) * 1000 });
-      transport = this.transportFor(name, config);
-      await client.connect(transport);
-      // 会话过期也可能从后台 GET 流报上来（transport.onError）。它没有调用栈可抛，只记状态：
-      // 下一次调用走 callWithSessionRecovery 触发重建，看门狗/`/api/mcp/retry` 也能看到它（AC-3）。
-      client.onError?.((error) => {
-        if (isMcpSessionExpiredError(error)) this.markSessionExpired(name, error);
-      });
-      const listed = await client.listTools();
+      let listed;
+      if (isInternalPiBoxServer(config)) {
+        // 内部 server（票 #506）：不建客户端、不建传输、不握手，工具定义直接取共享清单；
+        // 后续的安装 / 命名 / 状态 / 目录注入路径与外部 server 完全一致。
+        client = internalPiBoxClient(this.getPiBoxRuntime);
+        listed = PI_BOX_MCP_TOOL_DEFINITIONS;
+      } else {
+        client = this.createClient({ name: "pi-box", version: "0.1.0", requestTimeoutMs: (config.timeout ?? 60) * 1000 });
+        transport = this.transportFor(name, config);
+        await client.connect(transport);
+        // 会话过期也可能从后台 GET 流报上来（transport.onError）。它没有调用栈可抛，只记状态：
+        // 下一次调用走 callWithSessionRecovery 触发重建，看门狗/`/api/mcp/retry` 也能看到它（AC-3）。
+        client.onError?.((error) => {
+          if (isMcpSessionExpiredError(error)) this.markSessionExpired(name, error);
+        });
+        listed = await client.listTools();
+      }
       const ref = this.clientRefs.get(name) ?? { client };
       ref.client = client;
       this.clientRefs.set(name, ref);
@@ -596,6 +636,10 @@ export class McpDurableBridge {
     const rawConfig = mcpServers[name];
     if (!rawConfig) throw new Error(`不存在 MCP server "${name}"`);
     const config = validatePublicMcpConfig(name, rawConfig);
+    if (isInternalPiBoxServer(config)) {
+      // 内部 server 没有可拨号的连接（票 #506）：直接回共享工具清单。
+      return PI_BOX_MCP_TOOL_DEFINITIONS.map((tool) => ({ name: tool.name, description: tool.description ?? "" }));
+    }
     const client = new McpClient({ name: "pi-box", version: "0.1.0", requestTimeoutMs: (config.timeout ?? 60) * 1000 });
     try {
       await client.connect(transportFor(name, config));
