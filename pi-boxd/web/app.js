@@ -240,9 +240,15 @@ export function renderSessions() {
     sessionBucketNodes.clear();
     return;
   }
-  // 非空分支：先移除残留的空态占位，再增量渲染会话条目。
+  // 非空分支：先清掉全部不属于会话视图的子节点，再增量渲染会话条目（票 #495 AC-1/AC-5）。
+  // 判据：会话视图只允许 session-item / session-history-group 两类子节点。
+  // 只清 session-empty 不够——从文件/报告视图切回时，上一视图留下的
+  // item-meta-panel（file-meta-panel / report-meta-panel）没有 data-conv-id，
+  // renderSessionItemsInto 的清理循环不会回收它们，会残留在第二栏。
   for (const child of [...body.children]) {
-    if (child.className === "session-empty") child.remove();
+    const classes = String(child.className ?? "").split(/\s+/);
+    if (classes.includes("session-item") || classes.includes("session-history-group")) continue;
+    child.remove();
   }
   // 按创建时间分桶：默认区（待读 → 活跃 → 3 小时内普通）+ 三个时间抽屉（票 #160）。
   const grouped = bucketSessions(conversations, { isUnread: (conversation) => unreadConversations.has(String(conversation.id)) });
