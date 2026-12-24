@@ -169,8 +169,20 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
 .tree-level-1 { padding-left: 28px; }
 .tree-level-2 { padding-left: 44px; }
 .tree-section { color: #c9d1d9; margin-top: 2px; }
-.tree-arrow { display: inline-block; width: 14px; color: #8b949e; cursor: pointer; user-select: none; }
-.tree-arrow:hover { color: #58a6ff; }
+/* 票 #491 AC-6：可展开行的折叠三角统一盒模型 —— 同字号/同宽度/同居中，
+   固定宽度 + text-align 让 ▶/▼ 切换时行高与缩进不跳动。 */
+.tree-arrow, .file-arrow {
+  flex: 0 0 auto;
+  display: inline-block;
+  width: 14px;
+  font-size: 12px;
+  line-height: 1;
+  text-align: center;
+  color: #8b949e;
+  cursor: pointer;
+  user-select: none;
+}
+.tree-arrow:hover, .file-arrow:hover { color: #58a6ff; }
 .tree-label { font-weight: 500; }
 .tree-settings {
   flex: 0 0 auto; margin-left: auto; padding: 1px 4px;
@@ -1329,8 +1341,7 @@ body.mode-files #new-conversation { display: none; }
 .file-row:hover { background: #1f2937; }
 .file-row.selected { background: rgba(31, 111, 235, .22); }
 .file-row-dir .file-name { font-weight: 600; }
-.file-arrow { flex: 0 0 auto; width: 12px; color: #8b949e; font-size: 10px; user-select: none; }
-.file-arrow:hover { color: #58a6ff; }
+/* 票 #491 AC-6：.file-arrow 已并入上方 .tree-arrow, .file-arrow 统一规则。 */
 .file-icon { flex: 0 0 auto; font-size: 12px; }
 .file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .file-size { flex: 0 0 auto; color: #6e7681; font-size: 10px; }
@@ -1704,6 +1715,20 @@ body.mode-reports #file-upload-btn { display: none; }
   background: #30363d; pointer-events: none;
 }
 .active-agent-guide-skeleton { opacity: 0.55; }
+/* 票 #491 AC-1/2/3：统一树引导线的两个新构件 ——
+   每个子行在最后一根竖线列画 10px 横向 ├（.tree-guide-elbow）；
+   depth=1 行（tree-files / tree-assistant / 弹窗根会话）在项目分支列
+   （treeRowPadding(0)=12px）补一段通高竖段（.tree-guide-root）连回项目行。 */
+.tree-files, .tree-assistant { position: relative; }
+.tree-guide-root {
+  position: absolute; top: 0; bottom: 0; width: 1px;
+  background: #30363d; pointer-events: none;
+}
+.tree-guide-elbow {
+  position: absolute; top: 50%; width: 10px; height: 1px;
+  background: #30363d; pointer-events: none;
+}
+.tree-guide-elbow-skeleton { opacity: 0.55; }
 .active-agent-node-name { color: #c9d1d9; flex: 0 0 auto; }
 /* 仅作结构骨架的祖先节点（AC-2）：变淡、无状态圆点、不参与点击。 */
 .active-agent-node-skeleton { opacity: 0.55; }

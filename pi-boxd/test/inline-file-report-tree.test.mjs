@@ -438,7 +438,7 @@ test("AC-2：操作按钮常显，不做 :hover 才显现的门控（CSS）", ()
 
 // ── AC-6 ──────────────────────────────────────────────────────────────────────
 
-test("AC-6：文件树引导线 —— 数量 = 深度-1、列位 28 + 16*i（复用 .active-agent-guide）", () => {
+test("AC-6：文件树引导线 —— 数量 = 深度-1、列位 28 + 16*i（复用 .active-agent-guide；#491 AC-4：根行子项从层级 2 起）", () => {
   const { runtime, fb } = makeFileRuntime();
   const root = makeNode("div");
   runtime.renderFileTreeInline(root, fb, "demo");
@@ -446,14 +446,17 @@ test("AC-6：文件树引导线 —— 数量 = 深度-1、列位 28 + 16*i（�
   const srcRow = rows.find((n) => n.dataset.path === "src");
   const appRow = rows.find((n) => n.dataset.path === "src/app.js");
   const readmeRow = rows.find((n) => n.dataset.path === "README.md");
-  // 与 Agent 树同构：根行（depth=1）不画自己的线，子项数量 = 深度-1。
-  assert.equal(guidesOf(srcRow).length, 0, "depth=1（根层条目）不画线");
-  assert.equal(guidesOf(readmeRow).length, 0, "depth=1 文件同样不画线");
-  assert.deepEqual(guidesOf(appRow).map((g) => g.style.left), ["28px"], "depth=2：一段根列引导线（列位 28px）");
-  assert.equal(srcRow.style.paddingLeft, "28px", "depth=1 缩进 28px");
-  assert.equal(appRow.style.paddingLeft, "44px", "depth=2 缩进 44px");
+  // 票 #491 AC-4 等同改写（不变式不变：竖线数量 = 深度-1、列位 28 + 16*i，
+  // 仅深度基准改为相对 `🗄️ 文件` 根行）：根行自身占层级 1（28px，tree.js 渲染），
+  // 根目录直接子项从层级 2（44px）起，不再与根行同列。
+  assert.equal(guidesOf(srcRow).length, 1, "层级 2（根行直接子项）画 1 段根列引导线");
+  assert.deepEqual(guidesOf(srcRow).map((g) => g.style.left), ["28px"], "层级 2：根列 28px，与 `🗄️ 文件` 根行缩进对齐");
+  assert.deepEqual(guidesOf(readmeRow).map((g) => g.style.left), ["28px"], "层级 2 文件同样一段根列线");
+  assert.deepEqual(guidesOf(appRow).map((g) => g.style.left), ["28px", "44px"], "层级 3：根列 + src 列两段");
+  assert.equal(srcRow.style.paddingLeft, "44px", "层级 2 缩进 44px（相对根行起算）");
+  assert.equal(appRow.style.paddingLeft, "60px", "层级 3 缩进 60px");
 
-  // 再加一层：depth=3 时应为 28px + 44px 两段、缩进 60px。
+  // 再加一层：层级 4 时应为 28/44/60px 三段、缩进 76px。
   fb.dirs.set("src/app", { loaded: true, loading: false, error: null, truncated: false, items: [
     { name: "deep.js", path: "src/app/deep.js", type: "file", size: 10, mtime: null, birthtime: null },
   ] });
@@ -465,8 +468,8 @@ test("AC-6：文件树引导线 —— 数量 = 深度-1、列位 28 + 16*i（�
   const root2 = makeNode("div");
   runtime.renderFileTreeInline(root2, fb, "demo");
   const deepRow = root2.children.find((n) => n.dataset.path === "src/app/deep.js");
-  assert.deepEqual(guidesOf(deepRow).map((g) => g.style.left), ["28px", "44px"], "depth=3：两段线");
-  assert.equal(deepRow.style.paddingLeft, "60px", "depth=3 缩进 60px");
+  assert.deepEqual(guidesOf(deepRow).map((g) => g.style.left), ["28px", "44px", "60px"], "层级 4：三段线");
+  assert.equal(deepRow.style.paddingLeft, "76px", "层级 4 缩进 76px");
   // 线样式复用 #371/#442 的 .active-agent-guide；行锚点 position:relative。
   assert.match(css, /\.active-agent-guide\s*\{[^}]*position:\s*absolute[^}]*width:\s*1px[^}]*background:\s*#30363d/s);
   assert.match(css, /\.file-row\s*\{[^}]*position:\s*relative/s, ".file-row 是引导线的定位锚点");

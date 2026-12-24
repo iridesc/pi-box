@@ -320,19 +320,39 @@ function scheduleTreeRepaint() {
 const FILE_TREE_INDENT = 16;
 const FILE_TREE_ROOT_PAD = 28;
 
-/** 树行缩进：depth=1（根层）28px，逐级 +16px — Agent 树 / 文件树 / 报告树共用。 */
+/** 树行缩进（票 #491 AC-1：三棵树共用的唯一列位公式）：depth=1（根层）28px，
+ *  逐级 +16px。depth=0 是项目分支列（28-16=12px）：tree-files / tree-assistant /
+ *  弹窗根会话行经该列的竖段+横段连回项目行（AC-3/AC-5）。 */
 export function treeRowPadding(depth) {
   return FILE_TREE_ROOT_PAD + (depth - 1) * FILE_TREE_INDENT;
 }
 
-/** 树行层级引导线：复用 #371/#442 的 .active-agent-guide 线样式，
- *  每个祖先一段 1px 竖线，列位按 16px 步长（根列 28px 对齐本树缩进），绝对定位不占布局。 */
-export function appendTreeGuides(row, depth) {
+/** 树行层级引导线（票 #491：项目 Agent 树 / 内联文件树 / 活跃会话弹窗共用这一套）：
+ *  - depth≥2：每个祖先一段 1px 竖线（.active-agent-guide，复用 #371 线参数），
+ *    列位 = treeRowPadding(祖先层级)，与该行内容缩进对齐；
+ *  - 每个子行在最后一根竖线列画一段 10px 横线（.tree-guide-elbow，├─ 的横，
+ *    接在竖线上指向行内容，AC-2）；depth=1 时横线起点 = 项目分支列；
+ *  - depth=1（tree-files / tree-assistant / 弹窗根会话行）额外在项目分支列
+ *    treeRowPadding(0)=12px 画一段通高竖段（.tree-guide-root），
+ *    使项目行 → 子树根不断线（AC-3）；
+ *  - guideStates（仅活跃会话弹窗）：长度 depth-1 的 "live"/"skeleton" 数组，
+ *    骨架祖先的竖段与横线淡化（AC-5）。 */
+export function appendTreeGuides(row, depth, guideStates = null) {
   for (let i = 0; i < depth - 1; i += 1) {
-    const line = el("span", "active-agent-guide");
-    line.style.left = `${FILE_TREE_ROOT_PAD + i * FILE_TREE_INDENT}px`;
+    const skeleton = guideStates?.[i] === "skeleton";
+    const line = el("span", `active-agent-guide${skeleton ? " active-agent-guide-skeleton" : ""}`);
+    line.style.left = `${treeRowPadding(i + 1)}px`;
     row.appendChild(line);
   }
+  if (depth === 1) {
+    const stub = el("span", "tree-guide-root");
+    stub.style.left = `${treeRowPadding(0)}px`;
+    row.appendChild(stub);
+  }
+  const elbowSkeleton = guideStates?.[depth - 2] === "skeleton";
+  const elbow = el("span", `tree-guide-elbow${elbowSkeleton ? " tree-guide-elbow-skeleton" : ""}`);
+  elbow.style.left = `${treeRowPadding(depth - 1)}px`;
+  row.appendChild(elbow);
   return row;
 }
 
@@ -406,10 +426,12 @@ export function toggleInlineFileTree(project) {
 export function renderFileTreeInline(host, fb, project) {
   if (!fb || fb.project !== project) return;
   if (fb.notice) host.appendChild(el("div", fb.noticeError ? "file-notice err" : "file-notice", fb.notice));
+  // 票 #491 AC-4：`🗄️ 文件` 根行（tree.js 渲染）占层级 1（28px），
+  // 根目录直接子项从层级 2（44px）起——不再与根行同列。
   if (fb.edit?.type === "mkdir" && fb.edit.dir === "") {
-    host.appendChild(mkdirInputRow(fb, "", 1));
+    host.appendChild(mkdirInputRow(fb, "", 2));
   }
-  appendFileRows(host, fb, "", 1);
+  appendFileRows(host, fb, "", 2);
 }
 
 /** 选中文件 / 目录的元信息面板（第二栏 #session-list）。 */
@@ -663,7 +685,8 @@ function appendFileRows(container, fb, rel, depth) {
     appendTreeGuides(row, depth);
     if (!isDir && fb.selected === item.path) row.classList.add("selected");
     if (isDir && fb.currentDir === item.path) row.classList.add("file-row-current");
-    row.appendChild(el("span", "file-arrow", isDir ? (open ? "▼" : "▶") : ""));
+    // 票 #491 AC-7：文件行不留空箭头占位，对齐由引导线承担。
+    if (isDir) row.appendChild(el("span", "file-arrow", open ? "▼" : "▶"));
     row.appendChild(el("span", "file-icon", fileIcon(item)));
 
     const renaming = fb.edit?.type === "rename" && fb.edit.path === item.path;
@@ -723,7 +746,7 @@ function mkdirInputRow(fb, dir, depth) {
   const row = el("div", "file-row file-row-mkdir");
   row.style.paddingLeft = `${treeRowPadding(depth)}px`;
   appendTreeGuides(row, depth);
-  row.appendChild(el("span", "file-arrow", ""));
+  // 票 #491 AC-7：新建文件夹行不可展开，不留空箭头占位。
   row.appendChild(el("span", "file-icon", "📁"));
   const input = inlineFileInput(fb, {
     value: "",
