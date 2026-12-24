@@ -18,6 +18,7 @@ import { backupsRoutes } from "./routes-backups.mjs";
 import { maintenanceRoutes } from "./routes-maintenance.mjs";
 import { conversationDeleteRoute } from "./routes-conversation-delete.mjs";
 import { systemRoute } from "./routes-system.mjs";
+import { mcpEndpointRoutes } from "./mcp-server.mjs";
 
 export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
   // 生产环境由 index.mjs 传入运行时代理（系统维护会在同进程内重建 Harness，代理始终指向新实例）；
@@ -47,6 +48,9 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
     ...maintenanceRoutes(deps),
     ...conversationDeleteRoute(deps),
     ...systemRoute(deps),
+    // 票 #504：/mcp Streamable HTTP 端点。自带 MCP token 认证，
+    // installSessionAuth 对本路径豁免（见 index.mjs 的 exempt 组合）。
+    ...mcpEndpointRoutes(deps),
   })));
 }
 

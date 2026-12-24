@@ -21,7 +21,7 @@ assert.ok(!process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd"));
 
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 
-// 拆分前冻结的 82 个路由键（顺序即注册顺序）。
+// 拆分前冻结的 82 个路由键（顺序即注册顺序）+ 票 #504 新增的 /mcp（追加在末尾）。
 const EXPECTED_ORDER = [
   "/favicon.svg", "/api/conversation", "/api/snapshot-stats", "/api/mcp-stats",
   "/api/context", "/api/prompt", "/api/compact", "/api/send",
@@ -52,16 +52,17 @@ const EXPECTED_ORDER = [
   "/api/maintenance/status", "/api/maintenance/config", "/api/maintenance/logs",
   "/api/maintenance/database", "/api/maintenance/orphans",
   "/api/conversation/delete", "/api/system",
+  "/mcp",
 ];
 
-test("路由键数量与注册顺序与拆分前完全一致（82 个）", () => {
+test("路由键数量与注册顺序与拆分前完全一致（82 个 + #504 的 /mcp）", () => {
   const routes = buildExtraRoutes(
     { conversation: async () => undefined, snapshot: async () => undefined },
     {},
     {},
   );
   const keys = Object.keys(routes);
-  assert.equal(keys.length, 82);
+  assert.equal(keys.length, 83);
   assert.deepEqual(keys, EXPECTED_ORDER);
   for (const [path, route] of Object.entries(routes)) {
     assert.equal(typeof route.handler, "function", `${path} 缺少 handler`);

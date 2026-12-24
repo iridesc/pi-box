@@ -1,0 +1,399 @@
+// /mcp Streamable HTTP MCP server 端点（票 #504）。
+//
+// 服务端 JSON-RPC 2.0 分发：initialize / tools/list / tools/call（+ ping 与通知）。
+// @earendil-works/pi-mcp 只有客户端没有 server 端实现，这里自建（issue #504 备注）。
+//
+// Streamable HTTP 语义取舍：
+// - 不提供 SSE 流（GET /mcp → 405，规范允许 server 不支持流时这样回）；
+//   响应一律 application/json；
+// - session：initialize 响应下发 Mcp-Session-Id，后续请求必须携带且有效，
+//   DELETE 清理 session（AC-8 的「至少 DELETE 能正确清理」口径）。
+//
+// 认证：独立 MCP token（Authorization: Bearer），与 cookie 会话无关（AC-4）。
+// 路由经 routes.mjs 装配后位于 installSessionAuth 内侧，但 /mcp 路径被
+// isMcpEndpointRequest 豁免（AC-2），由本模块自己校验 token。
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { authenticateMcpToken, mcpTokensFile } from "./mcp-tokens.mjs";
+import { listProjects } from "./project-list.mjs";
+import { queryConversationSummaries } from "./box-snapshot.mjs";
+import { loadConversationDetail } from "./conversation-detail-read.mjs";
+import { setConversationMeta } from "./conversation-meta.mjs";
+import { listSchedules } from "./schedules.mjs";
+import { listGroups, listReports, readReport } from "./reports.mjs";
+
+// 协议版本协商：客户端版本在支持列表内就原样回显，否则回最新支持版本。
+const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"];
+const LATEST_PROTOCOL_VERSION = "2025-06-18";
+
+const SESSION_HEADER = "mcp-session-id";
+// session 闲置过期：MCP 客户端断线后未必发 DELETE，没有过期就会一直泄漏 Map 条目。
+const SESSION_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
+// 请求体上限：send_message 的正文允许较大，4MB 足够；超过直接 413，不浪费内存。
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+
+// ---------- 工具定义（AC-6：只含这 7 个，无文件读写/改配/删除类） ----------
+
+const TOOL_DEFINITIONS = [
+  {
+    name: "list_projects",
+    description: "列出 pi-box 中的全部项目（业务项目 + 元项目 meta）。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "list_conversations",
+    description: "列出会话摘要（可按项目过滤，游标分页）。返回 { conversations, nextCursor, total }。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名；缺省列出全部项目的会话" },
+        cursor: { type: "string", description: "上一页返回的 nextCursor" },
+        limit: { type: "integer", minimum: 1, maximum: 500 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_conversation",
+    description: "读取一个会话的详情（尾部窗口 / before 向更早翻页 / after 向更新增量）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        conversationId: { type: ["integer", "string"], description: "会话 id" },
+        before: { type: "integer", minimum: 0, description: "读取该条目 id 之前的一批" },
+        after: { type: "integer", minimum: 0, description: "读取该条目 id 之后的新增" },
+      },
+      required: ["conversationId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "send_message",
+    description: "向会话提交一条消息（异步：返回 submissionId，不等待生成完成）。whenBusy=steer 为插话引导。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        conversationId: { type: ["integer", "string"] },
+        content: { type: "string", description: "消息正文（不能为空）" },
+        whenBusy: { type: "string", enum: ["followUp", "steer"], description: "会话忙碌时的处理方式，缺省 followUp" },
+      },
+      required: ["conversationId", "content"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_schedules",
+    description: "列出某项目的定时任务与运行记录。返回 { schedules, runs }。",
+    inputSchema: {
+      type: "object",
+      properties: { project: { type: "string" } },
+      required: ["project"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_reports",
+    description: "列出报告：带 slug 返回该组内报告（{ group, reports }），不带返回全部报告组（{ groups }）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string" },
+        slug: { type: "string", description: "报告组 slug；缺省列出全部组" },
+      },
+      required: ["project"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "read_report",
+    description: "读取一份报告（含正文与前后导航）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string" },
+        slug: { type: "string", description: "报告组 slug" },
+        stamp: { type: "string", description: "报告时间戳（列表条目里的 stamp）" },
+      },
+      required: ["project", "slug", "stamp"],
+      additionalProperties: false,
+    },
+  },
+];
+
+const TOOL_BY_NAME = new Map(TOOL_DEFINITIONS.map((tool) => [tool.name, tool]));
+
+function requireString(args, key) {
+  const value = args?.[key];
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`缺少必填参数 ${key}（string）`);
+  }
+  return value.trim();
+}
+
+function requireId(args) {
+  const id = Number(args?.conversationId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("conversationId 无效");
+  return id;
+}
+
+function optionalCursor(value) {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+/** tools/call 分发：每个工具都复用既有实现模块，不重复造轮子（AC-7）。 */
+function createToolCallers({ harness, context }) {
+  return {
+    async list_projects() {
+      return { projects: await listProjects() };
+    },
+    async list_conversations(args) {
+      const project = typeof args.project === "string" && args.project !== "" ? args.project : null;
+      const limit = args.limit !== undefined ? Number(args.limit) : undefined;
+      const cursor = typeof args.cursor === "string" && args.cursor !== "" ? args.cursor : null;
+      return queryConversationSummaries(harness, { project, cursor, ...(limit === undefined ? {} : { limit }) });
+    },
+    async get_conversation(args) {
+      const id = requireId(args);
+      const detail = await loadConversationDetail(harness, id, context, {
+        before: optionalCursor(args.before),
+        after: optionalCursor(args.after),
+      });
+      if (detail === undefined) throw new Error("会话不存在");
+      return detail;
+    },
+    async send_message(args) {
+      const id = requireId(args);
+      const text = String(args.content ?? "");
+      if (!text.trim()) throw new Error("内容为空");
+      const conversation = await harness.conversation(String(id), context);
+      if (!conversation) throw new Error("会话不存在");
+      // 与 /api/send 同口径：提交 + 引导队列等待失败不改变提交结果。
+      const submission = await conversation.submit(
+        {
+          type: "input",
+          content: text,
+          whenBusy: args.whenBusy === "steer" ? "steer" : "followUp",
+        },
+        context,
+      );
+      submission.wait(context).catch(() => {});
+      // 与 /api/send 同口径：外部经 token 提交视同人类介入；写元数据失败只记日志。
+      await harness
+        .commit((tx) => setConversationMeta(tx, id, {
+          lastActivityAt: new Date().toISOString(),
+          humanIntervened: true,
+        }), context)
+        .catch((error) => console.error(`[mcp] 写会话元数据失败：${error?.message ?? error}`));
+      return { ok: true, submissionId: String(submission.id) };
+    },
+    async list_schedules(args) {
+      return listSchedules(requireString(args, "project"));
+    },
+    async list_reports(args) {
+      const project = requireString(args, "project");
+      if (typeof args.slug === "string" && args.slug !== "") {
+        return listReports(project, args.slug.trim());
+      }
+      return { groups: await listGroups(project) };
+    },
+    async read_report(args) {
+      return readReport(
+        requireString(args, "project"),
+        requireString(args, "slug"),
+        requireString(args, "stamp"),
+      );
+    },
+  };
+}
+
+// ---------- JSON-RPC 与 HTTP 处理 ----------
+
+function rpcError(id, code, message) {
+  return { jsonrpc: "2.0", id: id ?? null, error: { code, message } };
+}
+
+function rpcResult(id, result) {
+  return { jsonrpc: "2.0", id, result };
+}
+
+/** 请求合法性（入口层严格校验）：必须是带 jsonrpc:"2.0" 与 string method 的对象。 */
+function isValidRequest(message) {
+  return (
+    message !== null &&
+    typeof message === "object" &&
+    !Array.isArray(message) &&
+    message.jsonrpc === "2.0" &&
+    typeof message.method === "string"
+  );
+}
+
+function sendJson(res, status, payload, headers = {}) {
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers });
+  res.end(JSON.stringify(payload));
+}
+
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) {
+      throw Object.assign(new Error("请求体超过上限"), { status: 413 });
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** /mcp 路径判定：installSessionAuth 的 exempt 回调与测试共用这一个口径。
+ * 用固定 base 解析（不信任 Host），与 auth.mjs 同一纪律。 */
+export function isMcpEndpointRequest(req) {
+  return new URL(req.url, "http://auth.local").pathname === "/mcp";
+}
+
+/**
+ * 构造 /mcp 路由表（交给 routes.mjs 装配）。
+ * harness / context / tokensFile 可注入（测试隔离）；缺省 token 文件在 DATA_DIR。
+ */
+export function mcpEndpointRoutes({ harness, context, tokensFile = mcpTokensFile() } = {}) {
+  const callers = createToolCallers({ harness, context });
+  // sessionId → { lastSeenAt }。仅进程内存：重启后客户端重新 initialize 即可。
+  const sessions = new Map();
+
+  function sweepIdleSessions(now) {
+    for (const [id, session] of sessions) {
+      if (now - session.lastSeenAt > SESSION_IDLE_TTL_MS) sessions.delete(id);
+    }
+  }
+
+  async function handleToolCall(message) {
+    const params = message.params;
+    const name = params?.name;
+    if (!TOOL_BY_NAME.has(name)) {
+      return rpcError(message.id, -32602, `未知工具：${String(name)}`);
+    }
+    try {
+      const payload = await callers[name](params.arguments ?? {});
+      return rpcResult(message.id, { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] });
+    } catch (error) {
+      // 工具执行失败是协议内的正常结果（isError），不是 HTTP/JSON-RPC 错误。
+      return rpcResult(message.id, {
+        content: [{ type: "text", text: String(error?.message ?? error) }],
+        isError: true,
+      });
+    }
+  }
+
+  function handleInitialize(params) {
+    const requested = params?.protocolVersion;
+    return {
+      protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : LATEST_PROTOCOL_VERSION,
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: "pi-box", version: pkg.version },
+    };
+  }
+
+  /** 处理一条 JSON-RPC 请求（有 id）；通知在调用方分流。 */
+  async function dispatch(message) {
+    switch (message.method) {
+      case "initialize":
+        return rpcResult(message.id, handleInitialize(message.params));
+      case "ping":
+        return rpcResult(message.id, {});
+      case "tools/list":
+        return rpcResult(message.id, { tools: TOOL_DEFINITIONS });
+      case "tools/call":
+        return handleToolCall(message);
+      default:
+        return rpcError(message.id, -32601, `方法不存在：${message.method}`);
+    }
+  }
+
+  async function handlePost(req, res) {
+    let raw;
+    try {
+      raw = await readBody(req);
+    } catch (error) {
+      return sendJson(res, error.status ?? 500, { error: error.message });
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      // JSON-RPC 解析错误：200 + id:null 的 error（响应可被客户端正常解析）。
+      return sendJson(res, 200, rpcError(null, -32700, "Parse error"));
+    }
+    const batch = Array.isArray(parsed);
+    const messages = batch ? parsed : [parsed];
+
+    const now = Date.now();
+    sweepIdleSessions(now);
+    const hasInitialize = messages.some((message) => isValidRequest(message) && message.method === "initialize");
+    // initialize 不需要已有 session（每次下发新的）；其余请求必须带有效 session。
+    let newSessionId = null;
+    if (hasInitialize) {
+      newSessionId = randomUUID();
+    } else {
+      const sessionId = req.headers[SESSION_HEADER];
+      if (typeof sessionId !== "string" || sessionId === "") {
+        return sendJson(res, 400, { error: "missing_session_id" });
+      }
+      if (!sessions.has(sessionId)) {
+        return sendJson(res, 404, { error: "unknown_session" });
+      }
+      sessions.get(sessionId).lastSeenAt = now;
+    }
+
+    const responses = [];
+    for (const message of messages) {
+      if (!isValidRequest(message)) {
+        responses.push(rpcError(message?.id ?? null, -32600, "Invalid Request"));
+        continue;
+      }
+      if (message.id === undefined) {
+        // 通知（notifications/initialized、notifications/cancelled 等）：不回响应。
+        // 未知通知也按规范忽略。
+        continue;
+      }
+      responses.push(await dispatch(message));
+    }
+
+    if (responses.length === 0) {
+      res.writeHead(202, { "Cache-Control": "no-store" });
+      return res.end();
+    }
+    const headers = {};
+    if (newSessionId !== null) {
+      sessions.set(newSessionId, { lastSeenAt: now });
+      headers[SESSION_HEADER] = newSessionId;
+    }
+    return sendJson(res, 200, batch ? responses : responses[0], headers);
+  }
+
+  async function handler(req, res) {
+    // 认证在一切分流之前：401 响应不带 WWW-Authenticate（AC-3）。
+    const record = await authenticateMcpToken(req.headers.authorization, tokensFile);
+    if (!record) return sendJson(res, 401, { error: "unauthorized" });
+
+    if (req.method === "GET") {
+      // 不提供 SSE 流：按 Streamable HTTP 语义回 405。
+      return sendJson(res, 405, { error: "sse_not_supported" }, { Allow: "POST, DELETE" });
+    }
+    if (req.method === "DELETE") {
+      const sessionId = req.headers[SESSION_HEADER];
+      if (typeof sessionId !== "string" || sessionId === "") {
+        return sendJson(res, 400, { error: "missing_session_id" });
+      }
+      if (!sessions.delete(sessionId)) return sendJson(res, 404, { error: "unknown_session" });
+      res.writeHead(200, { "Cache-Control": "no-store" });
+      return res.end();
+    }
+    if (req.method === "POST") return handlePost(req, res);
+    return sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "POST, DELETE" });
+  }
+
+  return { "/mcp": { methods: ["POST", "GET", "DELETE"], handler } };
+}
