@@ -188,7 +188,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
   return defineTool({
     name: "subagent",
     description:
-      "管理持久后台直属 Agent。action：spawn（创建并派首条消息）/ send（发消息，followUp=true 排在当前回答后）/ stop（中止当前工作）/ status（查状态）。spawn 必须声明 session（new 或 reuse）。子 Agent 的定义可以声明会话模式（sessionMode，注入在你的层级段里、直属 Agent 名单每条带声明摘要）：强制声明（new! / reuse!）与本次 session 冲突时报错；倾向声明（new / reuse）冲突时放行——你应当先看声明再决定传什么。声明只影响 spawn，不影响 send / stop / status。同一个 Agent 名下可有多个会话：用 conversation（回执/status/回流里的 #id）按会话寻址，不传则作用于当前会话（stop 不传时停止它名下全部会话及后代）。",
+      "管理持久后台直属 Agent。action：spawn（创建并派首条消息）/ send（发消息，followUp=true 排在当前回答后）/ stop（中止当前工作）/ status（查状态）。spawn 必须声明 session（new 或 reuse）。子 Agent 的定义可以声明会话模式（sessionMode，注入在你的层级段里、直属 Agent 名单每条带声明摘要）：强制声明（new! / reuse!）与本次 session 冲突时报错；倾向声明（new / reuse）冲突时放行——你应当先看声明再决定传什么。声明只影响 spawn，不影响 send / stop / status。同一个 Agent 名下可有多个会话：用 conversation（回执/status/回流里的 #id）按会话寻址，不传则作用于当前会话（stop 不传时停止它名下全部会话及后代）。spawn/send 是异步的：调用立刻返回，子 Agent 的结果会自动回流到你的会话（作为新消息），不需要也不可能在同一次工具调用里等到结果。派完活就结束本轮回复；禁止用 sleep / 自旋 / 反复 status 轮询等待（会白占一个并发槽位）。",
     parameters: obj({
       action: union([lit("spawn"), lit("send"), lit("stop"), lit("status")]),
       name: opt(str({ description: "直属 Agent 名（对应 .pi/agents/ 下你这一层的直属定义）" })),
