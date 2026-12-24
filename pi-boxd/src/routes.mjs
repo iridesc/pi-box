@@ -10,6 +10,7 @@ import { filesRoutes } from "./routes-files.mjs";
 import { settingsRoutes } from "./routes-settings.mjs";
 import { agentsRoutes } from "./routes-agents.mjs";
 import { mcpRoutes } from "./routes-mcp.mjs";
+import { mcpTokensRoutes } from "./routes-mcp-tokens.mjs";
 import { skillsRoutes } from "./routes-skills.mjs";
 import { preferencesRoutes } from "./routes-preferences.mjs";
 import { reportsRoutes } from "./routes-reports.mjs";
@@ -40,6 +41,8 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
     ...settingsRoutes(deps),
     ...agentsRoutes(deps),
     ...mcpRoutes(deps),
+    // 票 #505：/api/mcp-tokens CRUD（受 cookie 认证保护，与 #504 的 /mcp 共用存储）。
+    ...mcpTokensRoutes(deps),
     ...skillsRoutes(deps),
     ...preferencesRoutes(deps),
     ...reportsRoutes(deps),

@@ -38,6 +38,7 @@ export const FRONTEND_SCRIPT_FILES = [
   "js/format-bytes.js",
   "js/mcp-drawer.js",
   "js/mcp-picker.js",
+  "js/mcp-tokens-drawer.js",
   "js/model-source-form.js",
   "js/notifications.js",
   "js/panel-collapse.js",
