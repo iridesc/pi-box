@@ -10,16 +10,59 @@ Agent，会话、定时任务与配置在容器重启后原样恢复，不依赖
 
 ## 能力地图
 
-| 能力 | 能干什么 |
-|---|---|
-| 多项目 | `/workspace` 下每个目录一个项目，项目之间数据与 Agent 完全隔离 |
-| 助理与多级 Agent | 项目助理通过 `subagent` 工具派发给直属 Agent，Agent 还能再带自己的直属 Agent（层级由目录结构决定） |
-| 持久会话 | 会话、派发与回流全部落 Durable SQLite，容器重启后恢复，运行状态按会话可见 |
-| 项目定时任务 | 内置调度器按 cron/每天/每周/每月触发，纯命令、纯模型或「命令 + 模型」三段组合，不依赖 Linux cron |
-| MCP 接入 | 任意 MCP 服务（stdio / Streamable HTTP）按 server 接入助理或 Agent，pi-box 不内置具体服务 |
-| Skill | 按需加载的专项说明：只登记名字与路径，模型判定匹配时才读正文，不占上下文 |
-| 文件浏览 | 项目文件树、代码高亮预览、Markdown 渲染、图片/PDF/音视频内联、上传下载 |
-| 多来源模型 | OpenAI / Anthropic / Gemini 等内置来源 + Ollama / vLLM 等自建来源，统一在设置面板管理 |
+底层基于 **pi-durable**（持久执行内核）：所有状态**提交后才对外可见**，进程中途崩溃后重开能**接着上次断点继续干**，容器重启后会话、定时任务与配置**原样恢复**。
+
+**多项目与 Skill**
+
+- 多项目：`/workspace` 下每个目录一个项目，项目之间数据与 Agent 完全隔离；
+- Skill：按需加载的专项说明——只登记名字与路径，模型判定匹配时才读正文，不占上下文。
+
+**稳定性与持久化**
+
+- 会话、派发、任务全部落 Durable SQLite（`pi-durable`）：提交后才对外可见，进程中途崩了重开能接着干（未完成的模型请求按失败重试）；
+- 容器重启后会话/定时任务/配置原样恢复，`harness.resume()` 接着跑上次遗留的持久任务；
+- 定时任务带 `abandonOnRestart`：重启时中断不重跑，避免有副作用的命令重复执行；
+- 会话级故障隔离：出问题的会话被降级隔离、不拖累其他会话，自动重试与看门狗兜底（卡死的工具会被判定失败并释放并发额度）。
+
+**多级 Agent 与继承**
+
+- 项目助理 + 多级直属 Agent（层级由 Agent 路径决定），层级与定义存 durable 数据库，每次编辑留 revision 可回滚；
+- 遗传提示词（heredity）：沿 Agent 树「外 → 内」继承（系统 → 项目根 → 祖先链 → 自己），改一处对整棵子树生效，兄弟分支与祖先看不到——这是继承链，不是提示词副本；
+- 派发会话模式（`sessionMode`）：可控制复用 / 新建，`!` 后缀是强制声明（冲突直接报错）；
+- 分子 Agent 分叉：多会话、避免同名冲突、递归终止（`abort_conversation` 按会话树后序终止）。
+
+**MCP（客户端 + 服务端 + 管理）**
+
+- 作为 MCP 客户端：任意 stdio / Streamable HTTP MCP server 按 server 接入，`mcps` / `mcpTools` 按角色收窄，server 级 / per-tool 级输出上限，连不上可见且自愈；
+- 作为 MCP 服务端：`/mcp` 端点（Streamable HTTP）+「🔑 MCP Token」管理（明文只出现一次、只存 sha256），调用审计落 `mcp-audit.log`；
+- 自己的 Agent 可进程内直连自己的 MCP（`url: "internal://pi-box"`，不握手不校验 token）；
+- 平台自己也能通过 MCP 被管理：列项目、列会话 / 读会话、发消息、列定时任务、列报告 / 读报告、活跃会话树、会话树、终止会话——共 10 个工具。
+
+**模型与上下文**
+
+- 提供商（provider）与模型两层：OpenAI / Anthropic / Gemini 等内置来源 + Ollama / vLLM 等自建来源，模型级能力（推理 / 图片 / 上下文 / 输出上限），API Key 可用 `$ENV` 引用密钥；
+- 模型并发上限 + FIFO 排队 + 并发额度；
+- 自动压缩（默认开启：阈值 90 / 后台起点 80 / 保留比例 30），保留量按模型窗口比例算；
+- 思考等级（`off … max`，模型级默认 + Agent 级覆盖）；
+- Provider 级重试（指数退避 + 抖动）；
+- 引导队列与合并引导（steer）、上下文占用可视化。
+
+**定时任务**
+
+- cron / 间隔 / 每天 / 工作日 / 每周 / 每月 / 仅一次；纯命令 / 纯模型 / 命令 + 模型组合，不依赖 Linux cron；运行锁、跳过退出码、并发策略 skip / queue。
+
+**报告与文件**
+
+- 报告组 + 公开报告（`report_publish`，content 可以是项目内文件路径；公开链接免登录 + 私有链接）；
+- 文件浏览：列目录 / 文本 + 代码预览 / Markdown 渲染 / 图片 PDF 音视频内联 / 上传下载 / Range 拖动进度，文件树在左栏内联展开；
+- 会话附件落 `.pi-box/uploads/`；
+- 大图处理：长条图切块 15% 重叠 / 等比缩放，边长阈值 1568 可配。
+
+**运维与界面**
+
+- 会话库在线备份（🧰 系统维护 → 💾 备份，不打断服务）、日志 / 数据库保留策略、统一维护时间点与维护窗口；
+- 会话树 + 活跃会话弹窗 + 未读 / 完成提醒；
+- 登录页 + 服务端会话 cookie 认证、品牌自定义（标签页标题 / 图标）、页头「关于」弹窗（版本 commit sha）。
 
 ![主界面：项目树 + 会话列表 + 派发与回流对话](docs/images/01-overview.png)
 
@@ -51,12 +94,12 @@ Agent，会话、定时任务与配置在容器重启后原样恢复，不依赖
 
 ```mermaid
 flowchart TD
-  P["项目目录（/workspace 下）"] --> A["项目助理 assistant.md"]
-  A -->|subagent 派发| G["直属 Agent agents/*.md"]
-  G -->|可再派发| C["更深层 Agent agents/上级/*.md"]
+  P["项目目录（/workspace 下）"] --> A["项目助理（durable 数据库中的 Agent 定义）"]
+  A -->|subagent 派发| G["直属 Agent（durable 数据库中的 Agent 定义）"]
+  G -->|可再派发| C["更深层 Agent（durable 数据库中的 Agent 定义）"]
   A --> S["会话（Durable SQLite）"]
   G --> S
-  T["项目定时任务 schedules.json"] -->|到点提交| A
+  T["项目定时任务（durable 文档）"] -->|到点提交| A
   P --> F["项目文件 / 项目 Skill"]
   D[("agent-home/.pi-boxd")] -.持久化.-> S
 ```
@@ -84,7 +127,7 @@ flowchart TD
 - [快速开始（架构与启动）](docs/guide/quickstart.md) · [模型配置](docs/guide/model-providers.md) · [MCP 与外部服务](docs/guide/mcp.md)
 - [项目与 Agent](docs/guide/projects-agents.md) · [Skill 管理](docs/guide/skills.md) · [项目定时任务](docs/guide/schedules.md)
 - [项目文件浏览](docs/guide/file-browser.md) · [元项目](docs/guide/meta-project.md) · [系统维护](docs/guide/data-cleanup.md)
-- [运维操作（备份 / 环境变量 / 安全）](docs/guide/operations.md) · [大图处理](docs/guide/image-handling.md) · [品牌自定义](docs/guide/branding.md)
+- [运维操作（备份 / 环境变量 / 安全）](docs/guide/operations.md) · [大图处理](docs/guide/image-handling.md) · [品牌自定义](docs/guide/branding.md) · [UI 组件规范](docs/guide/ui-components.md)
 
 界面一览：
 
@@ -98,7 +141,7 @@ flowchart TD
 
 - [架构说明 docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [变更日志 docs/CHANGELOG.md](docs/CHANGELOG.md)
-- [架构决策记录 docs/adr/](docs/adr/)（含数据目录访问策略、Agent 层级等 17 篇）
+- [架构决策记录 docs/adr/](docs/adr/)（含数据目录访问策略、Agent 层级等 32 篇）
 
 本地开发与验证请使用受支持的隔离入口 `node scripts/dev-sandbox.mjs`，
 详见[运维操作 · 隔离实例](docs/guide/operations.md)。
