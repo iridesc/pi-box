@@ -10,7 +10,7 @@
 // watchdog 阈值用环境变量压到毫秒级；不碰生产 /home/agent/.pi-boxd、不监听端口。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile, access } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -45,7 +45,8 @@ const { deriveAgentStatus } = await import("../src/box-snapshot.mjs");
 const { toolWatchdogOf } = await import("../src/tool-watchdog-handle.mjs");
 const { releaseScheduleLockForConversation } = await import("../src/tool-watchdog.mjs");
 const { setConversationMeta } = await import("../src/extension.mjs");
-const { scheduleLogDir } = await import("../src/schedule-log.mjs");
+const { ScheduleStores, updateFamilyDoc } = await import("../src/config-docs.mjs");
+const { readScheduleLock } = await import("../src/schedule-lock.mjs");
 
 await saveConfig({
   version: 4,
@@ -154,11 +155,10 @@ test("AC-4：被判定异常的定时运行会话，其调度锁被释放（skip
   const project = "wdproj";
   const scheduleId = "sched-1";
   const occurrenceId = "occ-9";
-  const lockDir = scheduleLogDir(project, scheduleId);
-  await mkdir(lockDir, { recursive: true });
-  const lockPath = join(lockDir, ".lock");
-  const token = `999999 ${Date.now()} ${occurrenceId}`;
-  await writeFile(lockPath, `${token}\n`, "utf8");
+  // 在 durable 文档里写入一轮未释放的锁（票 #529：锁住 ScheduleStores.locks 字段）。
+  await updateFamilyDoc(ScheduleStores, project, { version: 1, schedules: [], runs: [], locks: {} }, (draft) => {
+    draft.locks = { [scheduleId]: { occurrenceId, lockToken: `999999 ${Date.now()} ${occurrenceId}`, startedAt: new Date().toISOString() } };
+  });
 
   const conv = await newConversation();
   await harness.commit(async (tx) => {
@@ -174,7 +174,7 @@ test("AC-4：被判定异常的定时运行会话，其调度锁被释放（skip
   // 会话被判定异常并执行动作后（scanOnce 的动作路径），调度锁按 occurrence 释放。
   const target = await releaseScheduleLockForConversation(harness, context, conv);
   assert.deepEqual(target, { project, scheduleId, occurrenceId });
-  await assert.rejects(access(lockPath), "调度锁应已被释放（后续巡检不再 skipped-running）");
+  assert.equal(await readScheduleLock({ project, scheduleId }), null, "调度锁应已被释放（后续巡检不再 skipped-running）");
 
   // 非定时会话没有调度锁目标：空操作、返回 null。
   const plain = await newConversation();

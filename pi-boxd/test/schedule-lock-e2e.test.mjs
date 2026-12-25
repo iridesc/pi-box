@@ -1,11 +1,12 @@
-// 集成验证（票 #38）：运行锁覆盖整轮（command→llm→finish）+ 持有者令牌。
+// 集成验证（票 #38，锁介质票 #529 迁 durable 文档）：运行锁覆盖整轮
+// （command→llm→finish）+ 持有者令牌；锁的单一事实来源是 ScheduleStores.locks。
 // 真实 durable harness + faux 模型驱动 triggerSchedule：
 //   AC-1 command+llm 任务在 llm 阶段期间，第二轮 occurrence 记 skipped-running；终态后下一轮能正常执行。
 //   AC-2 纯 LLM 任务同样参与锁：运行期间第二轮记 skipped-running。
 //   AC-4 锁在所有终态出口释放：finish 完成、命令失败且 onCommandFailure=skip、无 LLM 段、任务 abort。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -30,6 +31,7 @@ const { createProjectConversation, ensureProjectConversation } = await import(".
 
 const { loadScheduleStore, triggerSchedule, upsertSchedule } = await import("../src/schedules.mjs");
 const { scheduleLogDir } = await import("../src/schedule-log.mjs");
+const { readScheduleLock } = await import("../src/schedule-lock.mjs");
 const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
 
 await initProvider();
@@ -80,12 +82,9 @@ async function waitFor(predicate, label, { timeout = 90_000, interval = 150 } = 
   throw new Error(`等待超时：${label}`);
 }
 
-function lockPath(project, scheduleId) {
-  return join(scheduleLogDir(project, scheduleId), ".lock");
-}
-
+// 锁的观测面：durable 文档 ScheduleStores.locks 字段（票 #529）。
 async function lockExists(project, scheduleId) {
-  return stat(lockPath(project, scheduleId)).then(() => true).catch(() => false);
+  return (await readScheduleLock({ project, scheduleId })) !== null;
 }
 
 /** 该任务日志目录里所有 .log 的合并文本（latest.log 是软链，内容重复无妨）。 */

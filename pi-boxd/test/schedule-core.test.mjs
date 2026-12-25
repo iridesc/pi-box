@@ -12,8 +12,15 @@ process.env.PI_BOX_WORKSPACE = root;
 process.env.PI_BOX_PROJECTS_DIR = root;
 
 const { runCommand } = await import("../src/exec.mjs");
-const { openRunLog, logLine, acquireScheduleLock, releaseScheduleLock, markOccurrence, pruneScheduleLogs, readLogTail, scheduleLogDir } =
+const { openRunLog, logLine, markOccurrence, pruneScheduleLogs, readLogTail, scheduleLogDir } =
   await import("../src/schedule-log.mjs");
+const {
+  acquireScheduleLockInDraft,
+  isScheduleLockStale,
+  releaseScheduleLockForOccurrenceInDraft,
+  releaseScheduleLockInDraft,
+  scheduleStoreSeed,
+} = await import("../src/schedule-lock.mjs");
 const { validateScheduleInput, normalizeExecution, scheduleKind, latestDueRun } = await import("../src/schedules.mjs");
 
 test.after(async () => {
@@ -173,7 +180,7 @@ test("杀进程组：孙子进程不残留", async () => {
   assert.ok(state === null || state === "Z", `孙子进程 ${pid} 仍存活（最终状态 ${state ?? "不存在"}）`);
 });
 
-// ── 日志 / 锁 / 幂等 ──────────────────────────────────────────────────
+// ── 日志 / 运行锁（durable 文档字段，票 #529）/ 幂等 ──────────────────────────────
 
 test("日志写入 + latest 软链 + 尾部读取", async () => {
   const log = await openRunLog({ project: "demo", scheduleId: "sched-1", stamp: "20260101-000000" });
@@ -186,64 +193,64 @@ test("日志写入 + latest 软链 + 尾部读取", async () => {
   assert.ok(files.includes("latest.log"));
 });
 
-test("并发锁：同一任务第二次拿不到", async () => {
-  const first = await acquireScheduleLock({ project: "demo", scheduleId: "sched-lock" });
-  assert.ok(first);
-  const second = await acquireScheduleLock({ project: "demo", scheduleId: "sched-lock" });
-  assert.equal(second, null);
-  await first.release();
-  const third = await acquireScheduleLock({ project: "demo", scheduleId: "sched-lock" });
-  assert.ok(third, "释放后应能再次获取");
-  await third.release();
+// 运行锁的单一事实来源是 ScheduleStores 文档的 locks 字段：
+// 抢锁/放锁是 draft 上的纯函数，调用方（durable task / updateFamilyDoc）
+// 在同一个 commit 里应用——以下直接对 draft 断言检查-写入的原子语义。
+
+test("运行锁：同一任务持有期间第二次抢不到（skip），释放后可再抢", () => {
+  const draft = scheduleStoreSeed();
+  const first = acquireScheduleLockInDraft(draft, { scheduleId: "sched-lock", occurrenceId: "occ-1" });
+  assert.equal(first.acquired, true);
+  const second = acquireScheduleLockInDraft(draft, { scheduleId: "sched-lock", occurrenceId: "occ-2" });
+  assert.deepEqual(second, { acquired: false, token: null, blocked: true }, "skip 抢不到应记 skipped-running");
+  assert.equal(releaseScheduleLockInDraft(draft, { scheduleId: "sched-lock", token: first.token }), true);
+  const third = acquireScheduleLockInDraft(draft, { scheduleId: "sched-lock", occurrenceId: "occ-3" });
+  assert.equal(third.acquired, true, "释放后应能再次获取");
 });
 
-test("锁文件内容是持有者令牌：pid + 时间戳 + occurrenceId", async () => {
-  const lock = await acquireScheduleLock({ project: "demo", scheduleId: "sched-token", occurrenceId: "sched-token:occ-A" });
-  assert.ok(lock);
-  assert.equal(lock.token, `${process.pid} ${lock.token.split(" ")[1]} sched-token:occ-A`);
-  const raw = (await readFile(join(scheduleLogDir("demo", "sched-token"), ".lock"), "utf8")).trim();
-  const [pid, stamp, occurrenceId] = raw.split(" ");
+test("锁令牌形状：pid + 时间戳 + occurrenceId；放锁按令牌比对不误删他人锁", () => {
+  const draft = scheduleStoreSeed();
+  const first = acquireScheduleLockInDraft(draft, { scheduleId: "sched-token", occurrenceId: "sched-token:occ-A" });
+  const [pid, stamp, occurrenceId] = first.token.split(" ");
   assert.equal(Number(pid), process.pid);
   assert.ok(Number(stamp) > 0, "应含时间戳");
   assert.equal(occurrenceId, "sched-token:occ-A");
-  await lock.release();
+  // queue 抢不到：照常执行（token=null，blocked=false），放锁是空操作。
+  const queued = acquireScheduleLockInDraft(draft, { scheduleId: "sched-token", occurrenceId: "sched-token:occ-B", concurrency: "queue" });
+  assert.deepEqual(queued, { acquired: false, token: null, blocked: false }, "queue 抢不到锁也照常执行");
+  assert.equal(releaseScheduleLockInDraft(draft, { scheduleId: "sched-token", token: null }), false);
+  assert.ok(draft.locks["sched-token"], "queue 无锁句柄的放锁不应删锁");
+  // 令牌不匹配（别人的 occurrence）：不误删。
+  assert.equal(releaseScheduleLockInDraft(draft, { scheduleId: "sched-token", token: `${process.pid} 1 sched-token:occ-elsewhere` }), false);
+  assert.ok(draft.locks["sched-token"], "令牌不匹配的放锁不应删锁");
+  // 自己的令牌才能删；重复放锁幂等。
+  assert.equal(releaseScheduleLockInDraft(draft, { scheduleId: "sched-token", token: first.token }), true);
+  assert.equal(draft.locks["sched-token"], undefined);
+  assert.equal(releaseScheduleLockInDraft(draft, { scheduleId: "sched-token", token: first.token }), false, "重复放锁幂等");
 });
 
-test("release 比对令牌：第二持有者不删除他人的锁", async () => {
-  const project = "demo";
-  const scheduleId = "sched-token-release";
-  const lockPath = join(scheduleLogDir(project, scheduleId), ".lock");
-  const first = await acquireScheduleLock({ project, scheduleId, occurrenceId: "occ-1" });
-  assert.ok(first);
-  // 同名任务的另一轮（occ-2）：skip 拿不到；queue 拿到无锁句柄，照常执行。
-  const secondSkip = await acquireScheduleLock({ project, scheduleId, occurrenceId: "occ-2", concurrency: "skip" });
-  assert.equal(secondSkip, null);
-  const secondQueue = await acquireScheduleLock({ project, scheduleId, occurrenceId: "occ-2", concurrency: "queue" });
-  assert.ok(secondQueue, "queue 抢不到锁也返回句柄，不产生 skipped-running");
-  assert.equal(secondQueue.token, null);
-  await secondQueue.release();
-  assert.ok(await stat(lockPath).then(() => true).catch(() => false), "queue 无锁句柄的 release 不应删锁");
-  // 跨阶段释放：令牌不匹配（别人的 occurrence）时不误删。
-  await releaseScheduleLock({ project, scheduleId, token: `${process.pid} 1 occ-someone-else` });
-  assert.ok(await stat(lockPath).then(() => true).catch(() => false), "令牌不匹配的 release 不应删锁");
-  // 自己的令牌才能删。
-  await releaseScheduleLock({ project, scheduleId, token: first.token });
-  assert.equal(await stat(lockPath).then(() => true).catch(() => false), false, "令牌匹配时应删锁");
-  // 重复释放（幂等）不报错。
-  await releaseScheduleLock({ project, scheduleId, token: first.token });
+test("陈旧锁：持有者 pid 已死可抢占，仍存活则不抢（AC-5 重启不自锁死）", () => {
+  const draft = scheduleStoreSeed();
+  // 伪造一个不可能存活的 pid（999999 超出 pid 上限）——模拟进程崩溃重启后遗留的锁。
+  draft.locks["sched-stale"] = { occurrenceId: "sched-stale:old", lockToken: "999999 1700000000000 sched-stale:old", startedAt: "2026-01-01T00:00:00.000Z" };
+  assert.equal(isScheduleLockStale(draft.locks["sched-stale"]), true);
+  const lock = acquireScheduleLockInDraft(draft, { scheduleId: "sched-stale", occurrenceId: "sched-stale:new" });
+  assert.equal(lock.acquired, true, "陈旧锁应被抢占");
+  assert.equal(draft.locks["sched-stale"].occurrenceId, "sched-stale:new");
+  // 持有者还活着（本进程）：不陈旧、不被抢占。
+  assert.equal(isScheduleLockStale(draft.locks["sched-stale"]), false);
+  const second = acquireScheduleLockInDraft(draft, { scheduleId: "sched-stale", occurrenceId: "sched-stale:next" });
+  assert.equal(second.acquired, false, "存活持有者的锁不应被抢占");
 });
 
-test("持有者已死的陈旧锁可被下一轮抢占", async () => {
-  const project = "demo";
-  const scheduleId = "sched-stale";
-  const lockPath = join(scheduleLogDir(project, scheduleId), ".lock");
-  await mkdir(scheduleLogDir(project, scheduleId), { recursive: true });
-  // 伪造一个不可能存活的 pid（999999 超出 pid 上限）。
-  await writeFile(lockPath, "999999 1700000000000 sched-stale:old\n", "utf8");
-  const lock = await acquireScheduleLock({ project, scheduleId, occurrenceId: "sched-stale:new" });
-  assert.ok(lock, "陈旧锁应被清掉并重新持有");
-  assert.ok((await readFile(lockPath, "utf8")).includes("sched-stale:new"));
-  await lock.release();
+test("按 occurrence 放锁：只删同轮次的锁（阶段重入收漏）", () => {
+  const draft = scheduleStoreSeed();
+  acquireScheduleLockInDraft(draft, { scheduleId: "sched-occ", occurrenceId: "occ-1" });
+  assert.equal(releaseScheduleLockForOccurrenceInDraft(draft, { scheduleId: "sched-occ", occurrenceId: "occ-2" }), false, "其他轮次的锁不动");
+  assert.ok(draft.locks["sched-occ"]);
+  assert.equal(releaseScheduleLockForOccurrenceInDraft(draft, { scheduleId: "sched-occ", occurrenceId: "occ-1" }), true);
+  assert.equal(draft.locks["sched-occ"], undefined);
+  assert.equal(releaseScheduleLockForOccurrenceInDraft(draft, { scheduleId: "sched-occ", occurrenceId: "occ-1" }), false, "无锁可清是幂等空操作");
 });
 
 test("幂等标记：同一 occurrence 只放行一次", async () => {

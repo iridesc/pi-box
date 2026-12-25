@@ -167,7 +167,9 @@ export const McpTokensDoc = defineDoc({
 });
 
 /** 定时任务存储（原 <项目>/.pi/schedules.json；key = 项目名，元项目 key 为 "meta"）。
- *  initial 消费 seed（成员不存在时才跑）：调用方传入已归一化的 store 作为新建种子。 */
+ *  locks 字段是运行锁的单一事实来源（票 #529，scheduleId → 锁记录）：
+ *  抢锁/放锁都经 commit 原子读-改-写；旧成员文档没有该字段时由
+ *  schedule-lock.mjs 的 draft 读取兜底。initial 消费 seed（成员不存在时才跑）。 */
 export const ScheduleStores = defineDocFamily({
   kind: "pibox.schedule-stores",
   version: 1,
@@ -178,11 +180,13 @@ export const ScheduleStores = defineDocFamily({
     version: 1,
     schedules: Array.isArray(seed?.schedules) ? seed.schedules : [],
     runs: Array.isArray(seed?.runs) ? seed.runs : [],
+    locks: seed?.locks && typeof seed.locks === "object" ? seed.locks : {},
   }),
   migrate: (value) => ({
     version: 1,
     schedules: Array.isArray(value?.schedules) ? value.schedules : [],
     runs: Array.isArray(value?.runs) ? value.runs : [],
+    locks: value?.locks && typeof value.locks === "object" ? value.locks : {},
   }),
 });
 
@@ -321,6 +325,7 @@ function normalizeLegacyStore(raw) {
     version: 1,
     schedules: Array.isArray(raw?.schedules) ? raw.schedules : [],
     runs: Array.isArray(raw?.runs) ? raw.runs : [],
+    locks: {},
   };
 }
 

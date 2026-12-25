@@ -6,7 +6,7 @@
 //   回归：skipped-running（抢锁失败）终态与锁语义不受影响。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -29,7 +29,8 @@ const { createHarness } = await import("../src/harness.mjs");
 const { createProjectConversation, ensureProjectConversation } = await import("../src/project-conversation.mjs");
 
 const { loadScheduleStore, triggerSchedule, upsertSchedule } = await import("../src/schedules.mjs");
-const { scheduleLogDir } = await import("../src/schedule-log.mjs");
+const { readScheduleLock } = await import("../src/schedule-lock.mjs");
+const { ScheduleStores, updateFamilyDoc } = await import("../src/config-docs.mjs");
 const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
 
 await initProvider();
@@ -61,12 +62,9 @@ async function waitFor(predicate, label, { timeout = 30_000, interval = 100 } = 
   throw new Error(`等待超时：${label}`);
 }
 
-function lockPath(project, scheduleId) {
-  return join(scheduleLogDir(project, scheduleId), ".lock");
-}
-
+// 锁的观测面：durable 文档 ScheduleStores.locks 字段（票 #529）。
 async function lockExists(project, scheduleId) {
-  return stat(lockPath(project, scheduleId)).then(() => true).catch(() => false);
+  return (await readScheduleLock({ project, scheduleId })) !== null;
 }
 
 async function runRecord(project, runId) {
@@ -189,13 +187,20 @@ test("回归：抢锁失败仍记 skipped-running，且不误删他人锁", asyn
     timezone: "Asia/Shanghai",
     enabled: false,
   });
-  // 模拟上一轮仍在运行：锁文件持有者 pid 存活。
-  await mkdir(scheduleLogDir(project, schedule.id), { recursive: true });
-  await writeFile(lockPath(project, schedule.id), `${process.pid} ${Date.now()} other-occurrence\n`, "utf-8");
+  // 模拟上一轮仍在运行：durable 文档里写入存活持有者（本进程 pid）的锁记录。
+  // 存活 pid → 抢锁必失败（skip → skipped-running）。
+  const foreignToken = `${process.pid} ${Date.now()} other-occurrence`;
+  await updateFamilyDoc(ScheduleStores, project, { version: 1, schedules: [], runs: [], locks: {} }, (draft) => {
+    draft.locks = { [schedule.id]: { occurrenceId: "other-occurrence", lockToken: foreignToken, startedAt: new Date().toISOString() } };
+  });
   const { record } = await triggerAndWaitTerminal(project, schedule);
   assert.equal(record.status, "skipped-running");
   assert.equal(record.noop, undefined);
   // 他人持有的锁不应被误删（按令牌比对）。
-  assert.ok(await lockExists(project, schedule.id), "抢锁失败不应删除他人锁");
-  await rm(lockPath(project, schedule.id), { force: true });
+  const held = await readScheduleLock({ project, scheduleId: schedule.id });
+  assert.ok(held, "抢锁失败不应删除他人锁");
+  assert.equal(held.lockToken, foreignToken, "他人锁的记录不应被改写");
+  await updateFamilyDoc(ScheduleStores, project, { version: 1, schedules: [], runs: [], locks: {} }, (draft) => {
+    delete draft.locks[schedule.id];
+  });
 });
