@@ -7,7 +7,7 @@
 // 层级纪律：每个会话通过 ConversationMeta.agentPath 知道自己是谁；
 //   只能派发到自己的直属 Agent（assertDirectChild），答案经 Reporter 逐级回流。
 import { bool, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
-import { AssistantEntry, GenerationTask, LiveDoc, SubmissionSettled, configure, defineDoc, defineExtension, defineTask, defineTool, hook, section } from "@earendil-works/pi-durable";
+import { AssistantEntry, GenerationTask, LiveDoc, SubmissionSettled, configure, defineDoc, defineExtension, defineSignal, defineTask, defineTool, hook, section } from "@earendil-works/pi-durable";
 import {
   answerText,
   forcedSessionModeBase,
@@ -140,8 +140,15 @@ function reporterTimeoutMs() {
 
 export const ReporterTask = defineTask({
   name: "pibox.reporter",
-  version: 1,
+  version: 2,
   initial: () => ({ phase: "deliver" }),
+  /** v1 → v2（票 #552）：collect 的 checkpoint 增加 deadline（等待上限时刻）。
+   *  旧任务缺 deadline 时置 0，hold 时按「现在 + 上限」兜底重算。 */
+  migrate: (input, checkpoint, fromVersion) => (
+    fromVersion >= 2 || checkpoint?.phase !== "collect"
+      ? { input, checkpoint }
+      : { input, checkpoint: { ...checkpoint, deadline: 0 } }
+  ),
   phases: {
     /**
      * 票 #524：投递后**不占 invocation** 地等答案。
@@ -149,6 +156,7 @@ export const ReporterTask = defineTask({
      * 随即把任务提交成 sleeping（睡在那个 key 上），子 Agent 回答了才唤醒。
      * key 与本 reporter 任务一一对应（`answered-<taskId>`）：上游一个 key 只能被一次
      * sleep 消费，重投又要给子 Agent 重发消息，所以这里一次投递一个 key、不换 key。
+     * 票 #552：等待上限时刻存进 checkpoint（deadline），hold 阶段沿用它，总预算不因挂起重置。
      */
     deliver: async (reporter, runtime, ctx) => {
       const { conversationId, message, followUp } = reporter.input;
@@ -163,23 +171,33 @@ export const ReporterTask = defineTask({
       // 票 #362 AC-2：派发消息落库即产生新 entry → 刷新该子会话的最后活跃时间。
       await refreshLastActivity(runtime, conversationId, ctx);
       // sleeping：等待期间不占 invocation（上游 checkSleep：until 或非空 signals 至少一个）。
+      const deadline = runtime.now() + reporterTimeoutMs();
       await runtime.commit(() => ({
         status: "sleeping",
         signals: [SubmissionSettled.key(key)],
-        until: runtime.now() + reporterTimeoutMs(),
-        checkpoint: { phase: "collect", key },
+        until: deadline,
+        checkpoint: { phase: "collect", key, deadline },
       }), ctx);
     },
     /**
      * 醒来后读结算信号，三种情况都要有出路（票 #524 AC-4）：
-     * - value：子 Agent 回答了（或回答失败），走原来的回流逻辑；
+     * - value：子 Agent 回答了（或回答失败），走回流逻辑；
      * - expired：等到了上限还没回答 → 按「等待超时」回流；
      * - undefined：信号没到（既没值也没过期）→ 按「等待结果丢失」回流，不静默丢。
+     *
+     * 票 #552（人工决策 2026-12-25）：答案到达时先判子会话的会话树——
+     * 还有活跃下游说明这只是「已派发」回执，不是最终结论：回流被压住，
+     * 转入 concluded 阶段继续等（结论信号唤醒或原 deadline 兜底）。
      */
     collect: async (reporter, runtime, ctx) => {
       const { name, conversationId } = reporter.input;
-      const { key } = reporter.state.checkpoint;
+      const { key, deadline } = reporter.state.checkpoint;
       const signal = await runtime.readSignal(SubmissionSettled, key, ctx);
+      // 判树要在事务外做：建树读 harness（可能排队等 Session 线），
+      // 放进 commit 回调里会自锁死。
+      const answered = signal !== undefined && signal.kind === "value"
+        && signal.value.status === "done" && signal.value.type === "input";
+      const hold = answered && await hasActiveDescendants(conversationId);
       await runtime.commit(async (tx) => {
         const next = (report) => ({ status: "running", checkpoint: { phase: "report", report } });
         if (signal?.kind === "expired") {
@@ -193,18 +211,38 @@ export const ReporterTask = defineTask({
           return next(settled.reason === "aborted" ? undefined : `[Agent ${name} 失败（会话 #${conversationId}）: ${settled.reason}]`);
         }
         if (settled.type !== "input") return next();
-        const registry = await tx.doc(Subagents, runtime.conversationId);
-        const agent = registry.agents[name];
-        // AC-5：已回流答案去重按会话计算（同名多会话不能互相吞掉回流）。
-        const session = agent?.sessions?.[String(conversationId)]
-          ?? (agent?.conversationId === conversationId ? agent : undefined);
-        if (!session) return next();
-        if (!Array.isArray(session.reported)) session.reported = [];
-        if (session.reported.includes(settled.answer)) return next();
-        session.reported.push(settled.answer);
-        const answer = (await tx.entry(AssistantEntry, settled.answer))?.model?.[0];
-        // AC-4（票 #60）：回流文本带**来源会话标识**，父级能分辨同名 Agent 的多路并发会话。
-        return next(`[Agent ${name} 回复（会话 #${conversationId}）] ${answerText(answer)}`);
+        if (hold) {
+          // 半成品回执：压住回流，睡在结论信号上；deadline 沿用投递时的上限（缺省重算）。
+          const concludedKey = concludedSignalKey(reporter.id);
+          return {
+            status: "sleeping",
+            signals: [ConcludedSignal.key(concludedKey)],
+            until: deadline > 0 ? deadline : runtime.now() + reporterTimeoutMs(),
+            checkpoint: { phase: "concluded", key: concludedKey, deadline },
+          };
+        }
+        return next(await answerReport(tx, runtime.conversationId, name, conversationId, settled.answer));
+      }, ctx);
+    },
+    /**
+     * 票 #552：hold 期间的唤醒——
+     * - value：子会话给出最终结论（afterRun 判树死 → ReportConclusionTask 送来）→ 走回流；
+     * - expired：等到上限还没有结论 → 按「等待超时」回流（AC-5 兜底，不无限挂起）；
+     * - undefined：按「等待结果丢失」回流，不静默丢。
+     */
+    concluded: async (reporter, runtime, ctx) => {
+      const { name, conversationId } = reporter.input;
+      const { key } = reporter.state.checkpoint;
+      const signal = await runtime.readSignal(ConcludedSignal, key, ctx);
+      await runtime.commit(async (tx) => {
+        const next = (report) => ({ status: "running", checkpoint: { phase: "report", report } });
+        if (signal?.kind === "expired") {
+          return next(`[Agent ${name} 等待超时（会话 #${conversationId}）]`);
+        }
+        if (signal === undefined) {
+          return next(`[Agent ${name} 失败（会话 #${conversationId}）: 等待结果丢失]`);
+        }
+        return next(await answerReport(tx, runtime.conversationId, name, conversationId, signal.value.answer));
       }, ctx);
     },
     report: async (reporter, runtime, ctx) => {
@@ -229,6 +267,105 @@ export const ReporterTask = defineTask({
       return { status: "terminal", outcome: { status: "aborted" } };
     }, ctx),
 });
+
+/** 读答案 entry、按会话去重（票 #525 AC-5），生成回流文本。
+ *  已回流过 / 找不到会话归属 → undefined（静默终局，不重复投递）。 */
+async function answerReport(tx, reporterConversationId, name, childConversationId, answerEntryId) {
+  const registry = await tx.doc(Subagents, reporterConversationId);
+  const agent = registry.agents[name];
+  // AC-5：已回流答案去重按会话计算（同名多会话不能互相吞掉回流）。
+  const session = agent?.sessions?.[String(childConversationId)]
+    ?? (agent?.conversationId === childConversationId ? agent : undefined);
+  if (!session) return undefined;
+  if (!Array.isArray(session.reported)) session.reported = [];
+  if (session.reported.includes(answerEntryId)) return undefined;
+  session.reported.push(answerEntryId);
+  const answer = (await tx.entry(AssistantEntry, answerEntryId))?.model?.[0];
+  // AC-4（票 #60）：回流文本带**来源会话标识**，父级能分辨同名 Agent 的多路并发会话。
+  return `[Agent ${name} 回复（会话 #${childConversationId}）] ${answerText(answer)}`;
+}
+
+// ─── 票 #552：结论信号 + afterRun 判树上报 ───
+//
+// 机制（人工决策 2026-12-25，取代 #525 的 onYield continue 与本票曾评估的 onYield 挂起）：
+// 半成品回执由上层 Reporter 判树压住（collect → concluded）；子会话每个已回答的
+// run 在 afterRun 时判自己的会话树（#556 模块）：还有活跃下游 → 不报；树已死
+//（下游都回流、本 run 给出结论）→ 起 ReportConclusionTask 给父会话里「正等本场会话」
+// 的 Reporter 发结论信号，结论经 Reporter 既有 report 阶段去重回流。
+// 失败/中止终局不打 afterRun，其逐级回流另开 follow-up（#562）。
+
+/** 子会话 afterRun 判树后给「hold 中的上层 Reporter」发的结论信号：带最终结论的 answer entry id。 */
+export const ConcludedSignal = defineSignal({
+  name: "pibox.reporter.concluded",
+  version: 1,
+  schema: obj({ answer: int() }),
+});
+
+/** 结论信号的 key：与 reporter 任务一一对应（同 answered- 的前例，一个 key 一次 sleep）。 */
+export function concludedSignalKey(reporterId) {
+  return `concluded-${reporterId}`;
+}
+
+/** 票 #552：afterRun 的判定任务——本场会话已给出最终结论（树死），
+ *  通知父会话注册表里所有「等这场会话」的 Reporter。
+ *  睡在结论信号上的（concluded 阶段）会被唤醒走回流；其它阶段的任务不受影响
+ *  （信号存着没人消费，任务终局后随记录丢弃）。同一父对同一子可能有多个
+ *  Reporter（spawn+send 并发派发），全部唤醒；重复回路由 answerReport 的去重兜住。 */
+export const ReportConclusionTask = defineTask({
+  name: "pibox.reporter.conclude",
+  version: 1,
+  initial: () => ({ phase: "signal" }),
+  phases: {
+    signal: async (task, runtime, ctx) => {
+      const { conversationId, parentConversationId, answer } = task.input;
+      // 先把父会话注册表里的任务记录全部读完，再逐个发信号：
+      // tx.signal 会写表，写在先再读任务会触发 ReadAfterWrite；且每个信号
+      // 单独一个 commit（一个 commit 里第二个 tx.signal 同样撞 ReadAfterWrite）。
+      const parentState = await runtime.snapshot(Subagents, parentConversationId, ctx);
+      const targets = [];
+      for (const reporterId of Object.values(parentState?.reporters ?? {})) {
+        const record = await runtime.getTask(reporterId, ctx);
+        if (record?.input?.conversationId === conversationId) targets.push(reporterId);
+      }
+      for (const reporterId of targets) {
+        await runtime.commit(async (tx) => {
+          await tx.signal(reporterId, ConcludedSignal, concludedSignalKey(reporterId), { answer });
+        }, ctx);
+      }
+      await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
+    },
+  },
+});
+
+/** 子树「活跃下游」判据（纯函数，便于单测）：任一子孙 status 非 idle 即活跃。
+ *  降级会话（status=null）观测不到，按不活跃处理——回落旧行为（回执放行），
+ *  最坏由 Reporter 的等待上限兜底，不会无限挂起。 */
+export function subtreeHasActiveDescendant(node) {
+  const pending = [...(node?.children ?? [])];
+  while (pending.length > 0) {
+    const child = pending.pop();
+    if (child.status !== "idle" && child.status !== null) return true;
+    pending.push(...child.children);
+  }
+  return false;
+}
+
+/** harness 的晚绑定 getter（票 #506 同款模式）：会话树模块要 harness 实例，
+ *  而派发扩展在 harness 创建之前构建。拿不到 harness（未绑定的环境）时按
+ *  「没有活跃下游」处理：不压回执、保持旧行为，不误伤。 */
+let getHarness = () => null;
+
+/** 票 #552：会话是否还有活跃下游（fresh 建树，绕过 10s 缓存——判定必须看当下）。
+ *  会话树模块走动态 import：静态引入会成环
+ *  （subagent-extension → conversation-tree → box-snapshot → extension → subagent-extension，
+ *  extension.mjs 的模块级 PiBoxTasks 会撞 TDZ）；动态 import 有缓存，无额外开销。 */
+export async function hasActiveDescendants(conversationId) {
+  const harness = getHarness();
+  if (!harness) return false;
+  const { buildConversationSubtree } = await import("./conversation-tree.mjs");
+  const node = await buildConversationSubtree(harness, conversationId, { fresh: true });
+  return subtreeHasActiveDescendant(node);
+}
 
 /** 目标 Agent 定义上的会话模式声明（票 #284）：只认合法取值；
  *  手写文件里的非法值（绕过保存校验）视为未指定（不阻断派发）。 */
@@ -525,61 +662,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
   });
 }
 
-// ─── onYield：「半成品答复不算最终结果」（票 #525） ───
-//
-// 根因（选品官场景）：子会话一轮只答「已派给下游、等回流」，这个回执就被当作最终答复，
-// SubmissionSettled 当场兑现 → 上层 Reporter 拿着回执结算；之后真正干完的结果再无通道回上层。
-// 修法：onYield 钩子把回执打回继续干（run 的 inputs 保持 open，wait() 不半成品兑现），
-// 只有「成立」的回答（下游已回流、会话给出结论）才兑现 SubmissionSettled。
-
-/** continue 文案的起始标记。钩子靠它数本 run 已 continue 的次数（AC-5 上限），是稳定协议，不要改字面。 */
-export const ONYIELD_CONTINUE_MARKER = "[pibox:onyield]";
-
-/** AC-5：同一 run 连续 continue 的次数上限。上游规则「an onYield continuation starts it over」会重置
- *  turns，循环必须由扩展自己封顶：达到上限就放行，让当前回答成立（避免派发-等待死循环）。 */
-export const MAX_ONYIELD_CONTINUES = 3;
-
-/**
- * AC-2「半成品答复」口径（可判定、可测），两条同时满足才判半成品：
- * 1. 本会话当前 run（LiveDoc.run.first 起的条目段）里调用过 subagent 工具且 action 为 spawn 或 send；
- * 2. 本会话名下存在仍未回流的下游 reporter——Subagents.reporters 非空即成立：ReporterTask 只在
- *    report / abort 阶段删除自己的注册，非空 = 还有下游答案没回流到本会话。
- * 不判半成品的两种放行（都不拦截，AC-4）：run 缺失或没有 first（防御，老数据）；本 run 没派发过。
- * AC-5 封顶：本 run 已 continue 满 MAX_ONYIELD_CONTINUES 次 → 不再判半成品，让回答成立。
- */
-export async function halfBakedDispatchAnswer(api, context) {
-  const live = await api.snapshot(LiveDoc, api.conversationId, context);
-  const first = live?.run?.first;
-  if (first === undefined) return false;
-  // 先查活跃下游（一次 snapshot，最便宜）：没有未回流的 reporter 就绝不是半成品。
-  const subagents = await api.snapshot(Subagents, api.conversationId, context);
-  if (Object.keys(subagents?.reporters ?? {}).length === 0) return false;
-  // 扫本 run 的条目段：是否派发过 + 已 continue 几次。continue 上限一到即可停扫。
-  let dispatched = false;
-  let continues = 0;
-  let cursor;
-  do {
-    const page = await api.entries({ minEntryId: first, order: "ascending" }, 500, cursor, context);
-    for (const entry of page.items) {
-      if (entry.kind === "pi.assistant") {
-        for (const message of entry.model ?? []) {
-          if (!Array.isArray(message?.content)) continue;
-          for (const item of message.content) {
-            const action = item?.type === "toolCall" && item.name === "subagent" ? item.arguments?.action : undefined;
-            if (action === "spawn" || action === "send") dispatched = true;
-          }
-        }
-      } else if (entry.kind === "pi.user") {
-        for (const message of entry.model ?? []) {
-          if (typeof message?.content === "string" && message.content.startsWith(ONYIELD_CONTINUE_MARKER)) continues += 1;
-        }
-      }
-    }
-    cursor = page.next;
-  } while (cursor !== undefined && !(dispatched && continues >= MAX_ONYIELD_CONTINUES));
-  if (!dispatched) return false;
-  return continues < MAX_ONYIELD_CONTINUES;
-}
+// ─── （票 #525 的 onYield 半成品拦截已移除，由票 #552 的 afterRun 判树上报取代，见上） ───
 
 /** 直属 Agent 名单（名字 + 会话模式声明摘要 + 一句话说明），与服务端授权同一事实来源。
  *  票 #284（AC-6）：每条带该 Agent 的会话模式声明摘要（未指定也渲染）。 */
@@ -604,22 +687,33 @@ export function renderAgentHierarchyPrompt({ ownPath, parentName, children, sess
   lines.push(`你的会话模式声明：${sessionModeSummary(sessionMode)}`);
   return `<agent_hierarchy>\n${lines.join("\n")}\n</agent_hierarchy>`;
 }
-/** 创建派发扩展（工具 + 派发相关任务 + 层级/遗传提示词），供 harness 安装。 */
-export function createSubagentExtension(getPiBoxExtension = () => null) {
+/** 创建派发扩展（工具 + 派发相关任务 + 层级/遗传提示词），供 harness 安装。
+ *  harnessGetter（票 #552）：晚绑定 harness 实例（判会话树用），harness 创建后才有。 */
+export function createSubagentExtension(getPiBoxExtension = () => null, harnessGetter = () => null) {
+  getHarness = harnessGetter;
   const tool = makeSubagentTool(getPiBoxExtension);
   const extension = defineExtension({
     name: "pi-box-subagent",
     tools: [tool],
-    tasks: [AnchorTask, ReporterTask],
-    // 票 #525 AC-1/AC-3：onYield 钩子挂在派发扩展上（不是 pi-box 主扩展）——Agent 会话创建时
-    // 只 remove 主扩展，派发扩展对子会话可见，钩子因此对所有会派发的会话生效。
+    tasks: [AnchorTask, ReporterTask, ReportConclusionTask],
+    // 票 #552：钩子挂在派发扩展上（不是 pi-box 主扩展）——Agent 会话创建时只 remove
+    // 主扩展，派发扩展对子会话可见，钩子因此对所有会派发的会话生效。
     hooks: [hook(GenerationTask, {
-      onYield: async (_answer, api, context) => {
-        if (!(await halfBakedDispatchAnswer(api, context))) return undefined;
+      /** 票 #552：run 已回答（answer/terminate）后判会话树——树死（下游都回流完）才上报父。 */
+      afterRun: async (run, api, context) => {
+        const meta = await api.snapshot(ConversationMeta, api.conversationId, context);
+        if (meta?.parentConversationId === undefined || meta?.parentConversationId === null) return undefined;
+        const parentId = Number(meta.parentConversationId);
+        // 便宜的前置门：父会话注册表里没有任何 Reporter，就没有上游在等本场会话的结论。
+        const parentState = await api.snapshot(Subagents, parentId, context);
+        if (Object.keys(parentState?.reporters ?? {}).length === 0) return undefined;
+        // 判会话树：还有活跃下游 → 本回答不是最终结论；后续 run（下游回流触发）会再判。
+        if (await hasActiveDescendants(api.conversationId)) return undefined;
         return {
-          kind: "continue",
-          continue: `${ONYIELD_CONTINUE_MARKER} 你刚才的回答只是「已派发」回执：你的下游还在跑，这次回答不算最终结果，wait() 不会兑现。` +
-            "不要重复派发；等下游回流到达后再补齐最终结论。若下游确实仍在运行，简短说明当前进度即可，回流后会自动继续。",
+          tasks: [{
+            task: ReportConclusionTask,
+            input: { conversationId: api.conversationId, parentConversationId: parentId, answer: run.answer },
+          }],
         };
       },
     })],
