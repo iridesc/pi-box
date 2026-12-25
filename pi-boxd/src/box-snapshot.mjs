@@ -490,8 +490,9 @@ function conversationCreatedAtMs(value) {
 
 /** 最后活跃时间统一排序口径（票 #364）：lastActivityAt 优先，缺失/非法回落
  *  createdAt（老会话没有该字段，#362 起新写入才有）；两者都不可解析视为最旧（0）。
- *  快照「最近 N 条」与 /api/conversations/query 游标排序共用这一个口径。 */
-function conversationActivityMs(c) {
+ *  快照「最近 N 条」与 /api/conversations/query 游标排序共用这一个口径；
+ *  会话树种子窗口判定（票 #556 AC-2）也复用这一个口径。 */
+export function conversationActivityMs(c) {
   if (c?.lastActivityAt != null) {
     const time = new Date(c.lastActivityAt).getTime();
     if (Number.isFinite(time)) return time;
@@ -565,18 +566,9 @@ export async function queryConversationSummaries(harness, {
   };
 }
 
-/** 快照动静分离装配（票 #57 + 票 #75）：
- *    dynamic —— 会话、任务图、模型、项目与状态聚合：每次推送都要重算；
- *    static  —— Agent 定义树 / 助理提示词 / 项目图标 / 定时任务配置 / 工具目录：
- *               经 snapshot-cache 缓存并带内容哈希版本号，SSE 只推变化块。
- *  返回 { dynamic, static: { blocks, versions } }。
- *
- *  会话级故障隔离（票 #75 / ADR 0010）：单个会话的文档物化失败不再让整个快照 / 状态接口失败。
- *  第一次遇到坏会话 → 它被标记为降级（从正常列表隔离）并触发运行时恢复（重建 harness，会话已
- *  failed 时只有重建才能继续读）；恢复完成后再跑一次，把其余会话补齐。
- *  降级会话（degradedConversations）与修复指引（repair）随 dynamic 一起下发（单独可查见 /api/degraded）。
- */
-export async function boxSnapshotParts(harness, { staticFresh = false } = {}) {
+/** 一轮快照装配 + 会话级故障恢复重试（票 #75 / ADR 0010）：撞上坏会话 →
+ *  触发运行时恢复 → 恢复完成后再跑一次。boxSnapshotParts 与 fullConversationSummaries 共用。 */
+async function resolvedSnapshotParts(harness, { staticFresh }) {
   let parts = await buildBoxSnapshotParts(harness, { staticFresh });
   if (parts.dynamic.sessionFailed) {
     const failedId = parts.dynamic.failedConversationId ?? null;
@@ -590,6 +582,22 @@ export async function boxSnapshotParts(harness, { staticFresh = false } = {}) {
       }
     }
   }
+  return parts;
+}
+
+/** 快照动静分离装配（票 #57 + 票 #75）：
+ *    dynamic —— 会话、任务图、模型、项目与状态聚合：每次推送都要重算；
+ *    static  —— Agent 定义树 / 助理提示词 / 项目图标 / 定时任务配置 / 工具目录：
+ *               经 snapshot-cache 缓存并带内容哈希版本号，SSE 只推变化块。
+ *  返回 { dynamic, static: { blocks, versions } }。
+ *
+ *  会话级故障隔离（票 #75 / ADR 0010）：单个会话的文档物化失败不再让整个快照 / 状态接口失败。
+ *  第一次遇到坏会话 → 它被标记为降级（从正常列表隔离）并触发运行时恢复（重建 harness，会话已
+ *  failed 时只有重建才能继续读）；恢复完成后再跑一次，把其余会话补齐。
+ *  降级会话（degradedConversations）与修复指引（repair）随 dynamic 一起下发（单独可查见 /api/degraded）。
+ */
+export async function boxSnapshotParts(harness, { staticFresh = false } = {}) {
+  const parts = await resolvedSnapshotParts(harness, { staticFresh });
   // fullConversations 是查询端点的内部数据，不进对外通道（AC-4）。
   delete parts.fullConversations;
   delete parts.dynamic.sessionFailed;
@@ -598,6 +606,14 @@ export async function boxSnapshotParts(harness, { staticFresh = false } = {}) {
   parts.dynamic.degradedConversations = listDegraded();
   parts.dynamic.repair = repairGuidance();
   return parts;
+}
+
+/** 全量会话摘要（瘦身前，票 #556 / spec #555）：与快照同一扫描/归属回填/销毁过滤口径，
+ *  供 conversation-tree 做父子内存反查。不含降级会话（已被快照隔离），
+ *  降级登记由 conversation-tree 自行合并（AC-4：降级会话保留节点）。 */
+export async function fullConversationSummaries(harness) {
+  const parts = await resolvedSnapshotParts(harness, { staticFresh: false });
+  return parts.fullConversations;
 }
 
 /** 完整快照（/api/state 等一次性读取用）：动静两部分展平成旧字段布局 + staticVersions。
