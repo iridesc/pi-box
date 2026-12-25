@@ -34,14 +34,16 @@ assert.ok(process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())
   && !process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd"), "DATA_DIR 未隔离，拒绝执行");
 
 const { DEFAULT_PREFS, loadPrefs, savePrefs } = await import("../src/io.mjs");
-const prefsPath = join(process.env.PI_BOXD_DATA_DIR, "prefs.json");
+// 票 #528：UI 偏好存 durable 文档 PrefsDoc（测试用独立内存 Session）。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+const { PrefsDoc, writeSingletonDoc } = await import("../src/config-docs.mjs");
+bindTestConfigDocs();
 
 test.after(async () => { await rm(root, { recursive: true, force: true }); });
 
-/** 直接往 prefs.json 写一份未归一化的原始内容，再经 loadPrefs 读出。 */
+/** 直接往偏好文档写一份未归一化的原始内容，再经 loadPrefs 读出。 */
 async function loadRawPrefs(raw) {
-  await mkdir(process.env.PI_BOXD_DATA_DIR, { recursive: true });
-  await writeFile(prefsPath, JSON.stringify(raw), "utf-8");
+  await writeSingletonDoc(PrefsDoc, raw);
   return loadPrefs();
 }
 
@@ -86,10 +88,12 @@ test("AC-7：savePrefs 写入落盘、loadPrefs 读回一致（三开关持久�
     { completionSound: saved.completionSound, unreadTitleBadge: saved.unreadTitleBadge, browserNotify: saved.browserNotify },
     { completionSound: false, unreadTitleBadge: false, browserNotify: "off" },
   );
-  const onDisk = JSON.parse(await readFile(prefsPath, "utf-8"));
-  assert.equal(onDisk.completionSound, false);
-  assert.equal(onDisk.unreadTitleBadge, false);
-  assert.equal(onDisk.browserNotify, "off");
+  // 票 #528：持久化在 durable 文档里（原 prefs.json 读取的等义替代）。
+  const { PrefsDoc, snapshotConfigDoc } = await import("../src/config-docs.mjs");
+  const stored = await snapshotConfigDoc(PrefsDoc);
+  assert.equal(stored.completionSound, false);
+  assert.equal(stored.unreadTitleBadge, false);
+  assert.equal(stored.browserNotify, "off");
   const reloaded = await loadPrefs();
   assert.equal(reloaded.completionSound, false);
   assert.equal(reloaded.unreadTitleBadge, false);

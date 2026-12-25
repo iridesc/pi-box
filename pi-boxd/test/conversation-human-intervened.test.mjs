@@ -32,6 +32,11 @@ assert.ok(process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())
   && !process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd"), "DATA_DIR 未隔离，拒绝执行");
 
 const { buildExtraRoutes } = await import("../src/routes.mjs");
+
+// 票 #528：配置文档存储绑定（本文件不起完整 harness，用独立内存 Session）。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
+
 const { boxSnapshotParts } = await import("../src/box-snapshot.mjs");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 const { setConversationMeta } = await import("../src/conversation-meta.mjs");

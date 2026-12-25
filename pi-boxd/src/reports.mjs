@@ -9,15 +9,16 @@
 //     20261112-140000.md         每次发布一份（md 或 html）
 //     20261112-140000.html
 //
-// 公开索引（DATA_DIR/reports-public.json）：
+// 公开索引（durable 文档 ReportsPublicDoc，原 DATA_DIR/reports-public.json，票 #528）：
 //   { "<publicSlug>": { "project": "p1", "group": "daily-audit" } }
 //   /r/<slug> 是免认证入口，不知道 slug 属于哪个项目，靠这张表反查。
 //   表丢了可以用 rebuildPublicIndex() 扫描重建（真相仍在各项目的 .meta.json 里）。
 import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { join, dirname, sep } from "node:path";
 import { randomBytes } from "node:crypto";
-import { DATA_DIR, PROJECTS_DIR, META_PROJECT, REPORTS_PUBLIC_INDEX_FILE } from "./paths.mjs";
+import { PROJECTS_DIR, META_PROJECT } from "./paths.mjs";
 import { fileError, projectRoot } from "./files.mjs";
+import { ReportsPublicDoc, snapshotConfigDoc, writeSingletonDoc } from "./config-docs.mjs";
 
 const REPORTS_SUBDIR = ".pi/reports";
 
@@ -271,27 +272,21 @@ async function withGroupLock(key, fn) {
 // ── 公开索引 ────────────────────────────────────────────────────────────
 
 export async function loadPublicIndex() {
-  try {
-    const raw = JSON.parse(await readFile(REPORTS_PUBLIC_INDEX_FILE, "utf-8"));
-    const entries = raw && typeof raw === "object" && raw.entries && typeof raw.entries === "object" ? raw.entries : {};
-    const clean = {};
-    for (const [slug, value] of Object.entries(entries)) {
-      if (!/^[0-9a-f]{16,64}$/.test(slug)) continue;
-      if (!value || typeof value !== "object") continue;
-      if (typeof value.project !== "string" || typeof value.group !== "string") continue;
-      clean[slug] = { project: value.project, group: value.group };
-    }
-    return clean;
-  } catch {
-    return {};
+  // 票 #528：durable 文档 ReportsPublicDoc（原 DATA_DIR/reports-public.json）。
+  const raw = await snapshotConfigDoc(ReportsPublicDoc);
+  const entries = raw && typeof raw === "object" && raw.entries && typeof raw.entries === "object" ? raw.entries : {};
+  const clean = {};
+  for (const [slug, value] of Object.entries(entries)) {
+    if (!/^[0-9a-f]{16,64}$/.test(slug)) continue;
+    if (!value || typeof value !== "object") continue;
+    if (typeof value.project !== "string" || typeof value.group !== "string") continue;
+    clean[slug] = { project: value.project, group: value.group };
   }
+  return clean;
 }
 
 async function savePublicIndex(entries) {
-  await mkdir(DATA_DIR, { recursive: true });
-  const temporary = `${REPORTS_PUBLIC_INDEX_FILE}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ version: 1, entries }, null, 2)}\n`, "utf-8");
-  await rename(temporary, REPORTS_PUBLIC_INDEX_FILE);
+  await writeSingletonDoc(ReportsPublicDoc, { version: 1, entries });
 }
 
 /** 公开 slug → { project, group }（不做存在性校验，调用方负责）。 */

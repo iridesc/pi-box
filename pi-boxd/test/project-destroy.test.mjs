@@ -23,7 +23,6 @@ await writeFile(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
 
 const DATA_DIR = join(root, "data");
 const WORKSPACE = join(root, "workspace");
-const LEDGER_PATH = join(DATA_DIR, "pending-destroy.json");
 
 const { initProvider } = await import("../src/model.mjs");
 const { saveAssistantFile } = await import("../src/agents.mjs");
@@ -33,7 +32,7 @@ const { boxSnapshot } = await import("../src/box-snapshot.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { triggerSchedule, upsertSchedule } = await import("../src/schedules.mjs");
 const { killAllRunningCommands } = await import("../src/exec.mjs");
-const { cleanDestroyedProjects, loadPendingDestroy } = await import("../src/project-destroy.mjs");
+const { cleanDestroyedProjects, loadPendingDestroy, savePendingDestroy } = await import("../src/project-destroy.mjs");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");
 const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai/providers/faux");
@@ -94,8 +93,25 @@ test.after(async () => {
 
 // ── AC-2：先记账、后删目录；记账失败不删目录 ──────────────────────────────
 test("AC-2 待销毁记录写入失败时目录不被删除，项目保持完整", async () => {
-  // 把账本路径占成目录：tmp+rename 的 rename 必然失败（EISDIR），模拟记账写不进去。
-  await mkdir(LEDGER_PATH);
+  // 票 #528：账本在 durable 文档里，旧的 EISDIR 文件占位不再适用——
+  // 改为包装 commit：对 pibox.pending-destroy 文档的访问一律失败，模拟记账写不进去。
+  const originalCommit = harness.commit;
+  harness.commit = function (change, ctx, options) {
+    return originalCommit.call(this, async (tx) => change(new Proxy(tx, {
+      get(target, prop) {
+        if (prop === "doc") {
+          return (token, ...rest) => {
+            if (token?.definition?.kind === "pibox.pending-destroy") {
+              throw new Error("注入的账本写入失败");
+            }
+            return target.doc(token, ...rest);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    })), ctx, options);
+  };
   try {
     const snapBefore = await boxSnapshot(harness);
     const before = await projectConversationsOf(snapBefore, FAIL_PROJECT);
@@ -106,7 +122,7 @@ test("AC-2 待销毁记录写入失败时目录不被删除，项目保持完整
       body: { name: FAIL_PROJECT, confirmation: FAIL_PROJECT },
     });
     assert.equal(res.status, 500);
-    assert.match(JSON.parse(res.body).error, /待销毁记录写入失败/);
+    assert.match(JSON.parse(res.body).error, /待销毁记录写入失败|注入的账本写入失败/);
 
     // 目录仍在，会话仍在快照里，账本没有记录。
     const info = await stat(join(WORKSPACE, FAIL_PROJECT));
@@ -115,7 +131,7 @@ test("AC-2 待销毁记录写入失败时目录不被删除，项目保持完整
     assert.ok((await projectConversationsOf(snapAfter, FAIL_PROJECT)).length > 0);
     assert.deepEqual(await loadPendingDestroy(), []);
   } finally {
-    await rm(LEDGER_PATH, { recursive: true, force: true });
+    harness.commit = originalCommit;
   }
 });
 
@@ -311,7 +327,8 @@ test("AC-4/9 离线清理后库行数为零、账本摘除，重复执行不报�
   assert.ok(entriesBefore >= 2, "清理前应种有历史条目");
   assert.ok(ownerTaskIds.length >= 1, "角色会话应有属主任务");
 
-  const result = await cleanDestroyedProjects();
+  // 票 #528：账本由调用方读出传入、清理后回写（runtime.restartRuntime 同款流程）。
+  const result = await cleanDestroyedProjects(await loadPendingDestroy());
   assert.equal(result.error, null);
   assert.equal(result.projects, 1);
   assert.equal(result.conversations, conversationsBefore);
@@ -331,12 +348,13 @@ test("AC-4/9 离线清理后库行数为零、账本摘除，重复执行不报�
   assert.equal(count(`SELECT count(*) AS c FROM documents WHERE scope_kind = 'task' AND owner_id IN (${taskPlaceholders})`, ownerTaskIds), 0);
   db.close();
 
-  // 账本摘除对应记录。
+  // 账本摘除对应记录（回写失败记录，等价 runtime 的摘账步骤）。
+  await savePendingDestroy(result.failedRecords);
   const after = await loadPendingDestroy();
   assert.ok(!after.some((item) => item.project === PROJECT));
 
   // AC-9：重复执行不报错、不重复删除、不损坏数据。
-  const again = await cleanDestroyedProjects();
+  const again = await cleanDestroyedProjects(await loadPendingDestroy());
   assert.equal(again.error, null);
   assert.equal(again.projects, 0);
   assert.equal(again.conversations, 0);

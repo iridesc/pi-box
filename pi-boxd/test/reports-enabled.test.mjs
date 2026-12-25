@@ -43,6 +43,8 @@ const {
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { buildStaticBlocks } = await import("../src/snapshot-cache.mjs");
 const { createGroup } = await import("../src/reports.mjs");
+// 票 #528：项目元信息存 durable 文档 ProjectMetas（原 .pi/project.json）。
+const { ProjectMetas, snapshotConfigDoc } = await import("../src/config-docs.mjs");
 const { WEB_DIR } = await import("./frontend-source.mjs");
 const { readFile: readTextFile } = await import("node:fs/promises");
 
@@ -82,11 +84,10 @@ test("AC-6：project.json 缺失 / 字段缺失一律读作 false（新老项目
   assert.equal(await loadProjectReportsEnabled("legacy"), false, "缺字段 → false");
 });
 
-test("AC-1：保存后读回 true；写入 project.json 的 reportsEnabled 字段", async () => {
+test("AC-1：保存后读回 true；写入项目元信息文档的 reportsEnabled 字段", async () => {
   assert.equal(await saveProjectReportsEnabled("demo", true), true);
   assert.equal(await loadProjectReportsEnabled("demo"), true);
-  const file = join(root, "workspace", "demo", ".pi", "project.json");
-  const meta = JSON.parse(await readFile(file, "utf8"));
+  const meta = await snapshotConfigDoc(ProjectMetas, "demo");
   assert.equal(meta.reportsEnabled, true);
   // 关掉也能写回 false。
   await saveProjectReportsEnabled("demo", false);

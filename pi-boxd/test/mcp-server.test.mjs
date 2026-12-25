@@ -19,7 +19,7 @@ assert.ok(!process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd"));
 const { initProvider } = await import("../src/model.mjs");
 const { createHarness } = await import("../src/harness.mjs");
 const { buildExtraRoutes } = await import("../src/routes.mjs");
-const { createMcpToken, setMcpTokenEnabled, deleteMcpToken, mcpTokensFile } = await import("../src/mcp-tokens.mjs");
+const { createMcpToken, setMcpTokenEnabled, deleteMcpToken } = await import("../src/mcp-tokens.mjs");
 const { installSessionAuth, sessionCookie } = await import("../src/auth.mjs");
 const { createSession } = await import("../src/auth-sessions.mjs");
 const { isMcpEndpointRequest } = await import("../src/mcp-server.mjs");
@@ -30,7 +30,6 @@ await initProvider();
 const { harness, context, mcpBridge } = await createHarness();
 harness.resume();
 
-const TOKENS_FILE = mcpTokensFile();
 const routes = buildExtraRoutes(harness, context, mcpBridge);
 
 // 生产装配同款：/mcp 路由 + installSessionAuth（exempt 组合与 index.mjs 一致）。
@@ -45,14 +44,13 @@ const server = createServer((req, res) => {
 });
 installSessionAuth(server, {
   password: "test-password",
-  sessionsDir: join(root, "sessions"),
   exempt: (req) => isMcpEndpointRequest(req) || isPublicReportRequest(req),
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 
 // 测试 token：所有 MCP 请求都用它。
-const { token } = await createMcpToken(TOKENS_FILE, { name: "test" });
+const { token } = await createMcpToken({ name: "test" });
 const bearer = { Authorization: `Bearer ${token}` };
 
 test.after(async () => {
@@ -138,19 +136,19 @@ test("AC-3: 无 Bearer / 无效 / 已停用 / 已删除 → 401 {error:unauthori
   assert.equal(invalid.status, 401);
   assert.equal(invalid.www, null);
 
-  const { token: disabledToken, record: disabledRecord } = await createMcpToken(TOKENS_FILE, { name: "disabled" });
-  await setMcpTokenEnabled(TOKENS_FILE, disabledRecord.id, false);
+  const { token: disabledToken, record: disabledRecord } = await createMcpToken({ name: "disabled" });
+  await setMcpTokenEnabled(disabledRecord.id, false);
   const disabled = await post({ "Content-Type": "application/json", Authorization: `Bearer ${disabledToken}` });
   assert.equal(disabled.status, 401, "已停用 token → 401");
 
-  const { token: deletedToken, record: deletedRecord } = await createMcpToken(TOKENS_FILE, { name: "deleted" });
-  await deleteMcpToken(TOKENS_FILE, deletedRecord.id);
+  const { token: deletedToken, record: deletedRecord } = await createMcpToken({ name: "deleted" });
+  await deleteMcpToken(deletedRecord.id);
   const deleted = await post({ "Content-Type": "application/json", Authorization: `Bearer ${deletedToken}` });
   assert.equal(deleted.status, 401, "已删除 token → 401");
 });
 
 test("AC-4: 只带 pisid cookie、无 Bearer token → 401（cookie 会话不构成 MCP 授权）", async () => {
-  const { token: sid } = await createSession(join(root, "sessions"), { username: "pi" });
+  const { token: sid } = await createSession({ username: "pi" });
   const res = await fetch(`${base}/mcp`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Cookie: sessionCookie(sid) },

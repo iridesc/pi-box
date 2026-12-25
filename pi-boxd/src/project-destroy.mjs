@@ -5,35 +5,29 @@
 // - 执行通道 = 在线记账（先写待销毁记录，再删目录）+ 离线窗口 SQL 清理（维护窗口内清库并摘账）；
 // - 不变式 = 目录被删 ⇒ 库里一定有一条可追溯且最终会被执行的待清理记录。
 //   记账写入失败时调用方不得删目录；清理必须幂等，成功后摘除对应记录。
-import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import { DATA_DIR, projectCwd } from "./paths.mjs";
+import { PendingDestroyDoc, snapshotConfigDoc, writeSingletonDoc } from "./config-docs.mjs";
 import { releaseConversationSandboxes } from "./runtime-guard.mjs";
 import { isDegraded } from "./resilience.mjs";
 import { listProjects } from "./agents.mjs";
 import { ConversationMeta } from "./conversation-meta.mjs";
 import { scanAllConversations } from "./conversation-scan.mjs";
 
-// 待销毁清单：与 maintenance.json 同风格的持久化文件（0600，tmp+rename 原子写）。
-const LEDGER_PATH = join(DATA_DIR, "pending-destroy.json");
+// 待销毁清单：durable 文档 PendingDestroyDoc（原 DATA_DIR/pending-destroy.json，票 #528）。
 
-/** 读取待销毁记录；文件缺失/损坏时按空处理（损坏不静默吞掉写入路径的错误，见 savePendingDestroy）。 */
+/** 读取待销毁记录；文档无值时按空处理。 */
 export async function loadPendingDestroy() {
-  try {
-    const raw = JSON.parse(await readFile(LEDGER_PATH, "utf-8"));
-    return Array.isArray(raw?.records) ? raw.records : [];
-  } catch {
-    return [];
-  }
+  const raw = await snapshotConfigDoc(PendingDestroyDoc);
+  return Array.isArray(raw?.records) ? raw.records : [];
 }
 
-async function savePendingDestroy(records) {
-  await mkdir(DATA_DIR, { recursive: true });
-  const temporary = `${LEDGER_PATH}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ version: 1, records }, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
-  await rename(temporary, LEDGER_PATH);
+/** 写待销毁记录（票 #528 导出：restartRuntime 在 Harness 重建后回写摘账结果）。 */
+export async function savePendingDestroy(records) {
+  await writeSingletonDoc(PendingDestroyDoc, { version: 1, records });
 }
 
 /**
@@ -150,12 +144,15 @@ function placeholders(count) {
 }
 
 /**
- * 离线物理清理：按待销毁记录删除会话及其 tasks / documents / entries / submissions，成功后摘账。
+ * 离线物理清理：按待销毁记录删除会话及其 tasks / documents / entries / submissions。
  * 只应在 Harness 关闭后调用（维护窗口，runtime.restartRuntime 编排）；清理幂等——
  * 记录里的会话已不在库中时照常摘账，重复执行不报错、不重复删除。
+ *
+ * 票 #528：账本在 durable 文档里，Harness 关闭期间不可用——records 由调用方
+ * 在关库**前**读出传入；本函数只做 SQL 清理，不碰账本。摘账（savePendingDestroy
+ * 失败记录）由调用方在重建后依据 result.ledgerUpdated / result.failedRecords 完成。
  */
-export async function cleanDestroyedProjects() {
-  const records = await loadPendingDestroy();
+export async function cleanDestroyedProjects(records) {
   const result = {
     at: new Date().toISOString(),
     projects: 0,
@@ -166,6 +163,10 @@ export async function cleanDestroyedProjects() {
     tasks: 0,
     details: [],
     error: null,
+    /** 库是否打开成功（true 才允许摘账回写；false 时账本保持原样，下次重试）。 */
+    ledgerUpdated: false,
+    /** 清理失败的记录（库打开成功时应以它整份回写账本）。 */
+    failedRecords: [],
   };
   if (records.length === 0) return result;
 
@@ -204,12 +205,10 @@ export async function cleanDestroyedProjects() {
   }
 
   if (dbOpened) {
-    // 库打开成功才回写账本（只保留失败记录）；打开失败保持账本原样，下次重试。
-    try {
-      await savePendingDestroy(failed);
-    } catch (error) {
-      result.error = `清理完成但摘账失败：${error instanceof Error ? error.message : String(error)}`;
-    }
+    // 库打开成功 → 调用方以 failedRecords 回写账本（只保留失败记录）；
+    // 打开失败保持账本原样，下次重试。
+    result.ledgerUpdated = true;
+    result.failedRecords = failed;
   }
   return result;
 }

@@ -4,10 +4,16 @@
 // - 日志清理：纯文件删除，pi-boxd 运行中随时可做（在线）。
 // - 数据库清理：必须先把 Harness（及其 SQLite 连接）关掉，否则清理与 pi-boxd 的
 //   内存缓存/引用脱钩，且 VACUUM 拿不到独占写锁。由 runtime.mjs 编排停机-清理-重启。
-import { mkdir, readdir, readFile, rename, stat, statfs, writeFile } from "node:fs/promises";
+import { readdir, stat, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { LEGACY_MAINTENANCE_CONFIG_FILE, MAINTENANCE_CONFIG_FILE, DATA_DIR, projectCwd } from "./paths.mjs";
+import { DATA_DIR, projectCwd } from "./paths.mjs";
+import {
+  MaintenanceDoc,
+  ScheduleStores,
+  snapshotConfigDoc,
+  writeSingletonDoc,
+} from "./config-docs.mjs";
 import { listProjects } from "./agents.mjs";
 import { pruneScheduleLogs, scheduleLogDir } from "./schedule-log.mjs";
 import { pruneProjectReports } from "./reports.mjs";
@@ -96,43 +102,18 @@ export function normalizeMaintenanceConfig(raw) {
   };
 }
 
-/** 读一个配置文件；读不到 / 坏 JSON 一律当作「没有」（返回 null）。 */
-async function readConfigFile(path) {
-  try {
-    const raw = JSON.parse(await readFile(path, "utf-8"));
-    return raw && typeof raw === "object" ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-/** 原子写配置文件（0600）。 */
-async function writeConfigFile(path, config) {
-  await mkdir(DATA_DIR, { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
-  await rename(temporary, path);
-}
-
 /**
- * 读维护配置。新文件 maintenance.json 不存在时，从旧文件 cleanup.json 迁移一次
- * （票 #449 AC-3：旧字段名 autoClean / autoCleanAt 映射到新字段名，旧值不得丢）。
- * 旧文件保留在原地（只读迁移，不删用户文件）。
+ * 读维护配置（票 #528：durable 文档 MaintenanceDoc；文档无值 → 默认值）。
+ * 旧文件 cleanup.json → maintenance.json 的一次性迁移在 config-docs.mjs 的
+ * migrateLegacyConfigFiles 完成（票 #449 AC-3：旧字段名 autoClean / autoCleanAt
+ * 的映射仍由 normalizeMaintenanceConfig 在读路径兜底，旧值不丢）。
  */
 export async function loadMaintenanceConfig() {
-  const current = await readConfigFile(MAINTENANCE_CONFIG_FILE);
-  if (current) return normalizeMaintenanceConfig(current);
-  const legacy = await readConfigFile(LEGACY_MAINTENANCE_CONFIG_FILE);
-  if (!legacy) return normalizeMaintenanceConfig({});
-  const migrated = normalizeMaintenanceConfig(legacy);
-  // 迁移是尽力而为：写不进去也不影响本次读到的值（旧文件保留在原地，旧值没丢）。
-  await writeConfigFile(MAINTENANCE_CONFIG_FILE, migrated).catch(() => {
-    // 判据：新配置写盘失败（只读盘/并发写）→ 旧文件仍在原地，下次读再迁移。
-  });
-  return migrated;
+  const current = await snapshotConfigDoc(MaintenanceDoc);
+  return normalizeMaintenanceConfig(current ?? {});
 }
 
-/** 深合并补丁后保存（0600）。 */
+/** 深合并补丁后保存。 */
 export async function saveMaintenanceConfig(patch) {
   const current = await loadMaintenanceConfig();
   const next = normalizeMaintenanceConfig({
@@ -143,7 +124,7 @@ export async function saveMaintenanceConfig(patch) {
     runs: { ...current.runs, ...(patch?.runs ?? {}) },
     lastRuns: { ...current.lastRuns, ...(patch?.lastRuns ?? {}) },
   });
-  await writeConfigFile(MAINTENANCE_CONFIG_FILE, next);
+  await writeSingletonDoc(MaintenanceDoc, next);
   return next;
 }
 
@@ -152,14 +133,11 @@ export async function recordMaintenanceRun(kind, result) {
   await saveMaintenanceConfig({ lastRuns: { ...current.lastRuns, [kind]: result } });
 }
 
-/** 读项目的 schedules.json（只取任务定义，避免和 schedules.mjs 互相 import）。 */
+/** 读项目的定时任务定义（票 #528：durable 文档 ScheduleStores；只取任务定义，
+ *  避免和 schedules.mjs 互相 import）。 */
 async function loadSchedules(project) {
-  try {
-    const raw = JSON.parse(await readFile(join(projectCwd(project), ".pi", "schedules.json"), "utf-8"));
-    return Array.isArray(raw?.schedules) ? raw.schedules : [];
-  } catch {
-    return [];
-  }
+  const store = await snapshotConfigDoc(ScheduleStores, project);
+  return Array.isArray(store?.schedules) ? store.schedules : [];
 }
 
 // ── 体积统计 ───────────────────────────────────────────────────────────
@@ -346,9 +324,15 @@ function countRows(db, table, where, params) {
 /**
  * 删除 N 天前已结束（terminal）的定时任务，以及它们拥有的独立会话与相关数据，然后可选 VACUUM。
  * 只应在 Harness 关闭后调用（此时没有其它连接，也没有内存缓存引用这些记录）。
+ *
+ * 票 #528：维护窗口内 durable 文档不可用——调用方（runtime.restartRuntime）在关库前
+ * 读好维护配置经 `config` 传入；直接调用（测试）不传时自行读取。
+ * lastRuns.database 的回写不在本函数的任何分支做（skipped / 出错分支同样不写）：
+ * 窗口内 Session 已关闭，写文档必抛 "Session is closed"；由调用方在重建 Harness
+ * 之后统一回写（runtime.mjs 的 finally）。
  */
-export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
-  const config = await loadMaintenanceConfig();
+export async function cleanDatabase({ retentionDays, vacuum = true, config: preloaded = null } = {}) {
+  const config = preloaded ?? await loadMaintenanceConfig();
   const days = Number.isFinite(Number(retentionDays)) ? Number(retentionDays) : config.database.retentionDays;
   const doVacuum = vacuum ?? config.database.vacuum;
   const dbPath = join(DATA_DIR, "session.sqlite");
@@ -371,7 +355,6 @@ export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
 
   if (!(days > 0)) {
     result.skipped = "保留天数 <= 0，未删除任何数据";
-    await recordMaintenanceRun("database", result);
     return result;
   }
 
@@ -462,7 +445,6 @@ export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
     } catch {
       // 判据：db 可能从未打开成功或已关闭；close 失败不改变已记录的 error。
     }
-    await recordMaintenanceRun("database", result);
     return result;
   } finally {
     try {
@@ -490,7 +472,8 @@ export async function cleanDatabase({ retentionDays, vacuum = true } = {}) {
   }
 
   result.sizeAfter = await fileSize(dbPath);
-  await recordMaintenanceRun("database", result);
+  // 票 #528：lastRuns.database 的回写不在这里做——本函数只在 Harness 关闭的
+  // 维护窗口里跑，durable 文档不可用；由调用方（runtime.restartRuntime）在重建后回写。
   return result;
 }
 

@@ -1,4 +1,5 @@
-// 票 #46：run 记录终态回写与 appendRun 落盘的竞态。
+// 票 #46：run 记录终态回写与 appendRun 落库的竞态。
+// 票 #528：store 已迁 durable 文档，测试一改用绑定后的文档写入种子。
 // 背景：triggerSchedule 先 createTask 再 appendRun；durable 任务可能在 appendRun 落盘前
 // 就到达早期终态出口（skipped-running 等），finalizeRun 按 runId 找不到记录即静默返回，
 // run 永远停在 submitted。
@@ -29,27 +30,25 @@ const { saveAssistantFile } = await import("../src/agents.mjs");
 const { finalizeRun, loadScheduleStore, triggerSchedule, upsertSchedule } = await import("../src/schedules.mjs");
 const { projectCwd } = await import("../src/paths.mjs");
 const { scheduleLogDir } = await import("../src/schedule-log.mjs");
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+const { ScheduleStores, writeFamilyDoc } = await import("../src/config-docs.mjs");
 
-function schedulesPath(project) {
-  return join(projectCwd(project), ".pi", "schedules.json");
-}
+bindTestConfigDocs();
 
 async function writeStore(project, store) {
-  await mkdir(join(projectCwd(project), ".pi"), { recursive: true });
-  await writeFile(schedulesPath(project), `${JSON.stringify(store, null, 2)}\n`, "utf-8");
+  await writeFamilyDoc(ScheduleStores, project, store);
 }
 
 test.after(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-// ── 复现（确定性）：finalizeRun 在 run 记录落盘之前被调用 ─────────────────
-test("finalizeRun 先于记录落盘时，记录出现后终态仍能回写（不再停在 submitted）", async () => {
+// ── 复现（确定性）：finalizeRun 在 run 记录落库之前被调用 ─────────────────
+test("finalizeRun 先于记录落库时，记录出现后终态仍能回写（不再停在 submitted）", async () => {
   const project = "run-record-race";
-  await mkdir(join(root, "workspace", project), { recursive: true });
   await writeStore(project, { version: 1, schedules: [], runs: [] });
 
-  // 任务先到终态：此刻 runs 里还没有这条记录（模拟 createTask 早于 appendRun 落盘）。
+  // 任务先到终态：此刻 runs 里还没有这条记录（模拟 createTask 早于 appendRun 落库）。
   const finalize = finalizeRun(project, "run-late", { status: "skipped-running", logPath: "/tmp/x.log" });
 
   // 稍后 appendRun 才把 submitted 记录落盘。

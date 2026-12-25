@@ -1,11 +1,10 @@
-// 票 #504 AC-5：MCP token 存储与校验层（<DATA_DIR>/mcp-tokens.json）。
+// 票 #504 AC-5：MCP token 存储与校验层（票 #528 起存 durable 文档 McpTokensDoc，
+// 只存 sha256 哈希——原「落盘 0600」断言等义改写为「文档只含哈希、无明文」）。
 // 隔离纪律：helpers/isolated-env.mjs 在任何动态 import ../src/* 之前隔离 env。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { rm } from "node:fs/promises";
 import { createIsolatedTestEnv } from "./helpers/isolated-env.mjs";
 
 const root = createIsolatedTestEnv("pibox-mcp-tokens-");
@@ -18,25 +17,21 @@ const {
   deleteMcpToken,
   setMcpTokenEnabled,
   authenticateMcpToken,
-  mcpTokensFile,
+  loadMcpTokens,
 } = await import("../src/mcp-tokens.mjs");
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
 
 test.after(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-const file = () => mcpTokensFile(join(root, "data"));
-
-test("AC-5: createMcpToken 落盘 0600，只存哈希不存 token 明文", async () => {
-  const tokensFile = file();
-  const { token, record } = await createMcpToken(tokensFile, { name: "cli", now: 1000 });
+test("AC-5: createMcpToken 入库只存哈希，不存 token 明文", async () => {
+  const { token, record } = await createMcpToken({ name: "cli", now: 1000 });
   assert.ok(token.startsWith(MCP_TOKEN_PREFIX), "token 应带统一前缀");
 
-  const mode = (await stat(tokensFile)).mode & 0o777;
-  assert.equal(mode, 0o600, "token 文件权限应为 0600");
-
-  const raw = await readFile(tokensFile, "utf8");
-  assert.ok(!raw.includes(token), "token 明文不得落盘");
+  const raw = JSON.stringify(await loadMcpTokens());
+  assert.ok(!raw.includes(token), "token 明文不得入库");
 
   // hash = sha256(token)，记录字段齐全。
   assert.equal(record.hash, createHash("sha256").update(token).digest("hex"));
@@ -49,26 +44,24 @@ test("AC-5: createMcpToken 落盘 0600，只存哈希不存 token 明文", async
 });
 
 test("AC-5: authenticate 命中时刷新 lastUsedAt", async () => {
-  const tokensFile = file();
-  const { token } = await createMcpToken(tokensFile, { name: "a" });
-  const record = await authenticateMcpToken(`Bearer ${token}`, tokensFile, { now: 5000 });
+  const { token } = await createMcpToken({ name: "a" });
+  const record = await authenticateMcpToken(`Bearer ${token}`, { now: 5000 });
   assert.ok(record, "有效 token 应通过校验");
   assert.equal(record.lastUsedAt, new Date(5000).toISOString());
 });
 
 test("AC-3 前置：缺失/无效/已停用/已删除的 token 一律校验失败", async () => {
-  const tokensFile = file();
-  const { token, record } = await createMcpToken(tokensFile, { name: "b" });
+  const { token, record } = await createMcpToken({ name: "b" });
 
-  assert.equal(await authenticateMcpToken(undefined, tokensFile), null, "缺失 Authorization → null");
-  assert.equal(await authenticateMcpToken("Bearer ", tokensFile), null, "空 Bearer → null");
-  assert.equal(await authenticateMcpToken("Basic abc", tokensFile), null, "非 Bearer 形态 → null");
-  assert.equal(await authenticateMcpToken(`Bearer ${MCP_TOKEN_PREFIX}nope`, tokensFile), null, "无效 token → null");
+  assert.equal(await authenticateMcpToken(undefined), null, "缺失 Authorization → null");
+  assert.equal(await authenticateMcpToken("Bearer "), null, "空 Bearer → null");
+  assert.equal(await authenticateMcpToken("Basic abc"), null, "非 Bearer 形态 → null");
+  assert.equal(await authenticateMcpToken(`Bearer ${MCP_TOKEN_PREFIX}nope`), null, "无效 token → null");
 
-  await setMcpTokenEnabled(tokensFile, record.id, false);
-  assert.equal(await authenticateMcpToken(`Bearer ${token}`, tokensFile), null, "已停用 → null");
+  await setMcpTokenEnabled(record.id, false);
+  assert.equal(await authenticateMcpToken(`Bearer ${token}`), null, "已停用 → null");
 
-  await setMcpTokenEnabled(tokensFile, record.id, true);
-  assert.equal(await deleteMcpToken(tokensFile, record.id), true);
-  assert.equal(await authenticateMcpToken(`Bearer ${token}`, tokensFile), null, "已删除 → null");
+  await setMcpTokenEnabled(record.id, true);
+  assert.equal(await deleteMcpToken(record.id), true);
+  assert.equal(await authenticateMcpToken(`Bearer ${token}`), null, "已删除 → null");
 });

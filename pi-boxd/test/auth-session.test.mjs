@@ -1,9 +1,11 @@
 // 票 #376：会话 cookie 认证中间件（未认证分流 / next 校验 / CSRF / logout）。
+// 票 #528：登录会话迁 durable 文档（AuthSessionsDoc，只存 sha256 哈希）——
+// 原「落盘 0600 / 文件读取」断言等义改写为「文档只含哈希、不含 token 明文」。
 // 隔离纪律：动态 import 前显式设置临时数据目录，并断言不在生产路径下。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -30,107 +32,102 @@ const {
   pruneExpiredSessions,
 } = await import("../src/auth-sessions.mjs");
 const { installSessionAuth, sessionCookie, safeNext, verifyBasicAuthorization } = await import("../src/auth.mjs");
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
 
 test.after(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-// ---------- 存储模块（AC-1 / AC-2） ----------
+// ---------- 存储模块（AC-1 / AC-2；票 #528：durable 文档等义改写） ----------
 
-test("AC-1: createSession 落盘 0600，只存哈希不存 token", async () => {
-  const dir = join(root, "fresh-nested", "data");
-  const { token } = await createSession(dir, { username: "pi", now: 1000 });
-  const file = join(dir, "auth-sessions.json");
-  const mode = (await stat(file)).mode & 0o777;
-  assert.equal(mode, 0o600, "会话文件权限应为 0600");
-  const raw = await readFile(file, "utf8");
-  assert.ok(!raw.includes(token), "token 本体不得落盘");
-  const sessions = JSON.parse(raw);
-  assert.deepEqual(Object.keys(sessions), [hashToken(token)]);
+test("AC-1: createSession 只存哈希不存 token（文档与旧 0600 文件同口径）", async () => {
+  const { token } = await createSession({ username: "pi", now: 1000 });
+  const sessions = await loadSessions();
+  const raw = JSON.stringify(sessions);
+  assert.ok(!raw.includes(token), "token 本体不得入库");
+  assert.deepEqual(Object.keys(sessions).filter((key) => sessions[key]?.createdAt === new Date(1000).toISOString()), [hashToken(token)]);
   assert.equal(sessions[hashToken(token)].username, "pi");
   assert.equal(sessions[hashToken(token)].createdAt, new Date(1000).toISOString());
 });
 
 test("AC-2: TTL 常量 30 天 + 滑动续期 + 过期清理", async () => {
   assert.equal(SESSION_TTL_MS, 30 * 24 * 60 * 60 * 1000);
-  const dir = join(root, "ttl");
-  const { token } = await createSession(dir, { username: "pi", now: 0, ttlMs: 1000 });
-  const key = hashToken(token);
+  const { token } = await createSession({ username: "pi", now: 0, ttlMs: 1000 });
 
-  const renewed = await validateSession(dir, token, { now: 500, ttlMs: 1000 });
+  const renewed = await validateSession(token, { now: 500, ttlMs: 1000 });
   assert.equal(renewed.lastSeenAt, new Date(500).toISOString(), "校验成功应更新 lastSeenAt");
   assert.equal(renewed.expiresAt, new Date(1500).toISOString(), "校验成功应滑动 expiresAt");
 
-  const expired = await validateSession(dir, token, { now: 2000, ttlMs: 1000 });
+  const expired = await validateSession(token, { now: 2000, ttlMs: 1000 });
   assert.equal(expired, null, "过期会话校验应返回无效");
-  assert.deepEqual(await loadSessions(dir), {}, "过期条目应被清理");
+  const afterExpire = await loadSessions();
+  assert.equal(afterExpire[hashToken(token)], undefined, "过期条目应被清理");
 
-  // pruneExpiredSessions 独立清理
-  await createSession(dir, { username: "pi", now: 0, ttlMs: 10 });
-  await createSession(dir, { username: "pi", now: 10_000, ttlMs: 10_000 });
-  assert.equal(await pruneExpiredSessions(dir, { now: 15_000 }), 1);
-  assert.equal(Object.keys(await loadSessions(dir)).length, 1);
+  // pruneExpiredSessions 独立清理（前后计数差 = 被清掉的条数）
+  const before = Object.keys(await loadSessions()).length;
+  await createSession({ username: "pi", now: 0, ttlMs: 10 });
+  await createSession({ username: "pi", now: 10_000, ttlMs: 10_000 });
+  assert.equal(await pruneExpiredSessions({ now: 15_000 }), 1);
+  assert.equal(Object.keys(await loadSessions()).length, before + 1);
 });
 
 test("deleteSession 删除存在的会话并返回 true，不存在返回 false", async () => {
-  const dir = join(root, "delete");
-  const { token } = await createSession(dir, { username: "pi", now: 0 });
-  assert.equal(await deleteSession(dir, token), true);
-  assert.equal(await deleteSession(dir, token), false);
+  const { token } = await createSession({ username: "pi", now: 0 });
+  assert.equal(await deleteSession(token), true);
+  assert.equal(await deleteSession(token), false);
 });
 
-test("票 #447 AC-7: pruneExpiredSessions 对不存在的会话文件返回 0（不报错）", async () => {
-  const dir = join(root, "no-sessions-file");
-  assert.equal(await pruneExpiredSessions(dir), 0, "文件不存在是正常初始态，不应报错");
+test("票 #447 AC-7: pruneExpiredSessions 对空存储返回 0（不报错）", async () => {
+  // 全部会话都未过期（now=0 早于一切 expiresAt）→ 清理 0 条、不报错。
+  assert.equal(await pruneExpiredSessions({ now: 0 }), 0, "无过期条目时不应报错");
 });
 
 // ---------- 并发与续期节流（票 #406） ----------
 
-test("票 #406: 并发校验不会因临时文件撞名而报错", async () => {
-  const dir = join(root, "concurrent-validate");
+test("票 #406: 并发校验不会互相挤掉（commit 原子性）", async () => {
   const now = 1_000_000;
-  const { token } = await createSession(dir, { username: "pi", now: 0, ttlMs: 10_000_000 });
-  // 关键：renewIntervalMs=0 让 100 个并发请求全部跑到 saveSessions。
+  const { token } = await createSession({ username: "pi", now: 0, ttlMs: 10_000_000 });
+  // 关键：renewIntervalMs=0 让 100 个并发请求全部走到写库。
   const results = await Promise.all(
     Array.from({ length: 100 }, () =>
-      validateSession(dir, token, { now, ttlMs: 10_000_000, renewIntervalMs: 0 }),
+      validateSession(token, { now, ttlMs: 10_000_000, renewIntervalMs: 0 }),
     ),
   );
   assert.ok(results.every((s) => s !== null && s.username === "pi"), "并发校验不得抛错或误判无效");
-  assert.equal(Object.keys(await loadSessions(dir)).length, 1, "会话条目不得丢失");
+  assert.ok((await loadSessions())[hashToken(token)], "会话条目不得丢失");
 });
 
-test("票 #406: 并发创建不互相覆盖（读-改-写串行化）", async () => {
-  const dir = join(root, "concurrent-create");
+test("票 #406: 并发创建不互相覆盖（读-改-写由 commit 原子性串行）", async () => {
+  const before = Object.keys(await loadSessions()).length;
   const created = await Promise.all(
-    Array.from({ length: 40 }, (_v, i) => createSession(dir, { username: `u${i}`, now: 1000 })),
+    Array.from({ length: 40 }, (_v, i) => createSession({ username: `u${i}`, now: 1000 })),
   );
-  const sessions = await loadSessions(dir);
-  assert.equal(Object.keys(sessions).length, 40, "40 个并发会话必须全部落盘");
+  const sessions = await loadSessions();
+  assert.equal(Object.keys(sessions).length, before + 40, "40 个并发会话必须全部入库");
   for (const { token } of created) {
     assert.ok(sessions[hashToken(token)], "每个刚创建的会话都应存在");
   }
 });
 
-test("票 #406: 续期写盘节流 —— 间隔内只返回续期结果不写盘，超过阀值才落盘", async () => {
-  const dir = join(root, "renew-throttle");
+test("票 #406: 续期写库节流 —— 间隔内只返回续期结果不写库，超过阀值才落库", async () => {
   const ttlMs = 10_000_000;
-  const { token } = await createSession(dir, { username: "pi", now: 0, ttlMs });
+  const { token } = await createSession({ username: "pi", now: 0, ttlMs });
   const key = hashToken(token);
 
-  // 间隔内（60s 阀值）：返回值已续期，但盘上仍是旧值。
-  const throttled = await validateSession(dir, token, { now: 1_000, ttlMs });
+  // 间隔内（60s 阀值）：返回值已续期，但库里仍是旧值。
+  const throttled = await validateSession(token, { now: 1_000, ttlMs });
   assert.equal(throttled.lastSeenAt, new Date(1_000).toISOString(), "返回值应已续期");
-  const onDisk = (await loadSessions(dir))[key];
-  assert.equal(onDisk.lastSeenAt, new Date(0).toISOString(), "节流窗口内不应落盘");
+  const stored = (await loadSessions())[key];
+  assert.equal(stored.lastSeenAt, new Date(0).toISOString(), "节流窗口内不应写库");
 
-  // 超过阀值：落盘生效。
-  const afterWindow = Date.parse(onDisk.lastSeenAt) + RENEW_WRITE_INTERVAL_MS;
-  await validateSession(dir, token, { now: afterWindow, ttlMs });
+  // 超过阀值：写库生效。
+  const afterWindow = Date.parse(stored.lastSeenAt) + RENEW_WRITE_INTERVAL_MS;
+  await validateSession(token, { now: afterWindow, ttlMs });
   assert.equal(
-    (await loadSessions(dir))[key].lastSeenAt,
+    (await loadSessions())[key].lastSeenAt,
     new Date(afterWindow).toISOString(),
-    "超过阀值应落盘续期",
+    "超过阀值应写库续期",
   );
 });
 
@@ -167,7 +164,7 @@ test("AC-5: safeNext 只接受同源相对路径，其余回落 /", () => {
 
 const PASSWORD = "test-secret";
 
-async function withServer(sessionsDir, fn) {
+async function withServer(fn) {
   const server = createServer();
   server.on("request", (_req, res) => {
     res.writeHead(200, { "Content-Type": "text/plain" });
@@ -176,7 +173,6 @@ async function withServer(sessionsDir, fn) {
   const auth = installSessionAuth(server, {
     username: "pi",
     password: PASSWORD,
-    sessionsDir,
     ttlMs: 60_000,
     // 关掉续期写盘节流，让下面的 AC-2 端到端用例能断言续期确实落盘（票 #406）。
     renewIntervalMs: 0,
@@ -193,7 +189,7 @@ async function withServer(sessionsDir, fn) {
 }
 
 test("AC-4: 未认证 /api/* 返 401 JSON，导航请求 302 /login?next=，均无 WWW-Authenticate", async () => {
-  await withServer(join(root, "branch"), async (base) => {
+  await withServer(async (base) => {
     const api = await fetch(`${base}/api/state`, { redirect: "manual" });
     assert.equal(api.status, 401);
     assert.match(api.headers.get("content-type") ?? "", /application\/json/);
@@ -214,24 +210,22 @@ test("AC-4: 未认证 /api/* 返 401 JSON，导航请求 302 /login?next=，均�
 });
 
 test("AC-2/AC-4: 有效 cookie 放行且滑动续期", async () => {
-  const dir = join(root, "sliding");
   const createdAt = Date.now();
-  const { token } = await createSession(dir, { username: "pi", now: createdAt, ttlMs: 60_000 });
-  await withServer(dir, async (base) => {
+  const { token } = await createSession({ username: "pi", now: createdAt, ttlMs: 60_000 });
+  await withServer(async (base) => {
     const res = await fetch(`${base}/api/state`, { headers: { cookie: `pisid=${token}` } });
     assert.equal(res.status, 200);
     assert.equal(await res.text(), "ok");
   });
-  const session = await loadSessions(dir);
+  const session = await loadSessions();
   const expiresAt = Date.parse(session[hashToken(token)].expiresAt);
   assert.ok(expiresAt >= createdAt + 60_000, "expiresAt 应已被续期到校验时刻 + TTL");
   assert.ok(Date.parse(session[hashToken(token)].lastSeenAt) > createdAt, "lastSeenAt 应已刷新");
 });
 
 test("AC-6: 写请求 Origin 校验 —— 跨源 403，同源放行，无 Origin 放行，/api/auth/login 豁免", async () => {
-  const dir = join(root, "csrf");
-  const { token } = await createSession(dir, { username: "pi", now: Date.now() });
-  await withServer(dir, async (base) => {
+  const { token } = await createSession({ username: "pi", now: Date.now() });
+  await withServer(async (base) => {
     const host = new URL(base).host;
 
     const cross = await fetch(`${base}/api/projects`, { method: "POST", headers: { origin: "http://evil.com" } });
@@ -254,9 +248,8 @@ test("AC-6: 写请求 Origin 校验 —— 跨源 403，同源放行，无 Origi
 });
 
 test("AC-7: logout 删会话 + 清 cookie；未登录 logout 走 401 分流", async () => {
-  const dir = join(root, "logout");
-  const { token } = await createSession(dir, { username: "pi", now: Date.now() });
-  await withServer(dir, async (base) => {
+  const { token } = await createSession({ username: "pi", now: Date.now() });
+  await withServer(async (base) => {
     const anonymous = await fetch(`${base}/api/auth/logout`, { method: "POST" });
     assert.equal(anonymous.status, 401);
     assert.deepEqual(await anonymous.json(), { error: "unauthorized" });
@@ -270,7 +263,7 @@ test("AC-7: logout 删会话 + 清 cookie；未登录 logout 走 401 分流", as
     assert.match(setCookie, /Max-Age=0/);
     assert.equal(await res.text(), JSON.stringify({ ok: true }));
 
-    assert.deepEqual(await loadSessions(dir), {}, "服务端会话应已删除");
+    assert.equal((await loadSessions())[hashToken(token)], undefined, "服务端会话应已删除");
     const after = await fetch(`${base}/api/state`, { headers: { cookie: `pisid=${token}` } });
     assert.equal(after.status, 401, "已登出的 cookie 应失效");
   });
@@ -298,7 +291,7 @@ test("AC-8: 密码为空 = 认证关闭 —— 完全放行，不 302、不设 c
 });
 
 test("AC-9: /r/* 公开报告豁免保持不变", async () => {
-  await withServer(join(root, "exempt"), async (base) => {
+  await withServer(async (base) => {
     const res = await fetch(`${base}/r/some-slug/stamp`, { redirect: "manual" });
     assert.equal(res.status, 200, "豁免路径应直达后端");
     assert.equal(res.headers.get("location"), null);

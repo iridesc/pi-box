@@ -34,7 +34,6 @@ await writeFile(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
 
 const DATA_DIR = join(root, "data");
 const WORKSPACE = join(root, "workspace");
-const LEDGER_PATH = join(DATA_DIR, "pending-destroy.json");
 const PROJECT = "destroy-window-src";
 await mkdir(join(WORKSPACE, PROJECT), { recursive: true });
 
@@ -47,7 +46,7 @@ const { saveAssistantFile } = await import("../src/agents.mjs");
 const { createRoleConversation } = await import("../src/harness.mjs");
 const { boxSnapshot } = await import("../src/box-snapshot.mjs");
 const { bootRuntime, getRuntime, restartRuntime, startMaintenanceScheduler } = await import("../src/runtime.mjs");
-const { loadPendingDestroy, markConversationDestroyed, markProjectDestroyed, cleanDestroyedProjects } = await import("../src/project-destroy.mjs");
+const { loadPendingDestroy, markConversationDestroyed, markProjectDestroyed, cleanDestroyedProjects, savePendingDestroy } = await import("../src/project-destroy.mjs");
 const { saveMaintenanceConfig } = await import("../src/maintenance.mjs");
 const { defineTask } = await import("@earendil-works/pi-durable");
 const { fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
@@ -211,12 +210,14 @@ test("AC-2 清理失败的记录保留在账本里（等下一次窗口重试）
   const blocker = openDb();
   blocker.exec("BEGIN IMMEDIATE");
   try {
-    const outcome = await cleanDestroyedProjects();
+    // 票 #528：账本由调用方读出传入、清理后回写（runtime.restartRuntime 同款流程）。
+    // 库被外部连接锁住时 SQL 清理失败——失败记录进 failedRecords 等下一次重试；
+    // 回写不在锁定期做（锁释放、重试成功后才回写，等价旧「失败记录保留在账本」）。
+    const outcome = await cleanDestroyedProjects(await loadPendingDestroy());
     assert.ok(outcome.error, "清理失败应被记录");
-    const ledger = await loadPendingDestroy();
     assert.ok(
-      ledger.some((r) => Number(r.conversationId) === FAKE_ID),
-      "失败记录应保留在账本里等下一次重试",
+      outcome.failedRecords.some((r) => Number(r.conversationId) === FAKE_ID),
+      "失败记录应进 failedRecords 等下一次重试",
     );
   } finally {
     blocker.exec("ROLLBACK");
@@ -224,8 +225,9 @@ test("AC-2 清理失败的记录保留在账本里（等下一次窗口重试）
   }
 
   // 锁释放后重试 → 成功摘账。
-  const retry = await cleanDestroyedProjects();
+  const retry = await cleanDestroyedProjects(await loadPendingDestroy());
   assert.equal(retry.error ?? null, null, "释放后重试应成功");
+  await savePendingDestroy(retry.failedRecords);
   const after = await loadPendingDestroy();
   assert.equal(after.filter((r) => Number(r.conversationId) === FAKE_ID).length, 0, "重试成功后应摘账");
 });
@@ -285,8 +287,8 @@ test("票 #447 待销毁不再立即执行：有记录但未到点 → 调度器
 
 // ── AC-6：项目删除仍按账本全量删净（含属主任务兄弟会话级联），范围不受收窄影响 ──
 test("AC-6 项目记录删除：C/D 与属主任务全删，主会话不受影响，级联范围不收窄", async () => {
-  // 先把账本里 B 的会话记录清掉（单独走文件重置，聚焦项目记录语义）。
-  await writeFile(LEDGER_PATH, `${JSON.stringify({ version: 1, records: [] }, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
+  // 先把账本里 B 的会话记录清掉（重置文档，聚焦项目记录语义）。
+  await savePendingDestroy([]);
 
   const dbBefore = openDb(true);
   const anchorC = Number(dbBefore.prepare("SELECT owner_task_id AS id FROM conversations WHERE id = ?").get(roleCId).id);

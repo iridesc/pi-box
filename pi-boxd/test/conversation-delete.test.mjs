@@ -27,7 +27,6 @@ await writeFile(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
 
 const DATA_DIR = join(root, "data");
 const WORKSPACE = join(root, "workspace");
-const LEDGER_PATH = join(DATA_DIR, "pending-destroy.json");
 const PROJECT = "conv-del-src";
 await mkdir(join(WORKSPACE, PROJECT), { recursive: true });
 
@@ -297,10 +296,25 @@ test("AC-3 删除成功后：快照立刻不含 A；详情接口 404；重命名
 
 // ── AC-4：先记账后隐藏——记账写入失败时删除失败（500），会话保持可见 ────────
 test("AC-4 记账写入失败 → 删除请求失败（500），B 保持可见、账本无记录", async () => {
-  // 把账本路径占成一个目录：记账的 tmp+rename 必然失败（rename 到目录 → 报错）。
-  const backup = `${LEDGER_PATH}.test-backup`;
-  await rename(LEDGER_PATH, backup);
-  await mkdir(LEDGER_PATH, { recursive: true });
+  // 票 #528：账本在 durable 文档里，旧的目录占位注入不再适用——
+  // 改为包装 commit：对 pibox.pending-destroy 文档的访问一律失败，模拟记账写不进去。
+  const originalCommit = harness.commit;
+  harness.commit = function (change, ctx, options) {
+    return originalCommit.call(this, async (tx) => change(new Proxy(tx, {
+      get(target, prop) {
+        if (prop === "doc") {
+          return (token, ...rest) => {
+            if (token?.definition?.kind === "pibox.pending-destroy") {
+              throw new Error("注入的记账写入失败");
+            }
+            return target.doc(token, ...rest);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    })), ctx, options);
+  };
   try {
     const res = await call("/api/conversation/delete", { method: "POST", body: { conversationId: roleBId } });
     assert.equal(res.status, 500, `记账失败时删除应失败（500），实际 ${res.status}`);
@@ -310,8 +324,7 @@ test("AC-4 记账写入失败 → 删除请求失败（500），B 保持可见�
     assert.ok(snap.conversations.some((c) => Number(c.id) === roleBId), "记账失败后 B 必须保持可见");
     assert.equal(await isConversationPendingDestroy(roleBId), false, "记账失败不应留下半条账");
   } finally {
-    await rm(LEDGER_PATH, { recursive: true, force: true });
-    await rename(backup, LEDGER_PATH);
+    harness.commit = originalCommit;
   }
   // 恢复后账本原样（A 的记录仍在）。
   assert.equal(await isConversationPendingDestroy(roleAId), true);

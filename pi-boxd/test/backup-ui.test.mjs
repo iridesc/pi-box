@@ -372,6 +372,9 @@ test("AC-3：只读展示维护时间；备份 section 不读写 autoBackupAt，
 // 打到真实路由（routes.mjs 的 /api/backups/config handler），再读回最终配置断言两个字段都在。
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { loadBackupConfig } = await import("../src/backup.mjs");
+// 票 #528：备份配置存 durable 文档（此段不起 harness，用独立内存 Session 绑定）。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
 
 /** 用假 req/res 调真实路由 handler（不监听端口）。 */
 async function callBackupConfigRoute(body) {

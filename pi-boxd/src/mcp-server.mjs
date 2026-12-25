@@ -14,7 +14,7 @@
 // isMcpEndpointRequest 豁免（AC-2），由本模块自己校验 token。
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { authenticateMcpToken, mcpTokensFile } from "./mcp-tokens.mjs";
+import { authenticateMcpToken } from "./mcp-tokens.mjs";
 import { logMcpCall } from "./mcp-audit.mjs";
 import { listProjects } from "./project-list.mjs";
 import { queryConversationSummaries } from "./box-snapshot.mjs";
@@ -272,9 +272,9 @@ export function isMcpEndpointRequest(req) {
 
 /**
  * 构造 /mcp 路由表（交给 routes.mjs 装配）。
- * harness / context / tokensFile 可注入（测试隔离）；缺省 token 文件在 DATA_DIR。
+ * harness / context 可注入（测试隔离）。票 #528：token 存 durable 文档，无文件路径。
  */
-export function mcpEndpointRoutes({ harness, context, tokensFile = mcpTokensFile() } = {}) {
+export function mcpEndpointRoutes({ harness, context } = {}) {
   const callers = createPiBoxToolCallers({ harness, context });
   // sessionId → { lastSeenAt }。仅进程内存：重启后客户端重新 initialize 即可。
   const sessions = new Map();
@@ -396,7 +396,7 @@ export function mcpEndpointRoutes({ harness, context, tokensFile = mcpTokensFile
 
   async function handler(req, res) {
     // 认证在一切分流之前：401 响应不带 WWW-Authenticate（AC-3）。
-    const record = await authenticateMcpToken(req.headers.authorization, tokensFile);
+    const record = await authenticateMcpToken(req.headers.authorization);
     if (!record) return sendJson(res, 401, { error: "unauthorized" });
     // 审计 caller（票 #507 AC-2）：外部来源只记 tokenId，不记 token 明文（AC-6）。
     const caller = { kind: "token", tokenId: record.id };

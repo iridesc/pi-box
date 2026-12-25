@@ -40,6 +40,8 @@ const {
   saveAgentFile,
 } = await import("../src/agents.mjs");
 const { getAgentDef } = await import("../src/agent-def-store.mjs");
+// 票 #528：项目元信息存 durable 文档 ProjectMetas。
+const { ProjectMetas, snapshotConfigDoc, writeFamilyDoc } = await import("../src/config-docs.mjs");
 
 await initProvider();
 const { harness, context, mcpBridge } = await createHarness();
@@ -83,28 +85,31 @@ test("normalizeIcon 校验长度并剥离换行（防 frontmatter 注入）", ()
   assert.throws(() => normalizeIcon("abcdefghij"), /最多 8 个字符/);
 });
 
-test("项目图标存 .pi/project.json；恢复默认时删除文件", async () => {
+test("项目图标存元信息文档；恢复默认只删 icon 字段", async () => {
+  // 票 #528：project.json 迁 durable 文档 ProjectMetas（原「文件删除」语义
+  // 等义为「写入空对象」——各读路径对空对象与无文档的回落一致）。
   assert.equal(await loadProjectIcon("demo"), null);
   await saveProjectIcon("demo", "🗂️");
   assert.equal(await loadProjectIcon("demo"), "🗂️");
-  const file = join(root, "workspace", "demo", ".pi", "project.json");
-  assert.match(await readFile(file, "utf8"), /"icon": "🗂️"/);
-  // 保留文件里其它字段（后续可能扩展 description 等）
-  await writeFile(file, '{"icon":"🗂️","description":"x"}', "utf8");
+  let meta = await snapshotConfigDoc(ProjectMetas, "demo");
+  assert.equal(meta.icon, "🗂️");
+  // 保留文档里其它字段（后续可能扩展 description 等）
+  await writeFamilyDoc(ProjectMetas, "demo", { icon: "🗂️", description: "x" });
   await saveProjectIcon("demo", "📦");
-  const meta = JSON.parse(await readFile(file, "utf8"));
+  meta = await snapshotConfigDoc(ProjectMetas, "demo");
   assert.equal(meta.icon, "📦");
   assert.equal(meta.description, "x");
-  // 恢复默认：只删 icon 字段，文件里的其它字段保留（票 #452：不能把 reportsEnabled 一起删掉）。
+  // 恢复默认：只删 icon 字段，其它字段保留（票 #452：不能把 reportsEnabled 一起删掉）。
   assert.equal(await saveProjectIcon("demo", null), null);
-  const restored = JSON.parse(await readFile(file, "utf8"));
-  assert.equal(restored.icon, undefined, "icon 字段应被删掉");
-  assert.equal(restored.description, "x", "其它字段应保留");
+  meta = await snapshotConfigDoc(ProjectMetas, "demo");
+  assert.equal(meta.icon, undefined, "icon 字段应被删掉");
+  assert.equal(meta.description, "x", "其它字段应保留");
   assert.equal(await loadProjectIcon("demo"), null);
-  // 只剩图标时，恢复默认会把整个文件删掉。
-  await writeFile(file, '{"icon":"🗂️"}', "utf8");
+  // 只剩图标时，恢复默认写入空元信息。
+  await writeFamilyDoc(ProjectMetas, "demo", { icon: "🗂️" });
   assert.equal(await saveProjectIcon("demo", null), null);
-  await assert.rejects(stat(file));
+  meta = await snapshotConfigDoc(ProjectMetas, "demo");
+  assert.deepEqual(meta, {});
   assert.equal(await loadProjectIcon("demo"), null);
 });
 

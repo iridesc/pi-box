@@ -9,22 +9,15 @@
 // 一条 heredity 只出现在「自己 + 自己的后代」的链里 —— 链由当前会话的层级身份
 // （ConversationMeta.agentPath）向上推导，天然不会泄漏到兄弟或祖先分支（AC-6）。
 // 任一层缺失/读不到就跳过该层（AC-7）；所有层都为空时不渲染该段。
-import { readFile, writeFile, mkdir, unlink } from "node:fs/promises";
-import { join } from "node:path";
-import { DATA_DIR } from "./paths.mjs";
 import { loadAgentDef, loadAssistant, normalizeHeredity } from "./agents.mjs";
+import { HeredityDoc, snapshotConfigDoc, writeSingletonDoc } from "./config-docs.mjs";
 
-/** 系统级遗传提示词的存储文件（平台配置，独立于项目）。 */
-export const SYSTEM_HEREDITY_FILE = join(DATA_DIR, "heredity.json");
-
-/** 读系统级遗传提示词。文件不存在 / 内容为空 / 结构非法 → null（不参与拼接，不阻断）。 */
+/** 读系统级遗传提示词。文档无值 / entries 为空 / 结构非法 → null（不参与拼接，不阻断）。
+ *  票 #528：durable 文档 HeredityDoc（原 DATA_DIR/heredity.json；{ entries: null } = 未设置/已清空，
+ *  与旧「文件不存在」等价）。 */
 export async function loadSystemHeredity() {
-  let raw;
-  try {
-    raw = JSON.parse(await readFile(SYSTEM_HEREDITY_FILE, "utf-8"));
-  } catch {
-    return null;
-  }
+  const raw = (await snapshotConfigDoc(HeredityDoc))?.entries;
+  if (raw === null || raw === undefined) return null;
   if (!Array.isArray(raw) || raw.length === 0) return null;
   const entries = [];
   for (const item of raw) {
@@ -35,17 +28,10 @@ export async function loadSystemHeredity() {
 }
 
 /** 保存系统级遗传提示词。取值校验与 Agent 定义同规则（非数组/空项报错）；
- *  null / 空数组 = 清空（删除文件）。返回落盘后的条目数组或 null。 */
+ *  null / 空数组 = 清空（entries 置 null）。返回落盘后的条目数组或 null。 */
 export async function saveSystemHeredity(value) {
   const normalized = normalizeHeredity(value === undefined ? null : value);
-  if (normalized === null) {
-    await unlink(SYSTEM_HEREDITY_FILE).catch((error) => {
-      if (error?.code !== "ENOENT") throw error;
-    });
-    return null;
-  }
-  await mkdir(DATA_DIR, { recursive: true });
-  await writeFile(SYSTEM_HEREDITY_FILE, `${JSON.stringify(normalized, null, 2)}\n`, "utf-8");
+  await writeSingletonDoc(HeredityDoc, { entries: normalized });
   return normalized;
 }
 

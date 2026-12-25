@@ -19,6 +19,11 @@ await mkdir(join(root, "meta"), { recursive: true });
 await mkdir(join(root, "data"), { recursive: true });
 
 const { scanAllConversations } = await import("../src/conversation-scan.mjs");
+
+// 票 #528：配置文档存储绑定（本文件不起完整 harness，用独立内存 Session）。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
+
 const { collectOrphanConversations, collectProjectConversationIds } = await import("../src/project-destroy.mjs");
 const { triggerSchedule } = await import("../src/schedules.mjs");
 const { AgentDoc } = await import("@earendil-works/pi-durable");

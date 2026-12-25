@@ -22,6 +22,11 @@ if (process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd")) {
 }
 
 const { ICON_MAX_BYTES, clearBrandingIcons, saveBrandingIcon } = await import("../src/branding-icons.mjs");
+
+// 票 #528：配置文档存储绑定（本文件不起完整 harness，用独立内存 Session）。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
+
 const { BRANDING_DIR } = await import("../src/paths.mjs");
 const { loadPrefs } = await import("../src/io.mjs");
 

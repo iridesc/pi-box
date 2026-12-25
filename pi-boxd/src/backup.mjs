@@ -5,24 +5,22 @@
 // （node:sqlite 的 `backup()`，底层是 sqlite3_backup_*）——它在读事务里拿一致快照，
 // 源库在写也能拿到一份自洽的副本。
 //
-// 配置（<data-dir>/backup.json，0600）：保留期（retentionDays）与开关（enabled）。
+// 配置（durable 文档 BackupDoc，原 <data-dir>/backup.json，票 #528）：
+// 保留期（retentionDays）与开关（enabled）。
 // 自动备份时间点不再单独配置 —— 统一用系统维护的时间点（maintenance.json，票 #449），
 // 旧配置里的 autoBackupAt 一律忽略。
 // 备份产物落在 <data-dir>/backups/session-<YYYYMMDD-HHMMSS>.sqlite，可列出（listBackups）
 // 也可打开校验（openBackup）。
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync, backup } from "node:sqlite";
 import { DATA_DIR } from "./paths.mjs";
 import { dueForAutoMaintenance } from "./maintenance.mjs";
+import { BackupDoc, snapshotConfigDoc, writeSingletonDoc } from "./config-docs.mjs";
 
 /** 备份目录：与数据目录同盘，方便运维直接拿。 */
 export function backupDir() {
   return join(DATA_DIR, "backups");
-}
-
-function configPath() {
-  return join(DATA_DIR, "backup.json");
 }
 
 export const DEFAULT_BACKUP_CONFIG = {
@@ -53,21 +51,14 @@ export function normalizeBackupConfig(raw) {
 }
 
 export async function loadBackupConfig() {
-  try {
-    return normalizeBackupConfig(JSON.parse(await readFile(configPath(), "utf-8")));
-  } catch {
-    return normalizeBackupConfig({});
-  }
+  return normalizeBackupConfig((await snapshotConfigDoc(BackupDoc)) ?? {});
 }
 
-/** 深合并补丁后保存（0600，原子写）。 */
+/** 深合并补丁后保存。 */
 export async function saveBackupConfig(patch) {
   const current = await loadBackupConfig();
   const next = normalizeBackupConfig({ ...current, ...(patch ?? {}) });
-  await mkdir(DATA_DIR, { recursive: true });
-  const temporary = `${configPath()}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
-  await rename(temporary, configPath());
+  await writeSingletonDoc(BackupDoc, next);
   return next;
 }
 

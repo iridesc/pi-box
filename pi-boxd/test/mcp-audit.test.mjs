@@ -29,7 +29,7 @@ const { buildExtraRoutes } = await import("../src/routes.mjs");
 const { installSessionAuth } = await import("../src/auth.mjs");
 const { isMcpEndpointRequest } = await import("../src/mcp-server.mjs");
 const { isPublicReportRequest } = await import("../src/report-pages.mjs");
-const { createMcpToken, mcpTokensFile } = await import("../src/mcp-tokens.mjs");
+const { createMcpToken } = await import("../src/mcp-tokens.mjs");
 const { mcpAuditFile, logMcpCall } = await import("../src/mcp-audit.mjs");
 
 const project = "mcp-audit-e2e";
@@ -51,12 +51,11 @@ const server = createServer((req, res) => {
 });
 installSessionAuth(server, {
   password: "test-password",
-  sessionsDir: join(root, "sessions"),
   exempt: (req) => isMcpEndpointRequest(req) || isPublicReportRequest(req),
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
-const { token, record } = await createMcpToken(mcpTokensFile(), { name: "audit-test" });
+const { token, record } = await createMcpToken({ name: "audit-test" });
 
 // 内部路径的真实调用身份：一个带 meta.agentPath 的 Agent 会话。
 await saveAgentFile(project, "worker", "project", { tools: ["read"], instructions: "W" });

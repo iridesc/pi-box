@@ -22,6 +22,11 @@ if (!process.env.PI_BOXD_DATA_DIR.startsWith(tmpdir())
 }
 
 const { boxSnapshot, aggregateActorStatus } = await import("../src/box-snapshot.mjs");
+
+// 票 #528：配置文档存储绑定（本文件不起完整 harness，用独立内存 Session）。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
+
 const { projectCwd } = await import("../src/paths.mjs");
 const { AgentDoc, LiveDoc } = await import("@earendil-works/pi-durable");
 const { ConversationMeta } = await import("../src/conversation-meta.mjs");
