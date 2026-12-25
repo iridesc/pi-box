@@ -27,7 +27,7 @@
 技术约束（改动前必须知道）：
 
 - 前端**无框架、无构建**。`web/app.js` + `web/style.css` 直接进镜像，浏览器原样加载。没有 webpack/vite/tsc。
-- 后端**不用 ORM**。配置一律 JSON / Markdown 落盘（Agent 定义例外：统一存数据库，见 ADR 0014）；会话数据与 Agent 定义进 SQLite。
+- 后端**不用 ORM**。配置文件除 `config.json` 外统一存 durable 文档（与会话数据同库，见 `src/config-docs.mjs`）；Agent 定义存数据库（见 ADR 0014）；会话数据与 Agent 定义进 SQLite。
 - 一切路径都用绝对路径常量，集中在 `src/paths.mjs`，全部支持环境变量覆盖。
 
 ## 2. 启动顺序
@@ -69,15 +69,36 @@ server.listen(PORT)
 
 ## 4. 后端模块表
 
-`src/` 下 64 个模块（口径：`src/` 顶层全部 `.mjs` 文件，含入口 `index.mjs`，不含 seed/web；下表列主要模块）。一句话职责，细节读文件头注释。
+`src/` 下 105 个模块（口径：`ls pi-boxd/src/*.mjs | wc -l` 实测，含入口 `index.mjs`，不含 seed/web；下表列主要模块）。一句话职责，细节读文件头注释。
 
 | 模块 | 职责 |
 |---|---|
 | `index.mjs` | 入口：装配 + 启动 + 优雅退出 |
 | `paths.mjs` | 全部路径常量，支持环境变量覆盖。**要加新目录先改这里** |
-| `routes.mjs` | HTTP 路由（`extraRoutes`）。**加 API 就改这里** |
-| `conversation-detail.mjs` | 会话详情的尾部优先分页纯函数（ADR 0006）：条数/体量双闸切批、轮次不切半、游标编解码；读窗口在 `routes.mjs` |
-| `auth.mjs` | 服务端会话 cookie 认证（ADR 0031）：`pisid` 登录会话校验（`<DATA_DIR>/auth-sessions.json` 哈希查表，30 天滑动 TTL）、未认证分流（`/api/*` → 401 JSON 不带 `WWW-Authenticate`，导航 → 302 `/login?next=`）；支持 `exempt` 豁免回调；退出登录 `POST /api/auth/logout` 也在本层处理；`installLoginRoutes`（`/login` 登录页与 `POST /api/auth/login`）同在本文件，必须装在 `installSessionAuth` 之后（= 监听器最外层）；`verifyBasicAuthorization` 保留作回归保护 |
+| `routes.mjs` | HTTP 路由组装器（`extraRoutes`）：**只做组装**（按原注册顺序装配 + `guardErrors` / `guardMaintenance` 包装层）；具体路由按职责在 `routes-*.mjs`，**加 API 改对应 `routes-*.mjs`（或新建一个）** |
+| `routes-agents.mjs` | Agent 与助理配置路由：增删改、目录、heredity 与工具目录 |
+| `routes-backups.mjs` | 数据库备份管理路由 |
+| `routes-conversation.mjs` | 会话读写与消息收发路由：详情、上下文、提示词、压缩、发送、附件、插话队列与中断 |
+| `routes-conversation-delete.mjs` | 单会话删除路由：记账 + 立刻隐藏（ADR 0016） |
+| `routes-degraded.mjs` | 服务降级状态与恢复操作路由 |
+| `routes-files.mjs` | 项目文件读写路由：列表、预览、原文、上传、删除、mkdir、rename |
+| `routes-maintenance.mjs` | 系统维护窗口路由：状态、配置、日志、数据库与孤儿清理 |
+| `routes-mcp.mjs` | MCP 配置读写与连接状态路由 |
+| `routes-mcp-tokens.mjs` | `/api/mcp-tokens` CRUD 路由：MCP token 管理，与 `/mcp` 共用存储层 |
+| `routes-preferences.mjs` | 用户偏好与平台品牌图标路由 |
+| `routes-projects.mjs` | 项目管理路由：创建、列表、实体图标、重命名、删除与影响面统计 |
+| `routes-reports.mjs` | 报告分组与条目管理路由 |
+| `routes-schedules.mjs` | 定时任务管理路由：列表、增删改、日志与手动触发 |
+| `routes-settings.mjs` | 模型供应商与平台设置路由：providers、models、settings 读写与连通性测试 |
+| `routes-shared.mjs` | 路由层共享的请求/响应 helper，供各 `routes-*.mjs` 复用 |
+| `routes-skills.mjs` | 技能扫描、上传、开关与卸载路由 |
+| `routes-static.mjs` | 前端静态资源直出：favicon 与 vendor 高亮库 |
+| `routes-system.mjs` | 系统运行时信息路由 |
+| `conversation-detail.mjs` | 会话详情的尾部优先分页纯函数（ADR 0006）：条数/体量双闸切批、轮次不切半、游标编解码；读窗口在 `routes-conversation.mjs` |
+| `conversation-tree.mjs` | 会话树共享模块：种子 = 非 idle ∪ 时间窗口内活跃，向上收父链、向下反查子孙，10s TTL 缓存（`fresh` 绕过） |
+| `conversation-scan.mjs` | 会话全量扫描收口：按游标翻完所有页，修复「单页 1000 条静默截断」类问题 |
+| `auth.mjs` | 服务端会话 cookie 认证（ADR 0031）：`pisid` 登录会话校验（`auth-sessions.mjs` 的 durable 文档哈希查表，30 天滑动 TTL）、未认证分流（`/api/*` → 401 JSON 不带 `WWW-Authenticate`，导航 → 302 `/login?next=`）；支持 `exempt` 豁免回调；退出登录 `POST /api/auth/logout` 也在本层处理；`installLoginRoutes`（`/login` 登录页与 `POST /api/auth/login`）同在本文件，必须装在 `installSessionAuth` 之后（= 监听器最外层）；`verifyBasicAuthorization` 保留作回归保护 |
+| `auth-sessions.mjs` | 登录会话存储：durable 文档（原 `auth-sessions.json`），只存 sha256 哈希不存明文，滑动 TTL + 续期写库节流 |
 | `static.mjs` | 静态资源：gzip + ETag + 缓存头 |
 | `compress.mjs` | API 响应压缩层：按 `Accept-Encoding` 对 JSON/文本 gzip（阈值默认 1KB，可配 `PI_BOX_API_COMPRESS_MIN_BYTES`）；SSE、已带 `Content-Encoding` 的响应、以及文件下载/流式响应（带 `Content-Disposition` 或 `Accept-Ranges`，如 `/api/files/raw`）不碰；`Vary` 与既有值合并（不覆盖） |
 | `harness.mjs` | Harness 创建、项目主会话管理、配置同步 |
@@ -91,8 +112,11 @@ server.listen(PORT)
 | `agents.mjs` | Agent 定义 / 助理 / 项目扫描 / 层级树。定义存数据库（ADR 0014） |
 | `agent-paths.mjs` | Agent 路径规范化与直属层级校验（拒绝越界与非法路径） |
 | `agent-parent.mjs` | 直接上级 Agent 路径的**唯一**推导实现（会话快照与界面共用） |
+| `agent-def-store.mjs` | Agent 定义的数据库存储层（ADR 0014，kind `pibox.agent-defs`）：key = `<项目>/<agentPath>`，值内嵌 revisions 修订历史，可按时间点回读 |
+| `heredity.mjs` | 遗传提示词：系统级一份（durable 文档）+ 沿 Agent 树「外 → 内」拼接继承链 |
 | `skills.mjs` | Skill 库：扫描 / 解析 / 校验 / prompt 渲染 / 上传 |
 | `skills-extension.mjs` | Skill 注入扩展（必须是独立扩展，见第 8 节） |
+| `zip.mjs` | 只读极简 zip 读取器：仅服务 skill 包上传；解压限额在解压阶段强制（防 zip bomb），零新依赖 |
 | `extension.mjs` | 主扩展：定时任务（ScheduleCommandTask / ScheduleLlmTask）；派发能力已拆到 `subagent-extension.mjs` |
 | `subagent-extension.mjs` | 派发扩展：`subagent` 工具 + Anchor + Reporter + 层级提示词 |
 | `conversation-meta.mjs` | 会话元数据 doc：项目、角色、Agent 路径与深度 |
@@ -102,8 +126,11 @@ server.listen(PORT)
 | `schedules.mjs` | 定时任务定义：规则类型、会话模式、增删改 |
 | `schedule-outcome.mjs` | 定时任务成败判定（纯函数，避免与 extension 循环依赖） |
 | `schedule-log.mjs` | 定时任务运行日志：落盘、保留清理、并发锁、幂等标记 |
+| `schedule-lock.mjs` | 定时运行锁的 durable 文档实现：`ScheduleStores` 文档顶层 locks map，commit 内原子抢/放锁，不用锁文件（ADR 0003 语义） |
+| `steering-queue.mjs` | 引导（steer）队列视图：durable inbox 是排队事实源，内存记录只补 placed 态展示 |
 | `exec.mjs` | 命令执行：spawn + 流式输出 + 超时杀整个进程组 |
 | `runtime-guard.mjs` | 派生子进程的环境隔离：数据目录变量改写到一次性沙箱、令牌摄掉（shell 与定时任务命令段共用一根清单） |
+| `tool-watchdog.mjs` | tool 任务运行时长 watchdog 与卡死自愈：running 槽位持续无进度超阈值 → abort 该 tool task，仍无进度则升级 abort 整个会话并释放调度锁 |
 | `files.mjs` | 项目文件浏览：列目录、文本预览、原文件流（Range）、上传 |
 | `attachments.mjs` | 会话附件：落盘 `.pi-box/uploads/`、路径校验、组装成消息内容 |
 | `image-slices.mjs` | 视觉输入的唯一入口 `prepareImageBlocks`：宽高比 > 1.85 切正方形块（15% 重叠），否则整图缩放；长边统一到边长阈值 |
@@ -111,8 +138,13 @@ server.listen(PORT)
 | `maintenance.mjs` | 系统维护：备份与清理的统一时间点、配置、日志（在线安全）与数据库（需短暂中断） |
 | `resilience.mjs` | 会话级故障隔离：降级会话登记表、恢复触发、修复指引 |
 | `backup.mjs` | 会话库定期备份（SQLite 在线备份语义）：配置、备份、列出、打开校验、保留期 |
-| `io.mjs` | 配置读写 + HTTP body 工具 |
+| `io.mjs` | 配置读写（`config.json`）+ HTTP body 工具 |
+| `config-docs.mjs` | JSON 配置的 durable 文档存储：`defineDoc` + `harness.commit`（kind `pibox.*`，与会话同库）；`config.json` 明确不迁（对外契约，ADR 0032） |
 | `mcp-bridge.mjs` | MCP server 连接与工具注入 |
+| `mcp-server.mjs` | `/mcp` Streamable HTTP MCP server 端点：服务端 JSON-RPC 2.0 分发（initialize / tools/list / tools/call），独立 Bearer MCP token 认证 |
+| `mcp-tokens.mjs` | MCP token 存储与校验：durable 文档（原 `mcp-tokens.json`），落库只存 sha256 哈希 |
+| `mcp-audit.mjs` | MCP 调用审计日志：JSON Lines 落 `<DATA_DIR>/mcp-audit.log`，写入失败不打断调用 |
+| `mcp-output.mjs` | MCP 输出超限兜底：超阈值先写完整输出到文件、返回截断提示，避免 pi-durable 层静默截成半截 JSON |
 | `tool-guard-extension.mjs` | 工具白名单守卫：会话没启用的工具直接拒绝 |
 | `sse.mjs` | `/api/events` 心跳（15s 具名事件帧 `event: heartbeat`，`data: {"t":<Unix ms>}`），防代理层超时假死；客户端看门狗认心跳（注释行仅承担连接建立痕迹与代理保活） |
 
@@ -127,21 +159,22 @@ server.listen(PORT)
 
 ## 6. 前端结构
 
-单文件，当前 10263 行（2026-12-21 实测，以 `wc -l` 为准；不要凭印象写约数）。没有模块系统，靠函数名组织。
+前端按职责拆成多个 ES module：`web/app.js` 是入口（import 各模块并接线，含副作用导入的交互接线），`web/js/*.js` 按职责分模块。当前实测 **45 个文件（`app.js` + `web/js/` 下 44 个模块），共 13038 行**（2026-12-25 实测；口径 `wc -l pi-boxd/web/app.js pi-boxd/web/js/*.js`，**以 wc -l 为准，不要凭印象写约数**）。
 
 | 位置 | 内容 |
 |---|---|
-| `web/app.js` | 全部逻辑：状态、渲染、事件、路由 |
+| `web/app.js` | 入口：import 各模块、接线与启动分支 |
+| `web/js/*.js` | 44 个按职责划分的模块（如 `snapshot.js`、`sse.js`、`settings.js`、`files.js`、`reports.js`、`tree.js` 等） |
 | `web/style.css` | 全部样式。深色主题，CSS 变量在顶部 |
 | `web/index.html` | 极简骨架，只有挂载点 |
 
-`app.js` 的组织方式：
+组织方式：
 
-- `el(tag, props, children)` —— 唯一的 DOM 构造辅助函数，全局可用。
-- `state` —— 全局快照对象，由 `refresh()` 从 `/api/state` 拉取后整体替换。
+- `el(tag, className, text)` —— 唯一的 DOM 构造辅助函数，定义在 `web/js/snapshot.js`，各模块 import 使用。
+- `state` —— 全局快照对象（同样定义在 `web/js/snapshot.js`），由 `refresh()` 从 `/api/state` 拉取后整体替换。
 - 渲染函数命名 `renderXxx()`，几乎都是「清空容器 → 重新 append」。
 - 弹窗统一 `.drawer-submodal-backdrop` + `.drawer-submodal`，变体类单独设宽度（基类 `max-width` 会截断，变体必须自己声明 `max-width`）。
-- 文件末尾有启动分支，会按 URL 决定走主界面还是独立阅读页（`REPORT_ROUTE`）。**改动时注意不要把启动入口重复执行。**
+- 入口 `app.js` 会按 URL 决定走主界面还是独立阅读页（`REPORT_ROUTE`，解析与启动在 `web/js/reports.js`）。**改动时注意不要把启动入口重复执行。**
 
 前端有三条硬规矩：
 
@@ -151,21 +184,41 @@ server.listen(PORT)
 
 ## 7. 数据落盘
 
+仍是文件的：
+
 | 数据 | 位置 | 形态 |
 |---|---|---|
 | 会话（消息、锚点、任务图） | `DATA_DIR/session.sqlite` | SQLite |
-| 全局配置（来源、模型、key、默认模型） | `DATA_DIR/session.sqlite`（durable 文档，见 ADR 0032；迁移前为 `DATA_DIR/config.json`） | 数据库文档 |
-| UI 偏好 | `DATA_DIR/prefs.json` | JSON |
-| 项目 | `PROJECTS_DIR/<name>/` | 目录 |
-| 项目助理 | `DATA_DIR/session.sqlite`（key `<项目>/@assistant`） | 数据库文档 |
-| 项目 Agent | `DATA_DIR/session.sqlite`（key `<项目>/<agentPath>`） | 数据库文档 |
-| 定时任务 | `<项目>/.pi/schedules.json` | JSON |
+| 全局配置（来源、模型、key、默认模型） | `DATA_DIR/config.json` | JSON 文件（0600）。ADR 0032 定调按对外契约保留（目标形态为导入/导出交换格式），迁移实现由后续票承接；**现状真相源仍是该文件**（旧版表曾误记「迁移前为 `DATA_DIR/config.json`、已迁 session.sqlite」） |
+| Skill 库 | `<项目>/.pi/skills/` | Markdown + 附件文件 |
 | 定时任务日志 | `<项目>/.pi/schedule-logs/<id>/` | 文本 |
 | 报告组 | `<项目>/.pi/reports/<组名>/` | JSON meta + md/html |
-| 公开报告索引 | `DATA_DIR/reports-public.json` | JSON |
-| 登录会话 | `DATA_DIR/auth-sessions.json`（0600） | JSON（只存 token 的 sha256 哈希） |
+| 品牌图标 | `DATA_DIR/branding/icon.<ext>` | 图片文件 |
+| 数据库备份产物 | `DATA_DIR/backups/session-<时间戳>.sqlite` | SQLite 在线备份 |
+| 会话附件 | `<项目>/.pi-box/uploads/` | 上传文件 |
+
+已迁 durable 文档的（#528 起，与会话数据同库 `DATA_DIR/session.sqlite`；kind 名以 `src/config-docs.mjs` 为准）：
+
+| 数据 | 位置 / key | 形态 |
+|---|---|---|
+| UI 偏好 | `DATA_DIR/session.sqlite`（原 `DATA_DIR/prefs.json`） | durable 文档（kind `pibox.prefs`） |
+| 系统维护配置 | `DATA_DIR/session.sqlite`（原 `maintenance.json` / 旧 `cleanup.json`） | durable 文档（kind `pibox.maintenance`） |
+| 全局 MCP 输出上限配置 | `DATA_DIR/session.sqlite`（原 `DATA_DIR/mcp-output.json`） | durable 文档（kind `pibox.mcp-output`） |
+| 公开报告索引 | `DATA_DIR/session.sqlite`（原 `DATA_DIR/reports-public.json`） | durable 文档（kind `pibox.reports-public`） |
+| 系统级遗传提示词 | `DATA_DIR/session.sqlite`（原 `DATA_DIR/heredity.json`） | durable 文档（kind `pibox.heredity`） |
+| 待销毁账本 | `DATA_DIR/session.sqlite`（原 `DATA_DIR/pending-destroy.json`） | durable 文档（kind `pibox.pending-destroy`） |
+| 降级登记表 | `DATA_DIR/session.sqlite`（原 `DATA_DIR/degraded.json`） | durable 文档（kind `pibox.degraded`） |
+| 备份配置 | `DATA_DIR/session.sqlite`（原 `DATA_DIR/backup.json`） | durable 文档（kind `pibox.backup`） |
+| 路径守卫豁免名单 | `DATA_DIR/session.sqlite`（原 `DATA_DIR/guard-exemptions.json`） | durable 文档（kind `pibox.guard-exemptions`） |
+| 登录会话 | `DATA_DIR/session.sqlite`（原 `DATA_DIR/auth-sessions.json`） | durable 文档（kind `pibox.auth-sessions`；只存 token 的 sha256 哈希） |
+| MCP token | `DATA_DIR/session.sqlite`（原 `DATA_DIR/mcp-tokens.json`） | durable 文档（kind `pibox.mcp-tokens`；只存 sha256 哈希） |
+| 定时任务与运行锁 | `DATA_DIR/session.sqlite`（key = 项目名 / `meta`；原 `<项目>/.pi/schedules.json`） | durable 文档（kind `pibox.schedule-stores`） |
+| 项目元信息（project.json） | `DATA_DIR/session.sqlite`（key = 项目名；原 `<项目>/.pi/project.json`） | durable 文档（kind `pibox.project-metas`） |
+| 项目助理 / 项目 Agent 定义 | `DATA_DIR/session.sqlite`（key `<项目>/@assistant`、`<项目>/<agentPath>`） | durable 文档（kind `pibox.agent-defs`） |
 
 核心原则：**文件即真相。** 没有注册表，没有缓存一致性层。目录里有什么就是什么，读盘即读状态。加数据前先想清楚「能不能不建表」。
+
+适用范围说明：该原则适用于**文件形态**的数据；durable 文档族的真相源在 `session.sqlite`（#528 起），不要按文件去找。
 
 ## 8. 关键设计决策
 
