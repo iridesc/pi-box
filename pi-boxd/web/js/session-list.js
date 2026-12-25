@@ -313,9 +313,8 @@ function patchSessionItemNode(entry, conversation) {
     const pending = deletingConversations.has(String(conversation.id));
     const disabled = busy || pending;
     if (entry.deleteBtn.disabled !== disabled) entry.deleteBtn.disabled = disabled;
-    const busyClass = disabled ? "session-delete session-delete-disabled" : "session-delete";
-    if (entry.deleteBtn.className !== busyClass) entry.deleteBtn.className = busyClass;
-    const tip = busy ? "先终止会话" : "删除会话";
+    // #567：置灰由 CSS :disabled 规则接管，不再叠禁用 class；title 解释禁用原因。
+    const tip = busy ? "先终止会话" : pending ? "删除中…" : "删除会话";
     if (entry.deleteBtn.title !== tip) entry.deleteBtn.title = tip;
   }
 }

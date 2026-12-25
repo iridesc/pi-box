@@ -19,6 +19,10 @@
   --warn-border-strong: rgba(210, 153, 34, .55);
   --warn-bg: rgba(210, 153, 34, .15);
   --warn-bg-hover: #2d2416;
+  /* 禁用态唯二数值来源（#567 收敛）：全站禁用态样式只从这两个 token 取值，
+     任何地方不得再写死禁用透明度 / 前景色。 */
+  --disabled-opacity: 0.5;
+  --disabled-fg: #484f58;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -97,7 +101,6 @@ body:not(.mode-files) #panel-view { border-right: none; }
   border-radius: 4px; padding: 3px 8px; font-size: 11px; cursor: pointer;
 }
 .panel-head button:hover { background: #30363d; }
-.panel-head button:disabled { opacity: .5; cursor: not-allowed; }
 
 .scroll { flex: 1; overflow-y: auto; padding: 6px; }
 
@@ -123,14 +126,11 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
   font-size: 12px; padding: 2px 4px; opacity: 0; transition: opacity .1s;
 }
 .session-item:hover .session-rename, .session-item.selected .session-rename,
-.session-item:hover .session-delete, .session-item.selected .session-delete { opacity: 1; }
+.session-item:hover .session-delete:not(:disabled), .session-item.selected .session-delete:not(:disabled) { opacity: 1; }
 .session-rename:hover { color: #58a6ff; }
 .session-delete:hover:not(:disabled) { color: #f85149; }
-/* 票 #123：忙碌会话（running/waiting-tool/pending）时 🗑 置灰，点击不触发确认也不发请求。 */
-.session-delete.session-delete-disabled, .session-delete:disabled {
-  color: #484f58; cursor: not-allowed; opacity: .45;
-}
-.session-item:hover .session-delete.session-delete-disabled, .session-item.selected .session-delete.session-delete-disabled { opacity: .45; }
+/* 票 #123 / #567：忙碌会话与删除在途时 🗑 的置灰由全局 :disabled token 规则接管
+   （唯一入口）。显现规则排除 :disabled，禁用态保持 token 透明度、不被 hover 提亮。 */
 .session-item:hover { background: #161b22; border-color: #30363d; }
 .session-item.selected { background: rgba(31, 111, 235, .16); border-color: #1f6feb; }
 /* 票 #150：会话行三色状态点（绿闪＝在动、蓝静＝待读、红静＝出错；无点＝静默，不渲染元素）。
@@ -194,13 +194,14 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
 }
 /* 票 #329：⚙/🔒 是纯配置入口，默认不可见，仅在所属行悬停或选中时显现。
    用 opacity 而非 display：按钮占位不塌陷，行不产生布局跳动。
-   锁定项（disabled）默认同样隐藏，显现时压暗但仍可读。 */
-.tree-item .tree-settings, .tree-project .tree-settings { opacity: 0; }
-.tree-item:hover .tree-settings, .tree-item.selected .tree-settings,
-.tree-project:hover .tree-settings, .tree-project.selected .tree-settings { opacity: 1; }
-.tree-item:hover .tree-settings:disabled, .tree-item.selected .tree-settings:disabled { opacity: .4; }
-.tree-settings:hover { background: #30363d; color: #58a6ff; }
-.tree-item.selected .tree-settings, .tree-project.selected .tree-settings { color: #fff; }
+   #567：隐藏规则用 :where 归零前缀特异性，让唯一的全局 :disabled token 规则
+   压过默认隐藏——锁定项（🔒）因此常显且带 token 压暗；显现 / hover / 选中
+   规则都排除 :disabled，禁用态外观只从 token 取值。 */
+:where(.tree-item, .tree-project) .tree-settings { opacity: 0; }
+.tree-item:hover .tree-settings:not(:disabled), .tree-item.selected .tree-settings:not(:disabled),
+.tree-project:hover .tree-settings:not(:disabled), .tree-project.selected .tree-settings:not(:disabled) { opacity: 1; }
+.tree-settings:hover:not(:disabled) { background: #30363d; color: #58a6ff; }
+.tree-item.selected .tree-settings:not(:disabled), .tree-project.selected .tree-settings:not(:disabled) { color: #fff; }
 /* 票 #329：actor 行状态圆点在行尾（label 之后、⚙ 之前）：
    圆点用 auto 边距推到行尾，⚙ 跟随圆点时取消自己的推动，两者不互相覆盖。 */
 .tree-item .session-status-dot { margin-left: auto; }
@@ -255,7 +256,6 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
   border: 1px solid #30363d; background: #21262d; color: #c9d1d9; cursor: pointer;
 }
 .view-context-compact:hover:not(:disabled) { border-color: #58a6ff; color: #58a6ff; }
-.view-context-compact:disabled { opacity: .55; cursor: default; }
 .view-context-compact.suggest { border-color: var(--warn-fg); color: var(--warn-fg); }
 .view-context-compact.suggest:hover:not(:disabled) { border-color: var(--warn-fg-hover); color: var(--warn-fg-hover); }
 .view-body { flex: 1; overflow-y: auto; padding: 10px 14px; }
@@ -336,7 +336,6 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
   background: #238636; border: 1px solid #2ea043; color: #fff;
   border-radius: 4px; padding: 6px 14px; cursor: pointer; font-family: inherit; font-size: 12px;
 }
-.view-input button:disabled { background: #21262d; border-color: #30363d; color: #484f58; cursor: not-allowed; }
 .view-input button.view-steer { background: #21262d; border-color: var(--warn-fg); color: var(--warn-fg); }
 .view-input button.view-steer:hover:not(:disabled) { background: var(--warn-bg-hover); border-color: var(--warn-fg-strong); color: var(--warn-fg-strong); }
 .view-stop { margin-left: auto; flex-shrink: 0; padding: 3px 10px; font-size: 11px; }
@@ -374,7 +373,6 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
   border-radius: 4px; padding: 2px 10px; cursor: pointer;
 }
 .steer-item-abort:hover:not(:disabled) { border-color: var(--warn-fg); color: var(--warn-fg); }
-.steer-item-abort:disabled { opacity: .55; cursor: default; }
 /* AC-4：撤回失败的可见错误，显示在悬浮条目内部。 */
 .steer-item-error { flex-basis: 100%; font-size: 11px; color: #f85149; }
 /* AC-3：placed 时的「插入会话流」过渡：上移淡出，结束后节点由 JS 摘除。 */
@@ -416,7 +414,6 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
   .prompt-area { max-height: 44dvh; min-height: 120px; }
 }
 .conversation-older-btn:hover:not(:disabled) { color: #58a6ff; border-color: #58a6ff; }
-.conversation-older-btn:disabled { opacity: .6; cursor: default; }
 .conversation-older-done { font-size: 11px; color: #6e7681; }
 
 /* 对话：一条用户输入 + Agent 的完整处理过程 = 一个视觉单元。 */
@@ -585,7 +582,6 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
   border-radius: 4px; padding: 6px 14px; cursor: pointer; font-family: inherit; font-size: 12px;
 }
 .btn-danger:hover { background: #3d1418; }
-.btn-danger:disabled { border-color: #30363d; color: #484f58; background: #21262d; cursor: not-allowed; }
 .form-status { font-size: 12px; color: #8b949e; }
 .form-status.ok { color: #7ee787; }
 .form-status.err { color: #f85149; }
@@ -618,7 +614,13 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
   background: #238636; border: 1px solid #2ea043; color: #fff;
   border-radius: 4px; padding: 6px 16px; cursor: pointer; font-family: inherit; font-size: 12px;
 }
-button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 禁用态唯一入口（#567）：透明度与前景色只从 :root 的 --disabled-* token 取值，
+   cursor 全站统一 not-allowed；不再有任何按控件书写的禁用补丁规则。 */
+button:disabled, input:disabled, select:disabled {
+  opacity: var(--disabled-opacity);
+  color: var(--disabled-fg);
+  cursor: not-allowed;
+}
 
 /* ── 项目树：Agent 分隔小标题（与 tree-level-1 同行级） ── */
 .tree-sep {
@@ -1160,7 +1162,6 @@ header h1.sse-reconnecting {
 }
 .agent-option:has(input:checked) { border-color: #1f6feb; background: rgba(31, 111, 235, .14); }
 .agent-option input { margin: 0; }
-.agent-option-disabled { opacity: .5; cursor: not-allowed; }
 .agent-option-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 带说明的选项（skill）：标题一行，说明换行并限制两行 */
 .agent-option:has(.agent-option-note) { align-items: flex-start; flex-wrap: wrap; }
@@ -1522,7 +1523,6 @@ body.rp-html-mode .rp-fab:hover, body.rp-html-mode .rp-pop.on ~ .rp-fab { opacit
   cursor: pointer; color: #c9d1d9; font-size: 11.5px; text-align: left;
 }
 .rp-navrow button:hover:not(:disabled) { border-color: #58a6ff; color: #58a6ff; }
-.rp-navrow button:disabled { opacity: .35; cursor: default; }
 .rp-navrow small { font-size: 9.5px; color: #6e7681; }
 .rp-list { overflow: auto; padding: 5px; }
 .rp-li {

@@ -1,0 +1,104 @@
+// 票 #567：禁用态收敛为全站唯一一套（token 化 + 删补丁 + 内联 cursor 清理）。
+//
+// 覆盖（逐条对应 issue 的 AC）：
+// - AC-1：:root 定义两个禁用 token（透明度、前景色）。
+// - AC-2：禁用态只有 :disabled 一个入口；各处补丁规则已删。
+// - AC-3：tree.js 不再有内联 cursor: not-allowed。
+// - AC-4：已知禁用点带 title 说明原因（覆盖 4 处：树内锁定 Agent、
+//         会话忙碌/删除在途 🗑、工具锁定/不可用项、MCP 被禁用选项）。
+// - AC-5：所有 :disabled 规则内的声明只用 token / not-allowed，无写死数值。
+//
+// 做法与既有源码断言测试一致：直接读 web/ 源文件做静态核对，不起服务。
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const WEB_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), "web");
+const css = await readFile(join(WEB_DIR, "style.css"), "utf8");
+const treeSrc = await readFile(join(WEB_DIR, "js", "tree.js"), "utf8");
+const sessionListSrc = await readFile(join(WEB_DIR, "js", "session-list.js"), "utf8");
+const settingsSrc = await readFile(join(WEB_DIR, "js", "settings.js"), "utf8");
+const mcpPickerSrc = await readFile(join(WEB_DIR, "js", "mcp-picker.js"), "utf8");
+// 注释里也会提到 :disabled / 补丁名，源码断言前先把注释剥掉，只看真规则。
+const cssRules = css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+test("AC-1：:root 定义禁用态两个 token（透明度 + 前景色）", () => {
+  const root = css.match(/:root \{[^}]*\}/s);
+  assert.ok(root, "style.css 应有 :root 块");
+  assert.match(root[0], /--disabled-opacity:\s*[\d.]+/, ":root 应定义 --disabled-opacity");
+  assert.match(root[0], /--disabled-fg:\s*#[0-9a-fA-F]+/, ":root 应定义 --disabled-fg");
+});
+
+test("AC-2：禁用态只有 :disabled 一个入口，补丁规则已删", () => {
+  const gone = [
+    "session-delete-disabled",
+    "agent-option-disabled",
+    ".btn-danger:disabled",
+    ".panel-head button:disabled",
+    ".view-input button:disabled",
+    ".tree-settings:disabled",
+    ".view-context-compact:disabled",
+    ".steer-item-abort:disabled",
+    ".conversation-older-btn:disabled",
+    ".rp-navrow button:disabled",
+  ];
+  for (const needle of gone) {
+    assert.ok(!cssRules.includes(needle), `style.css 不应再含补丁 ${needle}`);
+  }
+  assert.match(
+    cssRules,
+    /button:disabled, input:disabled, select:disabled \{[^}]*cursor: not-allowed;[^}]*\}/s,
+    "全局 :disabled 规则应存在且 cursor 统一 not-allowed",
+  );
+});
+
+test("AC-5：所有 :disabled 规则的声明只用 token / not-allowed，无写死数值", () => {
+  const allowed = new Set([
+    "opacity: var(--disabled-opacity)",
+    "color: var(--disabled-fg)",
+    "cursor: not-allowed",
+  ]);
+  let checked = 0;
+  for (const [, selector, body] of cssRules.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    // :not(:disabled) 是 hover/显现规则的排除项，不是禁用态样式，跳过。
+    if (!selector.replace(/:not\(:disabled\)/g, "").includes(":disabled")) continue;
+    checked += 1;
+    for (const decl of body.split(";").map((d) => d.trim()).filter(Boolean)) {
+      assert.ok(allowed.has(decl), `禁用规则 ${selector.trim()} 含非 token 声明：${decl}`);
+    }
+  }
+  assert.ok(checked >= 1, "应至少匹配到一条 :disabled 规则");
+});
+
+test("AC-3：tree.js 不再有内联 cursor: not-allowed", () => {
+  // 注释里会提到 not-allowed，只断言真代码。
+  const treeCode = treeSrc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  assert.ok(!treeCode.includes("not-allowed"), "tree.js 不应再内联 cursor: not-allowed");
+  assert.ok(!/style\.cursor\s*=/.test(treeCode.replace(/hint\.style\.cursor = "pointer";/, "")),
+    "除 hint 的 pointer 外不应再有其它内联 cursor");
+});
+
+test("AC-4 禁用点 1/4：树内锁定 Agent 的 🔒 带 title 说明原因", () => {
+  assert.match(treeSrc, /agentSettings\.title = a\.locked\s*\?/, "Agent 行 ⚙/🔒 的 title 应按 locked 分支赋值");
+  assert.ok(treeSrc.includes("不可删除"), "锁定项 title 应解释不可删除及原因");
+});
+
+test("AC-4 禁用点 2/4：会话忙碌 / 删除在途的 🗑 title 解释原因，且不叠禁用 class", () => {
+  assert.ok(sessionListSrc.includes("先终止会话"), "忙碌时 title 应说明先终止会话");
+  assert.ok(sessionListSrc.includes("删除中…"), "删除在途时 title 应说明删除中");
+  assert.ok(!sessionListSrc.includes("session-delete-disabled"), "不应再叠 session-delete-disabled class");
+});
+
+test("AC-4 禁用点 3/4：工具锁定 / 不可用项带 title（settings.js）", () => {
+  assert.ok(settingsSrc.includes("平台必需项，不可取消勾选"), "锁定工具应有解释 title");
+  assert.ok(settingsSrc.includes("当前角色不可用"), "不可用工具应有解释 title");
+  assert.ok(settingsSrc.includes("当前配置下不可选"), "条件锁选项应有兜底 title");
+  assert.ok(!settingsSrc.includes("agent-option-disabled"), "不应再叠 agent-option-disabled class");
+});
+
+test("AC-4 禁用点 4/4：被禁用的 MCP 选项带 title（mcp-picker.js）", () => {
+  assert.ok(mcpPickerSrc.includes("该服务已停用，不可选"), "已停用 server 应有解释 title");
+  assert.ok(mcpPickerSrc.includes("服务未连接"), "未连接 server 的子项 title 应带原因");
+});
