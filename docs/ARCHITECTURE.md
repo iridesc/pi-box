@@ -154,7 +154,7 @@ server.listen(PORT)
 | 数据 | 位置 | 形态 |
 |---|---|---|
 | 会话（消息、锚点、任务图） | `DATA_DIR/session.sqlite` | SQLite |
-| 全局配置（来源、模型、key、默认模型） | `DATA_DIR/config.json` | JSON |
+| 全局配置（来源、模型、key、默认模型） | `DATA_DIR/session.sqlite`（durable 文档，见 ADR 0032；迁移前为 `DATA_DIR/config.json`） | 数据库文档 |
 | UI 偏好 | `DATA_DIR/prefs.json` | JSON |
 | 项目 | `PROJECTS_DIR/<name>/` | 目录 |
 | 项目助理 | `DATA_DIR/session.sqlite`（key `<项目>/@assistant`） | 数据库文档 |
