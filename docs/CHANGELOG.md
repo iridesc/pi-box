@@ -10,6 +10,19 @@
 
 ## 2026-12
 
+### pi-box 自己也是 MCP server：对外有 `/mcp` 端点，对内可用直连标记挂载
+
+以前 pi-box 只能作为 MCP 客户端接入别人的服务；现在它自己就是一个 MCP server，别人（或它自己的 Agent）可以反过来驱动它。用法见 `docs/guide/mcp.md` 的「pi-box 自己作为 MCP server」一节。新增能力：
+
+- **对外 `/mcp` 端点**（Streamable HTTP / JSON-RPC 2.0）：外部客户端凭 MCP Token 即可列工具、读项目与会话、发消息、读报告、看会话树
+- **MCP Token 管理**：「系统设置 → 🔑 MCP Token」创建 / 重命名 / 启停 / 删除；明文只在创建那一次响应出现，服务端只存哈希；`/mcp` 只认 `Authorization: Bearer`，不认登录 cookie，停用与删除立即生效
+- **内部直连**：`mcp.json` 里写保留标记 `url: "internal://pi-box"`，pi-box 自己的 Agent 进程内直连这套工具——不建连接、不握手、不校 token
+- **内外工具集合同源**：两条路径共用同一份工具定义，不会出现「两套工具」的漂移；共 10 个工具，不含文件读写、改配置、删除类能力
+- **会话树工具**：`list_alive_conversation_trees` / `show_conversation_tree` / `abort_conversation`，可整棵子树递归中止
+- **调用审计**：每次工具调用追加一行 JSON Lines 到 `DATA_DIR/mcp-audit.log`（外部调用只记 tokenId，内部调用记 Agent 路径）；写审计失败不影响调用结果
+- **MCP 请求超时默认 120 秒**（`timeout` 可覆盖）：浏览器类 MCP 单次取数常超 60 秒，旧默认会让整轮取证失败
+- **MCP 输出超限兜底**：工具输出超过阈值时不再把半截 JSON 塞给模型，而是把完整结果写到工作区文件、只回一条「已截断 + 全文路径」提示
+
 ### tool 任务卡死有 watchdog 兜底：判定异常、释放模型并发额度、界面可见
 
 以前任何 tool task（codemode / MCP 工具 / bash 等）卡死都会无声无息地锁死全局：
