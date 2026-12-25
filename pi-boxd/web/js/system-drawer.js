@@ -1,8 +1,10 @@
 import { parseHeredityLines } from "./agent-editor.js";
 import { APP_ICON_MODES, DEFAULT_APP_TITLE, appIconHref, applyBranding, savePrefsPatch } from "./branding.js";
+import { ensureConversationTree } from "./conversation-tree.js";
 import { helpTip } from "./help-tip.js";
 import { appendCompletionReminderSwitches } from "./settings.js";
 import { el } from "./snapshot.js";
+import { renderTree } from "./tree.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -79,6 +81,26 @@ export async function renderDrawerSystem(panel) {
   };
   themeRow.appendChild(themeSel);
   sec4.appendChild(themeRow);
+
+  // 票 #558 AC-3：会话活跃窗口（分钟）——会话树种子窗口
+  // conversationWindowMinutes（#556，默认 60）。保存经 /api/prefs，
+  // 服务端读取侧归一化（非法值回落 60，字段恒存在）；保存后以
+  // 服务端归一化结果回填输入框，并强制刷新一次树缓存（fresh，跳过 10s TTL）立即生效。
+  const convWindowRow = el("div", "form-row");
+  convWindowRow.appendChild(el("label", "", "会话窗口（分钟）"));
+  const convWindowInput = document.createElement("input");
+  convWindowInput.type = "number";
+  convWindowInput.min = "1";
+  convWindowInput.step = "1";
+  convWindowInput.value = String(prefs.conversationWindowMinutes);
+  convWindowInput.title = "会话树与状态展示的活跃时间窗口（分钟）：窗口内无更新的会话收起（默认 60）。";
+  convWindowRow.appendChild(convWindowInput);
+  convWindowInput.onchange = async () => {
+    const saved = await savePrefsPatch({ conversationWindowMinutes: Number(convWindowInput.value) });
+    convWindowInput.value = String(saved.conversationWindowMinutes);
+    void ensureConversationTree({ fresh: true }).then((refreshed) => { if (refreshed) renderTree(); });
+  };
+  sec4.appendChild(convWindowRow);
 
   appendCompletionReminderSwitches(sec4, prefs);
 

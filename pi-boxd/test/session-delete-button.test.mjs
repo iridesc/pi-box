@@ -179,6 +179,9 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
     ${sliceFunction("agentStatusLabel")}
     ${sliceFunction("isHumanFacingConversation")}
     ${sliceFunction("conversationStatusDotPresentation")}
+    // 票 #558：状态点改吃会话树同源索引 —— 映射用真实实现，索引用空索引桩。
+    ${sliceFunction("treeConversationStatus")}
+    const conversationTreeIndex = () => null;
     ${sliceFunction("formatDateTime")}
     ${sliceFunction("el")}
     ${sliceFunction("updateTitleBadge")}

@@ -172,6 +172,8 @@ const SLICED_FUNCTIONS = [
   // seam 必须一并切出，否则渲染路径 ReferenceError（票 #255）。
   "isHumanFacingConversation",
   "conversationStatusDotPresentation",
+  // 票 #558：状态点改吃会话树同源索引 —— 映射用真实实现，索引用空索引桩。
+  "treeConversationStatus",
   // 票 #363：分桶/排序基准由 createdAt 改为 lastActivityAt（缺失回落 createdAt）。
   "conversationActivityMs",
   "bucketSessions",
@@ -236,6 +238,9 @@ function makeRuntime({ conversations = [], selected = null, unread = new Set() }
     // 票 #384：新建会话乐观占位。
     const pendingConversations = new Map();
     let convHistoryInflight = null;
+    // 票 #558：会话树索引桩（空索引：状态点按 idle 读，不触发拉取）。
+    const conversationTreeIndex = () => null;
+    const ensureConversationTree = async () => false;
     ${["CONV_HISTORY_TTL_MS", "CONV_HISTORY_PAGE_SIZE"].map((n) => source.match(new RegExp(`^(?:export )?const ${n} = [^\\n]*;`, "m"))[0]).join("\n")}
     ${runtimeSource}
     `,

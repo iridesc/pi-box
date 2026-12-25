@@ -30,19 +30,34 @@ function sliceConst(name) {
   return match[0].replace(/^export /, "");
 }
 
+/** 切一个顶层 `const NAME = {…};` 对象常量（可跨行）。 */
+function sliceConstBlock(name) {
+  const re = new RegExp(`^(?:export )?const ${name} = \\{[\\s\\S]*?\\};`, "m");
+  const match = re.exec(source);
+  assert.ok(match, `前端源码里找不到常量 ${name}`);
+  return match[0].replace(/^export /, "");
+}
+
 // 真实实现（逐字切片）：renderTree 及其在本文件内的依赖；
 // 浏览器边界（弹窗 / 选中 / 刷新）用计数桩替换。
+// 票 #558：状态点改吃会话树同源索引 —— 树索引函数用真实实现，
+// ensureConversationTree 的 fetch 边界用返回 false 的计数桩（不重绘）。
 const runtimeSource = `
   ${sliceConst("DEFAULT_ICONS")}
   ${sliceConst("FILE_TREE_INDENT")}
   ${sliceConst("FILE_TREE_ROOT_PAD")}
+  ${sliceConstBlock("ACTOR_STATUS_RANK")}
   ${sliceFunction(source, "el")}
   ${sliceFunction(source, "treeRowPadding")}
   ${sliceFunction(source, "appendTreeGuides")}
   ${sliceFunction(source, "actorStatusDotNode")}
   ${sliceFunction(source, "iconOf")}
   ${sliceFunction(source, "iconButton")}
+  ${sliceFunction(source, "flattenConversationTrees")}
+  ${sliceFunction(source, "actorStatusFromTree")}
   ${sliceFunction(source, "renderTree")}
+  const ensureConversationTree = async () => false;
+  const conversationTreeIndex = () => null;
   return { DEFAULT_ICONS, el, actorStatusDotNode, iconOf, iconButton, renderTree };
 `;
 
