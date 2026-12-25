@@ -55,7 +55,7 @@ _Avoid_: 建议模式、软性强制、默认值
 _Avoid_: 默认模式、回落模式、未配置模式
 
 **遗传提示词（Heredity）**:
-沿 Agent 树「外 → 内」继承的一组约定短句：系统、项目助理与各层 Agent 都可声明条目，运行期按「系统 → 项目根 → 祖先链 → 自己」拼成链注入会话上下文；一条条目只出现在「自己 + 自己的后代」的链里，兄弟分支与祖先看不到。它是继承链而不是提示词副本——改一处定义即对整棵子树生效；它也不改变派发行为，只改变上下文里可见的约定内容，因此与会话模式（派发时声明的会话取用方式）、强制会话模式（约束派发行为的声明）是两回事。决策过程见 `docs/adr/0011-heredity-chain-along-agent-tree.md`。
+沿 Agent 树「外 → 内」继承的一组约定短句：系统、项目助理与各层 Agent 都可声明条目，运行期按「系统 → 项目根 → 祖先链 → 自己」拼成链注入会话上下文；一条条目只出现在「自己 + 自己的后代」的链里，兄弟分支与祖先看不到。它是继承链而不是提示词副本——改一处定义即对整棵子树生效；它也不改变派发行为，只改变上下文里可见的约定内容，因此与会话模式（派发时声明的会话取用方式）、强制会话模式（约束派发行为的声明）是两回事。系统级条目存在平台 durable 文档里（kind `pibox.heredity`），不再是一份独立的 JSON 文件。决策过程见 `docs/adr/0011-heredity-chain-along-agent-tree.md`。
 _Avoid_: 继承提示词、父级提示词、上级提示词、系统提示词（system prompt 指整个系统提示）
 
 ### Agent 的来源与归属
@@ -261,7 +261,7 @@ _Avoid_: 坏会话、失败会话、不可用会话
 ### 认证与登录
 
 **登录会话（Login Session）**:
-服务端在 `<DATA_DIR>/auth-sessions.json` 中记录的不透明会话：登录成功后服务端生成不透明随机 token 并经 `pisid` cookie（`HttpOnly; Path=/; SameSite=Lax`）下发给浏览器，服务端**只存 token 的 sha256 哈希**、不落盘 token 本体；会话有 **30 天滑动 TTL**——每次成功校验刷新最近使用时间并顺延过期时间，过期会话被丢弃。认证关闭（密码为空）时不存在登录会话。决策过程见 `docs/adr/0031-auth-login-page-session-cookie.md`。
+服务端在平台 durable 文档（kind `pibox.auth-sessions`）中记录的不透明会话：登录成功后服务端生成不透明随机 token 并经 `pisid` cookie（`HttpOnly; Path=/; SameSite=Lax`）下发给浏览器，服务端**只存 token 的 sha256 哈希**、不落盘 token 本体；会话有 **30 天滑动 TTL**——每次成功校验刷新最近使用时间并顺延过期时间，过期会话被丢弃。认证关闭（密码为空）时不存在登录会话。决策过程见 `docs/adr/0031-auth-login-page-session-cookie.md`。
 _Avoid_: 记住我 / 持久登录（滑动 TTL 固定 30 天，不提供配置）、客户端持有 token（服务端只存哈希）、Basic 凭据缓存（旧机制，已取代）
 
 **登录页（Login Page）**:
