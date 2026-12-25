@@ -15,12 +15,14 @@ pi-box 只负责 MCP 客户端的连接与工具注入，**不内置任何具体
       "url": "http://my-service:8788/mcp",
       "headers": { "Authorization": "Bearer <token>" },
       "description": "给模型看的一句话说明",
-      "timeout": 60
+      "timeout": 120
     }
   }
 }
 ```
 
 `url` 走 Streamable HTTP，可带 `headers`（鉴权用）；`command` + `args` 走 stdio 子进程。两种都支持 `enabled: false` 临时停用。
+
+`timeout` 是单次工具请求的超时（单位秒，pi-box 客户端侧），默认 120 秒。超时错误会明确提示「pi-box 客户端超时」并指引在这里调大；浏览器类 MCP（真实浏览器自动化取数，单次可达一两分钟）建议调到 240。
 
 > 早期版本把 [msg-hub](https://github.com/iridesc/msg-hub) 消息渠道服务打进镜像并默认写入 `mcp.json`。现已拆出：pi-box 不依赖它，也不再自动写默认配置。要用就按上面三步自己接。
