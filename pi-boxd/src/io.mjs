@@ -506,6 +506,10 @@ export async function loadMcpConfigCached(options) {
 export { invalidateMcpConfigCache, mcpConfigCacheStats };
 
 // ── UI 偏好 ─────────────────────────────────────────────────────────────
+/** 会话树时间窗口默认值（分钟）（票 #556 AC-2 / spec #555）：
+ *  lastActivityAt 在窗口内的会话进入活跃树种子。 */
+export const CONVERSATION_TREE_WINDOW_DEFAULT_MINUTES = 60;
+
 export const DEFAULT_PREFS = {
   theme: "dark",
   density: "comfortable",
@@ -523,6 +527,8 @@ export const DEFAULT_PREFS = {
   // 引导（steer）批量模式（票 #312）："all" = 同一阶段边界把队列里全部 steer 一并落进
   // transcript；"one-at-a-time" = 每边界只落一条。驱动 durable 的 steeringMode。
   steerBatchMode: "all",
+  // 会话树时间窗口（分钟，票 #556）：种子会话的最近活跃窗口，非法值读取时回落默认。
+  conversationWindowMinutes: CONVERSATION_TREE_WINDOW_DEFAULT_MINUTES,
   // 大图切块策略：tileEdge = 缩放后图片的长边（也是切块时的正方形块边长），
   // overlapRatio = 相邻块重叠比例。宽高比 > 1.85 才切，否则直接缩放（见 image-slices.mjs）。
   imageTiles: { tileEdge: 1568, overlapRatio: 0.15 },
@@ -588,6 +594,11 @@ function normalizePrefs(raw) {
   if (typeof merged.completionSound !== "boolean") merged.completionSound = DEFAULT_PREFS.completionSound;
   if (typeof merged.unreadTitleBadge !== "boolean") merged.unreadTitleBadge = DEFAULT_PREFS.unreadTitleBadge;
   if (!["all", "one-at-a-time"].includes(merged.steerBatchMode)) merged.steerBatchMode = DEFAULT_PREFS.steerBatchMode;
+  // 会话树窗口（票 #556 AC-2）：正整数才有效；缺失/非法（含手改存储的字符串、负数、小数）回落默认。
+  const windowMinutes = Number(merged.conversationWindowMinutes);
+  merged.conversationWindowMinutes = Number.isSafeInteger(windowMinutes) && windowMinutes > 0
+    ? windowMinutes
+    : DEFAULT_PREFS.conversationWindowMinutes;
   merged.imageTiles = normalizeImageTiles(merged.imageTiles);
   return merged;
 }
