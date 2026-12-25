@@ -19,6 +19,15 @@ export async function fetchMcpConfig() {
   }
 }
 
+/** MCP 列表行的类型文案（票 #577）：`url` 精确等于内部保留标记 → 「内部」，
+ *  其余照旧（有 url 是 http，有 command 是 stdio，都没有是 ?）。
+ *  保留标记判定与后端 isInternalPiBoxServer（src/mcp-bridge.mjs）同一口径——
+ *  精确匹配，其它 internal:// 前缀仍按普通 http 处理，不误判。 */
+export function mcpTypeLabel(config) {
+  if (config.url === "internal://pi-box") return "内部";
+  return config.url ? "http" : (config.command ? "stdio" : "?");
+}
+
 /** 面板要的两份数据：MCP 配置 + 连接状态。
  *  票 #130 AC-1：两个请求不互相依赖，用 Promise.all 一次并行发出，拿到结果再去渲染
  *  （原来先 await /api/mcp 再发 /api/mcp/status，白白串行等两次往返）。 */
@@ -75,7 +84,7 @@ export async function renderDrawerMcp(panel) {
       const row = el("div", "drawer-row");
       const left = el("div", "drawer-row-main");
       const title = el("div", "drawer-row-title");
-      const type = config.url ? "http" : (config.command ? "stdio" : "?");
+      const type = mcpTypeLabel(config);
       title.textContent = `${name}  ·  ${type}${config.enabled === false ? " · 已禁用" : ""}`;
       left.appendChild(title);
       const desc = el("div", "muted drawer-row-desc");
