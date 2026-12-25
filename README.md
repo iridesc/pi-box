@@ -1,5 +1,7 @@
 # pi-box：持久化多 Agent 管理台
 
+[English](README.en.md) · [日本語](README.ja.md)
+
 把「多项目、多级 Agent、持久会话」收进一个可自托管的 Web 管理台：
 **pi-box 面向想在自己机器上运行多 Agent 工作台的人**——项目助理派发任务给多级直属
 Agent，会话、定时任务与配置在容器重启后原样恢复，不依赖任何云端服务。
