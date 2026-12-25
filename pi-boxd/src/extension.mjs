@@ -1,5 +1,5 @@
 // pi-box 主扩展的定时任务部分（subagent 派发已拆到 subagent-extension.mjs，票 #6）。
-import { AssistantEntry, configure, defineTask } from "@earendil-works/pi-durable";
+import { AssistantEntry, configure, defineTask, SubmissionSettled } from "@earendil-works/pi-durable";
 import {
   assistantInstructions,
   answerText,
@@ -45,24 +45,125 @@ export function setPiBoxExtensionGetter(getter) {
 const PROMPT_SOURCE_CHARS = 4000;
 const LLM_ANSWER_CHARS = 4000;
 
+/**
+ * ScheduleLlmTask 等 LLM 回答的上限（毫秒，Harness 时钟）：sleeping 的 until。
+ * 兜底而非常态——信号先到就立即醒；到点还没回答，按「等待超时」失败结算。
+ * 可用 PI_BOX_SCHEDULE_LLM_TIMEOUT_MS 覆盖（正整数毫秒）。
+ */
+const DEFAULT_SCHEDULE_LLM_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+
+/** 读等待上限：未设置用默认常量；设置了但非法（如 "30m"）直接报错，不静默退回默认。 */
+function scheduleLlmTimeoutMs() {
+  const raw = process.env.PI_BOX_SCHEDULE_LLM_TIMEOUT_MS;
+  if (raw === undefined || raw === "") return DEFAULT_SCHEDULE_LLM_TIMEOUT_MS;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(`PI_BOX_SCHEDULE_LLM_TIMEOUT_MS 必须是正整数毫秒（当前 ${JSON.stringify(raw)}）`);
+  }
+  return value;
+}
+
+/** LLM 段异常出口：console.error + 运行日志落盘 + 结算（aborted/failed）。submit/collect 两阶段共用。 */
+async function failLlmPhase(task, runtime, ctx, error) {
+  const { conversationId, project, scheduleId, logStamp } = task.input;
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`[schedule] LLM 段失败 conversation#${conversationId}:`, message, error instanceof Error ? error.stack : "");
+  if (project && scheduleId && logStamp) {
+    try {
+      const log = await openRunLog({ project, scheduleId, stamp: logStamp });
+      log.write(logLine(`LLM 段失败：${message}`));
+      await log.close();
+    } catch {
+      // 判据：失败已用 console.error 记录；运行日志落盘失败（磁盘满/并发关闭）
+      // 不能影响任务状态回传主路径。
+    }
+  }
+  if (runtime.signal.aborted) {
+    await runtime.commit(
+      () => ({ status: "terminal", outcome: { status: "aborted", reason: "schedule aborted" } }),
+      ctx,
+    );
+    return;
+  }
+  await runtime.commit(
+    () => ({ status: "terminal", outcome: { status: "failed", error: { message } } }),
+    ctx,
+  );
+}
+
 export const ScheduleLlmTask = defineTask({
   name: "pibox.schedule.llm",
   version: 1,
   initial: () => ({ phase: "submit" }),
   phases: {
+    /**
+     * 票 #527：投递后**不占 invocation** 地等回答——与 #524 的 ReporterTask 同款。
+     * 投递时带 notify（结算时把 SubmissionSettled 信号投到本任务），随即把任务提交成
+     * sleeping（睡在那个 key 上），模型回答或 until 到点才唤醒。
+     * key 与本任务一一对应（`answered-<taskId>`）：上游一个 key 只能被一次 sleep 消费。
+     */
     submit: async (task, runtime, ctx) => {
-      const { conversationId, prompt, occurrenceId, project, scheduleId, logStamp } = task.input;
+      const { conversationId, prompt, occurrenceId } = task.input;
       const conversation = await runtime.conversation(conversationId, ctx);
       if (!conversation) throw new Error(`找不到定时任务的 LLM 会话 #${conversationId}`);
+      const key = `answered-${runtime.taskId}`;
       try {
         // requestId 保证重启重投不会双发（durable 的 submissions_by_request 去重）。
-        const submission = await conversation.submit(
-          { type: "input", content: prompt, requestId: `pibox-schedule-llm:${occurrenceId}` },
+        await conversation.submit(
+          {
+            type: "input",
+            content: prompt,
+            requestId: `pibox-schedule-llm:${occurrenceId}`,
+            notify: { taskId: runtime.taskId, key },
+          },
           ctx,
         );
         // 票 #362 AC-2：定时任务提示词落库即产生新 entry → 刷新该会话的最后活跃时间。
         await refreshLastActivity(runtime, conversationId, ctx);
-        const settled = await submission.wait(ctx);
+        // sleeping：等待期间不占 invocation（上游 checkSleep：until 或非空 signals 至少一个）。
+        // timeoutMs 随 checkpoint 落库：超时文案用投递时的值，不在醒来时重读 env。
+        const timeoutMs = scheduleLlmTimeoutMs();
+        await runtime.commit(() => ({
+          status: "sleeping",
+          signals: [SubmissionSettled.key(key)],
+          until: runtime.now() + timeoutMs,
+          checkpoint: { phase: "collect", key, timeoutMs },
+        }), ctx);
+      } catch (error) {
+        await failLlmPhase(task, runtime, ctx, error);
+      }
+    },
+    /**
+     * 醒来后读结算信号，每种情况都要有出路（票 #527 AC-3/AC-5）：
+     * - value：模型结算了（done/unanswered）→ 走原来的答案/失败分支；
+     * - expired：等到上限还没回答 → 按「等待超时」失败结算；
+     * - undefined：信号没到（既没值也没过期）→ 按「等待结果丢失」失败结算，不静默丢。
+     */
+    collect: async (task, runtime, ctx) => {
+      const { key, timeoutMs } = task.state.checkpoint;
+      try {
+        const signal = await runtime.readSignal(SubmissionSettled, key, ctx);
+        if (signal?.kind === "expired") {
+          await runtime.commit(
+            () => ({
+              status: "terminal",
+              outcome: { status: "failed", error: { message: `LLM 等待超时：${timeoutMs}ms 内未给出回答` } },
+            }),
+            ctx,
+          );
+          return;
+        }
+        if (signal === undefined) {
+          await runtime.commit(
+            () => ({
+              status: "terminal",
+              outcome: { status: "failed", error: { message: "LLM 等待结果丢失（信号未到）" } },
+            }),
+            ctx,
+          );
+          return;
+        }
+        const settled = signal.value;
         let answer = "";
         if (settled.status === "done" && settled.type === "input") {
           const entry = await runtime.entry(AssistantEntry, settled.answer, ctx);
@@ -94,29 +195,7 @@ export const ScheduleLlmTask = defineTask({
           ctx,
         );
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error(`[schedule] LLM 段失败 conversation#${conversationId}:`, message, error instanceof Error ? error.stack : "");
-        if (project && scheduleId && logStamp) {
-          try {
-            const log = await openRunLog({ project, scheduleId, stamp: logStamp });
-            log.write(logLine(`LLM 段失败：${message}`));
-            await log.close();
-          } catch {
-            // 判据：失败已用 console.error 记录；运行日志落盘失败（磁盘满/并发关闭）
-            // 不能影响任务状态回传主路径。
-          }
-        }
-        if (runtime.signal.aborted) {
-          await runtime.commit(
-            () => ({ status: "terminal", outcome: { status: "aborted", reason: "schedule aborted" } }),
-            ctx,
-          );
-          return;
-        }
-        await runtime.commit(
-          () => ({ status: "terminal", outcome: { status: "failed", error: { message } } }),
-          ctx,
-        );
+        await failLlmPhase(task, runtime, ctx, error);
       }
     },
   },
