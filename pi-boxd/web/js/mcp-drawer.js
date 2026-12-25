@@ -214,7 +214,7 @@ function openMcpForm(existing, onSaved) {
         <option value="hidden" ${initCfg.exposure === "hidden" ? "selected" : ""}>hidden</option>
       </select>
     </div>
-    <div class="form-row"><label>timeout (秒)</label><input id="mcf-timeout" type="number" value="${initCfg.timeout ?? ""}" placeholder="默认 60"></div>
+    <div class="form-row"><label>timeout (秒)</label><input id="mcf-timeout" type="number" value="${initCfg.timeout ?? ""}" placeholder="默认 120，浏览器类 MCP 建议 240"></div>
     <div class="form-row"><label>enabled</label><input id="mcf-enabled" type="checkbox" ${initCfg.enabled !== false ? "checked" : ""}></div>
     <div id="mcf-status" class="form-status"></div>
     <div class="form-actions">

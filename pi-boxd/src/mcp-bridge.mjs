@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { McpClient, McpSessionExpiredError, StdioTransport, StreamableHttpTransport, mcpServerSummary, toLlmContent } from "@earendil-works/pi-mcp";
+import { McpClient, McpSessionExpiredError, McpTimeoutError, StdioTransport, StreamableHttpTransport, mcpServerSummary, toLlmContent } from "@earendil-works/pi-mcp";
 
 import { loadMcpConfig, loadMcpOutputConfig } from "./io.mjs";
 import { applyMcpOutputLimit } from "./mcp-output.mjs";
@@ -14,6 +14,10 @@ import { logMcpCall } from "./mcp-audit.mjs";
 const NAME_RE = /^[A-Za-z0-9_-]+$/;
 const EXPOSURES = new Set(["codemode", "codemode-deferred", "deferred", "direct", "hidden"]);
 const RETAINS = new Set(["head", "tail"]);
+
+/** MCP 请求超时默认值（票 #553 AC-1）：从 60s 调大到 120s——浏览器类 MCP（真实浏览器
+ *  自动化取数）单次调用可超过 60s，默认 60s 会让整轮取证失败。server 级 `timeout`（秒）可覆盖。 */
+export const DEFAULT_MCP_TIMEOUT_SECONDS = 120;
 
 /**
  * 校验一份 outputLimits（票 #466）：形状以 pi-durable 的 `outputLimits(tool)` 为准 ——
@@ -164,10 +168,28 @@ function stderrTail(transport) {
   return trimmed.length > STDERR_TAIL_LIMIT ? `…${trimmed.slice(-STDERR_TAIL_LIMIT)}` : trimmed;
 }
 
+/** 超时错误识别（票 #553 AC-2）：与 isMcpSessionExpiredError 同款兜底——错误可能来自
+ *  传输回调而不是同一次调用，不能只靠 instanceof，再按 name 兜一层。 */
+export function isMcpTimeoutError(error) {
+  if (!error || typeof error !== "object") return false;
+  if (error instanceof McpTimeoutError) return true;
+  return error.name === "McpTimeoutError";
+}
+
+/** 超时错误翻译（票 #553 AC-2）：上游 `McpTimeoutError` 文案中性，看不出「这是 pi-box
+ *  客户端超时、可在配置里调大」。非超时错误原样返回。 */
+export function translateMcpTimeoutError(error) {
+  if (!isMcpTimeoutError(error)) return error;
+  // 退化输入兜底：name 匹配但没有 timeoutMs 字段时，避免文案里出现 undefinedms。
+  const timeoutMs = Number.isFinite(error.timeoutMs) ? error.timeoutMs : DEFAULT_MCP_TIMEOUT_SECONDS * 1000;
+  return new Error(`MCP request timed out after ${timeoutMs}ms（pi-box 客户端超时，可在该 server 配置的 timeout 调大，单位秒，默认 ${DEFAULT_MCP_TIMEOUT_SECONDS}）`);
+}
+
 /** 把底层错误翻译成一句人能直接看懂的话（前端原样展示，不再只说「连接失败」）。 */
 export function describeMcpError(error, transport) {
   const parts = [];
-  parts.push(error instanceof Error ? error.message : String(error));
+  const translated = translateMcpTimeoutError(error);
+  parts.push(translated instanceof Error ? translated.message : String(translated));
   const status = error?.status ?? error?.statusCode;
   if (Number.isFinite(status)) parts.push(`HTTP ${status}`);
   const body = typeof error?.body === "string" ? error.body.trim() : "";
@@ -275,13 +297,19 @@ function durableTool(serverName, config, fallbackClient, mcpTool, used, clientRe
     ...(exposure === "deferred" ? { deferred: true } : {}),
     async execute(args, api) {
       const call = () => (ref.client ?? fallbackClient).callTool(mcpTool.name, args, {
-        timeoutMs: (config.timeout ?? 60) * 1000,
+        timeoutMs: (config.timeout ?? DEFAULT_MCP_TIMEOUT_SECONDS) * 1000,
         onProgress: (progress) => api.output(`MCP ${serverName}/${mcpTool.name}: ${progress.progress}${progress.total ? `/${progress.total}` : ""}\n`),
         // 仅内部直连（票 #507 审计）：透传调用会话 id 供解析 agentPath；外部 McpClient 不消费该字段。
         ...(isInternalPiBoxServer(config) ? { caller: { conversationId: api.conversationId } } : {}),
       });
       // 没有 recovery 钩子（直接调 createDurableMcpTools 的旧调用方）时保持原样：直接调当前连接。
-      const result = recover ? await recover(call) : await call();
+      // 票 #553 AC-2：抛给模型前把超时错误翻译成带操作指引的文案（非超时错误原样上抛）。
+      let result;
+      try {
+        result = recover ? await recover(call) : await call();
+      } catch (error) {
+        throw translateMcpTimeoutError(error);
+      }
       // 票 #467：在返回（交给 pi-durable）之前先判输出字节长度——超限就写文件 + 只返回路径提示，
       // 不让 pi-durable 的截断把全文丢掉（剩下半截 JSON）。不超限时原样返回（AC-3）。
       // 与票 #466（outputLimits）共存：工具显式配了 outputLimits.maxBytes 时，该工具的兜底阈值
@@ -396,7 +424,7 @@ export class McpDurableBridge {
         client = internalPiBoxClient(this.getPiBoxRuntime);
         listed = PI_BOX_MCP_TOOL_DEFINITIONS;
       } else {
-        client = this.createClient({ name: "pi-box", version: "0.1.0", requestTimeoutMs: (config.timeout ?? 60) * 1000 });
+        client = this.createClient({ name: "pi-box", version: "0.1.0", requestTimeoutMs: (config.timeout ?? DEFAULT_MCP_TIMEOUT_SECONDS) * 1000 });
         transport = this.transportFor(name, config);
         await client.connect(transport);
         // 会话过期也可能从后台 GET 流报上来（transport.onError）。它没有调用栈可抛，只记状态：
@@ -672,10 +700,13 @@ export class McpDurableBridge {
       // 内部 server 没有可拨号的连接（票 #506）：直接回共享工具清单。
       return PI_BOX_MCP_TOOL_DEFINITIONS.map((tool) => ({ name: tool.name, description: tool.description ?? "" }));
     }
-    const client = new McpClient({ name: "pi-box", version: "0.1.0", requestTimeoutMs: (config.timeout ?? 60) * 1000 });
+    const client = this.createClient({ name: "pi-box", version: "0.1.0", requestTimeoutMs: (config.timeout ?? DEFAULT_MCP_TIMEOUT_SECONDS) * 1000 });
     try {
       await client.connect(transportFor(name, config));
       return (await client.listTools()).map((tool) => ({ name: tool.name, description: tool.description ?? "" }));
+    } catch (error) {
+      // 票 #553 AC-2：测试连接的超时错误同样翻译成带指引的文案（/api/mcp/test 原样展示）。
+      throw translateMcpTimeoutError(error);
     } finally {
       await client.close();
     }

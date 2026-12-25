@@ -353,3 +353,98 @@ test("默认 exposure 仍 codemode；toolExposure 既有行为不变（AC-2 / AC
   assert.match(registry.snapshot().extension("mcp:demo").namespace.description, /api\("mcp__demo"\)/);
   await bridge.close();
 });
+
+// ── 票 #553：默认 timeout 调大到 120s + 超时错误文案带可操作指引 ────────────
+// AC-1（默认值三处一致：工具调用 timeoutMs / 客户端 requestTimeoutMs / test()）、
+// AC-2（超时错误说明是 pi-box 客户端超时并给出调大指引）、AC-4（默认生效 / config 覆盖 / 文案）。
+
+// execute 里的 applyMcpOutputLimit 会读配置文档：用票 #528 的测试引导绑一个内存 Session。
+const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
+bindTestConfigDocs();
+
+/** 假 MCP 客户端：记录构造参数与 callTool 参数；listTools 只回一个 echo。 */
+function fakeClientFactory(record) {
+  return () => ({
+    async connect() {},
+    async listTools() {
+      return [{ name: "echo", description: "Echo back", inputSchema: { type: "object", properties: {} } }];
+    },
+    async callTool(name, args, callOpts) {
+      record.callOpts = callOpts;
+      if (record.timeoutError) throw record.timeoutError;
+      return { content: [{ type: "text", text: "ok" }] };
+    },
+    async close() {},
+  });
+}
+
+test("#553 AC-1/AC-4：默认 timeout 120s 生效，config.timeout 覆盖默认", async () => {
+  const { DEFAULT_MCP_TIMEOUT_SECONDS, createDurableMcpTools, validatePublicMcpConfig } = await import("../src/mcp-bridge.mjs");
+  assert.equal(DEFAULT_MCP_TIMEOUT_SECONDS, 120);
+
+  // 工具调用路径：defineTool 的 execute 把默认值换算成 timeoutMs 传给 callTool。
+  for (const [timeout, expectedMs] of [[undefined, 120_000], [240, 240_000]]) {
+    const record = {};
+    const client = fakeClientFactory(record)();
+    const config = validatePublicMcpConfig("demo", { url: "https://example.test/mcp", ...(timeout === undefined ? {} : { timeout }) });
+    const tools = createDurableMcpTools("demo", config, client, [
+      { name: "echo", description: "Echo back", inputSchema: { type: "object", properties: {} } },
+    ]);
+    await tools[0].execute({}, { output() {} });
+    assert.equal(record.callOpts.timeoutMs, expectedMs, `timeout=${timeout} 时 timeoutMs 应为 ${expectedMs}`);
+  }
+
+  // 客户端连接路径（connectServer）与 test() 路径：requestTimeoutMs 同口径。
+  for (const [timeout, expectedMs] of [[undefined, 120_000], [240, 240_000]]) {
+    let built = null;
+    const record = {};
+    const createClient = (opts) => { built = opts; return fakeClientFactory(record)(); };
+    await writeMcpConfig({ demo: { url: "https://example.test/mcp", ...(timeout === undefined ? {} : { timeout }) } });
+    const bridge = new McpDurableBridge(createRegistry(), {
+      createClient,
+      transportFor: () => ({ close: async () => {} }),
+    });
+    await bridge.reload();
+    assert.equal(built.requestTimeoutMs, expectedMs, `connectServer timeout=${timeout} 时应为 ${expectedMs}`);
+    built = null;
+    const catalog = await bridge.statusCatalog();
+    assert.equal(catalog[0].connected, true);
+    // test() 走同一 createClient 工厂（不真连远程）。
+    const tested = await bridge.test("demo");
+    assert.equal(built.requestTimeoutMs, expectedMs, `test() timeout=${timeout} 时应为 ${expectedMs}`);
+    assert.deepEqual(tested.map((tool) => tool.name), ["echo"]);
+    await bridge.close();
+  }
+});
+
+test("#553 AC-2：超时错误文案说明是 pi-box 客户端超时并给出调大指引", async () => {
+  const { McpTimeoutError } = await import("@earendil-works/pi-mcp");
+  const { DEFAULT_MCP_TIMEOUT_SECONDS, createDurableMcpTools, describeMcpError, translateMcpTimeoutError, validatePublicMcpConfig } = await import("../src/mcp-bridge.mjs");
+
+  // 工具调用路径：抛给模型的错误带指引（保留上游的毫秒数）。
+  const record = { timeoutError: new McpTimeoutError(DEFAULT_MCP_TIMEOUT_SECONDS * 1000) };
+  const client = fakeClientFactory(record)();
+  const config = validatePublicMcpConfig("demo", { url: "https://example.test/mcp" });
+  const tools = createDurableMcpTools("demo", config, client, [
+    { name: "echo", description: "Echo back", inputSchema: { type: "object", properties: {} } },
+  ]);
+  await assert.rejects(
+    () => tools[0].execute({}, { output() {} }),
+    (error) => {
+      assert.match(error.message, /timed out after 120000ms/);
+      assert.match(error.message, /pi-box 客户端超时/);
+      assert.match(error.message, /timeout 调大/);
+      assert.match(error.message, /单位秒/);
+      return true;
+    },
+  );
+
+  // 连接/测试路径：describeMcpError 同样翻译（状态目录与前端展示的原话）。
+  const described = describeMcpError(new McpTimeoutError(60_000), null);
+  assert.match(described, /pi-box 客户端超时/);
+  assert.match(described, /timeout 调大/);
+
+  // 非超时错误原样返回（不误伤其它错误）。
+  const other = new Error("connection refused");
+  assert.equal(translateMcpTimeoutError(other), other);
+});
