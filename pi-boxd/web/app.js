@@ -21,6 +21,7 @@ import { refreshConversationDetail, startEventStream } from "./js/sse.js";
 import { steerQueueCache, syncSteerQueue } from "./js/steer-queue.js";
 import { actorIcon } from "./js/tree.js";
 import { unreadConversations } from "./js/unread.js";
+import { toggleSwitch, setToggleSwitchChecked } from "./js/toggle-switch.js";
 import { renderView } from "./js/views.js";
 import "./js/add-source-panel.js"; // provider 表单接线（副作用导入，#515：#482 拆分漏接线）
 import "./js/app-wiring.js"; // 模块级交互接线（副作用导入）
@@ -736,32 +737,35 @@ export function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
 /** 「启用报告功能」开关 + hint（票 #475 从 buildProjectSettings 拆出）。 */
 export function buildReportsToggle(parent, oldName) {
   // 票 #452：报告功能开关（默认关）。改动立即保存，左栏入口与报告 API 随之生效。
-  const reportsToggle = document.createElement("input");
-  reportsToggle.type = "checkbox";
-  reportsToggle.checked = state?.projectReportsEnabled?.[oldName] === true;
+  // 票 #565：checkbox 换成滑动开关（无控件文字，语义靠行标签 + aria-label/title）；
+  // 端点与 payload 不变，失败回滚开关状态。
+  const reportsToggle = toggleSwitch({
+    checked: state?.projectReportsEnabled?.[oldName] === true,
+    label: "启用报告功能",
+    onChange: async (checked) => {
+      reportsToggle.disabled = true;
+      reportsHint.textContent = "正在保存…";
+      try {
+        const response = await fetch("/api/projects/reports-enabled", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project: oldName, reportsEnabled: checked }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "保存失败");
+        reportsHint.textContent = "已保存，左栏报告入口随之更新。";
+        await refresh();
+      } catch (error) {
+        setToggleSwitchChecked(reportsToggle, state?.projectReportsEnabled?.[oldName] === true);
+        reportsHint.textContent = `❌ ${error.message}`;
+      } finally {
+        reportsToggle.disabled = false;
+      }
+    },
+  });
   // #568：静态长解释（> 20 字）收进开关标签旁的帮助提示；
   // reportsHint 只承载状态型文案（正在保存… / 已保存… / ❌ 错误），初始为空。
   const reportsHint = el("span", "muted", "");
-  reportsToggle.onchange = async () => {
-    reportsToggle.disabled = true;
-    reportsHint.textContent = "正在保存…";
-    try {
-      const response = await fetch("/api/projects/reports-enabled", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ project: oldName, reportsEnabled: reportsToggle.checked }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "保存失败");
-      reportsHint.textContent = "已保存，左栏报告入口随之更新。";
-      await refresh();
-    } catch (error) {
-      reportsToggle.checked = state?.projectReportsEnabled?.[oldName] === true;
-      reportsHint.textContent = `❌ ${error.message}`;
-    } finally {
-      reportsToggle.disabled = false;
-    }
-  };
   const reportsRow = formRow("启用报告功能", reportsToggle);
   reportsRow.firstChild.appendChild(helpTip("关闭时隐藏左栏「📊 报告」入口并停用报告接口；已有报告数据保留。"));
   parent.appendChild(reportsRow);

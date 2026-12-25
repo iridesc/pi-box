@@ -4,6 +4,7 @@ import { claimModal, releaseModal } from "./modal-guard.js";
 import { el, schedulesCache, state } from "./snapshot.js";
 import { selectField, setSelectOptions } from "./select-field.js";
 import { helpTip } from "./help-tip.js";
+import { toggleSwitch, setToggleSwitchChecked, setToggleSwitchLabel, toggleSwitchChecked } from "./toggle-switch.js";
 import { formatDateTime } from "./views.js";
 
 function timezoneLabel(value) {
@@ -59,6 +60,10 @@ async function setScheduleEnabled(project, id, enabled) {
   return result;
 }
 
+function scheduleToggleLabel(enabled) {
+  return enabled ? "点击停用" : "点击启用";
+}
+
 export function fillScheduleList(body, project, schedules) {
   body.replaceChildren();
   if (schedules.length === 0) {
@@ -69,25 +74,31 @@ export function fillScheduleList(body, project, schedules) {
     const card = el("div", "schedule-card");
     if (selected?.scheduleId === schedule.id) card.classList.add("selected");
     const title = el("div", "schedule-card-title");
-    // 票 #454 AC-1：徽标本身即可点的启用/停用开关——不进编辑弹窗就能切换。
+    // 票 #454 AC-1 / #565：启用/停用改用滑动开关（无控件文字，语义靠 title），
+    // 落位标题行最右端；端点与 payload 不变。
     const enabledNow = Boolean(schedule.enabled);
-    const badge = el("button", enabledNow ? "schedule-badge enabled" : "schedule-badge", enabledNow ? "已启用" : "已停用");
-    badge.type = "button";
-    badge.title = enabledNow ? "点击停用" : "点击启用";
-    badge.onclick = async () => {
-      badge.disabled = true;
-      try {
-        await setScheduleEnabled(project, schedule.id, !enabledNow);
-        await reloadSchedules(project);
-        fillScheduleList(body, project, schedulesCache[project] ?? []);
-      } catch (error) {
-        badge.disabled = false;
-        card.appendChild(el("div", "form-status err", `❌ ${error.message}`));
-      }
-    };
-    title.appendChild(badge);
+    const enabledToggle = toggleSwitch({
+      checked: enabledNow,
+      label: scheduleToggleLabel(enabledNow),
+      onChange: async (checked) => {
+        enabledToggle.disabled = true;
+        try {
+          await setScheduleEnabled(project, schedule.id, checked);
+          await reloadSchedules(project);
+          fillScheduleList(body, project, schedulesCache[project] ?? []);
+        } catch (error) {
+          // 失败回滚：状态与动作文案同步回滚后的状态，避免 aria-label/title 与实际不符。
+          setToggleSwitchChecked(enabledToggle, enabledNow);
+          setToggleSwitchLabel(enabledToggle, scheduleToggleLabel(enabledNow));
+          enabledToggle.disabled = false;
+          card.appendChild(el("div", "form-status err", `❌ ${error.message}`));
+        }
+      },
+    });
     title.appendChild(el("span", "schedule-kind", scheduleKindLabel(schedule)));
     title.appendChild(el("strong", "", schedule.name));
+    // 开关必须在 kind/名称之后追加（margin-left:auto 只推右缘、不改顺序，#565 F-1）。
+    title.appendChild(enabledToggle);
     card.appendChild(title);
     card.appendChild(el("div", "schedule-cron", schedule.description || "自定义时间规则"));
     card.appendChild(el("div", "muted schedule-timezone", `时区：${timezoneLabel(schedule.timezone)}（${schedule.timezone}）`));
@@ -459,11 +470,15 @@ export function openScheduleEditor(project, existing = null) {
     }
     return { command, llm };
   };
-  const enabledWrap = el("label", "checkbox-item schedule-enabled");
-  const enabled = document.createElement("input");
-  enabled.type = "checkbox";
-  enabled.checked = existing?.enabled !== false;
-  enabledWrap.append(enabled, el("span", "", "启用这个定时任务"));
+  // 票 #565：去掉控件自带文字「启用这个定时任务」，滑动开关落位行最右端；
+  // 语义由行标签 + 开关 aria-label/title 承载。
+  const enabledWrap = el("div", "schedule-enabled");
+  enabledWrap.appendChild(el("label", "", "启用这个定时任务"));
+  const enabled = toggleSwitch({
+    checked: existing?.enabled !== false,
+    label: "启用这个定时任务",
+  });
+  enabledWrap.appendChild(enabled);
   modal.appendChild(enabledWrap);
 
   const status = el("div", "form-status");
@@ -500,7 +515,7 @@ export function openScheduleEditor(project, existing = null) {
         name: name.value,
         rule: readRule(),
         timezone: timezone.value,
-        enabled: enabled.checked,
+        enabled: toggleSwitchChecked(enabled),
         ...readExecution(),
         log: { retentionDays: Number(logRetention.value) || 0 },
       }),

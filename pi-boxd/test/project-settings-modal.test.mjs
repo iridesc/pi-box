@@ -89,6 +89,11 @@ function createFakeDom() {
     }
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
     setAttribute(name, value) { this._attrs[name] = String(value); }
+    getAttribute(name) { return this._attrs[name] ?? null; }
+    // 票 #565：滑动开关走 click 监听；click 返回全部监听 promise 便于 await。
+    click() {
+      return Promise.all([...(this._listeners.get("click") ?? [])].map((fn) => fn({ type: "click", target: this })));
+    }
     addEventListener(type, fn) {
       if (!this._listeners.has(type)) this._listeners.set(type, []);
       this._listeners.get(type).push(fn);
@@ -186,6 +191,9 @@ function makeRuntime({ respond } = {}) {
     ${sliceFn("buildProjectNameForm")}
     ${sliceFn("buildReportsToggle")}
     ${sliceFn("buildScheduleSection")}
+    ${sliceFn("toggleSwitchChecked")}
+    ${sliceFn("setToggleSwitchChecked")}
+    ${sliceFn("toggleSwitch")}
     return {
       openProjectSettings, buildProjectSettings,
       buildProjectNameForm, buildReportsToggle, buildScheduleSection,
@@ -313,15 +321,17 @@ test("AC-4：项目 section 有改名保存 / 删除入口，删除走 openProje
   assert.deepEqual(rt.calls.deleteDialogs, ["demo"], "删除按钮应打开项目删除弹窗");
 });
 
-test("AC-4：报告功能 section 有默认关的勾选框；打开后可再开（不锁死）", async () => {
+test("AC-4：报告功能 section 有默认关的滑动开关；打开后可再开（不锁死）", async () => {
   const rt = makeRuntime({ respond: () => ({}) });
   rt.openProjectSettings("demo");
   const reportsTab = findAll(openModal(rt), "drawer-tab")[1];
-  const toggle = findByTag(reportsTab, "INPUT")[0];
-  assert.equal(toggle.type, "checkbox", "报告功能应是勾选框");
-  assert.equal(toggle.checked, false, "state 未开启时默认 false");
-  toggle.checked = true;
-  await toggle.onchange();
+  // 票 #565：勾选框换成了滑动开关（role=switch），无控件文字。
+  const toggle = findByTag(reportsTab, "BUTTON").find((b) => b.getAttribute("role") === "switch");
+  assert.ok(toggle, "报告功能应是滑动开关");
+  assert.equal(toggle.getAttribute("aria-checked"), "false", "state 未开启时默认 false");
+  assert.equal(toggle.textContent, "", "开关不得带控件文字");
+  await toggle.click();
+  assert.equal(toggle.getAttribute("aria-checked"), "true", "点一下翻到开");
   assert.equal(findAll(rt.document.body, "drawer-submodal-backdrop").length, 1, "改开关不关弹窗");
   // 关掉后可再开（防重入口不锁死）。
   findAll(openModal(rt), "close-btn")[0].onclick();

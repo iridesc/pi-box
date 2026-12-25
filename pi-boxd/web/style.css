@@ -590,6 +590,28 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
   white-space: pre-line; text-align: left; word-break: break-word; cursor: auto;
 }
 .help-tip-pop[hidden] { display: none; }
+/* 滑动开关（票 #565，js/toggle-switch.js）：胶囊轨道 + 圆形滑块，无文字。
+   状态样式只认 aria-checked（组件的唯一事实来源），不另设状态类。 */
+.toggle-switch {
+  flex: none; width: 34px; height: 18px; padding: 0;
+  border: 1px solid #30363d; border-radius: 999px;
+  background: #21262d; cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+.toggle-switch::after {
+  content: ""; display: block; width: 12px; height: 12px;
+  margin: 2px; border-radius: 50%; background: #8b949e;
+  transition: margin-left .15s, background .15s;
+}
+.toggle-switch[aria-checked="true"] { background: rgba(46, 160, 67, .18); border-color: rgba(46, 160, 67, .55); }
+.toggle-switch[aria-checked="true"]::after { margin-left: 16px; background: #7ee787; }
+/* 开关是 button，禁用态由 #567 的全局 button:disabled 规则统一覆盖，
+   不再单独写按控件的禁用补丁。 */
+/* 开关统一落位行最右端（票 #565 AC-2）。 */
+.form-row > .toggle-switch,
+.schedule-card-title .toggle-switch,
+.schedule-enabled .toggle-switch,
+.direct-agent-row .toggle-switch { margin-left: auto; }
 .form-actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
 .btn-primary {
   background: #238636; border: 1px solid #2ea043; color: #fff;
@@ -667,12 +689,6 @@ button:disabled, input:disabled, select:disabled {
 .schedule-card { padding: 12px; border: 1px solid #30363d; border-radius: 6px; background: #0d1117; }
 .schedule-card.selected { border-color: #1f6feb; }
 .schedule-card-title { display: flex; align-items: center; gap: 8px; }
-.schedule-badge { padding: 2px 6px; border-radius: 10px; font-size: 10px; color: #8b949e; background: #21262d; }
-.schedule-badge.enabled { color: #7ee787; background: rgba(46, 160, 67, .18); }
-/* 票 #454：徽标兼作启用/停用开关（可点按钮）——保留徽标视觉，只补可点性。 */
-button.schedule-badge { border: 1px solid #30363d; font-family: inherit; line-height: 1.5; cursor: pointer; }
-button.schedule-badge.enabled { border-color: rgba(46, 160, 67, .55); }
-button.schedule-badge:hover { filter: brightness(1.15); }
 .schedule-cron { margin-top: 8px; color: #79c0ff; font-size: 12px; }
 .schedule-timezone { margin-top: 3px; font-size: 11px; }
 .schedule-session-mode { margin-top: 3px; font-size: 11px; }
@@ -688,7 +704,7 @@ button.schedule-badge:hover { filter: brightness(1.15); }
 .project-schedules-add { margin-left: auto; }
 .project-schedule-list { margin-left: 22px; padding-bottom: 8px; }
 .schedule-editor-modal { width: 560px; }
-.schedule-editor-modal .schedule-enabled { margin: 8px 0; }
+.schedule-editor-modal .schedule-enabled { display: flex; align-items: center; margin: 8px 0; color: #8b949e; font-size: 12px; }
 .schedule-rule-fields { padding: 10px 12px 2px; margin: 0 0 10px; border: 1px solid #30363d; border-radius: 6px; background: #0d1117; }
 .schedule-inline-rule { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; color: #c9d1d9; font-size: 13px; }
 .schedule-inline-rule input { width: 90px; }
@@ -1662,7 +1678,6 @@ body.mode-reports #file-upload-btn { display: none; }
   display: flex; align-items: center; gap: 10px; padding: 7px 9px;
   border: 1px solid #21262d; border-radius: 6px; background: #0d1117;
 }
-.direct-agent-enable { display: flex; align-items: center; gap: 4px; font-size: 11px; color: #8b949e; }
 .direct-agent-icon { flex: 0 0 auto; font-size: 14px; width: 18px; text-align: center; }
 .direct-agent-info { flex: 1 1 auto; min-width: 0; }
 .direct-agent-name { font-size: 12.5px; font-weight: 600; color: #c9d1d9; }
