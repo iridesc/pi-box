@@ -1,8 +1,7 @@
-// 票 #340（父 spec #337）：活跃会话弹窗改会话树 —— 派生纯函数单测。
-// 覆盖 AC-1（项目分区 / 空态）/ AC-2（节点=会话、父子取 parentConversationId、
-// 只含活跃会话+祖先链、骨架标记、找不到父按根层）/ AC-3（节点字段收紧）/
-// AC-4（statusSince → 持续时长、model 透传）/ AC-7（状态描述两档 statusDetail 分支）/
-// AC-8（pending 不出现在判据里，静态可查）。
+// 票 #340（父 spec #337）+ 票 #558（spec #555）：活跃会话弹窗会话树派生单测。
+// 票 #558 起弹窗骨架改吃会话树同源森林（/api/conversation-tree）：
+// 派生输入从「快照 conversations[]」换成「森林 trees + 快照（只 join
+// statusSince/model 增强字段与图标）」。
 //
 // 沿用既有 seam（同旧 #277 版）：从前端源码按函数名切出真实实现（逐字），
 // 用 new Function 搭最小求值环境，不引入 DOM。
@@ -77,8 +76,28 @@ const {
   activeSessionsModalSignature, setState,
 } = new Function(runtimeSource)();
 
-/** 造一条 agent 会话（字段名与快照契约一致，含 #338 新增的三个短字段）。 */
-function agentConv(over = {}) {
+// ─── fixture ───────────────────────────────────────────────────────────────
+/** 造一个树节点（字段与 /api/conversation-tree 节点契约一致，含 #558 的 actorType）。 */
+function treeNode(over = {}) {
+  return {
+    id: "1",
+    title: null,
+    actorName: null,
+    actorType: "agent",
+    agentPath: "team/worker",
+    project: "proj-a",
+    owner: null,
+    parentConversationId: null,
+    status: "running",
+    statusDetail: null,
+    lastActivityAt: null,
+    children: [],
+    ...over,
+  };
+}
+
+/** 造一条快照会话摘要（弹窗只从它 join statusSince / model 与图标源）。 */
+function snapConv(over = {}) {
   return {
     actorType: "agent",
     status: "running",
@@ -94,191 +113,160 @@ function agentConv(over = {}) {
   };
 }
 
-/** 造一条助理会话。 */
-function assistantConv(over = {}) {
-  return {
-    actorType: "assistant",
-    status: "running",
-    project: "proj-a",
-    actorName: "助理",
-    id: 2,
-    parentConversationId: null,
-    model: null,
-    statusSince: null,
-    statusDetail: null,
-    ...over,
-  };
-}
-
-// 生产调用是 deriveActiveSessionsModal(state)（同一份快照），
+// 生产调用是 deriveActiveSessionsModal(forest, state)（同一份快照），
 // 测试先 setState 再派生，assistantDisplayNameFor 才能读到快照里的助理名。
-const nodesOf = (snapshot, now) => {
+const nodesOf = (trees, snapshot, now) => {
   setState(snapshot ?? null);
-  return deriveActiveSessionsModal(snapshot, now).sections[0].nodes;
+  return deriveActiveSessionsModal(trees, snapshot, now).sections[0].nodes;
 };
 
-test("AC-2：节点=会话，父子关系取 parentConversationId（根层 depth 从 1 起）", () => {
-  const nodes = nodesOf({
-    conversations: [
-      agentConv({ id: 10, agentPath: "lead", actorName: "lead", parentConversationId: null }),
-      agentConv({ id: 11, agentPath: "lead/web", actorName: "web", parentConversationId: "10" }),
-    ],
-  });
-  assert.deepEqual(nodes.map((n) => n.id), [10, 11], "父子按派生链排列、同级按 id 排序");
+test("#558 AC-1：弹窗树从会话树森林派生，父子关系即树的 children（根层 depth 从 1 起）", () => {
+  const parent = treeNode({ id: "10", agentPath: "lead", actorName: "lead" });
+  const child = treeNode({ id: "11", agentPath: "lead/web", actorName: "web", parentConversationId: "10" });
+  parent.children.push(child);
+  const nodes = nodesOf([parent], { conversations: [snapConv({ id: 10 }), snapConv({ id: 11 })] });
+  assert.deepEqual(nodes.map((n) => n.id), ["10", "11"], "按树结构排列、同级按 id 排序");
   assert.deepEqual(nodes.map((n) => n.depth), [1, 2]);
   assert.deepEqual(nodes.map((n) => n.skeleton), [false, false]);
   assert.ok(!("rows" in nodes[0]), "旧形态的常驻会话行（rows）已删除");
   assert.ok(!("path" in nodes[0]), "节点不再带 Agent 路径字段");
 });
 
-test("AC-2：祖先不在活跃集合 → 骨架节点入树（skeleton=true），活跃链完整", () => {
-  const nodes = nodesOf({
-    conversations: [
-      agentConv({ id: 20, status: "idle", agentPath: "a", actorName: "a" }), // 祖先，不活跃
-      agentConv({ id: 21, status: "idle", agentPath: "b", actorName: "b", parentConversationId: "20" }),
-      agentConv({ id: 22, status: "running", agentPath: "c", actorName: "c", parentConversationId: "21" }),
-    ],
-  });
-  assert.deepEqual(nodes.map((n) => n.id), [20, 21, 22]);
+test("#558：不活跃祖先 → 骨架节点入树（skeleton=true）；整棵 idle 子树不入弹窗", () => {
+  const root = treeNode({ id: "20", status: "idle", agentPath: "a", actorName: "a" });
+  const mid = treeNode({ id: "21", status: "idle", agentPath: "b", actorName: "b", parentConversationId: "20" });
+  const leaf = treeNode({ id: "22", status: "running", agentPath: "c", actorName: "c", parentConversationId: "21" });
+  const idleBranch = treeNode({ id: "23", status: "idle", agentPath: "d", actorName: "d", parentConversationId: "20" });
+  root.children.push(mid, idleBranch);
+  mid.children.push(leaf);
+  const nodes = nodesOf([root], {});
+  assert.deepEqual(nodes.map((n) => n.id), ["20", "21", "22"]);
   assert.deepEqual(nodes.map((n) => n.skeleton), [true, true, false], "只画活跃会话+祖先链，祖先作骨架");
   assert.deepEqual(nodes.map((n) => n.depth), [1, 2, 3]);
+
+  // 整棵子树没有活跃节点 → 该树不入弹窗（旧口径：只画活跃会话及其祖先链）。
+  const idleOnly = deriveActiveSessionsModal(
+    [treeNode({ id: "30", status: "idle" })], { conversations: [] },
+  );
+  assert.equal(idleOnly.empty, true);
 });
 
-test("AC-2：找不到父（parentConversationId 不在快照里）按根层处理，不丢节点", () => {
-  const nodes = nodesOf({
-    conversations: [agentConv({ id: 30, parentConversationId: "999" })],
-  });
-  assert.equal(nodes.length, 1);
-  assert.equal(nodes[0].id, 30);
-  assert.equal(nodes[0].depth, 1, "找不到父按根层");
-  assert.equal(nodes[0].skeleton, false);
-});
-
-test("AC-2：父会话本身活跃时不重复标骨架；共享祖先只挂一份", () => {
-  const nodes = nodesOf({
-    conversations: [
-      agentConv({ id: 40, agentPath: "p", actorName: "p" }), // 活跃父
-      agentConv({ id: 41, agentPath: "x", actorName: "x", parentConversationId: "40" }),
-      agentConv({ id: 42, agentPath: "y", actorName: "y", parentConversationId: "40" }),
-    ],
-  });
-  assert.deepEqual(nodes.map((n) => n.id), [40, 41, 42]);
-  assert.deepEqual(nodes.map((n) => n.skeleton), [false, false, false]);
+test("#558：共享祖先只挂一份（森林天然去重，无重复节点）", () => {
+  const root = treeNode({ id: "40", agentPath: "p", actorName: "p" });
+  const x = treeNode({ id: "41", agentPath: "x", actorName: "x", parentConversationId: "40" });
+  const y = treeNode({ id: "42", agentPath: "y", actorName: "y", parentConversationId: "40" });
+  root.children.push(x, y);
+  const nodes = nodesOf([root], {});
+  assert.deepEqual(nodes.map((n) => n.id), ["40", "41", "42"]);
   assert.deepEqual(nodes.map((n) => n.depth), [1, 2, 2], "两个子会话并列挂在同一父下");
 });
 
-test("AC-2：派生链成环不死循环（seen 防环）", () => {
-  const nodes = nodesOf({
-    conversations: [
-      agentConv({ id: 50, parentConversationId: "51" }),
-      agentConv({ id: 51, parentConversationId: "50" }),
-    ],
-  });
-  // 环从哪端进入都只成一条链（从父端入树），不死循环、不丢节点。
-  assert.deepEqual(nodes.map((n) => n.id).sort(), [50, 51]);
-  assert.deepEqual(nodes.map((n) => n.depth).sort(), [1, 2]);
-});
-
-test("AC-1/AC-6：按 project 分区、按项目名排序；空态判据不变（无活跃会话才空）", () => {
-  const derived = deriveActiveSessionsModal({
-    conversations: [
-      agentConv({ id: 60, project: "proj-b", agentPath: "b", actorName: "b" }),
-      agentConv({ id: 61, project: "proj-a", agentPath: "a", actorName: "a" }),
-    ],
-  });
+test("#558 AC-1/AC-6：按 project 分区、按项目名排序；空态判据不变（无活跃会话才空）", () => {
+  const derived = deriveActiveSessionsModal([
+    treeNode({ id: "60", project: "proj-b", agentPath: "b", actorName: "b" }),
+    treeNode({ id: "61", project: "proj-a", agentPath: "a", actorName: "a" }),
+  ], {});
   assert.equal(derived.empty, false);
   assert.deepEqual(derived.sections.map((s) => s.project), ["proj-a", "proj-b"]);
-  assert.deepEqual(derived.sections[0].nodes.map((n) => n.id), [61]);
-  assert.deepEqual(derived.sections[1].nodes.map((n) => n.id), [60]);
+  assert.deepEqual(derived.sections[0].nodes.map((n) => n.id), ["61"]);
+  assert.deepEqual(derived.sections[1].nodes.map((n) => n.id), ["60"]);
 
-  const onlyIdle = deriveActiveSessionsModal({
-    conversations: [
-      agentConv({ status: "idle" }),
-      assistantConv({ status: "idle" }),
-      agentConv({ status: "done" }),
-    ],
-  });
+  const onlyIdle = deriveActiveSessionsModal([
+    treeNode({ id: "70", status: "idle" }),
+    treeNode({ id: "71", status: "idle", actorType: "assistant" }),
+  ], {});
   assert.equal(onlyIdle.empty, true, "整窗没有活跃会话才空态");
   assert.deepEqual(onlyIdle.sections, []);
-  assert.equal(deriveActiveSessionsModal({}).empty, true);
-  assert.equal(deriveActiveSessionsModal(undefined).empty, true);
-  assert.equal(deriveActiveSessionsModal({ conversations: null }).empty, true);
+  assert.equal(deriveActiveSessionsModal([], {}).empty, true);
+  assert.equal(deriveActiveSessionsModal(null, {}).empty, true);
+  assert.equal(deriveActiveSessionsModal(undefined, undefined).empty, true);
 });
 
-test("AC-2/AC-3：节点字段收紧 —— 名字取 agent 名、图标取 agent 图标、助理回落", () => {
-  const nodes = nodesOf({
-    conversations: [agentConv({ id: 70, agentPath: "team/worker", actorName: "worker" })],
-    agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", icon: "🧩", parentPath: null }] },
-  });
+test("#558 AC-2/AC-3：节点字段 —— 名字取 agent 名、图标取 agent 图标、助理回落", () => {
+  const nodes = nodesOf(
+    [treeNode({ id: "70", agentPath: "team/worker", actorName: "worker" })],
+    { conversations: [snapConv({ id: 70, title: null })] },
+  );
   assert.equal(nodes[0].name, "worker");
-  assert.equal(nodes[0].icon, "🧩");
-  assert.equal(nodes[0].title, conversationDisplayTitle(agentConv({ id: 70 })), "气泡标题用会话标题派生");
+  assert.equal(nodes[0].icon, DEFAULT_ICONS.agent);
+  assert.equal(nodes[0].title, conversationDisplayTitle(snapConv({ id: 70 })), "气泡标题用会话标题派生");
+
+  const withIcon = nodesOf(
+    [treeNode({ id: "70", agentPath: "team/worker", actorName: "worker" })],
+    {
+      conversations: [snapConv({ id: 70 })],
+      agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", icon: "🧩" }] },
+    },
+  );
+  assert.equal(withIcon[0].icon, "🧩");
 
   // 注册表里查不到的 agent 会话：名字取 agentPath 末段，图标回落缺省。
-  const orphanNodes = nodesOf({
-    conversations: [agentConv({ id: 71, agentPath: "ghost/path", actorName: "" })],
-    agentsByProject: { "proj-a": [] },
-  });
+  const orphanNodes = nodesOf(
+    [treeNode({ id: "71", agentPath: "ghost/path", actorName: "" })],
+    { agentsByProject: { "proj-a": [] } },
+  );
   assert.equal(orphanNodes[0].name, "path");
   assert.equal(orphanNodes[0].icon, DEFAULT_ICONS.agent);
 
   // 助理会话（#370）：名字恒取当前助理名（快照 assistantByProject），不读 actorName；
   // 快照缺省时回落「助理」。
-  const asstNodes = nodesOf({
-    conversations: [assistantConv({ id: 72, actorName: "旧助理" })],
-    assistantByProject: { "proj-a": { name: "小管家", icon: "🧑‍💼" } },
-  });
+  const asstNodes = nodesOf(
+    [treeNode({ id: "72", actorType: "assistant", actorName: "旧助理", agentPath: null })],
+    { assistantByProject: { "proj-a": { name: "小管家", icon: "🧑‍💼" } } },
+  );
   assert.equal(asstNodes[0].name, "小管家");
   assert.equal(asstNodes[0].icon, "🧑‍💼");
-  const asstFallback = nodesOf({ conversations: [assistantConv({ id: 73, actorName: null })] });
+  const asstFallback = nodesOf(
+    [treeNode({ id: "73", actorType: "assistant", actorName: null, agentPath: null })],
+  );
   assert.equal(asstFallback[0].name, "助理");
   assert.equal(asstFallback[0].icon, DEFAULT_ICONS.assistant);
 });
 
 test("#370 AC-1/AC-2：助理会话节点恒显当前助理名，actorName 旧名/空串/null 都不生效", () => {
+  const asst = (over) => treeNode({ actorType: "assistant", agentPath: null, ...over });
   // actorName 是旧名（非空）→ 仍显当前助理名，不出现「actorName 非空但仍显示 actorName」的路径。
-  const nodes = nodesOf({
-    conversations: [assistantConv({ id: 90, actorName: "旧助理" })],
-    assistantByProject: { "proj-a": { name: "小管家" } },
-  });
+  const nodes = nodesOf(
+    [asst({ id: "90", actorName: "旧助理" })],
+    { assistantByProject: { "proj-a": { name: "小管家" } } },
+  );
   assert.equal(nodes[0].name, "小管家");
 
   // actorName 为空串 / null → 同样是当前助理名。
-  const emptyNodes = nodesOf({
-    conversations: [
-      assistantConv({ id: 91, actorName: "" }),
-      assistantConv({ id: 92, actorName: null }),
-    ],
-    assistantByProject: { "proj-a": { name: "小管家" } },
-  });
+  const emptyNodes = nodesOf(
+    [asst({ id: "91", actorName: "" }), asst({ id: "92", actorName: null })],
+    { assistantByProject: { "proj-a": { name: "小管家" } } },
+  );
   assert.deepEqual(emptyNodes.map((n) => n.name), ["小管家", "小管家"]);
 
   // assistantByProject 缺省 → 回落「助理」（assistantDisplayNameFor 既有行为，与左栏/会话标题一致）。
-  const fallback = nodesOf({ conversations: [assistantConv({ id: 93, actorName: "旧助理" })] });
+  const fallback = nodesOf([asst({ id: "93", actorName: "旧助理" })]);
   assert.equal(fallback[0].name, "助理", "无快照助理名时回落「助理」，actorName 不生效");
 });
 
-test("#370 AC-3：同项目多个活跃助理会话同名、不合并节点（每会话一个，按 id 排序）", () => {
-  const nodes = nodesOf({
-    conversations: [
-      assistantConv({ id: 95, actorName: "助理" }),
-      assistantConv({ id: 94, actorName: "旧助理" }),
-    ],
-    assistantByProject: { "proj-a": { name: "小管家" } },
-  });
-  assert.deepEqual(nodes.map((n) => n.id), [94, 95], "每会话一个节点，同级按 id 排序，不合并");
+test("#370 AC-3：同项目多个活跃助理会话同名、不合并节点（每会话一个，同级按 id 排序）", () => {
+  const asst = (over) => treeNode({ actorType: "assistant", agentPath: null, ...over });
+  // 两个独立助理会话（各自成树、同项目）→ 合入同一分区，按 id 排序。
+  const nodes = nodesOf(
+    [asst({ id: "95", actorName: "助理" }), asst({ id: "94", actorName: "旧助理" })],
+    { assistantByProject: { "proj-a": { name: "小管家" } } },
+  );
+  assert.deepEqual(nodes.map((n) => n.id), ["94", "95"], "每会话一个节点，同级按 id 排序，不合并");
   assert.deepEqual(nodes.map((n) => n.name), ["小管家", "小管家"], "同名是预期结果");
 });
 
-test("AC-4：statusSince → 持续时长现算（now 注入）；model 透传", () => {
-  const nodes = nodesOf({
-    conversations: [agentConv({ id: 80, statusSince: 1_000, model: "local/qwen" })],
-  }, 246_000);
+test("#558：statusSince / model 从快照会话摘要按 id join（展示增强字段）", () => {
+  const nodes = nodesOf(
+    [treeNode({ id: "80" })],
+    { conversations: [snapConv({ id: 80, statusSince: 1_000, model: "local/qwen" })] },
+    246_000,
+  );
   assert.equal(nodes[0].sinceLabel, "已 4m 05s", "245s → 已 4m 05s（1s ticker 驱动）");
   assert.equal(nodes[0].model, "local/qwen");
   assert.equal(nodes[0].statusSince, 1_000);
 
-  const noSince = nodesOf({ conversations: [agentConv({ id: 81 })] });
+  // 快照里没有该会话（例如瘦身窗口外）→ 时长/模型缺省，节点仍在。
+  const noSince = nodesOf([treeNode({ id: "81" })], {});
   assert.equal(noSince[0].sinceLabel, null, "statusSince 缺省 → 无时长（渲染层给占位文案）");
   assert.equal(noSince[0].model, null);
 });
@@ -292,10 +280,10 @@ test("AC-7：状态描述两档 statusDetail 分支；queued/running 沿用既�
   // waiting-subagent 只细分 waiting-tool：其他档不受 statusDetail 影响。
   assert.equal(activeSessionStatusLabel("queued", "waiting-subagent"), "排队中");
 
-  // 判据随快照走：statusDetail 原样进节点字段，供渲染层出描述。
-  const nodes = nodesOf({
-    conversations: [agentConv({ id: 90, status: "waiting-tool", statusDetail: "waiting-subagent" })],
-  });
+  // 判据随树节点走：statusDetail 原样进节点字段，供渲染层出描述。
+  const nodes = nodesOf(
+    [treeNode({ id: "90", status: "waiting-tool", statusDetail: "waiting-subagent" })],
+  );
   assert.equal(nodes[0].status, "waiting-tool");
   assert.equal(nodes[0].statusDetail, "waiting-subagent");
 });
@@ -309,8 +297,8 @@ test("AC-8：pending 不出现在判据里（静态可查，无「待启动」�
   assert.equal(activeSessionStatusLabel("pending"), "pending", "pending 无专属文案，原样返回");
 });
 
-test("AC-9：整窗只剩 modelRuns 也不进树（快照契约不变、只消费会话字段）", () => {
-  const derived = deriveActiveSessionsModal({
+test("AC-9：整窗只剩 modelRuns 也不进树（只消费会话树字段）", () => {
+  const derived = deriveActiveSessionsModal([], {
     conversations: [],
     modelRuns: { groups: [{ key: "a/b", runs: [
       { type: "compaction", status: "compacting", conversationId: "1", project: "p" },
@@ -341,143 +329,130 @@ test("AC-8（沿用）：模型运行弹窗与顶栏按钮已从页面与脚本�
   assert.ok(html.includes("active-sessions-modal"));
   assert.ok(source.includes("activeSessionsTicker"));
 });
-// ─── 票 #371：竖向层级引导线的派生字段 guides（AC-1 / AC-2 / AC-3 / AC-5） ───
-// 语义：guides 下标 i ↔ 深度 i+1 的祖先，值 "live"/"skeleton"；渲染层按
-// 祖先深度*16px 画该祖先的子树段竖线。兄弟线连成一段（含中间嵌套行），
-// 子树结束即断开，不贯穿到兄弟父的子树；骨架祖先的段淡化。
 
-test("#371 AC-1/AC-5：单子 —— depth 1 无 guides，子节点 1 条（自身列 = 父段列）", () => {
-  const nodes = nodesOf({
-    conversations: [
-      agentConv({ id: 100 }),
-      agentConv({ id: 101, parentConversationId: "100" }),
-    ],
-  });
-  assert.deepEqual(nodes.map((n) => n.guides), [[], ["live"]],
-    "根层不画引导线；唯一子节点的竖线落在 (depth-1)*16px 处");
+// ─── 票 #371：竖向层级引导线的派生字段 guides（AC-1 / AC-2 / AC-3 / AC-5） ───
+// 语义：guides 下标 i ↔ 深度 i+1 的祖先，值 "live"/"skeleton"。
+
+test("#371 AC-1/AC-5：单子 —— depth 1 无 guides，子节点 1 条", () => {
+  const root = treeNode({ id: "100" });
+  root.children.push(treeNode({ id: "101", parentConversationId: "100" }));
+  const nodes = nodesOf([root], {});
+  assert.deepEqual(nodes.map((n) => n.guides), [[], ["live"]]);
 });
 
-test("#371 AC-1/AC-5：多子 —— 兄弟行 guides 对齐（同深度同列，连成一段）", () => {
-  const nodes = nodesOf({
-    conversations: [
-      agentConv({ id: 100 }),
-      agentConv({ id: 101, parentConversationId: "100" }),
-      agentConv({ id: 102, parentConversationId: "100" }),
-    ],
-  });
+test("#371 AC-1/AC-5：多子 —— 兄弟行 guides 对齐（同深度同列）", () => {
+  const root = treeNode({ id: "100" });
+  root.children.push(
+    treeNode({ id: "101", parentConversationId: "100" }),
+    treeNode({ id: "102", parentConversationId: "100" }),
+  );
+  const nodes = nodesOf([root], {});
   assert.deepEqual(nodes.map((n) => n.guides), [[], ["live"], ["live"]]);
   assert.equal(nodes[1].depth, nodes[2].depth, "兄弟同深度 → 竖线同一水平位置对齐");
 });
 
 test("#371 AC-1/AC-5：多层嵌套 —— guides 长度随深度增长，每层祖先各贡献一段", () => {
-  const nodes = nodesOf({
-    conversations: [
-      agentConv({ id: 100 }),
-      agentConv({ id: 101, parentConversationId: "100" }),
-      agentConv({ id: 102, parentConversationId: "101" }),
-      agentConv({ id: 103, parentConversationId: "102" }),
-    ],
-  });
-  assert.deepEqual(nodes.map((n) => n.guides.length), [0, 1, 2, 3],
-    "引导线条数 = depth-1，随嵌套层级递增");
-  assert.deepEqual(nodes[3].guides, ["live", "live", "live"],
-    "深度 4 的节点画出 16/32/48px 三条段线，含自身 (depth-1)*16px 那条");
+  const n100 = treeNode({ id: "100" });
+  const n101 = treeNode({ id: "101", parentConversationId: "100" });
+  const n102 = treeNode({ id: "102", parentConversationId: "101" });
+  const n103 = treeNode({ id: "103", parentConversationId: "102" });
+  n100.children.push(n101);
+  n101.children.push(n102);
+  n102.children.push(n103);
+  const nodes = nodesOf([n100], {});
+  assert.deepEqual(nodes.map((n) => n.guides.length), [0, 1, 2, 3]);
+  assert.deepEqual(nodes[3].guides, ["live", "live", "live"]);
 });
 
 test("#371 AC-2/AC-5：换父 —— 子树结束即断开，不贯穿到兄弟父的子树", () => {
   // 100 → 101 → 103（101 的子树）；102 是 100 的另一子（在 101 子树之后）。
-  const nodes = nodesOf({
-    conversations: [
-      agentConv({ id: 100 }),
-      agentConv({ id: 101, parentConversationId: "100" }),
-      agentConv({ id: 102, parentConversationId: "100" }),
-      agentConv({ id: 103, parentConversationId: "101" }),
-    ],
-  });
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  assert.deepEqual(byId.get(103).guides, ["live", "live"], "103 行画出根段与 101 子树段");
-  assert.deepEqual(byId.get(102).guides, ["live"],
+  const n100 = treeNode({ id: "100" });
+  const n101 = treeNode({ id: "101", parentConversationId: "100" });
+  const n102 = treeNode({ id: "102", parentConversationId: "100" });
+  const n103 = treeNode({ id: "103", parentConversationId: "101" });
+  n100.children.push(n101, n102);
+  n101.children.push(n103);
+  const byId = new Map(nodesOf([n100], {}).map((n) => [n.id, n]));
+  assert.deepEqual(byId.get("103").guides, ["live", "live"], "103 行画出根段与 101 子树段");
+  assert.deepEqual(byId.get("102").guides, ["live"],
     "101 的子树结束后，102 只带根段 —— 101 的段线不贯穿进 102 的子树");
 });
 
 test("#371 AC-3/AC-5：骨架祖先链 —— 骨架段标 skeleton，普通段仍为 live", () => {
   // 200（idle 根，骨架）→ 201（running）→ 202（running）。
-  const nodes = nodesOf({
-    conversations: [
-      agentConv({ id: 200, status: "idle" }),
-      agentConv({ id: 201, status: "running", parentConversationId: "200" }),
-      agentConv({ id: 202, status: "running", parentConversationId: "201" }),
-    ],
-  });
+  const n200 = treeNode({ id: "200", status: "idle" });
+  const n201 = treeNode({ id: "201", status: "running", parentConversationId: "200" });
+  const n202 = treeNode({ id: "202", status: "running", parentConversationId: "201" });
+  n200.children.push(n201);
+  n201.children.push(n202);
+  const nodes = nodesOf([n200], {});
   assert.deepEqual(nodes.map((n) => n.guides), [[], ["skeleton"], ["skeleton", "live"]],
     "骨架祖先那一段线淡化，普通节点段不受影响");
 
   // 两级骨架：210（idle 根）、211（idle 中间层）都是骨架。
-  const skelNodes = nodesOf({
-    conversations: [
-      agentConv({ id: 210, status: "idle" }),
-      agentConv({ id: 211, status: "idle", parentConversationId: "210" }),
-      agentConv({ id: 212, status: "running", parentConversationId: "211" }),
-    ],
-  });
+  const n210 = treeNode({ id: "210", status: "idle" });
+  const n211 = treeNode({ id: "211", status: "idle", parentConversationId: "210" });
+  const n212 = treeNode({ id: "212", status: "running", parentConversationId: "211" });
+  n210.children.push(n211);
+  n211.children.push(n212);
+  const skelNodes = nodesOf([n210], {});
   assert.deepEqual(skelNodes.map((n) => n.skeleton), [true, true, false]);
   assert.deepEqual(skelNodes[2].guides, ["skeleton", "skeleton"],
     "骨架子树下方同样有线（不悬空），且骨架段全部淡化");
 });
 
 // ─── 票 #107：内容签名含会话标题 / 节点 name / icon ───
-// 弹窗打开期间会话被重命名（只改 title，id/status/path 不变）时，签名必须
-// 变化并触发 DOM 重建，不能命中「签名未变 → 不动 DOM」停在旧标题上。
-// 签名含 statusSince 派生的持续时长，测试注入固定 now 钉住确定性。
 const SIG_NOW = 1_000_000;
-const signatureOf = (snapshot, bubble = null) => {
+const signatureOf = (trees, snapshot, bubble = null) => {
   setState(snapshot); // assistantDisplayNameFor 读快照里的助理名
-  return activeSessionsModalSignature(deriveActiveSessionsModal(snapshot, SIG_NOW), bubble);
+  return activeSessionsModalSignature(deriveActiveSessionsModal(trees, snapshot, SIG_NOW), bubble);
 };
 
 test("#107：title 变化 → 签名变化（重命名触发重建）", () => {
-  const base = { conversations: [agentConv({ id: 10, title: "旧标题" })] };
-  const renamed = { conversations: [agentConv({ id: 10, title: "新标题" })] };
-  assert.notEqual(signatureOf(renamed), signatureOf(base), "只有 title 变，签名也必须变");
+  const base = signatureOf([treeNode({ id: "10", title: "旧标题" })], {});
+  const renamed = signatureOf([treeNode({ id: "10", title: "新标题" })], {});
+  assert.notEqual(renamed, base, "只有 title 变，签名也必须变");
 
   // 缺省标题（回落 actorName）→ 显式设了 title 同样改变签名。
-  const defaulted = { conversations: [agentConv({ id: 10 })] };
-  assert.notEqual(signatureOf(defaulted), signatureOf(base));
+  const defaulted = signatureOf([treeNode({ id: "10", title: null })], {});
+  assert.notEqual(defaulted, base);
 });
 
 test("#107：节点 name / icon 变化 → 签名变化", () => {
-  const base = {
-    conversations: [agentConv({ id: 11, agentPath: "team/worker", actorName: "worker" })],
-    agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", icon: "🧩" }] },
-  };
-  const nameChanged = {
-    conversations: [agentConv({ id: 11, agentPath: "team/worker", actorName: "改名后" })],
-    agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", icon: "🧩" }] },
-  };
-  assert.notEqual(signatureOf(nameChanged), signatureOf(base), "agent 名变 → 节点 name 变");
+  const base = signatureOf(
+    [treeNode({ id: "11", agentPath: "team/worker", actorName: "worker" })],
+    { agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", icon: "🧩" }] } },
+  );
+  const nameChanged = signatureOf(
+    [treeNode({ id: "11", agentPath: "team/worker", actorName: "改名后" })],
+    { agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", icon: "🧩" }] } },
+  );
+  assert.notEqual(nameChanged, base, "agent 名变 → 节点 name 变");
 
-  const iconChanged = {
-    conversations: [agentConv({ id: 11, agentPath: "team/worker", actorName: "worker" })],
-    agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", icon: "🚀" }] },
-  };
-  assert.notEqual(signatureOf(iconChanged), signatureOf(base), "agent 图标变 → 节点 icon 变");
+  const iconChanged = signatureOf(
+    [treeNode({ id: "11", agentPath: "team/worker", actorName: "worker" })],
+    { agentsByProject: { "proj-a": [{ path: "team/worker", name: "worker", icon: "🚀" }] } },
+  );
+  assert.notEqual(iconChanged, base, "agent 图标变 → 节点 icon 变");
 
   // 助理会话：助理改名 / 换图标同样进签名（#370 口径，名字不读 actorName）。
-  const asstBase = {
-    conversations: [assistantConv({ id: 12 })],
-    assistantByProject: { "proj-a": { name: "小管家", icon: "🧑‍💼" } },
-  };
-  const asstRenamed = {
-    conversations: [assistantConv({ id: 12 })],
-    assistantByProject: { "proj-a": { name: "大管家", icon: "🧑‍💼" } },
-  };
-  assert.notEqual(signatureOf(asstRenamed), signatureOf(asstBase), "助理名变 → 节点 name 变");
+  const asst = (over) => treeNode({ actorType: "assistant", agentPath: null, ...over });
+  const asstBase = signatureOf(
+    [asst({ id: "12" })],
+    { assistantByProject: { "proj-a": { name: "小管家", icon: "🧑‍💼" } } },
+  );
+  const asstRenamed = signatureOf(
+    [asst({ id: "12" })],
+    { assistantByProject: { "proj-a": { name: "大管家", icon: "🧑‍💼" } } },
+  );
+  assert.notEqual(asstRenamed, asstBase, "助理名变 → 节点 name 变");
 });
 
-test("#107：同快照同 now 签名稳定；气泡开关态参与签名", () => {
-  const snap = { conversations: [agentConv({ id: 13, title: "t" })] };
-  assert.equal(signatureOf(snap), signatureOf(snap), "内容没变 → 签名不变（跳过重建分支可信）");
-  assert.notEqual(signatureOf(snap, "13"), signatureOf(snap, null), "气泡开关态变化 → 签名变化");
+test("#107：同森林同快照同 now 签名稳定；气泡开关态参与签名", () => {
+  const trees = [treeNode({ id: "13", title: "t" })];
+  const snap = { conversations: [snapConv({ id: 13, title: "t" })] };
+  assert.equal(signatureOf(trees, snap), signatureOf(trees, snap), "内容没变 → 签名不变（跳过重建分支可信）");
+  assert.notEqual(signatureOf(trees, snap, "13"), signatureOf(trees, snap, null), "气泡开关态变化 → 签名变化");
 });
 
 test("#107：renderActiveSessionsModal 消费签名函数（非孤儿函数）", () => {
@@ -486,8 +461,8 @@ test("#107：renderActiveSessionsModal 消费签名函数（非孤儿函数）",
     "渲染层必须经签名函数算签名，防止有人改回内联拼接漏掉字段");
 });
 
-test("#371 AC-6：guides 只是新增派生字段，既有节点字段与快照契约不变", () => {
-  const nodes = nodesOf({ conversations: [agentConv({ id: 100 })] });
+test("#371 AC-6：guides 只是新增派生字段，节点字段集不变", () => {
+  const nodes = nodesOf([treeNode({ id: "100" })], {});
   assert.deepEqual(Object.keys(nodes[0]).sort(),
     ["depth", "guides", "icon", "id", "model", "name", "sinceLabel", "skeleton",
       "status", "statusDetail", "statusSince", "title"],

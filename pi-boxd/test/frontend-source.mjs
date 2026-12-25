@@ -32,6 +32,7 @@ export const FRONTEND_SCRIPT_FILES = [
   "js/backup-section.js",
   "js/branding.js",
   "js/column-resize.js",
+  "js/conversation-tree.js",
   "js/compaction-form.js",
   "js/context-usage.js",
   "js/conversation-actions.js",

@@ -1,5 +1,6 @@
 import { assistantDisplayNameFor, conversationDisplayTitle, expandedProjects, selectConversation } from "../app.js";
 import { appendTreeGuides, treeRowPadding } from "./files.js";
+import { conversationTreeForest, ensureConversationTree } from "./conversation-tree.js";
 import { el, isActiveConversationStatus, state } from "./snapshot.js";
 import { DEFAULT_ICONS, iconOf } from "./tree.js";
 
@@ -61,7 +62,11 @@ function deriveActiveAgentStrip(snapshot, options = {}) {
   };
 }
 
-// ─── 活跃会话弹窗：快照 → 会话树（根=项目分区头，节点=会话）（票 #96 / #277 / #340）──
+// ─── 活跃会话弹窗：会话树同源森林 → 弹窗结构（根=项目分区头，节点=会话）──
+// 票 #558 AC-1：树的骨架（父子关系 / 活跃判定 / status・statusDetail）从
+// /api/conversation-tree 的森林派生（#556 共享模块）；statusSince / model
+// 是树上没有的展示增强字段，按 id 从快照会话摘要 join
+// （只影响气泡文案，不参与状态判定）。
 /** 会话状态 → 弹窗状态描述（票 #340 AC-7，纯函数）。waiting-tool 按后端
  *  statusDetail 细分两档：waiting-subagent →「等待子会话」，否则「等待工具结果」；
  *  queued / running 沿用既有中文文案。「待启动」档（pending）已删（票 #338）。 */
@@ -86,41 +91,36 @@ function formatWaitedMs(ms) {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-/** 纯函数（票 #340 AC-2 / AC-8）：SSE 快照 → 活跃会话弹窗的会话树结构。
- * 输入 { conversations, agentsByProject, assistantByProject }（快照契约不动，
- * 只消费 #338 起下发的 model / statusSince / statusDetail）；输出：
- * - sections：每个有活跃会话的项目一段（按项目名排序），{ project, nodes }；
- *   项目分区头（项目图标 + 项目名）即树根（AC-1，渲染层负责）；
+/** 纯函数（票 #558 AC-1，沿用票 #340 AC-2 / AC-8 的输出形态）：
+ *  会话树同源森林 → 活跃会话弹窗的会话树结构。
+ *  输入 trees（/api/conversation-tree 的森林，服务端已保证无环：
+ *  成环折成根）与 SSE 快照 { conversations, agentsByProject,
+ *  assistantByProject }（后者只消费图标与 statusSince/model 增强字段）；输出：
+ * - sections：每棵含活跃节点的树一段（按项目分区，项目名排序），
+ *   { project, nodes }；项目分区头（项目图标 + 项目名）即树根（AC-1，渲染层负责）；
  * - 节点 = 会话：{ id, title, name, icon, depth, skeleton, status, statusDetail,
- *   statusSince, sinceLabel, model, guides }。父子关系取会话的 parentConversationId；
- *   只画活跃会话（判据 isActiveConversationStatus，含 queued）及其祖先链；
- *   祖先不在活跃集合时以骨架节点入树（skeleton=true）；找不到父按根层处理，
- *   不丢节点；同级按会话 id 排序，根层 depth 从 1 起。
- * - guides（票 #371 竖向层级引导线，票 #491 统一几何）：长度 depth-1 的平铺数组，
- *   下标 i ↔ 深度 i+1 的祖先，值 "live" / "skeleton"。渲染层与左栏两棵树共用
- *   files.js 的 appendTreeGuides：按 treeRowPadding(祖先层级) 画该祖先的子树段竖线，
- *   列位与缩进对齐；兄弟线连成一段（含中间嵌套行），子树结束即断开，
- *   骨架祖先的段淡化（AC-2/AC-3）。
+ *   statusSince, sinceLabel, model, guides }。status / statusDetail 取树节点
+ *   （与左栏两棵树、会话列表同源）；不活跃祖先以骨架节点入树（skeleton=true）；
+ *   同级按会话 id 排序，根层 depth 从 1 起；
+ * - guides（票 #371 竖向层级引导线）：长度 depth-1 的平铺数组，
+ *   下标 i ↔ 深度 i+1 的祖先，值 "live" / "skeleton"；
  * - empty：一整窗没有活跃会话才为空态（空态文案由渲染层沿用）。
  * now 只影响状态持续时长 sinceLabel 的现算值（1s ticker 驱动）。 */
-function deriveActiveSessionsModal(snapshot, now = Date.now()) {
-  const conversations = Array.isArray(snapshot?.conversations) ? snapshot.conversations : [];
+function deriveActiveSessionsModal(trees, snapshot, now = Date.now()) {
+  const rootList = Array.isArray(trees) ? trees : [];
   const agentsByProject = snapshot?.agentsByProject ?? {};
   const assistantByProject = snapshot?.assistantByProject ?? {};
 
+  // statusSince / model 的 join 源（展示增强字段，不参与状态判定）。
   const convById = new Map();
-  for (const conv of conversations) {
+  for (const conv of Array.isArray(snapshot?.conversations) ? snapshot.conversations : []) {
     if (conv?.id != null) convById.set(String(conv.id), conv);
   }
 
-  // 活跃集合与项目分区（AC-2）：只收活跃会话所在项目。
-  const activeIds = new Set();
-  const projectSet = new Set();
-  for (const conv of conversations) {
-    if (!isActiveConversationStatus(conv?.status)) continue;
-    activeIds.add(String(conv.id));
-    projectSet.add(conv.project ?? "");
-  }
+  const isActive = (node) => isActiveConversationStatus(node.status);
+  // children 恒为数组（服务端 nodeOf 契约）。
+  const subtreeHasActive = (node) => isActive(node)
+    || node.children.some(subtreeHasActive);
 
   const byId = (a, b) => (Number(a) || 0) - (Number(b) || 0);
   const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -128,84 +128,72 @@ function deriveActiveSessionsModal(snapshot, now = Date.now()) {
   /** 节点显示名：agent 会话取 actorName / agentPath 末段（AC-3）；
    *  助理会话恒取当前助理名 assistantDisplayNameFor(project)，不读 actorName
    *  （#370 / ADR 0017：助理有且仅有一个名字）。 */
-  const nodeName = (conv) => {
-    if (conv.actorType === "assistant") return assistantDisplayNameFor(conv.project ?? "");
-    return conv.actorName || conv.agentPath?.split("/").pop() || conv.agentPath || `会话 #${conv.id}`;
+  const nodeName = (node) => {
+    if (node.actorType === "assistant") return assistantDisplayNameFor(node.project ?? "");
+    return node.actorName || node.agentPath?.split("/").pop() || node.agentPath || `会话 #${node.id}`;
   };
   /** 节点头像 = agent 图标；助理会话取 assistantByProject 的图标 / 缺省助理图标。 */
-  const nodeIcon = (conv) => {
-    const project = conv.project ?? "";
-    if (conv.actorType === "assistant") {
+  const nodeIcon = (node) => {
+    const project = node.project ?? "";
+    if (node.actorType === "assistant") {
       return assistantByProject[project]?.icon || DEFAULT_ICONS.assistant;
     }
     const entries = Array.isArray(agentsByProject[project]) ? agentsByProject[project] : [];
-    return entries.find((entry) => entry?.path && entry.path === conv.agentPath)?.icon
+    return entries.find((entry) => entry?.path && entry.path === node.agentPath)?.icon
       || DEFAULT_ICONS.agent;
   };
 
-  const nodesByKey = new Map(); // "project\0id" → 节点（共享祖先只建一份）
-  const rootsByProject = new Map(); // project → 根层节点[]
-
-  for (const conv of conversations) {
-    if (!activeIds.has(String(conv.id))) continue;
-    const project = conv.project ?? "";
-    if (!rootsByProject.has(project)) rootsByProject.set(project, []);
-    // 派生链 [自己, 直接父, …, 根]；找不到父（null / 不在快照）即止，按根层处理。
-    const chain = [];
-    const seen = new Set();
-    let cursor = conv;
-    while (cursor && !seen.has(String(cursor.id))) {
-      seen.add(String(cursor.id));
-      chain.push(cursor);
-      const parentId = cursor.parentConversationId;
-      cursor = parentId != null && parentId !== "" ? convById.get(String(parentId)) ?? null : null;
-    }
-    // 从根端向自己挂载；从根端往下找到第一个还没挂进树的祖先，
-    // 从它开始挂（共享祖先只挂一份、不重复建）。
-    const keyOf = (conv) => `${project}\u0000${String(conv.id)}`;
-    let linkFrom = chain.length - 1;
-    while (linkFrom >= 0 && nodesByKey.has(keyOf(chain[linkFrom]))) linkFrom -= 1;
-    let attachTo = linkFrom + 1 < chain.length ? nodesByKey.get(keyOf(chain[linkFrom + 1])) : null;
-    for (let i = linkFrom; i >= 0; i -= 1) {
-      const conv = chain[i];
-      const node = {
-        id: conv.id,
-        title: conversationDisplayTitle(conv),
-        name: nodeName(conv),
-        icon: nodeIcon(conv),
-        status: conv.status ?? null,
-        statusDetail: conv.statusDetail ?? null,
-        statusSince: conv.statusSince ?? null,
-        sinceLabel: conv.statusSince != null
-          ? `已 ${formatWaitedMs(now - conv.statusSince)}`
-          : null,
-        model: conv.model ?? null,
-        skeleton: !activeIds.has(String(conv.id)),
-        children: [],
-      };
-      nodesByKey.set(keyOf(conv), node);
-      if (attachTo) attachTo.children.push(node);
-      else rootsByProject.get(project).push(node);
-      attachTo = node;
-    }
-  }
-
   const sections = [];
-  for (const project of [...projectSet].sort(byName)) {
-    const nodes = [];
-    // guides 按祖先链派生（票 #371）：每个祖先贡献一段竖线，骨架祖先的段取 "skeleton"。
-    const walk = (node, depth, ancestors) => {
-      node.depth = depth;
-      node.guides = ancestors.map((anc) => (anc.skeleton ? "skeleton" : "live"));
-      nodes.push(node);
+  // 同一项目的多棵树合入同一分区（否则弹窗里会出现重复的项目分区头）；
+  // 分区内根树按 id 排序后逐棵 DFS（与旧口径「同级按 id 排序」一致）。
+  const treesByProject = new Map();
+  for (const root of rootList) {
+    // 整棵子树都没有活跃节点 → 不入弹窗（旧口径：只画活跃会话及其祖先链）。
+    if (!subtreeHasActive(root)) continue;
+    const project = root.project ?? "";
+    if (!treesByProject.has(project)) treesByProject.set(project, []);
+    treesByProject.get(project).push(root);
+  }
+  for (const project of [...treesByProject.keys()].sort(byName)) {
+    const flat = [];
+    const walk = (node, ancestors, depth) => {
+      flat.push({ node, ancestors, depth, skeleton: !isActive(node) });
+      // 只下探含活跃子孙的分支（旧口径：只画活跃会话及其祖先链，
+      // idle 子孙不入弹窗）。
       for (const child of [...node.children].sort((a, b) => byId(a.id, b.id))) {
-        walk(child, depth + 1, [...ancestors, node]);
+        if (subtreeHasActive(child)) walk(child, [...ancestors, node], depth + 1);
       }
     };
-    for (const root of [...(rootsByProject.get(project) ?? [])].sort((a, b) => byId(a.id, b.id))) {
-      walk(root, 1, []);
+    for (const root of [...treesByProject.get(project)].sort((a, b) => byId(a.id, b.id))) {
+      walk(root, [], 1);
     }
-    sections.push({ project, nodes: nodes.map(({ children: _children, ...node }) => node) });
+    sections.push({
+      project,
+      nodes: flat.map(({ node, ancestors, depth, skeleton }) => {
+        const conv = convById.get(node.id);
+        const statusSince = conv?.statusSince ?? null;
+        return {
+          id: node.id,
+          title: conversationDisplayTitle({
+            id: node.id, title: node.title,
+            actorType: node.actorType, actorName: node.actorName, project: node.project,
+          }),
+          name: nodeName(node),
+          icon: nodeIcon(node),
+          status: node.status ?? null,
+          statusDetail: node.statusDetail ?? null,
+          statusSince,
+          sinceLabel: statusSince != null
+            ? `已 ${formatWaitedMs(now - statusSince)}`
+            : null,
+          model: conv?.model ?? null,
+          skeleton,
+          depth,
+          // 骨架祖先的段淡化（票 #371）：祖先的骨架性 = 祖先不活跃。
+          guides: ancestors.map((anc) => (isActive(anc) ? "live" : "skeleton")),
+        };
+      }),
+    });
   }
   return { sections, empty: sections.length === 0 };
 }
@@ -322,10 +310,13 @@ function stopActiveSessionsTicker() {
 export function renderActiveSessionsModal() {
   const modal = document.getElementById("active-sessions-modal");
   if (!modal || modal.classList.contains("hidden")) return;
+  // 票 #558：树数据陈旧时后台拉取，拉到新数据后重绘
+  // （TTL 门控：重绘→ensure 在 TTL 内立即返回 false，不会成环）。
+  void ensureConversationTree().then((refreshed) => { if (refreshed) renderActiveSessionsModal(); });
   const body = document.getElementById("active-sessions-body");
   const scroll = body?.parentElement; // .modal-body 是滚动容器
   if (!body || !scroll) return;
-  const derived = deriveActiveSessionsModal(state);
+  const derived = deriveActiveSessionsModal(conversationTreeForest(), state);
   // 签名含状态持续时长（now 派生）：时长跳动时每秒重建一次，
   // 其余情况内容没变就不动 DOM（AC-9）。
   const signature = activeSessionsModalSignature(derived, activeSessionsBubbleConvId);

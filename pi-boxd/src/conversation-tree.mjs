@@ -30,6 +30,9 @@ function nodeOf(c) {
     project: c.project ?? null,
     owner: c.owner ?? null,
     parentConversationId: c.parentConversationId != null ? String(c.parentConversationId) : null,
+    // 票 #558：前端状态点要按 actor（助理 / Agent 行）从树上聚合状态，
+    // 需要节点携带归属类型（摘要里已由快照装配回填，取值原样透传）。
+    actorType: c.actorType ?? null,
     status: c.status ?? "idle",
     statusDetail: c.statusDetail ?? null,
     lastActivityAt: c.lastActivityAt ?? null,
@@ -48,6 +51,7 @@ function degradedNodeOf(record) {
     project: record.project ?? null,
     owner: null,
     parentConversationId: null,
+    actorType: null, // 降级会话的归属不可知（登记表里没有该字段）。
     status: null,
     statusDetail: null,
     lastActivityAt: null,

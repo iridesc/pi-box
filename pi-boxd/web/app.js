@@ -6,6 +6,7 @@ import { conversationBusy } from "./js/conversation-actions.js";
 import { ATTACH_MAX_COUNT, addOptimisticSend, dropOptimisticSend, fileExtLabel } from "./js/conversation-body.js";
 import { formatBytes } from "./js/format-bytes.js";
 import { claimModal, releaseModal } from "./js/modal-guard.js";
+import { ensureConversationTree } from "./js/conversation-tree.js";
 
 import { COLLAPSE_PANELS, collapseStripFor, initPanelCollapse } from "./js/panel-collapse.js";
 import { buildScheduleSection } from "./js/project-form.js";
@@ -195,6 +196,9 @@ export function isNestedActor(actor) {
  // 正在等压缩落地的会话 id
 
 export function renderSessions() {
+  // 票 #558：会话行状态点吃会话树同源索引；数据陈旧时后台拉取，
+  // 拉到新数据后重绘（TTL 门控，不会成环）。
+  void ensureConversationTree().then((refreshed) => { if (refreshed) renderSessions(); });
   const body = document.getElementById("session-list");
   const createButton = document.getElementById("new-conversation");
   const actor = actorFromSelection();

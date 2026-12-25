@@ -1,5 +1,6 @@
 import { conversationDisplayTitle, selectConversation, selected } from "../app.js";
 import { conversationBusy, deleteConversation, deletingConversations, renameConversation } from "./conversation-actions.js";
+import { conversationTreeIndex, treeConversationStatus } from "./conversation-tree.js";
 import { el, isActiveConversationStatus, state } from "./snapshot.js";
 import { conversationStatusDotPresentation, unreadConversations } from "./unread.js";
 import { formatDateTime } from "./views.js";
@@ -271,9 +272,14 @@ function createSessionItemNode(conversation) {
  *  无状态时不渲染元素；有色/悬停文字/无障碍标签（role="img" + aria-label）。 */
 function patchSessionItemNode(entry, conversation) {
   entry.conv = conversation;
-  const presentation = conversationStatusDotPresentation(conversation, {
-    unread: unreadConversations.has(String(conversation.id)),
-  });
+  // 票 #558 AC-1：状态点的 status / statusDetail 从会话树同源索引派生
+  // （树上有节点用节点值；不在树上 = 非种子 = idle），不再直接读
+  // conversations[] 的状态字段；unread / humanIntervened 仍取自会话条目。
+  const treeStatus = treeConversationStatus(conversationTreeIndex(), conversation.id);
+  const presentation = conversationStatusDotPresentation(
+    { ...conversation, ...treeStatus },
+    { unread: unreadConversations.has(String(conversation.id)) },
+  );
   if (!presentation) {
     if (entry.dot) {
       entry.dot.remove();

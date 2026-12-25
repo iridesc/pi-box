@@ -6,6 +6,7 @@ import { listProjects } from "./agents.mjs";
 // 不经 agents.mjs 桶文件：桶文件有导出契约（test/agents-split.test.mjs），新符号不扩契约。
 import { effectiveKeepRecentTokens } from "./agent-compaction.mjs";
 import { buildAttachmentContent, deleteAttachment, readAttachment, saveAttachment } from "./attachments.mjs";
+import { buildConversationTrees } from "./conversation-tree.mjs";
 import { conversationContextSummary, queryConversationSummaries } from "./box-snapshot.mjs";
 import { loadConversationDetail } from "./conversation-detail-read.mjs";
 import { parseDetailCursor } from "./conversation-detail.mjs";
@@ -367,6 +368,19 @@ export function conversationRoutes({harness, context}) {
         } catch (error) {
           sendJson(res, 500, { error: error?.message ?? String(error) });
         }
+      },
+    },
+    // 会话树同源接口（票 #558 AC-1/AC-4）：前端三处状态展示（会话列表行状态点 /
+    // 项目树助理・Agent 行状态点 / 活跃会话弹窗）全部从这份森林派生。
+    // 按需接口，不进 SSE 全量；服务端自带 10s TTL 缓存（#556 AC-5）；
+    // ?fresh=1 强制重建（不写缓存），供窗口等偏好保存后立即生效。
+    "/api/conversation-tree": {
+      method: "GET",
+      async handler(req, res) {
+        const url = new URL(req.url, `http://${req.headers.host}`);
+        const fresh = url.searchParams.get("fresh") === "1";
+        const trees = await buildConversationTrees(harness, { fresh });
+        sendJson(res, 200, { trees });
       },
     },
     "/api/conversation/rename": {

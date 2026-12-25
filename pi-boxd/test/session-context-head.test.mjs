@@ -79,6 +79,8 @@ function makeRuntime({ actor = null, nested = false, conversations = [] } = {}) 
     "renderSessionItemsInto", "sessionItemNodes", "sessionBucketNodes", "sessionBucketOpen", "selected",
     // 票 #385 上游新增：renderSessions 消费 convSnapshotIncomplete(state) 决定是否补拉历史会话。
     "convSnapshotIncomplete", "state",
+    // 票 #558：renderSessions 开头触发会话树刷新（TTL 门控），这里给不重绘的桩。
+    "ensureConversationTree",
     // 切片源码必须和 return 语句拼成同一个 body（new Function 只把最后一个参数当 body）。
     `${sliceFunction("renderSessions")}; return renderSessions;`,
   )(
@@ -96,6 +98,7 @@ function makeRuntime({ actor = null, nested = false, conversations = [] } = {}) 
     new Map(), new Map(), new Map(), null,
     // 快照视为完整子集（不触发补拉路径），state 仅作为 convSnapshotIncomplete 的入参占位。
     () => false, null,
+    () => Promise.resolve(false),
   );
   return { renderSessions: fn, sessionList, createButton, contextBar };
 }

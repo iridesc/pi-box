@@ -109,15 +109,19 @@ test("森林：种子=非 idle ∪ 窗口内；父链与子孙补全；节点字
   assert.deepEqual(ids(tree1.children).sort(), ["2", "4", "5"]);
   const node2 = tree1.children.find((n) => n.id === "2");
   assert.deepEqual(ids(node2.children), ["3"]);
-  // AC-1 节点字段集。
-  for (const key of ["id", "title", "actorName", "agentPath", "project", "owner",
+  // AC-1 节点字段集（票 #558 补 actorType：前端按 actor 聚合状态需要）。
+  for (const key of ["id", "title", "actorName", "actorType", "agentPath", "project", "owner",
     "parentConversationId", "status", "statusDetail", "lastActivityAt"]) {
     assert.ok(key in tree1, `节点缺字段 ${key}`);
   }
+  // 票 #558：actorType 从摘要透传（快照装配已回填归属）。
+  assert.equal(tree1.actorType, "assistant");
+  assert.equal(node2.actorType, "agent");
   // AC-4：降级会话保留节点（状态未知），父链不可知 → 独立的根。
   const broken = trees.find((n) => n.id === "7");
   assert.ok(broken, "降级会话应保留节点");
   assert.equal(broken.status, null);
+  assert.equal(broken.actorType, null, "降级节点的归属类型不可知");
   // AC-4：待销毁会话任何入口都不出现。
   assert.equal(flatten(trees).some((n) => n.id === "6"), false);
 });
@@ -211,4 +215,43 @@ test("assembleConversationForest：父链成环折成根，不死循环", () => 
   const walk = (n) => { seen.push(n.id); n.children.forEach(walk); };
   trees.forEach(walk);
   assert.deepEqual(seen.sort(), ["10", "11", "12"]);
+});
+// ── 票 #558：/api/conversation-tree 按需接口（AC-4：树不进 SSE 全量） ──
+// 直接切 conversationRoutes（不过 buildExtraRoutes 的守卫包装层，
+// 守卫本身由 routes-split-order.test.mjs 钉住）。
+test("路由 /api/conversation-tree：GET 返回森林 JSON；?fresh=1 强制重建", async () => {
+  const { conversationRoutes } = await import("../src/routes-conversation.mjs");
+  const routes = conversationRoutes({ harness, context: {} });
+  const route = routes["/api/conversation-tree"];
+  assert.ok(route, "应注册 /api/conversation-tree");
+  assert.equal(route.method, "GET");
+
+  const callRoute = async (url) => {
+    const res = {
+      statusCode: 0, body: "",
+      writeHead(code) { res.statusCode = code; return res; },
+      end(chunk) { res.body += chunk ?? ""; return res; },
+    };
+    await route.handler({ url, method: "GET", headers: { host: "localhost" } }, res);
+    return { status: res.statusCode, data: JSON.parse(res.body) };
+  };
+
+  const plain = await callRoute("/api/conversation-tree");
+  assert.equal(plain.status, 200);
+  assert.ok(Array.isArray(plain.data.trees), "响应体应含 trees 数组");
+  // 路由走默认墙钟，种子窗口随墙钟浮动 → 只断言与时钟无关的不变量：
+  // 1（含 running 种子 2，父链/子孙补全）必在；7（降级）必为独立根且
+  // 状态未知；6（待销毁）任何情况下不在。
+  const rootIds = plain.data.trees.map((t) => t.id);
+  assert.ok(rootIds.includes("1"), "含 running 种子的树应在森林中");
+  const broken = plain.data.trees.find((t) => t.id === "7");
+  assert.ok(broken && broken.status === null, "降级会话保留为状态未知节点");
+  const allIds = plain.data.trees.flatMap(function walk(n) { return [n.id, ...n.children.flatMap(walk)]; });
+  assert.equal(allIds.includes("6"), false, "待销毁会话不得出现");
+  // 节点携带票 #558 新增的 actorType。
+  assert.equal(plain.data.trees.find((t) => t.id === "1").actorType, "assistant");
+
+  const fresh = await callRoute("/api/conversation-tree?fresh=1");
+  assert.equal(fresh.status, 200);
+  assert.deepEqual(fresh.data.trees.map((t) => t.id).sort(), rootIds.slice().sort());
 });

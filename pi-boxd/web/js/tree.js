@@ -6,6 +6,7 @@ import { reportBrowser, renderReportTreeInline, reportTreeCollapsed, setReportTr
 import { openAgentEditor } from "./agent-editor.js";
 import { openAssistantEditor } from "./assistant-editor.js";
 import { openProjectSettings } from "./project-form.js";
+import { actorStatusFromTree, conversationTreeIndex, ensureConversationTree } from "./conversation-tree.js";
 import { actorStatusDotPresentation, unreadConversations } from "./unread.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { agentsCache, el, state } from "./snapshot.js";
@@ -32,6 +33,9 @@ function actorStatusDotNode(presentation) {
 
 // ─── 左：项目树 ─────────────────────────────────────────────────────────────
 export function renderTree() {
+  // 票 #558：树数据陈旧时后台拉取，拉到新数据后重绘本树（TTL 门控，
+  // 重绘→ensure 在 TTL 内立即返回 false，不会成环）。
+  void ensureConversationTree().then((refreshed) => { if (refreshed) renderTree(); });
   const root = document.getElementById("tree");
   root.innerHTML = "";
   const projects = state?.projects ?? [];
@@ -154,7 +158,9 @@ export function renderTree() {
     aNode.appendChild(asstIcon);
     aNode.appendChild(el("span", "tree-label", assistantDisplayNameFor(proj)));
     // 票 #329：状态用行尾圆点表达（与会话行同一套三色），⚙ 回归纯配置入口。
-    const assistantDot = actorStatusDotNode(actorStatusDotPresentation(state?.assistantStatus?.[proj], unreadConversations));
+    // 票 #558 AC-1：状态从会话树同源索引聚合，不再读快照 assistantStatus。
+    const assistantState = actorStatusFromTree(conversationTreeIndex(), proj, "assistant");
+    const assistantDot = actorStatusDotNode(actorStatusDotPresentation(assistantState, unreadConversations));
     if (assistantDot) aNode.appendChild(assistantDot);
     const assistantSettings = el("button", "tree-settings", "⚙");
     assistantSettings.type = "button";
@@ -240,7 +246,9 @@ export function renderTree() {
 
       // 票 #329：状态用行尾圆点表达（与会话行同一套三色）；行内顺序
       // [箭头][头像][label][warn 标签][状态点][⚙]，圆点与 ⚙ 都在行尾区。
-      const agentState = state?.agentsStatus?.[proj]?.[a.path] ?? state?.agentsStatus?.[proj]?.[a.name];
+      // 票 #558 AC-1：状态从会话树同源索引聚合，不再读快照 agentsStatus
+      // （身份仍是 path；后端聚合口径 agentPath ?? actorName 在索引侧同口径匹配）。
+      const agentState = actorStatusFromTree(conversationTreeIndex(), proj, "agent", a.path);
       const agentDot = actorStatusDotNode(actorStatusDotPresentation(agentState, unreadConversations));
       if (agentDot) n.appendChild(agentDot);
       // 配置入口：行尾 ⚙ 小按钮，纯配置入口不承载状态，仅行悬停 / 选中时显现（见 style.css）。
