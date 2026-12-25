@@ -3,6 +3,8 @@
 import { queryOf, sendJson } from "./routes-shared.mjs";
 
 import { listProjects } from "./agents.mjs";
+// 不经 agents.mjs 桶文件：桶文件有导出契约（test/agents-split.test.mjs），新符号不扩契约。
+import { effectiveKeepRecentTokens } from "./agent-compaction.mjs";
 import { buildAttachmentContent, deleteAttachment, readAttachment, saveAttachment } from "./attachments.mjs";
 import { conversationContextSummary, queryConversationSummaries } from "./box-snapshot.mjs";
 import { loadConversationDetail } from "./conversation-detail-read.mjs";
@@ -120,7 +122,10 @@ export function conversationRoutes({harness, context}) {
         // 上下文本来就比「保留的最近上下文」还短时，压缩不会产出摘要——先说清楚，别让用户点了没反应。
         const summary = await conversationContextSummary(harness, conversation);
         const used = Number.isFinite(summary.tokens?.measured) ? summary.tokens.measured : summary.tokens?.estimated ?? 0;
-        const keep = Number(process.env.PI_BOX_COMPACT_KEEP_TOKENS ?? "") > 0 ? Number(process.env.PI_BOX_COMPACT_KEEP_TOKENS) : 8000;
+        // 口径统一（票 #547）：保留量用该会话实际生效的 keepRecentTokens（窗口 × keepRatio，
+        // #112 已写入 AgentDoc.compaction），与自动压缩同一个值；不可得时才回落环境变量 / 8000。
+        const agent = await harness.snapshot(AgentDoc, Number(conversation.id), context).catch(() => undefined);
+        const keep = effectiveKeepRecentTokens(agent?.compaction);
         if (used <= keep) {
           res.writeHead(200, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ ok: true, skipped: `上下文只有 ${Math.round(used)} tokens，比保留窗口（${keep}）还短，没有可压缩的内容` }));

@@ -262,5 +262,20 @@ export function compactionForModel(def, modelRef) {
   return resolveCompactionSettings(def, contextWindow);
 }
 
+/** 手动压缩「保留多少」的实际口径（票 #547，来源 #537 follow-up）。
+ *  优先取会话压缩策略（AgentDoc.compaction，#112 已按窗口 × keepRatio 换算写入）里的
+ *  keepRecentTokens —— 与 durable 手动压缩用的是同一份（compactionPolicy 字段级口径），
+ *  手动与自动压缩不再出现「手动按 8k、自动按 30%」两套保留量。
+ *  该值不可得（旧会话没写入 / 压缩字段缺失或非法）才回落环境变量
+ *  PI_BOX_COMPACT_KEEP_TOKENS，再回落 8000 —— 与 harnessSettings 的全局兜底一致，
+ *  即 durable 在会话级字段缺失时字段级回落到的那份。
+ *  纯函数：env 可注入，便于测试两条兜底路径。 */
+export function effectiveKeepRecentTokens(compaction, env = process.env) {
+  const keep = compaction?.keepRecentTokens;
+  if (Number.isSafeInteger(keep) && keep > 0) return keep;
+  const value = Number(env.PI_BOX_COMPACT_KEEP_TOKENS ?? "");
+  return Number.isInteger(value) && value > 0 ? value : 8000;
+}
+
 // 说明：mergeCompactionForSave 在拆分前就没有调用方（历史遗留），本票只做拆分、
 // 不动行为，是否清理由后续票决定（见 issue #484 评论）。
