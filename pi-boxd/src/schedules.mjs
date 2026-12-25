@@ -407,19 +407,17 @@ export async function disableSchedules(project, ids) {
  * 票 #454 AC-2：只改某条定时任务的 enabled（启用/停用）。
  *
  * 与 upsertSchedule 的区别：upsert 要全量字段（name / rule / command / llm…），
- * 卡片上的「一键启用/停用」只需要改开关，故单独一个入口：
- * 加锁 → 只写该任务的 enabled（其它字段一概不动）→ 落盘 → 返回最新快照。
- * 任务不存在时抛「定时任务不存在」，由路由层转成 404。
+ * 卡片上的「一键启用/停用」只需要改开关，故单独一个入口。
+ * 存在性检查在写同一个 commit 里做：检查与写入之间没有并发删除窗口
+ *（任务不存在时抛错，由路由层转成 404；commit 失败不落盘）。
  */
 export async function setScheduleEnabled(project, id, enabled) {
   if (typeof enabled !== "boolean") throw new Error("enabled 必须是布尔值");
-  const existing = (await loadScheduleStore(project)).schedules.find((item) => item.id === id);
-  if (!existing) throw new Error("定时任务不存在");
   let updated = null;
   await updateFamilyDoc(ScheduleStores, project, normalizeStore(), (draft) => {
     const current = normalizeStore(plainStore(draft));
     const schedule = current.schedules.find((item) => item.id === id);
-    if (!schedule) return;
+    if (!schedule) throw new Error("定时任务不存在");
     schedule.enabled = enabled;
     schedule.updatedAt = new Date().toISOString();
     updated = schedule;

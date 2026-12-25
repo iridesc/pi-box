@@ -166,14 +166,19 @@ export const McpTokensDoc = defineDoc({
   }),
 });
 
-/** 定时任务存储（原 <项目>/.pi/schedules.json；key = 项目名，元项目 key 为 "meta"）。 */
+/** 定时任务存储（原 <项目>/.pi/schedules.json；key = 项目名，元项目 key 为 "meta"）。
+ *  initial 消费 seed（成员不存在时才跑）：调用方传入已归一化的 store 作为新建种子。 */
 export const ScheduleStores = defineDocFamily({
   kind: "pibox.schedule-stores",
   version: 1,
   scope: "session",
   family: true,
   checkpointWhen: () => false,
-  initial: () => ({ version: 1, schedules: [], runs: [] }),
+  initial: (seed) => ({
+    version: 1,
+    schedules: Array.isArray(seed?.schedules) ? seed.schedules : [],
+    runs: Array.isArray(seed?.runs) ? seed.runs : [],
+  }),
   migrate: (value) => ({
     version: 1,
     schedules: Array.isArray(value?.schedules) ? value.schedules : [],
@@ -181,14 +186,15 @@ export const ScheduleStores = defineDocFamily({
   }),
 });
 
-/** 项目元信息（原 <项目>/.pi/project.json；key = 项目名，值就是原文件对象）。 */
+/** 项目元信息（原 <项目>/.pi/project.json；key = 项目名，值就是原文件对象）。
+ *  initial 消费 seed：新建成员时以调用方传入的元信息为种子。 */
 export const ProjectMetas = defineDocFamily({
   kind: "pibox.project-metas",
   version: 1,
   scope: "session",
   family: true,
   checkpointWhen: () => false,
-  initial: () => ({}),
+  initial: (seed) => (seed && typeof seed === "object" && !Array.isArray(seed) ? seed : {}),
   migrate: objectShape(() => ({})),
 });
 

@@ -134,16 +134,12 @@ export async function findProtectedCommandPaths(command, { cwd, dataDir = DATA_D
 /**
  * 读豁免名单：durable 文档 GuardExemptionsDoc（原 <DATA_DIR>/guard-exemptions.json，票 #528）。
  * 值形状：{ "exemptions": [ { "project": "demo", "path": "/…/prefs.json", "ops": ["read"] } ] }
- * 每次判定现读（无缓存）→ 运行期变更即时生效。条目非法/文档无值 → 视为无豁免；
- * ops 里只有 "read" 有意义，"write" 及其他操作一律忽略（豁免只放宽读，不放宽写）。
+ * 每次判定现读（无缓存）→ 运行期变更即时生效。
+ * 文档无值/条目非法 → 视为无豁免；但存储不可用（未绑定、Session 已关）是
+ * 程序性错误，如实上抛——裸 catch 吞掉它会把故障静默降级成「无豁免」。
  */
 export async function loadGuardExemptions() {
-  let parsed;
-  try {
-    parsed = await snapshotConfigDoc(GuardExemptionsDoc);
-  } catch {
-    return [];
-  }
+  const parsed = await snapshotConfigDoc(GuardExemptionsDoc);
   const list = Array.isArray(parsed?.exemptions) ? parsed.exemptions : [];
   const out = [];
   for (const entry of list) {

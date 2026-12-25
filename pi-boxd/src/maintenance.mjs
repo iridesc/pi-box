@@ -327,6 +327,9 @@ function countRows(db, table, where, params) {
  *
  * 票 #528：维护窗口内 durable 文档不可用——调用方（runtime.restartRuntime）在关库前
  * 读好维护配置经 `config` 传入；直接调用（测试）不传时自行读取。
+ * lastRuns.database 的回写不在本函数的任何分支做（skipped / 出错分支同样不写）：
+ * 窗口内 Session 已关闭，写文档必抛 "Session is closed"；由调用方在重建 Harness
+ * 之后统一回写（runtime.mjs 的 finally）。
  */
 export async function cleanDatabase({ retentionDays, vacuum = true, config: preloaded = null } = {}) {
   const config = preloaded ?? await loadMaintenanceConfig();
@@ -352,7 +355,6 @@ export async function cleanDatabase({ retentionDays, vacuum = true, config: prel
 
   if (!(days > 0)) {
     result.skipped = "保留天数 <= 0，未删除任何数据";
-    await recordMaintenanceRun("database", result);
     return result;
   }
 
@@ -443,7 +445,6 @@ export async function cleanDatabase({ retentionDays, vacuum = true, config: prel
     } catch {
       // 判据：db 可能从未打开成功或已关闭；close 失败不改变已记录的 error。
     }
-    await recordMaintenanceRun("database", result);
     return result;
   } finally {
     try {
