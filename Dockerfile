@@ -33,6 +33,12 @@ ENV HOME=/home/agent
 # pi-boxd 数据目录（持久卷挂载到这里）
 ENV PI_BOXD_DATA_DIR=/home/agent/.pi-boxd
 ENV PI_BOXD_WEB_DIR=/home/pi-boxd/app/web
+
+# 版本信息（票 #541）：构建期由 CI/compose 注入，/api/system 回出；运行期不跑 git。
+ARG PI_BOX_GIT_SHA=unknown
+ARG PI_BOX_BUILD_TIME=unknown
+ENV PI_BOX_GIT_SHA=$PI_BOX_GIT_SHA
+ENV PI_BOX_BUILD_TIME=$PI_BOX_BUILD_TIME
 # 工作区（项目根，挂载）
 ENV PI_BOX_WORKSPACE=/workspace
 ENV PORT=8790

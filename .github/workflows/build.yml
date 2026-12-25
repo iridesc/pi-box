@@ -48,6 +48,10 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
+      - name: Compute build time
+        id: build-time
+        run: echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
@@ -56,5 +60,8 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            PI_BOX_GIT_SHA=${{ github.sha }}
+            PI_BOX_BUILD_TIME=${{ steps.build-time.outputs.time }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
