@@ -2,7 +2,7 @@
 //
 // 覆盖（逐条对应 issue 的 AC）：
 // - AC-1：Agent / 助理配置表单的压缩字段派生纯函数 deriveCompactionForm：
-//         未配置时取默认值 90 / 80 / 30（enabled=false）；已配置的字段原样读回；
+//         未配置时取默认值 开启 / 90 / 80 / 30（enabled=true，票 #530 后端默认开、#545 前端同步）；已配置的字段原样读回；
 //         部分字段（只声明开关）时其余取默认；readCompactionPercent 按 1~99 校验（与后端口径一致）。
 //         另加源码级断言：两个编辑器都把 compaction 提交给 /api/agents 或 /api/assistant（保存回环）。
 // - AC-2：contextUsageState 的颜色不再硬编码 0.8/0.95：
@@ -107,11 +107,11 @@ const COMPACTION_90_80_30 = { enabled: true, reserveTokens: 12800, backgroundTok
 
 // ── AC-1：配置表单默认值 90/80/30 与读回 ──────────────────────────────────────
 
-test("AC-1：未配置（{} / undefined）时表单取默认 90/80/30、开关为关", () => {
+test("AC-1：未配置（{} / undefined）时表单取默认 开启/90/80/30（票 #530/#545）", () => {
   for (const input of [{}, undefined, null]) {
-    assert.deepEqual(deriveCompactionForm(input), { enabled: false, threshold: 90, backgroundStart: 80, keepRatio: 30 });
+    assert.deepEqual(deriveCompactionForm(input), { enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 });
   }
-  assert.deepEqual(COMPACTION_DEFAULTS, { enabled: false, threshold: 90, backgroundStart: 80, keepRatio: 30 });
+  assert.deepEqual(COMPACTION_DEFAULTS, { enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 });
 });
 
 test("AC-1：已配置的字段原样读回（保存后重新打开看到相同的值）", () => {

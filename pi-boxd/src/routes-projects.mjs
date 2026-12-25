@@ -47,7 +47,8 @@ export function projectsRoutes({harness, context}) {
         const assistant = await loadAssistant(name);
         const agents = await listAgents(name);
         const mainModel = resolveAgentModel(assistant.model);
-        // 票 #112 AC-1：新建项目的主会话同样按助理定义 + 目标模型窗口换算压缩配置（未启用 → 不写）。
+        // 票 #112 AC-1：新建项目的主会话同样按助理定义 + 目标模型窗口换算压缩配置
+        // （未声明 = 默认开启照常换算；仅模型窗口未知时不写，票 #530/#545）。
         const mainCompaction = compactionForModel(assistant, mainModel);
         // 票 #307：主会话创建时写入解析后的思考等级（定义 → 模型默认 → off，并钳位）。
         const mainThinkingLevel = await resolveThinkingLevel(assistant, mainModel);
