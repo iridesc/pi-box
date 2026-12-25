@@ -66,8 +66,11 @@ podman compose down
 ### 运行时调优
 
 - `PI_BOX_API_COMPRESS_MIN_BYTES`：API 响应 gzip 压缩阈值（字节），≥ 该值才压缩；`0` 表示不限，非法/负值回落默认 `1024`。
-- `PI_BOX_COMPACT_KEEP_TOKENS`：上下文压缩时保留的近期 token 预算；默认 `8000`。
+- `PI_BOX_COMPACT_KEEP_TOKENS`：上下文压缩保留 token 预算的**兜底值**；默认 `8000`。正常会话的保留量不走这里——带 Agent 配置的会话在创建/同步时已按「该会话模型窗口 × 压缩保留比例（默认 30%）」换算出会话级保留量并写入会话压缩策略，手动与自动压缩都用那一份；只有算不出时（如旧会话、模型窗口未知的会话）才回落到该环境变量 / 默认 `8000`。自动压缩**默认开启**：压缩阈值 90% / 后台压缩起点 80% / 保留比例 30%；在 Agent 定义写 `autoCompaction: false` 可显式关闭。
 - `PI_BOX_CODEMODE_TIMEOUT_MS`：codemode 脚本未声明 `timeout_ms` 时的默认执行超时（毫秒）；默认 `300000`。
+- `PI_BOX_REPORTER_TIMEOUT_MS`：Reporter 任务等待子 Agent 回答的上限（毫秒，Harness 时钟）；兜底而非常态——回答信号先到立即醒，到点未回答才按「等待超时」回流；默认 `2 * 60 * 60 * 1000`（2 小时）。设置时必须为正整数，非法值直接报错（不静默回落默认）。
+- `PI_BOX_SCHEDULE_LLM_TIMEOUT_MS`：定时任务 LLM 段等待 LLM 回答的上限（毫秒，Harness 时钟）；兜底而非常态——回答信号先到立即醒，到点未回答按「等待超时」失败结算；默认 `2 * 60 * 60 * 1000`（2 小时）。设置时必须为正整数，非法值直接报错（不静默回落默认）。
+- `PI_BOX_MCP_MAX_OUTPUT_BYTES`：MCP 工具输出的字节上限；超限时完整输出写入工作区文件、给模型返回「已截断 + 全文路径」提示，避免半截 JSON；默认 `32 * 1024`（32KB，须小于 pi-durable 的 50KB 上限，配置再大也夹到上限减 1 字节，非法值回落默认）。属「env 注入白名单」项（ADR 0032 规则 E）：**存在即完全盖过**存储值（`DATA_DIR/mcp-output.json`）。注意：该变量经动态索引读取（`process.env[MCP_MAX_OUTPUT_ENV]`），开头的 grep 命令核对不到它。
 - `PI_BOX_MCP_CACHE_TTL_MS`：MCP 配置读取缓存 TTL（毫秒），非负整数即生效（`0` 等价于立即过期）；默认 `2000`。
 - `PI_BOX_STATIC_CACHE_TTL_MS`：静态数据快照缓存 TTL（毫秒），非负整数即生效（`0` 等价于立即过期）；默认 `2000`。
 - `PI_BOX_PROJECT_DELETE_IDLE_MS`：删除项目时等待全部会话中止的预算（毫秒），超出则返回 409 让调用方重试；默认 `8000`。
