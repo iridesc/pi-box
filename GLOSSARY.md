@@ -347,3 +347,17 @@ _Avoid_: 全局模型、兜底模型（回退的是提供商可用性，不是�
 **思考等级（Thinking Level）**：
 模型思考到什么程度的单值枚举 `off | minimal | low | medium | high | xhigh | max`（与 pi-ai 的 `ModelThinkingLevel`、pi-durable 的 `AgentState.thinkingLevel` 同名同值）。`off` 即禁用思考——一个值同时承载「启用/禁用」与「等级」，不再另设独立的启用/禁用开关。配置分两层：模型级默认（系统设置 → 模型，平台配置里模型的 `thinkingLevel`，或内置来源给出的 `modelThinkingLevels`）与 Agent 级覆盖（Agent / 助理定义上的 `thinkingLevel` 字段）。解析顺序 = Agent 覆盖 → 模型默认 → `off`；写入会话前用 `clampThinkingLevel(model, level)` 钳到该模型支持的等级，等级候选值由 `getSupportedThinkingLevels(model)` 按模型能力动态给出。决策过程见 `docs/adr/0028-thinking-level-single-value-two-layer-config.md`。
 _Avoid_: 思考强度、推理等级、思考开关（禁用就是 `off`，没有另一个开关）
+
+### UI 控件
+
+**启用开关（Toggle Switch）**:
+承担「开启 / 停用」切换的唯一控件：胶囊轨道 + 圆形滑块，不带文字——开 = 轨道填充、滑块靠右，关 = 浅色轨道、滑块靠左；永远位于所在行的最右端。
+_Avoid_: 勾选框、徽标切换按钮、开 / 关文字标签（状态只由轨道与滑块表达，不配文字）
+
+**帮助提示（Help Tip）**:
+收纳静态长解释的低调小图标：点击才展开说明气泡，点外部或按 ESC 收起，同一时刻全站只展开一个；不承载状态、错误与空态文案。
+_Avoid_: 原生悬停提示（短说明走原生悬停，两者判据见 UI 组件规范）、状态文案、弹窗
+
+**禁用态（Disabled State）**:
+控件当下不可操作的状态：全站统一一套灰化外观（同一透明度与前景色），且必须向用户说明为什么不可用；禁用不是隐藏——用户看得到它存在，只是现在不能点。
+_Avoid_: 隐藏（禁用控件仍在原地）、假禁用（外观变灰但实际可点）、置灰（只描述了外观，没说明原因义务）
