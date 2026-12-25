@@ -130,8 +130,8 @@ test("AC-3：style.css 已删 busy/unread 规则与 gear-spin/gear-blink 动画"
 test("AC-4：.tree-settings 默认 opacity:0，行悬停 / 选中时显现", () => {
   assert.match(
     css,
-    /\.tree-item \.tree-settings, \.tree-project \.tree-settings\s*\{[^}]*opacity:\s*0/,
-    "应有默认隐藏规则（opacity: 0）",
+    /:where\(\.tree-item, \.tree-project\) \.tree-settings\s*\{[^}]*opacity:\s*0/,
+    "应有默认隐藏规则（opacity: 0；#567 用 :where 归零前缀特异性，让全局 :disabled token 规则能压过隐藏）",
   );
   assert.match(
     css,
@@ -150,14 +150,17 @@ test("AC-4：.tree-settings 默认 opacity:0，行悬停 / 选中时显现", () 
   );
 });
 
-test("AC-4：隐藏用 opacity 而非 display（按钮占位不塌陷）且锁定项显现时压暗", () => {
-  const hideRule = css.match(/\.tree-item \.tree-settings, \.tree-project \.tree-settings\s*\{[^}]*\}/);
+test("AC-4：隐藏用 opacity 而非 display（按钮占位不塌陷），锁定项压暗改由全局 token 规则接管", () => {
+  const hideRule = css.match(/:where\(\.tree-item, \.tree-project\) \.tree-settings\s*\{[^}]*\}/);
   assert.ok(hideRule, "应有隐藏规则");
   assert.ok(!hideRule[0].includes("display"), "不应使用 display 隐藏（会造成布局跳动）");
+  // #567 等同改写：锁定项压暗不再单写 .tree-settings:disabled（原 opacity:.4），
+  // 改由全局 :disabled token 规则接管，不再各处写死数值。
+  assert.doesNotMatch(css, /\.tree-settings:disabled/, "不应再有 .tree-settings:disabled 独立补丁");
   assert.match(
     css,
-    /\.tree-item:hover \.tree-settings:disabled[^{]*\{[^}]*opacity:\s*\.4/,
-    "锁定（disabled）项显现时应压暗到 0.4",
+    /button:disabled, input:disabled, select:disabled \{[^}]*opacity: var\(--disabled-opacity\)/s,
+    "锁定项压暗由全局 :disabled token 规则接管",
   );
 });
 

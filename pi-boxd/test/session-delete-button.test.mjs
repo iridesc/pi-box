@@ -272,11 +272,17 @@ test("AC-1：🗑 样式与 ✎ 一致（默认半透明、hover/选中显示、
   );
   assert.match(
     css,
-    /\.session-item:hover \.session-delete, \.session-item\.selected \.session-delete \{ opacity: 1; \}/,
-    "hover / 选中时显示 🗑",
+    /\.session-item:hover \.session-delete:not\(:disabled\), \.session-item\.selected \.session-delete:not\(:disabled\) \{ opacity: 1; \}/,
+    "hover / 选中时显示 🗑（#567：排除 :disabled，禁用态不被提亮）",
   );
   assert.match(css, /\.session-delete:hover:not\(:disabled\) \{ color: #f85149; \}/, "hover 变色");
-  assert.match(css, /\.session-delete:disabled \{[^}]*color: #484f58; cursor: not-allowed;/s, "禁用态置灰");
+  // #567 等同改写：禁用置灰不再写在 .session-delete 自己的补丁规则里，
+  // 改由全局 :disabled token 规则接管（语义不变：禁用时置灰 + not-allowed）。
+  assert.match(
+    css,
+    /button:disabled, input:disabled, select:disabled \{[^}]*color: var\(--disabled-fg\);\s*cursor: not-allowed;/s,
+    "禁用态置灰：全局 :disabled token 规则",
+  );
 });
 
 test("AC-2：取消确认不发请求、不改任何状态", async () => {
@@ -353,7 +359,9 @@ test("AC-4：忙碌会话 🗑 置灰 + tooltip「先终止会话」，点击不
     const entry = api.createSessionItemNode(conv);
     api.patchSessionItemNode(entry, conv);
     assert.equal(entry.deleteBtn.disabled, true, `${status} 时 🗑 应禁用`);
-    assert.match(entry.deleteBtn.className, /session-delete-disabled/, `${status} 时应带禁用 class`);
+    // #567 等同改写：禁用 class 已删（置灰改由 :disabled 属性 + 全局 token 规则接管），
+    // 按钮仍保持纯 session-delete class，禁用事实由 disabled 属性表达。
+    assert.equal(entry.deleteBtn.className, "session-delete", "不再叠禁用 class；置灰由 :disabled 属性接管");
     assert.equal(entry.deleteBtn.title, "先终止会话");
 
     // 即便 click 被程序触发（禁用态浏览器本不会派发），也不得确认或发请求。

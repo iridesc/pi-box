@@ -191,15 +191,9 @@ export function isNestedActor(actor) {
   return Number(node?.depth ?? 1) > 1;
 }
 
- // conversationId -> /api/context 的响应
-
- // 正在等压缩落地的会话 id
-
-export function renderSessions() {
-  // 票 #558：会话行状态点吃会话树同源索引；数据陈旧时后台拉取，
-  // 拉到新数据后重绘（TTL 门控，不会成环）。
-  void ensureConversationTree().then((refreshed) => { if (refreshed) renderSessions(); });
-  const body = document.getElementById("session-list");
+/** 新建会话按钮禁用态与 title 的唯一入口（票 #567 返工 F-1/AC-4：禁用时必带解释原因的
+ *  title；renderSessions / app-wiring / reports.js 共用，不再各自散写）。 */
+export function syncNewConversationButton() {
   const createButton = document.getElementById("new-conversation");
   const actor = actorFromSelection();
   const nestedActor = isNestedActor(actor);
@@ -209,6 +203,20 @@ export function renderSessions() {
     : nestedActor
       ? "嵌套 Agent 不能直接新建会话，必须由它的上级派发"
       : `为${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : ` Agent ${actor.actorName}`}新建独立会话`;
+}
+
+ // conversationId -> /api/context 的响应
+
+ // 正在等压缩落地的会话 id
+
+export function renderSessions() {
+  // 票 #558：会话行状态点吃会话树同源索引；数据陈旧时后台拉取，
+  // 拉到新数据后重绘（TTL 门控，不会成环）。
+  void ensureConversationTree().then((refreshed) => { if (refreshed) renderSessions(); });
+  const body = document.getElementById("session-list");
+  const actor = actorFromSelection();
+  const nestedActor = isNestedActor(actor);
+  syncNewConversationButton();
   if (!actor) {
     // 票 #264：未选中 actor → 身份条隐藏（不删节点）；列表仍显示空提示。
     const contextBar = document.getElementById("session-context");

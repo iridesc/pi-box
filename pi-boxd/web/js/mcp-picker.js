@@ -55,6 +55,9 @@ export function appendMcpPicker(container, { catalog, status = [], selectedServe
     if (!connected) {
       head.title = `连接失败：${reason}`;
       row.classList.add("tool-group-offline");
+    } else if (!enabled) {
+      // #567 AC-4：MCP 选项被禁用时必须带 title 说明原因。
+      head.title = "该服务已停用，不可选";
     }
     row.appendChild(head);
 
@@ -85,9 +88,12 @@ export function appendMcpPicker(container, { catalog, status = [], selectedServe
       row.groupBox.checked = st.all;
       // 部分勾选显示半选态
       row.groupBox.indeterminate = !st.all && st.picked.size > 0;
+      // #567 AC-4：子项禁用时 title 附带 server 级原因（只写名字解释不了为什么不可勾）。
+      const offTitle = !st.connected ? "服务未连接" : "服务已停用";
       for (const child of row.childBoxes) {
         child.box.disabled = disabled;
         child.box.checked = st.picked.has(child.name);
+        child.label.title = disabled ? `${child.name}（${offTitle}）` : child.name;
       }
     }
   }

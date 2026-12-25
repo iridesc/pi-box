@@ -660,7 +660,8 @@ export function appendAgentCheckboxGroup(container, {
       const disabled = disabledWhen(choice);
       checkbox.disabled = disabled;
       checkbox.checked = checkedWhen(choice);
-      label.classList.toggle("agent-option-disabled", disabled);
+      // #567 AC-4：被条件锁住的项必须带 title 说明原因；有 note 用 note，否则补通用文案。
+      if (disabled && !label.title) label.title = "当前配置下不可选";
     }
   }
   refresh();
@@ -683,7 +684,10 @@ export function appendToolGroups(container, { catalog, selected, onChange = () =
     const grid = el("div", "agent-option-grid");
     for (const tool of group.tools ?? []) {
       const label = el("label", "agent-option");
+      // #567 AC-4：禁用项（锁定 / 不可用）必须带 title 说明原因；无 reason 时补通用文案。
       if (tool.reason) label.title = tool.reason;
+      else if (tool.locked === true) label.title = "平台必需项，不可取消勾选";
+      else if (tool.available === false) label.title = "当前角色不可用";
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.value = tool.name;
@@ -701,7 +705,6 @@ export function appendToolGroups(container, { catalog, selected, onChange = () =
       label.appendChild(el("span", "agent-option-text", tool.label ?? tool.name));
       if (tool.locked) label.appendChild(el("span", "agent-option-note", "🔒 必需"));
       else if (tool.available === false) label.appendChild(el("span", "agent-option-note", tool.reason ?? "不可用"));
-      if (tool.available === false) label.classList.add("agent-option-disabled");
       grid.appendChild(label);
       items.push({ tool, checkbox, label });
     }

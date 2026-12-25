@@ -264,8 +264,8 @@ export function renderTree() {
           openAgentEditor({ scope: a.scope, project: proj, existing: a });
         };
       } else {
+        // #567：不内联设 cursor；禁用态（not-allowed + token 压暗）统一由 CSS :disabled 规则承担。
         agentSettings.disabled = true;
-        agentSettings.style.cursor = "not-allowed";
       }
       n.appendChild(agentSettings);
 
