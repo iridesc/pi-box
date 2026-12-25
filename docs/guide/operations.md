@@ -48,6 +48,8 @@ podman compose down
 - `PI_BOX_MCP_CONFIG`：MCP 配置文件路径，默认 `~/.pi/agent/mcp.json`。
 - `PI_BOX_PUBLIC_URL`：对外可访问的基地址（如 `http://pi-box.example.com:30142`），用于拼公开报告的可分享链接；未配置则不生成分享链接（不用 localhost 兜底）。
 - `PI_BOX_IMAGE`：本容器镜像名，仅用于状态页展示，默认 `localhost/pi-box_pi:latest`。
+- `PI_BOX_GIT_SHA`：构建期注入的 git commit sha（`/api/system` 展示时取前 7 位短 sha）；仅展示用，未注入时默认 `unknown`。
+- `PI_BOX_BUILD_TIME`：构建期注入的构建时刻；仅展示用，未注入时默认 `unknown`。
 
 ### 上传与附件
 

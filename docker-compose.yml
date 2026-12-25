@@ -1,6 +1,12 @@
 services:
   pi:
-    build: .
+    build:
+      context: .
+      args:
+        # 版本信息注入（票 #541）：构建前导出即可，如
+        # PI_BOX_GIT_SHA=$(git rev-parse HEAD) PI_BOX_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ) podman compose build
+        PI_BOX_GIT_SHA: ${PI_BOX_GIT_SHA:-unknown}
+        PI_BOX_BUILD_TIME: ${PI_BOX_BUILD_TIME:-unknown}
     container_name: pi-box
     restart: unless-stopped
     ports:
