@@ -24,6 +24,15 @@ function createFakeDom() {
       this._text = "";
       this.onclick = null;
       this.disabled = false;
+      this._attrs = {};
+      this._listeners = new Map();
+    }
+    // 票 #565：卡片开关走 aria-checked + click 监听，垫片补齐最小能力。
+    setAttribute(name, value) { this._attrs[name] = String(value); }
+    getAttribute(name) { return this._attrs[name] ?? null; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
     }
     get textContent() {
       if (this.kind === "text") return this._text;
@@ -92,6 +101,10 @@ function makeRuntime() {
     return node;
   };
   const src = [
+    // 票 #565：启用/停用改用滑动开关组件，求值环境里用真实实现。
+    sliceFunction(source, "toggleSwitchChecked"),
+    sliceFunction(source, "setToggleSwitchChecked"),
+    sliceFunction(source, "toggleSwitch"),
     sliceFunction(source, "fillScheduleList"),
     "return { fillScheduleList };",
   ].join("\n");

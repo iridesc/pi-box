@@ -3,6 +3,7 @@ import { formRow } from "../app.js";
 import { fetchSkillLibrary } from "./agent-editor.js";
 import { helpTip } from "./help-tip.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
+import { toggleSwitch } from "./toggle-switch.js";
 import { el } from "./snapshot.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
@@ -60,19 +61,7 @@ export async function renderDrawerSkills(panel) {
       row.appendChild(left);
 
       const actions = el("div", "drawer-row-actions");
-      const toggle = document.createElement("input");
-      toggle.type = "checkbox";
-      toggle.title = "全局启用/停用";
-      toggle.checked = s.enabled;
-      toggle.onchange = async () => {
-        const response = await fetch("/api/skills/toggle", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: s.name, enabled: toggle.checked }),
-        });
-        if (!response.ok) alert((await response.json()).error || "操作失败");
-        await render();
-      };
-      actions.appendChild(toggle);
+      // 票 #565：启停改用滑动开关并落位行最右端（删除按钮在前）；端点与 payload 不变。
       if (s.source === "user") {
         const remove = el("button", "btn-danger mcp-test-button", "删除");
         remove.type = "button";
@@ -88,6 +77,19 @@ export async function renderDrawerSkills(panel) {
         };
         actions.appendChild(remove);
       }
+      const toggle = toggleSwitch({
+        checked: Boolean(s.enabled),
+        label: "全局启用/停用",
+        onChange: async (checked) => {
+          const response = await fetch("/api/skills/toggle", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: s.name, enabled: checked }),
+          });
+          if (!response.ok) alert((await response.json()).error || "操作失败");
+          await render();
+        },
+      });
+      actions.appendChild(toggle);
       row.appendChild(actions);
       panel.appendChild(row);
     }

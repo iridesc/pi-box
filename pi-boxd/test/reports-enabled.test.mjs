@@ -200,12 +200,15 @@ test("AC-2：左栏 📊 报告入口仅在开关为 true 时渲染（关闭时�
   assert.ok(reportsNodeIdx > guard, "报告节点创建必须在开关守卫内");
 });
 
-test("AC-1：项目设置里有「启用报告功能」勾选，默认 false，保存走新端点", () => {
+test("AC-1：项目设置里有「启用报告功能」滑动开关，默认 false，保存走新端点", () => {
   const settingsIdx = appSrc.indexOf("function buildProjectSettings");
   assert.ok(settingsIdx >= 0, "app.js 须有 buildProjectSettings");
   const block = appSrc.slice(settingsIdx, appSrc.indexOf("function openProjectDeleteDialog"));
-  assert.match(block, /reportsToggle\.type = "checkbox"/, "须是布尔勾选");
-  assert.match(block, /reportsToggle\.checked = state\?\.projectReportsEnabled\?\.\[oldName\] === true/, "初值取当前开关（缺省 false）");
+  // 票 #565：勾选框换成滑动开关组件，无控件文字，语义靠行标签 + aria-label/title。
+  assert.match(block, /reportsToggle = toggleSwitch\(\{/, "须是滑动开关组件（票 #565）");
+  assert.match(block, /checked: state\?\.projectReportsEnabled\?\.\[oldName\] === true/, "初值取当前开关（缺省 false）");
+  assert.match(block, /label: "启用报告功能"/, "开关须带 aria-label/title 语义");
+  assert.match(block, /reportsEnabled: checked/, "保存 payload 字段不变");
   assert.match(block, /formRow\("启用报告功能", reportsToggle\)/, "须在项目设置里提供该开关");
   assert.match(block, /"\/api\/projects\/reports-enabled"/, "保存走新的项目级端点");
 });

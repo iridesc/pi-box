@@ -1,8 +1,9 @@
 // 票 #454：定时任务卡片上直接切换启用/停用（不进编辑弹窗）+ 只改 enabled 的端点。
 //
 // 覆盖（逐条对应 issue 的 AC）：
-// - AC-1：卡片上徽标就是可点的启用/停用开关；点它不打开编辑弹窗，直接调用后端；
-//         成功后卡片立即反映新状态（已启用/已停用 + enabled 徽标类）。
+// - AC-1：卡片上是可点的启用/停用控件，点它不打开编辑弹窗，直接调用后端；
+//         成功后卡片立即反映新状态（票 #565：控件由文字徽标换成滑动开关，
+//         状态断言从徽标文字/enabled 类等改写为 aria-checked，口径不放宽）。
 // - AC-2：新增「只改 enabled」端点 /api/schedules/enabled；只动该任务的 enabled，
 //         其它字段（name/rule/cron/command/llm/log）与其它任务一概不动；
 //         不存在的 id → 404 + 中文错误。
@@ -201,6 +202,19 @@ function createFakeDom() {
       this._text = "";
       this.onclick = null;
       this.disabled = false;
+      this._attrs = {};
+      this._listeners = new Map();
+    }
+    setAttribute(name, value) { this._attrs[name] = String(value); }
+    getAttribute(name) { return this._attrs[name] ?? null; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    // 票 #565：开关状态/交互走 aria-checked + click 监听（不再是 onclick 文字徽标），
+    // click 返回全部监听 promise，便于 await 异步 onChange。
+    click() {
+      return Promise.all([...(this._listeners.get("click") ?? [])].map((fn) => fn({ type: "click", target: this })));
     }
     get textContent() {
       if (this.kind === "text") return this._text;
@@ -275,6 +289,10 @@ function makeRuntime({ schedules, fetchCalls }) {
   const src = [
     // sliceFunction 从 "function name(" 切，会丢掉 async 前缀，这里补回。
     `async ${sliceFunction(source, "setScheduleEnabled")}`,
+    // 票 #565：卡片启用/停用改用滑动开关组件，求值环境里用真实实现。
+    sliceFunction(source, "toggleSwitchChecked"),
+    sliceFunction(source, "setToggleSwitchChecked"),
+    sliceFunction(source, "toggleSwitch"),
     sliceFunction(source, "fillScheduleList"),
     "return { setScheduleEnabled, fillScheduleList };",
   ].join("\n");
@@ -308,7 +326,7 @@ function makeRuntime({ schedules, fetchCalls }) {
   return { ...runtime, document, el, schedulesCache };
 }
 
-test("AC-1/AC-6：卡片徽标按 enabled 渲染出启用/停用两种态（可点按钮）", () => {
+test("AC-1/AC-6：卡片开关按 enabled 渲染出启用/停用两种态（滑动开关，无控件文字）", () => {
   const schedules = [
     { id: "a", name: "启用中", enabled: true, kind: "llm" },
     { id: "b", name: "已停用", enabled: false, kind: "llm" },
@@ -317,16 +335,18 @@ test("AC-1/AC-6：卡片徽标按 enabled 渲染出启用/停用两种态（可�
   const rt = makeRuntime({ schedules, fetchCalls });
   const body = rt.document.createElement("div");
   rt.fillScheduleList(body, "demo", schedules);
-  const badges = body.querySelectorAll("button.schedule-badge");
-  assert.equal(badges.length, 2, "每张卡片应有一个可点的启用/停用徽标");
-  assert.equal(badges[0].textContent, "已启用");
-  assert.ok(badges[0].className.split(/\s+/).includes("enabled"), "启用态保留 enabled 徽标类");
-  assert.equal(badges[1].textContent, "已停用");
-  assert.ok(!badges[1].className.split(/\s+/).includes("enabled"), "停用态不带 enabled 类");
-  assert.equal(typeof badges[0].onclick, "function", "徽标应是可点的");
+  const switches = body.querySelectorAll("button.toggle-switch");
+  assert.equal(switches.length, 2, "每张卡片应有一个滑动开关");
+  for (const node of switches) {
+    assert.equal(node.getAttribute("role"), "switch", "应是 role=switch");
+    assert.ok(node.getAttribute("aria-label") && node.title, "开关必须带 aria-label 与 title");
+    assert.equal(node.textContent, "", "开关不得带控件文字（票 #565 AC-3）");
+  }
+  assert.equal(switches[0].getAttribute("aria-checked"), "true", "启用态 aria-checked=true");
+  assert.equal(switches[1].getAttribute("aria-checked"), "false", "停用态 aria-checked=false");
 });
 
-test("AC-1：点徽标直接调用只改 enabled 的端点（不打开编辑弹窗），成功后卡片立即反映新状态", async () => {
+test("AC-1：点开关直接调用只改 enabled 的端点（不打开编辑弹窗），成功后卡片立即反映新状态", async () => {
   const schedules = [
     { id: "b", name: "已停用", enabled: false, kind: "llm" },
   ];
@@ -334,8 +354,8 @@ test("AC-1：点徽标直接调用只改 enabled 的端点（不打开编辑弹�
   const rt = makeRuntime({ schedules, fetchCalls });
   const body = rt.document.createElement("div");
   rt.fillScheduleList(body, "demo", schedules);
-  const badge = body.querySelectorAll("button.schedule-badge")[0];
-  await badge.onclick();
+  const toggle = body.querySelectorAll("button.toggle-switch")[0];
+  await toggle.click();
 
   assert.equal(fetchCalls.length, 1, "应只发一次请求");
   const call = fetchCalls[0];
@@ -344,8 +364,7 @@ test("AC-1：点徽标直接调用只改 enabled 的端点（不打开编辑弹�
   const payload = JSON.parse(call.options.body);
   assert.deepEqual(payload, { project: "demo", id: "b", enabled: true }, "应传目标 enabled 值");
 
-  // 卡片立即反映新状态：reloadSchedules 后重绘，徽标变「已启用」。
-  const after = body.querySelectorAll("button.schedule-badge")[0];
-  assert.equal(after.textContent, "已启用");
-  assert.ok(after.className.split(/\s+/).includes("enabled"));
+  // 卡片立即反映新状态：reloadSchedules 后重绘，开关变启用态。
+  const after = body.querySelectorAll("button.toggle-switch")[0];
+  assert.equal(after.getAttribute("aria-checked"), "true");
 });

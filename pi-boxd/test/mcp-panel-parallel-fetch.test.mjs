@@ -88,6 +88,8 @@ function makeFakeDom() {
         },
       },
       setAttribute() {},
+      // 票 #565：滑动开关挂 click 监听，垫片给最小实现。
+      addEventListener() {},
       appendChild(child) {
         child.parentElement = this;
         this.children.push(child);
@@ -317,6 +319,9 @@ function drawerRuntimeSource() {
     ${sliceFunction("fetchMcpConfig")}
     ${sliceFunction("fetchMcpPanelData")}
     ${sliceFunction("renderDrawerMcp")}
+    ${sliceFunction("toggleSwitchChecked")}
+    ${sliceFunction("setToggleSwitchChecked")}
+    ${sliceFunction("toggleSwitch")}
     return { renderDrawerMcp, fetchMcpPanelData, fetchMcpConfig };
   })()
   `;

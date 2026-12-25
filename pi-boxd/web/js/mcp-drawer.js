@@ -2,6 +2,7 @@ import { selected } from "../app.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { settingsLoadedTabs } from "./settings-tabs.js";
 import { el, state } from "./snapshot.js";
+import { toggleSwitch } from "./toggle-switch.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -98,18 +99,7 @@ export async function renderDrawerMcp(panel) {
       left.appendChild(stateLine);
       row.appendChild(left);
       const acts = el("div", "drawer-row-actions");
-      const toggle = document.createElement("input");
-      toggle.type = "checkbox";
-      toggle.checked = config.enabled !== false;
-      toggle.title = "启停";
-      toggle.onchange = async () => {
-        await fetch("/api/mcp", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, config: { ...config, enabled: toggle.checked } }),
-        });
-        settingsLoadedTabs.delete("mcp"); render();
-      };
-      acts.appendChild(toggle);
+      // 票 #565：启停改用滑动开关并落位行最右端（编辑/测试/删除在前）；端点与 payload 不变。
       const edit = el("button", "tree-settings", "✎");
       edit.title = "编辑";
       edit.onclick = () => openMcpForm({ name, config }, render);
@@ -129,6 +119,18 @@ export async function renderDrawerMcp(panel) {
         settingsLoadedTabs.delete("mcp"); render();
       };
       acts.appendChild(del);
+      const toggle = toggleSwitch({
+        checked: config.enabled !== false,
+        label: "启停",
+        onChange: async (checked) => {
+          await fetch("/api/mcp", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, config: { ...config, enabled: checked } }),
+          });
+          settingsLoadedTabs.delete("mcp"); render();
+        },
+      });
+      acts.appendChild(toggle);
       row.appendChild(acts);
       panel.appendChild(row);
       const testResult = el("div", "mcp-test-result hidden");

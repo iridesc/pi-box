@@ -5,6 +5,7 @@ import { helpTip } from "./help-tip.js";
 import { fetchMcpConfig } from "./mcp-drawer.js";
 import { appendMcpPicker } from "./mcp-picker.js";
 import { appendThinkingLevelSection } from "./model-source-form.js";
+import { toggleSwitch } from "./toggle-switch.js";
 import { refresh, render } from "./render-pipeline.js";
 import { selectField } from "./select-field.js";
 import { openSectionedModal } from "./sectioned-modal.js";
@@ -224,16 +225,6 @@ export async function deleteAgentWithSubtreeConfirm({ project, name, path = null
 /** 直属 Agent 列表的一行：图标 + 名称 + 来源标签 + 摘要 + 操作。 */
 export function directAgentRow({ agent, tag, meta, readOnly, onEdit, onDelete, checkbox = null }) {
   const row = el("div", "direct-agent-row");
-  if (checkbox) {
-    const label = el("label", "direct-agent-enable");
-    const box = document.createElement("input");
-    box.type = "checkbox";
-    box.checked = checkbox.checked;
-    box.onchange = () => checkbox.onChange(box.checked);
-    label.appendChild(box);
-    label.appendChild(el("span", "", "启用"));
-    row.appendChild(label);
-  }
   row.appendChild(el("span", "direct-agent-icon", agent.icon || DEFAULT_ICONS.agent));
   const info = el("div", "direct-agent-info");
   info.appendChild(el("div", "direct-agent-name", agent.name));
@@ -268,6 +259,16 @@ export function directAgentRow({ agent, tag, meta, readOnly, onEdit, onDelete, c
   }
   if (readOnly && !checkbox && !onEdit && !onDelete) {
     row.appendChild(el("span", "direct-agent-meta", "只读"));
+  }
+  // 票 #565：启用开关改用滑动组件并落位行最右端；控件无文字，
+  // 语义靠 aria-label/title；回调契约不变（onChange(新状态)）。
+  if (checkbox) {
+    const toggle = toggleSwitch({
+      checked: checkbox.checked,
+      label: checkbox.checked ? "点击停用" : "点击启用",
+      onChange: (checked) => checkbox.onChange(checked),
+    });
+    row.appendChild(toggle);
   }
   return row;
 }

@@ -54,6 +54,7 @@ export const FRONTEND_SCRIPT_FILES = [
   "js/skills-drawer.js",
   "js/steer-queue.js",
   "js/system-drawer.js",
+  "js/toggle-switch.js",
   "js/unread.js",
   "js/views.js",
 ];
