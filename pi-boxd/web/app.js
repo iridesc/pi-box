@@ -7,6 +7,7 @@ import { ATTACH_MAX_COUNT, addOptimisticSend, dropOptimisticSend, fileExtLabel }
 import { formatBytes } from "./js/format-bytes.js";
 import { claimModal, releaseModal } from "./js/modal-guard.js";
 import { ensureConversationTree } from "./js/conversation-tree.js";
+import { helpTip } from "./js/help-tip.js";
 
 import { COLLAPSE_PANELS, collapseStripFor, initPanelCollapse } from "./js/panel-collapse.js";
 import { buildScheduleSection } from "./js/project-form.js";
@@ -234,7 +235,11 @@ export function renderSessions() {
       el("strong", "", `${actorIcon(actor.project, actor.actorType, actor.actorName)} ${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : actor.actorName}`),
       el("span", "", actor.project),
     );
-    if (nestedActor) contextBar.appendChild(el("span", "muted", "嵌套 Agent 只能由上级派发，不能直接建会话"));
+    // #568：说明性长句收进帮助提示，平铺只留身份标注。
+    if (nestedActor) {
+      contextBar.appendChild(el("span", "muted", "嵌套 Agent"));
+      contextBar.appendChild(helpTip("只能由上级派发，不能直接建会话"));
+    }
   }
   const conversations = actorConversationList(actor);
   // 票 #385 AC-3：消费 convCoverage——快照标记为不完整子集（included < total）
@@ -680,8 +685,10 @@ export function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
   nameInput.type = "text";
   nameInput.value = oldName;
   nameInput.placeholder = "项目名（字母/数字/-/_）";
-  parent.appendChild(formRow("项目名称", nameInput));
-  parent.appendChild(el("div", "muted", "保存后会同时重命名工作区目录，并更新该项目所有会话的工作目录。"));
+  // #568：重命名副作用是静态长解释（> 20 字）——收进标签旁的帮助提示，不再平铺。
+  const nameRow = formRow("项目名称", nameInput);
+  nameRow.firstChild.appendChild(helpTip("保存后会同时重命名工作区目录，并更新该项目所有会话的工作目录。"));
+  parent.appendChild(nameRow);
 
   const status = el("div", "form-status", "");
   const save = el("button", "btn-primary", "保存项目名称");
@@ -732,7 +739,9 @@ export function buildReportsToggle(parent, oldName) {
   const reportsToggle = document.createElement("input");
   reportsToggle.type = "checkbox";
   reportsToggle.checked = state?.projectReportsEnabled?.[oldName] === true;
-  const reportsHint = el("span", "muted", "关闭时隐藏左栏「📊 报告」入口并停用报告接口；已有报告数据保留。");
+  // #568：静态长解释（> 20 字）收进开关标签旁的帮助提示；
+  // reportsHint 只承载状态型文案（正在保存… / 已保存… / ❌ 错误），初始为空。
+  const reportsHint = el("span", "muted", "");
   reportsToggle.onchange = async () => {
     reportsToggle.disabled = true;
     reportsHint.textContent = "正在保存…";
@@ -753,7 +762,9 @@ export function buildReportsToggle(parent, oldName) {
       reportsToggle.disabled = false;
     }
   };
-  parent.appendChild(formRow("启用报告功能", reportsToggle));
+  const reportsRow = formRow("启用报告功能", reportsToggle);
+  reportsRow.firstChild.appendChild(helpTip("关闭时隐藏左栏「📊 报告」入口并停用报告接口；已有报告数据保留。"));
+  parent.appendChild(reportsRow);
   parent.appendChild(reportsHint);
 }
 

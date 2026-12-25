@@ -66,6 +66,8 @@ function createFakeDom() {
       this.childNodes.push(node);
       return node;
     }
+    // 票 #568：app.js 改用 formRow(...).firstChild.appendChild(helpTip(...)) 挂帮助提示。
+    get firstChild() { return this.childNodes[0] ?? null; }
     append(...nodes) { for (const n of nodes) this.appendChild(n); }
     removeChild(node) {
       const i = this.childNodes.indexOf(node);
@@ -172,6 +174,9 @@ function makeRuntime({ respond } = {}) {
     "openProjectDeleteDialog",
     "expandedProjectSchedules", "schedulesCache", "fillScheduleList",
     "openScheduleEditor", "reloadSchedules",
+    // 票 #568：buildProjectNameForm / buildReportsToggle / buildScheduleSection
+    // 改挂 helpTip，这里注入同名桩。
+    "helpTip",
     `
     ${sliceFn("el")}
     ${sliceFn("formRow")}
@@ -196,6 +201,13 @@ function makeRuntime({ respond } = {}) {
     new Set(), {}, () => {},
     (project) => calls.scheduleEditors.push(project),
     async () => ({ schedules: [] }),
+    // #568 桩：helpTip(说明文本) → 带文案的 help-tip 节点。
+    (text) => {
+      const node = document.createElement("span");
+      node.className = "help-tip";
+      node.textContent = text;
+      return node;
+    },
   );
   // 清理防重入登记，避免跨用例串扰。
   for (const key of ["project-settings:demo", "project-settings:other", "project-settings:newname"]) releaseModal(key);
@@ -379,8 +391,10 @@ test("AC-3：第三栏仍是单列 view-form project-settings-form，内容与�
   // 单列堆叠顺序：项目名称行 → hint → 操作条（保存/删除）→ 报告开关行 → hint → 定时任务区块。
   const rows = findAll(form, "form-row");
   assert.equal(rows.length, 2, "仍是两个 form-row（项目名称 / 报告功能）");
-  assert.equal(rows[0].querySelectorAll("label")[0].textContent, "项目名称");
-  assert.equal(rows[1].querySelectorAll("label")[0].textContent, "启用报告功能");
+  // 票 #568：helpTip 挂在 label 内（label 尾部追加图标节点），
+  // label 自身的文本节点不变，逐字断言改取其首个文本子节点。
+  assert.equal(rows[0].querySelectorAll("label")[0].childNodes[0].textContent, "项目名称");
+  assert.equal(rows[1].querySelectorAll("label")[0].childNodes[0].textContent, "启用报告功能");
   const buttons = findByTag(form, "BUTTON").map((b) => b.textContent);
   assert.ok(buttons.includes("保存项目名称") && buttons.includes("删除项目"), "保存 / 删除按钮仍在 form 内");
   // 票 #490（人决策 seq=3 豁免 DETAILS 断言）：定时任务区块不再是 details，常驻第三栏。

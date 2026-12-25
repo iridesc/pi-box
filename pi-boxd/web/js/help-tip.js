@@ -1,5 +1,7 @@
-// 帮助气泡组件（票 #433）：小 ❓ 按钮 + 点击弹出气泡显示说明文本。
-// 纯 DOM、零依赖；交互（AC-2）：点击 ❓ 打开，点击气泡外部 / 按 ESC 关闭，
+// 帮助气泡组件（票 #433，#568 换图标）：小号「?」字符按钮 + 点击弹出气泡显示说明文本。
+// 图标不用 emoji（旧问号 emoji 跨平台渲染大小不一且太显眼）：改用 ASCII「?」，
+// 小号低对比度、hover 才变亮（样式在 style.css 的 .help-tip-btn）。
+// 纯 DOM、零依赖；交互（AC-2）：点击打开，点击气泡外部 / 按 ESC 关闭，
 // hover 不弹出（不挂任何 mouse 悬停监听，保证触屏可用）。
 // 全站同一时刻只开一个气泡：模块级单例 active，开新气泡前先关旧的。
 
@@ -18,10 +20,10 @@ function closeActiveTip() {
 }
 
 /**
- * 生成一个「❓ + 点击气泡」帮助提示节点。
+ * 生成一个「? 字符图标 + 点击气泡」帮助提示节点。
  * @param {string} text 说明文本；以纯文本展示（textContent，换行由 CSS
  *        white-space: pre-line 保留，不做 markdown 渲染）。
- * @returns {HTMLSpanElement} <span class="help-tip">：❓ 按钮 + 隐藏气泡。
+ * @returns {HTMLSpanElement} <span class="help-tip">：? 按钮 + 隐藏气泡。
  */
 export function helpTip(text) {
   popSeq += 1;
@@ -31,7 +33,7 @@ export function helpTip(text) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "help-tip-btn";
-  btn.textContent = "❓";
+  btn.textContent = "?";
   btn.setAttribute("aria-expanded", "false");
   btn.setAttribute("aria-controls", popId);
   const pop = document.createElement("span");

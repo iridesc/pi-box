@@ -5,6 +5,7 @@ import { refresh, render } from "./render-pipeline.js";
 import { fillScheduleList, openScheduleEditor, reloadSchedules } from "./schedules.js";
 import { openSectionedModal } from "./sectioned-modal.js";
 import { el, schedulesCache, state } from "./snapshot.js";
+import { helpTip } from "./help-tip.js";
 import { iconOf } from "./tree.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
@@ -69,13 +70,14 @@ export function buildScheduleSection(parent, oldName) {
   const scheduleSection = el("div", "project-schedules");
   const header = el("div", "project-schedules-header");
   const headerTitle = el("span", "project-schedules-title", "定时任务");
+  // #568：任务分类说明是静态长解释——收进标题旁的帮助提示，不再平铺 intro 段。
+  headerTitle.appendChild(helpTip("任务分三类：只执行命令（不调用模型）、只调用模型、先执行命令再把输出交给模型。运行日志与退出码可在卡片上的「日志」里查看。"));
   const count = el("span", "project-schedules-count", String((schedulesCache[oldName] ?? []).length));
   const addSchedule = el("button", "btn-primary project-schedules-add", "＋ 新建定时任务");
   addSchedule.type = "button";
   addSchedule.onclick = () => openScheduleEditor(oldName);
   header.append(headerTitle, count, addSchedule);
   scheduleSection.appendChild(header);
-  scheduleSection.appendChild(el("div", "muted schedule-intro", "任务分三类：只执行命令（不调用模型）、只调用模型、先执行命令再把输出交给模型。运行日志与退出码可在卡片上的「日志」里查看。"));
   const scheduleList = el("div", "schedule-list project-schedule-list");
   fillScheduleList(scheduleList, oldName, schedulesCache[oldName] ?? []);
   scheduleSection.appendChild(scheduleList);

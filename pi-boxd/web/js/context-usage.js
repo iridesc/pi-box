@@ -1,6 +1,7 @@
 import { selected } from "../app.js";
 import { formatBytes } from "./format-bytes.js";
 import { el } from "./snapshot.js";
+import { helpTip } from "./help-tip.js";
 import { refreshConversationDetail } from "./sse.js";
 import { renderView } from "./views.js";
 
@@ -102,7 +103,7 @@ export function renderContextBar(conv) {
   const busy = (summary.compactions ?? []).length > 0;
   if (busy) parts.push("压缩中…");
   const text = el("span", `view-context-text${busy ? " busy" : ""}`, parts.join(" · "));
-  text.title = "token 取模型最近一次请求上报的实测值；图片按 base64 体积单列（token 估算看不见字节）";
+  // #568：token 口径说明是静态长解释，不再塞超长 title，改挂帮助提示。
   if (summary.failure?.error) {
     text.classList.add("failed");
     text.textContent = `${parts.join(" · ")} · 上次压缩失败：${summary.failure.error}`;
@@ -111,6 +112,7 @@ export function renderContextBar(conv) {
   if (state.level === "danger") wrap.classList.add("danger");
   else if (state.level === "warn") wrap.classList.add("warn");
   wrap.appendChild(text);
+  wrap.appendChild(helpTip("token 取模型最近一次请求上报的实测值；图片按 base64 体积单列（token 估算看不见字节）"));
 
   const nearLimit = state.suggest;
   const compactBtn = el(
