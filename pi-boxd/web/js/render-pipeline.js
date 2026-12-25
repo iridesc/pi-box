@@ -64,11 +64,18 @@ export function render() {
   }
 }
 
+// 票 #567 返工 F-2/AC-4：新建项目按钮的用途文案与禁用原因文案统一在这里维护。
+const NEW_PROJECT_TITLE = "新建项目（建目录 + 项目助理）";
+const NEW_PROJECT_DISABLED_TITLE = "尚未配置模型 Key，无法新建项目";
+
 export function renderStatus() {
   // 票 #188 AC-2：只有明确拿到 hasKey === false 才禁用新建项目按钮。
   // 维护态兜底快照 / 加载中 hasKey 可能是 undefined，不能把「不知道」当成「没配」。
   const noKey = state?.hasKey === false;
-  document.getElementById("new-project").disabled = noKey;
+  const newProjectButton = document.getElementById("new-project");
+  newProjectButton.disabled = noKey;
+  // 禁用时 title 解释原因，启用时恢复用途文案（与 index.html 初始 title 一致）。
+  newProjectButton.title = noKey ? NEW_PROJECT_DISABLED_TITLE : NEW_PROJECT_TITLE;
   renderMaintenanceBanner();
 }
 

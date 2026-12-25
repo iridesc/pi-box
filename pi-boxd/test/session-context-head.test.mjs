@@ -82,7 +82,9 @@ function makeRuntime({ actor = null, nested = false, conversations = [] } = {}) 
     // 票 #558：renderSessions 开头触发会话树刷新（TTL 门控），这里给不重绘的桩。
     "ensureConversationTree",
     // 切片源码必须和 return 语句拼成同一个 body（new Function 只把最后一个参数当 body）。
-    `${sliceFunction("renderSessions")}; return renderSessions;`,
+    // 票 #567 返工 F-1：renderSessions 的禁用态+title 收敛到 syncNewConversationButton，
+    // 两个切片拼进同一 body 一起求值（共用已注入的 document / actor 参数，无需新增桩）。
+    `${sliceFunction("syncNewConversationButton")}; ${sliceFunction("renderSessions")}; return renderSessions;`,
   )(
     document, el,
     () => actor, () => nested, () => "🤖", (project) => "助理名",

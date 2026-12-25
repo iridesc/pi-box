@@ -1,6 +1,6 @@
 // #327 拆分：报告组——左栏内联报告树（票 #444）+ 第二栏选中项元信息 + 报告阅读页（/reports）+ 报告组数据与编辑弹窗。
 
-import { REPORT_CACHE_TTL, expandedReportGroups, render, reportGroupsCache, reportItemsCache, selected, setMobilePanel, setSelected } from "../app.js";
+import { REPORT_CACHE_TTL, expandedReportGroups, render, reportGroupsCache, reportItemsCache, selected, setMobilePanel, setSelected, syncNewConversationButton } from "../app.js";
 import { markdownBlock } from "./conversation-body.js";
 import { appendTreeGuides, treeRowPadding } from "./files.js";
 import { el, state } from "./snapshot.js";
@@ -84,14 +84,19 @@ export function setReportsChrome(on) {
   }
   if (on) {
     // 报告模式下这个按钮没有意义；disable + 隐藏，避免误点，退出后 renderSessions 会恢复。
+    // 票 #567 返工 F-1/AC-4：禁用时同步补原因 title（隐藏前悬停也能看到）。
     const createButton = document.getElementById("new-conversation");
     if (createButton) {
       createButton.disabled = true;
+      createButton.title = "报告模式下不能新建会话";
       createButton.hidden = true;
     }
   } else {
     const createButton = document.getElementById("new-conversation");
-    if (createButton) createButton.hidden = false;
+    if (createButton) {
+      createButton.hidden = false;
+      syncNewConversationButton(); // 票 #567 返工 F-1：退出报告模式立刻按同一入口恢复 disabled + title
+    }
   }
 }
 
@@ -522,6 +527,8 @@ export function bootReportView(route) {
       const button = el("button", "");
       button.type = "button";
       button.disabled = !item;
+      // 票 #567 返工 F-3/AC-4：禁用时补 title 说明原因（按钮内“没有了”是视觉提示）。
+      button.title = item ? "" : (label === "更新" ? "没有更新的报告了" : "没有更早的记录了");
       button.append(
         el("span", "", `${arrow} ${label}`),
         el("small", "", item ? reportTime(item.createdAt, true) : "没有了"),

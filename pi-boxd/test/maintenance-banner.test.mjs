@@ -150,8 +150,12 @@ function buildStatusUi(initialState) {
     ${sliceFunction(source, "renderStatus")}
     return { renderStatus, renderMaintenanceBanner };
   `;
-  // eslint-disable-next-line no-new-func
-  const api = new Function("state", "document", body)(initialState, doc);
+  // 票 #567 返工 F-2：renderStatus 现在读写标题常量（禁用原因 title），
+  // 按源码真实定义行切片注入，避免测试与实现文案脱钩。
+  const titleConstDecls = ["NEW_PROJECT_TITLE", "NEW_PROJECT_DISABLED_TITLE"]
+    .map((name) => source.match(new RegExp(`^const ${name} = [^\\n]*;`, "m")));
+  for (const decl of titleConstDecls) assert.ok(decl, "render-pipeline 源里找不到标题常量声明");
+  const api = new Function("state", "document", `${titleConstDecls.map((d) => d[0]).join("\n")}\n${body}`)(initialState, doc);
   return { ...api, doc };
 }
 

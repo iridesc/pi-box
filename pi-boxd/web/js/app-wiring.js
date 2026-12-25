@@ -1,4 +1,4 @@
-import { actorFromSelection, expandedProjects, saveExpandedProjects, setMobilePanel, setSelected } from "../app.js";
+import { actorFromSelection, expandedProjects, saveExpandedProjects, setMobilePanel, setSelected, syncNewConversationButton } from "../app.js";
 import { fileBrowser, isFileDrag, loadFileDir, openFilePreview, pendingUploadDir, setPendingUploadDir, uploadFiles } from "./files.js";
 import { refresh, render } from "./render-pipeline.js";
 import { trackPendingConversation } from "./session-list.js";
@@ -72,6 +72,7 @@ document.getElementById("new-conversation").onclick = async () => {
   const oldText = button.textContent;
   button.disabled = true;
   button.textContent = "创建中…";
+  button.title = "正在创建会话…"; // 票 #567 返工 F-1/AC-4：禁用态带原因 title
   try {
     const response = await fetch("/api/role-conversations", {
       method: "POST",
@@ -91,6 +92,6 @@ document.getElementById("new-conversation").onclick = async () => {
     alert(error.message);
   } finally {
     button.textContent = oldText;
-    button.disabled = !actorFromSelection();
+    syncNewConversationButton(); // 票 #567 返工 F-1：恢复时按同一入口补回 disabled + 原因 title
   }
 };

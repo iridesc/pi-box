@@ -188,6 +188,9 @@ const SLICED_FUNCTIONS = [
   "actorConversationList",
   "dropConversationFromHistoryCaches",
   "ensureConvHistory",
+  // 票 #567 返工 F-1：renderSessions 的禁用态+title 收敛到 syncNewConversationButton，
+  // seam 必须一并切出，否则渲染路径 ReferenceError。
+  "syncNewConversationButton",
   "renderSessions",
 ];
 const SLICED_CONSTS = ["SESSION_BUCKET_FRESH_MS", "SESSION_BUCKET_DAY_MS", "SESSION_BUCKET_WEEK_MS"];
