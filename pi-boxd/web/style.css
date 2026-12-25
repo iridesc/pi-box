@@ -407,6 +407,10 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
   padding: 8px 10px; font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.5;
 }
 .prompt-status { min-height: 16px; margin-top: 6px; font-size: 11px; color: #3fb950; }
+
+/* 关于弹窗（票 #542）：窄版 submodal + 仓库链接着色。 */
+.about-modal { width: 460px; max-width: min(94vw, 460px); }
+.about-modal a { color: #58a6ff; word-break: break-all; }
 @media (max-width: 760px) {
   .prompt-modal { width: 100%; max-width: 100%; padding: 14px; }
   .prompt-area { max-height: 44dvh; min-height: 120px; }
