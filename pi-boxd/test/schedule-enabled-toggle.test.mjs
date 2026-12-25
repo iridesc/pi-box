@@ -274,7 +274,7 @@ function createFakeDom() {
 }
 
 /** 造一个只含本票所需依赖的前端运行时（真实实现逐字切片）。 */
-function makeRuntime({ schedules, fetchCalls }) {
+function makeRuntime({ schedules, fetchCalls, failEnabledToggle = false }) {
   const { document } = createFakeDom();
   const el = (tag, className, text) => {
     const node = document.createElement(tag);
@@ -292,7 +292,9 @@ function makeRuntime({ schedules, fetchCalls }) {
     // 票 #565：卡片启用/停用改用滑动开关组件，求值环境里用真实实现。
     sliceFunction(source, "toggleSwitchChecked"),
     sliceFunction(source, "setToggleSwitchChecked"),
+    sliceFunction(source, "setToggleSwitchLabel"),
     sliceFunction(source, "toggleSwitch"),
+    sliceFunction(source, "scheduleToggleLabel"),
     sliceFunction(source, "fillScheduleList"),
     "return { setScheduleEnabled, fillScheduleList };",
   ].join("\n");
@@ -306,6 +308,7 @@ function makeRuntime({ schedules, fetchCalls }) {
     async (url, options) => {
       fetchCalls.push({ url, options });
       if (url === "/api/schedules/enabled") {
+        if (failEnabledToggle) return { ok: false, json: async () => ({ error: "服务器错误" }) };
         const payload = JSON.parse(options.body);
         server[payload.project] = (server[payload.project] ?? []).map((item) =>
           item.id === payload.id ? { ...item, enabled: payload.enabled } : item);
@@ -367,4 +370,23 @@ test("AC-1：点开关直接调用只改 enabled 的端点（不打开编辑弹�
   // 卡片立即反映新状态：reloadSchedules 后重绘，开关变启用态。
   const after = body.querySelectorAll("button.toggle-switch")[0];
   assert.equal(after.getAttribute("aria-checked"), "true");
+});
+
+test("AC-4：切换失败回滚开关状态，且 aria-label/title 同步为回滚后动作文案（票 #565 F-2）", async () => {
+  const schedules = [{ id: "b", name: "已停用", enabled: false, kind: "llm" }];
+  const fetchCalls = [];
+  const rt = makeRuntime({ schedules, fetchCalls, failEnabledToggle: true });
+  const body = rt.document.createElement("div");
+  rt.fillScheduleList(body, "demo", schedules);
+  const toggle = body.querySelectorAll("button.toggle-switch")[0];
+  await toggle.click();
+  // 组件 click 监听不等待 onChange（异步），这里让失败回滚的微任务链跑完。
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(toggle.getAttribute("aria-checked"), "false", "失败后 aria-checked 回滚到原状态");
+  assert.equal(toggle.getAttribute("aria-label"), "点击启用", "aria-label 跟随回滚后状态");
+  assert.equal(toggle.title, "点击启用", "title 与 aria-label 同步");
+  assert.equal(toggle.disabled, false, "失败后可重新点击");
+  const errLine = body.querySelectorAll("div.form-status")[0];
+  assert.ok(errLine && String(errLine.textContent).includes("服务器错误"), "错误提示可见");
 });

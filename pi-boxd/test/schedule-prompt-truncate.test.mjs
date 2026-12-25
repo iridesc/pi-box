@@ -104,7 +104,9 @@ function makeRuntime() {
     // 票 #565：启用/停用改用滑动开关组件，求值环境里用真实实现。
     sliceFunction(source, "toggleSwitchChecked"),
     sliceFunction(source, "setToggleSwitchChecked"),
+    sliceFunction(source, "setToggleSwitchLabel"),
     sliceFunction(source, "toggleSwitch"),
+    sliceFunction(source, "scheduleToggleLabel"),
     sliceFunction(source, "fillScheduleList"),
     "return { fillScheduleList };",
   ].join("\n");

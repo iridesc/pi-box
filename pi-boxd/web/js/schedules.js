@@ -4,7 +4,7 @@ import { claimModal, releaseModal } from "./modal-guard.js";
 import { el, schedulesCache, state } from "./snapshot.js";
 import { selectField, setSelectOptions } from "./select-field.js";
 import { helpTip } from "./help-tip.js";
-import { toggleSwitch, setToggleSwitchChecked, toggleSwitchChecked } from "./toggle-switch.js";
+import { toggleSwitch, setToggleSwitchChecked, setToggleSwitchLabel, toggleSwitchChecked } from "./toggle-switch.js";
 import { formatDateTime } from "./views.js";
 
 function timezoneLabel(value) {
@@ -60,6 +60,10 @@ async function setScheduleEnabled(project, id, enabled) {
   return result;
 }
 
+function scheduleToggleLabel(enabled) {
+  return enabled ? "点击停用" : "点击启用";
+}
+
 export function fillScheduleList(body, project, schedules) {
   body.replaceChildren();
   if (schedules.length === 0) {
@@ -75,7 +79,7 @@ export function fillScheduleList(body, project, schedules) {
     const enabledNow = Boolean(schedule.enabled);
     const enabledToggle = toggleSwitch({
       checked: enabledNow,
-      label: enabledNow ? "点击停用" : "点击启用",
+      label: scheduleToggleLabel(enabledNow),
       onChange: async (checked) => {
         enabledToggle.disabled = true;
         try {
@@ -83,15 +87,18 @@ export function fillScheduleList(body, project, schedules) {
           await reloadSchedules(project);
           fillScheduleList(body, project, schedulesCache[project] ?? []);
         } catch (error) {
-          setToggleSwitchChecked(enabledToggle, enabledNow); // 失败回滚状态。
+          // 失败回滚：状态与动作文案同步回滚后的状态，避免 aria-label/title 与实际不符。
+          setToggleSwitchChecked(enabledToggle, enabledNow);
+          setToggleSwitchLabel(enabledToggle, scheduleToggleLabel(enabledNow));
           enabledToggle.disabled = false;
           card.appendChild(el("div", "form-status err", `❌ ${error.message}`));
         }
       },
     });
-    title.appendChild(enabledToggle);
     title.appendChild(el("span", "schedule-kind", scheduleKindLabel(schedule)));
     title.appendChild(el("strong", "", schedule.name));
+    // 开关必须在 kind/名称之后追加（margin-left:auto 只推右缘、不改顺序，#565 F-1）。
+    title.appendChild(enabledToggle);
     card.appendChild(title);
     card.appendChild(el("div", "schedule-cron", schedule.description || "自定义时间规则"));
     card.appendChild(el("div", "muted schedule-timezone", `时区：${timezoneLabel(schedule.timezone)}（${schedule.timezone}）`));

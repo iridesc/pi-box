@@ -14,6 +14,13 @@ export function setToggleSwitchChecked(node, checked) {
   node.setAttribute("aria-checked", String(Boolean(checked)));
 }
 
+/** 写无障碍名（aria-label + title 同源更新）。供失败回滚等
+ *  动作文案需要跟随状态变化的场景使用；不触发 onChange。 */
+export function setToggleSwitchLabel(node, label) {
+  node.setAttribute("aria-label", label);
+  node.title = label;
+}
+
 /**
  * 生成一个滑动开关。
  * @param {object} options

@@ -44,13 +44,14 @@ class FakeNode {
 
 const document = { createElement: (tag) => new FakeNode(tag) };
 
-/** 求值环境：切出组件的三个真实函数。 */
+/** 求值环境：切出组件的四个真实函数。 */
 function makeComponent() {
   const src = [
     sliceFunction(source, "toggleSwitchChecked"),
     sliceFunction(source, "setToggleSwitchChecked"),
+    sliceFunction(source, "setToggleSwitchLabel"),
     sliceFunction(source, "toggleSwitch"),
-    "return { toggleSwitch, toggleSwitchChecked, setToggleSwitchChecked };",
+    "return { toggleSwitch, toggleSwitchChecked, setToggleSwitchChecked, setToggleSwitchLabel };",
   ].join("\n");
   return new Function("document", src)(document);
 }
@@ -95,6 +96,19 @@ test("AC-1：setToggleSwitchChecked 只写状态、不触发 onChange（供失�
   assert.deepEqual(seen, [true], "回滚后点击从 false 翻到 true");
 });
 
+test("AC-3：setToggleSwitchLabel 同步更新 aria-label 与 title，不触发 onChange", async () => {
+  const { toggleSwitch, setToggleSwitchChecked, setToggleSwitchLabel } = makeComponent();
+  const seen = [];
+  const node = toggleSwitch({ checked: true, label: "点击停用", onChange: (checked) => seen.push(checked) });
+  // 失败回滚场景：状态与文案都要能单独回写（票 #565 F-2）。
+  setToggleSwitchChecked(node, false);
+  setToggleSwitchLabel(node, "点击启用");
+  assert.equal(node.getAttribute("aria-checked"), "false");
+  assert.equal(node.getAttribute("aria-label"), "点击启用");
+  assert.equal(node.title, "点击启用", "title 与 aria-label 同源更新");
+  assert.deepEqual(seen, [], "写文案不得触发回调");
+});
+
 // ── AC-2：6 处调用点改用组件（源码断言） ─────────────────────────────────────
 
 const schedulesSrc = await readWeb("js/schedules.js");
@@ -115,8 +129,14 @@ test("AC-2/AC-3：定时任务卡片徽标换成开关（无文字），端点�
   const enabledCall = sliceFunction(schedulesSrc, "setScheduleEnabled");
   assert.match(enabledCall, /"\/api\/schedules\/enabled"/, "端点不变");
   assert.match(enabledCall, /JSON\.stringify\(\{ project, id, enabled \}\)/, "payload 不变");
-  // 开关落位标题行最右端（结构上追加在 title 行）。
+  // 开关落位标题行最右端（票 #565 F-1：margin-left:auto 只推右缘不改顺序，
+  // 开关必须在 kind 徽标与任务名之后追加）。
   assert.match(card, /title\.appendChild\(enabledToggle\)/, "开关挂在标题行（CSS 靠 margin-left:auto 落最右端）");
+  const iToggle = card.indexOf("title.appendChild(enabledToggle)");
+  const iKind = card.indexOf('"schedule-kind"');
+  const iName = card.indexOf('el("strong"');
+  assert.ok(iToggle > iKind && iToggle > iName,
+    "开关的 append 必须在 kind 徽标与任务名之后（否则 margin-left:auto 不改顺序，开关不在最右端）");
 });
 
 test("AC-2/AC-3：定时任务编辑弹窗去掉「启用这个定时任务」控件文字，保存 payload 不变", () => {
