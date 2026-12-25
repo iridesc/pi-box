@@ -5,6 +5,7 @@ import { helpTip } from "./help-tip.js";
 import { appendCompletionReminderSwitches } from "./settings.js";
 import { el } from "./snapshot.js";
 import { renderTree } from "./tree.js";
+import { selectField } from "./select-field.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -53,32 +54,32 @@ export async function renderDrawerSystem(panel) {
   sec4.appendChild(el("h3", "", "🎨 偏好"));
   const densityRow = el("div", "form-row");
   densityRow.appendChild(el("label", "", "密度"));
-  const densitySel = document.createElement("select");
-  for (const v of ["comfortable", "compact"]) {
-    const o = document.createElement("option");
-    o.value = v; o.textContent = v === "comfortable" ? "舒适" : "紧凑";
-    if (v === prefs.density) o.selected = true;
-    densitySel.appendChild(o);
-  }
-  densitySel.onchange = async () => {
-    await fetch("/api/prefs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ density: densitySel.value }) });
-    document.body.classList.toggle("density-compact", densitySel.value === "compact");
-  };
+  const densitySel = selectField({
+    options: [
+      { value: "comfortable", text: "舒适" },
+      { value: "compact", text: "紧凑" },
+    ],
+    value: prefs.density,
+    onChange: async () => {
+      await fetch("/api/prefs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ density: densitySel.value }) });
+      document.body.classList.toggle("density-compact", densitySel.value === "compact");
+    },
+  });
   densityRow.appendChild(densitySel);
   sec4.appendChild(densityRow);
   const themeRow = el("div", "form-row");
   themeRow.appendChild(el("label", "", "主题"));
-  const themeSel = document.createElement("select");
-  for (const v of ["dark", "light"]) {
-    const o = document.createElement("option");
-    o.value = v; o.textContent = v === "dark" ? "深色" : "浅色";
-    if (v === prefs.theme) o.selected = true;
-    themeSel.appendChild(o);
-  }
-  themeSel.onchange = async () => {
-    await fetch("/api/prefs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ theme: themeSel.value }) });
-    document.body.classList.toggle("theme-light", themeSel.value === "light");
-  };
+  const themeSel = selectField({
+    options: [
+      { value: "dark", text: "深色" },
+      { value: "light", text: "浅色" },
+    ],
+    value: prefs.theme,
+    onChange: async () => {
+      await fetch("/api/prefs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ theme: themeSel.value }) });
+      document.body.classList.toggle("theme-light", themeSel.value === "light");
+    },
+  });
   themeRow.appendChild(themeSel);
   sec4.appendChild(themeRow);
 
@@ -178,13 +179,11 @@ export async function renderDrawerSystem(panel) {
   preview.alt = "图标预览";
   iconBox.appendChild(preview);
 
-  const iconSel = document.createElement("select");
-  for (const [value, label] of APP_ICON_MODES) {
-    const o = document.createElement("option");
-    o.value = value;
-    o.textContent = label;
-    iconSel.appendChild(o);
-  }
+  // ui-select-nogrow：在 .form-row 里不被 select 的 flex:1 拉伸（品牌图标行内固定宽度）。
+  const iconSel = selectField({
+    options: APP_ICON_MODES.map(([value, label]) => ({ value, text: label })),
+    className: "ui-select-nogrow",
+  });
   iconBox.appendChild(iconSel);
 
   const emojiInput = document.createElement("input");

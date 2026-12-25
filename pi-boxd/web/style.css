@@ -534,10 +534,22 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
 }
 .btn-secondary:hover { background: #30363d; }
 .form-row input:focus, .form-row select:focus { outline: none; border-color: #58a6ff; }
+/* 票 #566：下拉单选统一样式——凡 selectField 产出的 <select> 都挂 .ui-select，
+   样式只从这一处来；修饰类只补确有特殊尺寸需求的场景：
+   - ui-select-narrow：schedule 行内下拉固定 110px；
+   - ui-select-nogrow：品牌图标行内的图标下拉不被 .form-row select 的 flex:1 拉伸
+     （双 class 提权以盖过元素选择器）。 */
+.ui-select {
+  background: #0d1117; border: 1px solid #30363d; border-radius: 4px;
+  color: #c9d1d9; padding: 6px 10px; font-family: inherit; font-size: 13px;
+}
+.ui-select:focus { outline: none; border-color: #58a6ff; }
+.ui-select-narrow { width: 110px; }
+.ui-select.ui-select-nogrow { flex: 0 0 auto; }
 /* 品牌图标设置行（系统 → 品牌） */
 .hidden { display: none; }
 .brand-icon { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
-.brand-icon select, .brand-icon input { flex: 0 0 auto; }
+.brand-icon input { flex: 0 0 auto; }
 .brand-icon-preview {
   width: 28px; height: 28px; border-radius: 6px; object-fit: contain;
   background: #0d1117; border: 1px solid #30363d; flex: 0 0 auto;
@@ -675,7 +687,6 @@ button.schedule-badge:hover { filter: brightness(1.15); }
 .schedule-rule-fields { padding: 10px 12px 2px; margin: 0 0 10px; border: 1px solid #30363d; border-radius: 6px; background: #0d1117; }
 .schedule-inline-rule { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; color: #c9d1d9; font-size: 13px; }
 .schedule-inline-rule input { width: 90px; }
-.schedule-inline-rule select { width: 110px; }
 .schedule-weekdays { display: flex; flex-wrap: wrap; gap: 6px; }
 .schedule-weekday { display: inline-flex; align-items: center; gap: 4px; padding: 5px 8px; border: 1px solid #30363d; border-radius: 5px; cursor: pointer; }
 .schedule-weekday:has(input:checked) { color: #79c0ff; border-color: #1f6feb; background: rgba(31, 111, 235, .12); }
@@ -1052,7 +1063,6 @@ header h1.sse-reconnecting {
 /* 票 #308：思考等级（内置来源模型行 / 模型能力编辑 / Agent·助理配置页）。 */
 .cfg-model-thinking-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .cfg-model-thinking-row label { font-size: 12px; }
-.cfg-thinking-select { min-width: 160px; }
 .cfg-model-id { font-family: ui-monospace, monospace; font-size: 12px; color: #c9d1d9; }
 .cfg-model-tags { display: flex; align-items: center; gap: 6px; flex: 1; font-size: 11px; white-space: nowrap; overflow: hidden; }
 .cfg-model-detail {

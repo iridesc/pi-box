@@ -130,6 +130,8 @@ const EDITOR_FUNCTION_NAMES = [
   "fetchMcpPanelData", "createModalSkeleton", "openEditorWithSkeleton",
   "buildAssistantEditor", "buildAgentEditor",
   "openAssistantEditor", "openAgentEditor",
+  // 票 #566：下拉单选改走 selectField 薄封装，真实实现一并切入求值环境。
+  "optionNode", "setSelectOptions", "selectField",
 ];
 
 /** 编辑器真实渲染路径的假 DOM：多了 append / 选择器 / 事件监听，够 openSectionedModal 跑完。
@@ -166,6 +168,11 @@ function makeEditorDom() {
           this.children.push(child);
         }
         return child;
+      },
+      // 票 #566：selectField 的 setSelectOptions 用 replaceChildren 整体换选项。
+      replaceChildren(...kids) {
+        this.children = [];
+        for (const kid of kids) this.appendChild(kid);
       },
       remove() {
         if (!this.parentElement) return;

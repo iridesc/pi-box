@@ -6,6 +6,7 @@ import { fetchMcpConfig } from "./mcp-drawer.js";
 import { appendMcpPicker } from "./mcp-picker.js";
 import { appendThinkingLevelSection } from "./model-source-form.js";
 import { refresh, render } from "./render-pipeline.js";
+import { selectField } from "./select-field.js";
 import { openSectionedModal } from "./sectioned-modal.js";
 import { appendAgentCheckboxGroup, appendCompactionSection, appendToolGroups, appendUpstreamHeredityBox, assistantModelScopeTip } from "./settings.js";
 import { el, state } from "./snapshot.js";
@@ -32,7 +33,7 @@ async function buildAssistantEditor(proj, host) {
   // 票 #130 AC-2：MCP 配置只在本流程顶部取一次，启用判定与 MCP 模块共用同一份结果。
   const mcpServers = await fetchMcpConfig();
 
-  const modelSelect = document.createElement("select");
+  const modelSelect = selectField({ options: [] });
   // 票 #308：settings 快照同时供思考等级下拉推导模型支持等级（复用同一次拉取）。
   const modelSettings = await populateAgentModelSelect(modelSelect, asst.model ?? "");
 

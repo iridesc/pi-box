@@ -16,6 +16,7 @@ export const FRONTEND_SCRIPT_FILES = [
   "app.js",
   "js/about-modal.js",
   "js/render-pipeline.js",
+  "js/select-field.js",
   "js/app-wiring.js",
   "js/snapshot.js",
   "js/tree.js",
