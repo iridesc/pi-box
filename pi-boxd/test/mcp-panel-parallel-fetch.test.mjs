@@ -318,6 +318,7 @@ function drawerRuntimeSource() {
     ${sliceFunction("el")}
     ${sliceFunction("fetchMcpConfig")}
     ${sliceFunction("fetchMcpPanelData")}
+    ${sliceFunction("mcpTypeLabel")}
     ${sliceFunction("renderDrawerMcp")}
     ${sliceFunction("toggleSwitchChecked")}
     ${sliceFunction("setToggleSwitchChecked")}
