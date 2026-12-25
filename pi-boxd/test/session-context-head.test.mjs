@@ -81,6 +81,8 @@ function makeRuntime({ actor = null, nested = false, conversations = [] } = {}) 
     "convSnapshotIncomplete", "state",
     // 票 #558：renderSessions 开头触发会话树刷新（TTL 门控），这里给不重绘的桩。
     "ensureConversationTree",
+    // 票 #568：嵌套提示改挂 helpTip，这里给「节点带文案」的桩。
+    "helpTip",
     // 切片源码必须和 return 语句拼成同一个 body（new Function 只把最后一个参数当 body）。
     // 票 #567 返工 F-1：renderSessions 的禁用态+title 收敛到 syncNewConversationButton，
     // 两个切片拼进同一 body 一起求值（共用已注入的 document / actor 参数，无需新增桩）。
@@ -101,6 +103,12 @@ function makeRuntime({ actor = null, nested = false, conversations = [] } = {}) 
     // 快照视为完整子集（不触发补拉路径），state 仅作为 convSnapshotIncomplete 的入参占位。
     () => false, null,
     () => Promise.resolve(false),
+    // #568 桩：helpTip(说明文本) → 带文案的 help-tip 节点（textContent = 说明文本）。
+    (text) => {
+      const node = makeNode("span", "help-tip");
+      node.textContent = text;
+      return node;
+    },
   );
   return { renderSessions: fn, sessionList, createButton, contextBar };
 }
@@ -146,7 +154,10 @@ test("AC-4/AC-8：有 actor 时身份条 patch 内容（图标+名字/项目名/
   nestedRt.renderSessions();
   const nestedTexts = nestedRt.contextBar.children.map((child) => child.textContent);
   assert.equal(nestedTexts[0], "🤖 web", "Agent 显示名");
-  assert.match(nestedTexts[2], /嵌套 Agent 只能由上级派发/, "嵌套时多一句灰字提示");
+  // 票 #568：平铺只剩身份标注，长说明收进帮助提示节点。
+  assert.equal(nestedTexts[2], "嵌套 Agent", "嵌套时平铺只留身份标注");
+  assert.match(nestedTexts[3], /只能由上级派发，不能直接建会话/, "说明文本改挂帮助提示");
+  assert.equal(nestedRt.contextBar.children[3].className, "help-tip", "第 4 项是 help-tip 节点");
 });
 
 test("AC-5：未选中 actor 时身份条隐藏，列表显示原有空提示", () => {

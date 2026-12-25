@@ -1,8 +1,9 @@
-// 票 #433：「❓ 问号 + 点击气泡」帮助提示组件与设置页说明文本替换。
+// 票 #433：「? 字符图标 + 点击气泡」帮助提示组件与设置页说明文本替换（#568 换图标 + 推广到 app.js）。
 //
 // 组件行为（AC-1/AC-2/AC-3）：从 web/js/help-tip.js 源文件取真实实现
 // （去掉 export 后在 new Function 里求值，每个用例拿到全新的模块态），
 // 配最小 DOM 垫片。替换结果（AC-4/AC-6）：对 settings.js / style.css 源码断言。
+// #568 新增（AC-6/AC-7）：新图标字符/样式断言 + app.js 说明文本推广断言。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -101,7 +102,7 @@ const parts = (wrap) => {
   return { btn, pop };
 };
 
-test("AC-1：helpTip 渲染 ❓ 按钮 + 隐藏气泡，带 aria-expanded / aria-controls", async () => {
+test("AC-1：helpTip 渲染 ? 字符按钮 + 隐藏气泡，带 aria-expanded / aria-controls", async () => {
   const { helpTip } = await makeRuntime();
   const wrap = helpTip("说明文本");
   assert.equal(wrap.tagName, "span");
@@ -109,7 +110,8 @@ test("AC-1：helpTip 渲染 ❓ 按钮 + 隐藏气泡，带 aria-expanded / aria
   const { btn, pop } = parts(wrap);
   assert.equal(btn.tagName, "button");
   assert.equal(btn.type, "button");
-  assert.equal(btn.textContent, "❓");
+  // #568：图标不再是 ❓ emoji，改成 ASCII「?」（跨平台渲染尺寸一致）。
+  assert.equal(btn.textContent, "?");
   assert.equal(btn.getAttribute("aria-expanded"), "false");
   assert.equal(btn.getAttribute("aria-controls"), pop.id);
   assert.ok(pop.id, "气泡必须有 id 供 aria-controls 引用");
@@ -117,7 +119,7 @@ test("AC-1：helpTip 渲染 ❓ 按钮 + 隐藏气泡，带 aria-expanded / aria
   assert.equal(pop.textContent, "说明文本");
 });
 
-test("AC-2：点击 ❓ 打开气泡；再点收起", async () => {
+test("AC-2：点击 ? 图标打开气泡；再点收起", async () => {
   const { helpTip } = await makeRuntime();
   const wrap = helpTip("说明");
   const { btn, pop } = parts(wrap);
@@ -212,4 +214,57 @@ test("AC-3/AC-5：气泡样式全站统一；死样式清理", async () => {
   // agent-icon-hint 的唯一使用处已改 helpTip，样式规则应一并删除。
   assert.doesNotMatch(styleSrc, /\.agent-icon-hint/);
   assert.doesNotMatch(settingsSrc, /agent-icon-hint/);
+});
+
+// ── 票 #568：图标改小改低调（非 emoji）+ 推广到 app.js 说明文本 ─────────────
+const appSrc = await readFile(join(WEB_DIR, "app.js"), "utf8");
+const helpTipSrc = await readFile(join(WEB_DIR, "js", "help-tip.js"), "utf8");
+const schedulesSrc = await readFile(join(WEB_DIR, "js", "schedules.js"), "utf8");
+const projectFormSrc = await readFile(join(WEB_DIR, "js", "project-form.js"), "utf8");
+const contextUsageSrc = await readFile(join(WEB_DIR, "js", "context-usage.js"), "utf8");
+
+test("#568 AC-1：图标不再是 ❓ emoji，样式小号低对比度、hover 才变亮", async () => {
+  // 源码里不再出现 ❓（注释也不留，避免回潮）。
+  assert.doesNotMatch(helpTipSrc, /❓/);
+  // 小号（10px，比原 11px 更小）+ 低对比度前景色 + hover 变亮到 .muted 同色。
+  assert.match(styleSrc, /\.help-tip-btn \{[^}]*font-size: 10px/);
+  assert.match(styleSrc, /\.help-tip-btn \{[^}]*color: #484f58/);
+  assert.match(styleSrc, /\.help-tip-btn:hover \{ color: #8b949e; \}/);
+});
+
+test("#568 AC-3/AC-5：app.js 说明性长句改挂 helpTip，原文本不再平铺", () => {
+  // ① 嵌套 Agent 提示：平铺长句拆为身份标注 + 帮助提示。
+  assert.match(appSrc, /helpTip\("只能由上级派发，不能直接建会话"\)/);
+  assert.doesNotMatch(appSrc, /el\("span", "muted", "嵌套 Agent 只能由上级派发/);
+  // ② 保存后重命名工作区说明：收进项目名称标签，不再是平铺 .muted 段落。
+  assert.match(appSrc, /nameRow\.firstChild\.appendChild\(helpTip\("保存后会同时重命名工作区目录/);
+  assert.doesNotMatch(appSrc, /el\("div", "muted", "保存后会同时重命名工作区目录/);
+  // ③ 报告开关说明：收进开关标签，reportsHint 只承载状态文案。
+  assert.match(appSrc, /reportsRow\.firstChild\.appendChild\(helpTip\("关闭时隐藏左栏「📊 报告」入口/);
+  assert.doesNotMatch(appSrc, /el\("span", "muted", "关闭时隐藏左栏/);
+  // ④ 定时任务两处说明（schedules.js）。
+  assert.match(schedulesSrc, /commandLabel\.appendChild\(helpTip\("输出写入项目 \.pi\/schedule-logs\//);
+  assert.doesNotMatch(schedulesSrc, /el\("div", "muted", "输出写入项目/);
+  assert.match(schedulesSrc, /roleLabel\.appendChild\(helpTip\("模型可以派发当前项目中已启用的直属 Agent/);
+  assert.doesNotMatch(schedulesSrc, /el\("div", "muted", "模型可以派发当前项目/);
+  // ⑤ 任务分类说明（project-form.js）：收进标题，intro 平铺段与死样式一并删除。
+  assert.match(projectFormSrc, /headerTitle\.appendChild\(helpTip\("任务分三类：/);
+  assert.doesNotMatch(projectFormSrc, /muted schedule-intro/);
+  assert.doesNotMatch(styleSrc, /schedule-intro/);
+  // ⑥ 超长 token 说明 title（context-usage.js）→ 帮助提示。
+  assert.match(contextUsageSrc, /wrap\.appendChild\(helpTip\("token 取模型最近一次请求上报的实测值/);
+  assert.doesNotMatch(contextUsageSrc, /text\.title = "token 取模型/);
+});
+
+test("#568 AC-4：状态文案 / 空态 / 短 title 例外保留，不改帮助提示", () => {
+  // 状态型文案仍平铺：reportsHint 只写保存状态。
+  assert.match(appSrc, /reportsHint\.textContent = "正在保存…"/);
+  assert.match(appSrc, /reportsHint\.textContent = "已保存，左栏报告入口随之更新。"/);
+  // 空态占位不改。
+  assert.match(appSrc, /el\("div", "muted", "（项目已不存在）"\)/);
+  // 计算中状态不改。
+  assert.match(contextUsageSrc, /"上下文：正在计算…"/);
+  // ≤ 20 字的按钮/动作说明保留原生 title。
+  assert.match(appSrc, /attachBtn\.title = "添加图片或文件（也可以直接粘贴、拖进来）"/);
+  assert.match(appSrc, /createButton\.title = !actor/);
 });

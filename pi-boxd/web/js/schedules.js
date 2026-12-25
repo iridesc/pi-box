@@ -3,6 +3,7 @@ import { formRow, refresh, render, scheduleAssistantRoleLabel, selected, setMobi
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { el, schedulesCache, state } from "./snapshot.js";
 import { selectField, setSelectOptions } from "./select-field.js";
+import { helpTip } from "./help-tip.js";
 import { formatDateTime } from "./views.js";
 
 function timezoneLabel(value) {
@@ -352,7 +353,10 @@ export function openScheduleEditor(project, existing = null) {
   commandText.rows = 4;
   commandText.placeholder = "例如：/workspace/demo/run.sh /workspace/.venv/bin/python script.py";
   commandText.value = existing?.command?.run ?? "";
-  commandWrap.appendChild(el("div", "form-label", "执行命令（由 bash -c 执行，工作目录默认是项目目录）"));
+  // #568：日志落盘说明是静态长解释——收进标签旁的帮助提示，不再平铺。
+  const commandLabel = el("div", "form-label", "执行命令（由 bash -c 执行，工作目录默认是项目目录）");
+  commandLabel.appendChild(helpTip("输出写入项目 .pi/schedule-logs/，单次上限 20MB。环境变量沿用容器全局配置。"));
+  commandWrap.appendChild(commandLabel);
   commandWrap.appendChild(commandText);
 
   const commandOptions = el("div", "schedule-inline-rule");
@@ -368,12 +372,14 @@ export function openScheduleEditor(project, existing = null) {
   });
   commandOptions.append(el("span", "", "超时"), timeout, el("span", "", "秒；同一任务重叠时"), concurrency);
   commandWrap.appendChild(commandOptions);
-  commandWrap.appendChild(el("div", "muted", "输出写入项目 .pi/schedule-logs/，单次上限 20MB。环境变量沿用容器全局配置。"));
   modal.appendChild(commandWrap);
 
   // LLM 段
   const llmWrap = el("div", "schedule-section");
-  llmWrap.appendChild(el("div", "form-label", "交给哪个角色执行"));
+  // #568：派发说明是静态长解释——收进角色标签旁的帮助提示，不再平铺。
+  const roleLabel = el("div", "form-label", "交给哪个角色执行");
+  roleLabel.appendChild(helpTip("模型可以派发当前项目中已启用的直属 Agent；结果写入运行日志，需要回流主会话时可在任务里配置 reportTo。"));
+  llmWrap.appendChild(roleLabel);
 
   const agentOptions = () => [{
     value: "assistant",
@@ -413,7 +419,6 @@ export function openScheduleEditor(project, existing = null) {
   prompt.rows = 7;
   prompt.value = existing?.llm?.prompt ?? existing?.prompt ?? "请检查当前项目的状态，完成需要处理的工作，并汇报结果。";
   llmWrap.appendChild(prompt);
-  llmWrap.appendChild(el("div", "muted", "模型可以派发当前项目中已启用的直属 Agent；结果写入运行日志，需要回流主会话时可在任务里配置 reportTo。"));
   modal.appendChild(llmWrap);
 
   const logRetention = document.createElement("input");
