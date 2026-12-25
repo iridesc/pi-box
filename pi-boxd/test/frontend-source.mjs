@@ -14,6 +14,7 @@ export const WEB_DIR = join(dirname(TEST_DIR), "web");
  *  不改任何断言口径；拼接源码仍覆盖全部前端脚本）。 */
 export const FRONTEND_SCRIPT_FILES = [
   "app.js",
+  "js/about-modal.js",
   "js/render-pipeline.js",
   "js/app-wiring.js",
   "js/snapshot.js",

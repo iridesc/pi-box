@@ -1,4 +1,5 @@
 
+import { wireAboutModal } from "./js/about-modal.js";
 import { applyBranding } from "./js/branding.js";
 import { initColumnResizers } from "./js/column-resize.js";
 import { conversationBusy } from "./js/conversation-actions.js";
@@ -639,6 +640,7 @@ if (REPORT_ROUTE) {
   startEventStream();
   initPrefs();
   initColumnResizers(); // #145：恢复记忆栏宽 + 挂拖拽把手（报告全屏页不挂）
+  wireAboutModal(); // 票 #542：页头 h1 点击 / Enter → 「关于」弹窗
   refresh();
 }
 
