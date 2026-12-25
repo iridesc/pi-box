@@ -116,7 +116,7 @@ export async function createHarness() {
 
   // 先建一个占位主扩展，派发扩展通过 getter 拿到它（解决循环引用）
   let piBoxExt = defineExtension({ name: "pi-box", tools: [], tasks: ScheduleTasks });
-  const { tool: SubagentTool, extension: SubagentExtension } = createSubagentExtension(() => piBoxExt);
+  const { tool: SubagentTool, extension: SubagentExtension } = createSubagentExtension(() => piBoxExt, () => harness);
   setAssistantRequiredTools([SubagentTool]);
   piBoxExt = defineExtension({ name: "pi-box", tools: [], tasks: ScheduleTasks });
   setPiBoxExtensionGetter(() => piBoxExt);

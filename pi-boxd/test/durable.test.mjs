@@ -421,7 +421,7 @@ test("harness installs custom tasks and can start its recovery scheduler", async
   );
   assert.deepEqual(
     SubagentExtension.tasks.map((task) => task.definition.name),
-    ["pibox.anchor", "pibox.reporter"],
+    ["pibox.anchor", "pibox.reporter", "pibox.reporter.conclude"],
   );
   assert.deepEqual(SubagentExtension.tools.map((tool) => tool.name), ["subagent"]);
 });

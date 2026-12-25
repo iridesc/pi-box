@@ -314,7 +314,12 @@ test("AC-1/AC-2/AC-3：投递带 notify，任务睡在唯一 key 上且带 until
   // AC-3：sleeping 带 until（默认常量 2 小时）+ 睡在 SubmissionSettled 的 key 上。
   assert.equal(one.sleeping.until, FAKE_NOW + 2 * 60 * 60 * 1000, "until = now + 默认 2 小时上限");
   assert.deepEqual(one.sleeping.signals, [{ signal: "pi.submission-settled", key: "answered-11" }]);
-  assert.deepEqual(one.sleeping.checkpoint, { phase: "collect", key: "answered-11" }, "醒来后进入 collect 读信号");
+  // 票 #552：checkpoint 额外携带 deadline（等待上限时刻，hold 阶段沿用）。
+  assert.deepEqual(
+    one.sleeping.checkpoint,
+    { phase: "collect", key: "answered-11", deadline: FAKE_NOW + 2 * 60 * 60 * 1000 },
+    "醒来后进入 collect 读信号，deadline 存等待上限时刻",
+  );
 });
 
 test("AC-3：PI_BOX_REPORTER_TIMEOUT_MS 覆盖 until；非法值显式报错，不静默退默认", async () => {
