@@ -77,8 +77,11 @@ function envTokens(name, fallback) {
  *   重试改由 withProviderRetry 包装按 provider 配置执行；
  * - 自动压缩默认开启（票 #530，与上游一致）：durable 的阈值压缩与溢出恢复压缩都受这个开关控制，
  *   Agent 定义用 autoCompaction: false 显式关掉（会话级 enabled:false 会压过这个全局开关）。
- *   keepRecentTokens 决定手动压缩保留多少最近上下文（默认 8k，durable 默认是 20k）：
- *   用户主动点压缩多半是为了让请求体真的小下来，留 20k 等于白点。
+ * - keepRecentTokens（票 #547 口径）只是**兜底**：带 Agent 配置的会话在创建/同步时
+ *   已按「窗口 × keepRatio（默认 30%）」换算出会话级 keepRecentTokens 写进 AgentDoc.compaction
+ *   （票 #112），手动与自动压缩都用那一份；只有没有按 keepRatio 算出值的会话（旧会话、
+ *   模型窗口未知等）才落到这里的环境变量 PI_BOX_COMPACT_KEEP_TOKENS / 默认 8000。
+ *   它不是默认会话的实际保留量（durable 内置默认是 20k，这里显式覆盖成兜底值）。
  * - steeringMode 由偏好 steerBatchMode 驱动（票 #312）：每次使用时现读，
  *   /api/prefs 切换后下一次边界即生效，不需重启进程。followUpMode 不动，
  *   保持 durable 默认（AC-6）。
