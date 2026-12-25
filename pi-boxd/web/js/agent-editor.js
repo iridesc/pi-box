@@ -6,6 +6,7 @@ import { fetchMcpConfig } from "./mcp-drawer.js";
 import { appendMcpPicker } from "./mcp-picker.js";
 import { appendThinkingLevelSection } from "./model-source-form.js";
 import { refresh, render } from "./render-pipeline.js";
+import { selectField } from "./select-field.js";
 import { openSectionedModal } from "./sectioned-modal.js";
 import { agentModelScopeTip, agentParentInvalidHint, appendAgentCheckboxGroup, appendCompactionSection, appendToolGroups, appendUpstreamHeredityBox, createNewDirectAgentButton } from "./settings.js";
 import { agentsCache, el, state } from "./snapshot.js";
@@ -435,19 +436,15 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
   nameInput.type = "text";
   nameInput.placeholder = "Agent 名（支持中文、字母、数字、-、_）";
   nameInput.value = existing?.name ?? "";
-  const modelSelect = document.createElement("select");
+  const modelSelect = selectField({ options: [] });
   // 票 #308：settings 快照同时供思考等级下拉推导模型支持等级（复用同一次拉取）。
   const modelSettings = await populateAgentModelSelect(modelSelect, existing?.model ?? "");
 
   // 会话模式声明（票 #284 AC-8）：五选一下拉；未指定 = 空串 → 保存时落 null。
-  const sessionModeSelect = document.createElement("select");
-  for (const option of SESSION_MODE_OPTIONS) {
-    const opt = document.createElement("option");
-    opt.value = option.value;
-    opt.textContent = option.label;
-    sessionModeSelect.appendChild(opt);
-  }
-  sessionModeSelect.value = existing?.sessionMode ?? "";
+  const sessionModeSelect = selectField({
+    options: SESSION_MODE_OPTIONS.map((option) => ({ value: option.value, text: option.label })),
+    value: existing?.sessionMode ?? "",
+  });
 
   // 上级：只读展示（票 #35）。
   // 本期不支持在界面里移动 Agent —— 上级由入口决定，保存时不改变上级。

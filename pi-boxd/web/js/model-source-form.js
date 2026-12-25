@@ -1,6 +1,7 @@
 import { MASKED_API_KEY, cfgSettings, formRow } from "../app.js";
 import { helpTip } from "./help-tip.js";
 import { refresh } from "./render-pipeline.js";
+import { selectField, setSelectOptions } from "./select-field.js";
 import { reloadModelSettings } from "./settings.js";
 import { el } from "./snapshot.js";
 
@@ -89,6 +90,12 @@ function thinkingLevelSupport(settings, modelRef) {
   return { levels, defaultLevel: tableLevel };
 }
 
+/** 思考等级选项集的唯一构造实现（票 #566 AC-4：modelThinkingLevelRow 与
+ *  modelCapabilityEditor / appendThinkingLevelSection 共用，不再各自写循环）。 */
+function thinkingLevelOptions(levels) {
+  return levels.map((level) => ({ value: level, text: thinkingLevelOptionText(level) }));
+}
+
 /** 票 #308 AC-4/AC-5：Agent / 助理配置页的「思考等级」覆盖下拉。
  *  选项 = 跟随模型默认（当前：X）+ off + 该模型支持的其它等级；
  *  所选模型未设置时按 settings.currentModel 推断当前模型；
@@ -97,24 +104,16 @@ function thinkingLevelSupport(settings, modelRef) {
  *  （与模型下拉「保留当前值」同法：保存其它字段不静默抹掉已存值）。
  *  切换模型后回到跟随（覆盖等级对新模型不再成立）。 */
 export function appendThinkingLevelSection(container, { modelSelect, settings, saved }) {
-  const select = document.createElement("select");
-  select.className = "cfg-thinking-select";
+  const select = selectField({ options: [] });
   let current = THINKING_LEVEL_ALL.includes(saved) ? saved : "";
   const rebuild = () => {
     const ref = modelSelect.value || settings?.currentModel || null;
     const { levels, defaultLevel } = thinkingLevelSupport(settings, ref);
-    select.innerHTML = "";
-    const inherit = document.createElement("option");
-    inherit.value = "";
-    inherit.textContent = `跟随模型默认（当前：${defaultLevel ?? "off"}）`;
-    select.appendChild(inherit);
     if (current && !levels.includes(current)) levels.push(current);
-    for (const level of levels) {
-      const opt = document.createElement("option");
-      opt.value = level;
-      opt.textContent = thinkingLevelOptionText(level);
-      select.appendChild(opt);
-    }
+    setSelectOptions(select, [
+      { value: "", text: `跟随模型默认（当前：${defaultLevel ?? "off"}）` },
+      ...thinkingLevelOptions(levels),
+    ]);
     select.value = current;
   };
   modelSelect.onchange = () => { current = ""; rebuild(); };
@@ -239,23 +238,15 @@ function initModelThinkingLevels(source) {
 function modelThinkingLevelRow(modelId) {
   const row = el("div", "cfg-model-thinking-row");
   row.appendChild(el("label", "muted", "思考等级"));
-  const sel = el("select", "cfg-thinking-select");
-  const unset = document.createElement("option");
-  unset.value = "";
-  unset.textContent = "未设置";
-  sel.appendChild(unset);
   const saved = cfgModelThinkingLevels[modelId];
   const levels = THINKING_LEVEL_ALL.includes(saved) && !THINKING_LEVEL_BASE.includes(saved)
     ? [...THINKING_LEVEL_BASE, saved]
     : [...THINKING_LEVEL_BASE];
-  for (const level of levels) {
-    const opt = document.createElement("option");
-    opt.value = level;
-    opt.textContent = thinkingLevelOptionText(level);
-    sel.appendChild(opt);
-  }
-  sel.value = THINKING_LEVEL_ALL.includes(saved) ? saved : "";
-  sel.onchange = () => { cfgModelThinkingLevels[modelId] = sel.value; };
+  const sel = selectField({
+    options: [{ value: "", text: "未设置" }, ...thinkingLevelOptions(levels)],
+    value: THINKING_LEVEL_ALL.includes(saved) ? saved : "",
+    onChange: () => { cfgModelThinkingLevels[modelId] = sel.value; },
+  });
   row.appendChild(sel);
   return row;
 }
@@ -528,15 +519,11 @@ function modelCapabilityEditor(model) {
   let thinkingSel = null;
   const thinkingOptions = thinkingLevelEditorOptions(model);
   if (thinkingOptions.length > 0) {
-    thinkingSel = el("select", "cfg-thinking-select");
-    for (const level of thinkingOptions) {
-      const opt = document.createElement("option");
-      opt.value = level;
-      opt.textContent = thinkingLevelOptionText(level);
-      thinkingSel.appendChild(opt);
-    }
-    // 已存等级回填；未设置 / 集合外的值选中 off（写回时总有显式取值，AC-2）。
-    thinkingSel.value = THINKING_LEVEL_ALL.includes(model.thinkingLevel) ? model.thinkingLevel : "off";
+    thinkingSel = selectField({
+      options: thinkingLevelOptions(thinkingOptions),
+      // 已存等级回填；未设置 / 集合外的值选中 off（写回时总有显式取值，AC-2）。
+      value: THINKING_LEVEL_ALL.includes(model.thinkingLevel) ? model.thinkingLevel : "off",
+    });
     const tRow = el("label", "cfg-inline");
     tRow.appendChild(el("span", "muted", " 思考等级"));
     tRow.appendChild(thinkingSel);

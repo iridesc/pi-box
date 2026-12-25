@@ -2,6 +2,7 @@
 import { formRow, refresh, render, scheduleAssistantRoleLabel, selected, setMobilePanel, setSelected } from "../app.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { el, schedulesCache, state } from "./snapshot.js";
+import { selectField, setSelectOptions } from "./select-field.js";
 import { formatDateTime } from "./views.js";
 
 function timezoneLabel(value) {
@@ -172,17 +173,15 @@ async function openScheduleLog(project, schedule) {
   modal.appendChild(el("h3", "", `运行日志 · ${schedule.name}`));
 
   const runs = (scheduleRunsCache[project] ?? []).filter((item) => item.scheduleId === schedule.id).slice(0, 20);
-  const picker = document.createElement("select");
-  const latestOption = document.createElement("option");
-  latestOption.value = "";
-  latestOption.textContent = "最近一次运行（latest.log）";
-  picker.appendChild(latestOption);
-  for (const item of runs) {
-    const option = document.createElement("option");
-    option.value = item.id;
-    option.textContent = `${formatDateTime(item.triggeredAt)} · ${runStatusLabel(item) ?? item.status}`;
-    picker.appendChild(option);
-  }
+  const picker = selectField({
+    options: [
+      { value: "", text: "最近一次运行（latest.log）" },
+      ...runs.map((item) => ({
+        value: item.id,
+        text: `${formatDateTime(item.triggeredAt)} · ${runStatusLabel(item) ?? item.status}`,
+      })),
+    ],
+  });
   modal.appendChild(formRow("运行记录", picker));
 
   const meta = el("div", "muted schedule-log-meta", "加载中…");
@@ -240,29 +239,27 @@ export function openScheduleEditor(project, existing = null) {
   modal.appendChild(formRow("名称", name));
 
   const initialRule = existing?.rule ?? { type: "daily", time: "09:00" };
-  const frequency = document.createElement("select");
-  for (const [value, label] of [["interval", "每隔一段时间"], ["daily", "每天"], ["weekdays", "工作日"], ["weekly", "每周"], ["monthly", "每月"], ["once", "仅执行一次"]]) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    frequency.appendChild(option);
-  }
-  frequency.value = initialRule.type || "daily";
+  const frequency = selectField({
+    options: [
+      ["interval", "每隔一段时间"], ["daily", "每天"], ["weekdays", "工作日"],
+      ["weekly", "每周"], ["monthly", "每月"], ["once", "仅执行一次"],
+    ].map(([value, label]) => ({ value, text: label })),
+    value: initialRule.type || "daily",
+  });
   modal.appendChild(formRow("执行频率", frequency));
 
   const ruleFields = el("div", "schedule-rule-fields");
   modal.appendChild(ruleFields);
 
-  const timezone = document.createElement("select");
   const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
   const timezoneValues = [...new Set([existing?.timezone, browserTimezone, "Asia/Shanghai", "Asia/Tokyo", "Europe/London", "America/New_York", "UTC"].filter(Boolean))];
-  for (const value of timezoneValues) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = `${timezoneLabel(value)}（${value}${value === browserTimezone ? "，本地" : ""}）`;
-    timezone.appendChild(option);
-  }
-  timezone.value = existing?.timezone ?? browserTimezone;
+  const timezone = selectField({
+    options: timezoneValues.map((value) => ({
+      value,
+      text: `${timezoneLabel(value)}（${value}${value === browserTimezone ? "，本地" : ""}）`,
+    })),
+    value: existing?.timezone ?? browserTimezone,
+  });
   modal.appendChild(formRow("时区", timezone));
 
   let readRule = () => initialRule;
@@ -276,11 +273,11 @@ export function openScheduleEditor(project, existing = null) {
       every.type = "number";
       every.min = "1";
       every.value = initialRule.type === type ? String(initialRule.every ?? 30) : "30";
-      const unit = document.createElement("select");
-      for (const [value, label] of [["minute", "分钟"], ["hour", "小时"], ["day", "天"]]) {
-        const option = document.createElement("option"); option.value = value; option.textContent = label; unit.appendChild(option);
-      }
-      unit.value = initialRule.type === type ? initialRule.unit ?? "minute" : "minute";
+      const unit = selectField({
+        options: [["minute", "分钟"], ["hour", "小时"], ["day", "天"]].map(([value, label]) => ({ value, text: label })),
+        value: initialRule.type === type ? initialRule.unit ?? "minute" : "minute",
+        className: "ui-select-narrow",
+      });
       line.append(every, unit, el("span", "", "执行一次"));
       ruleFields.appendChild(line);
       readRule = () => ({ type, every: Number(every.value), unit: unit.value });
@@ -315,11 +312,10 @@ export function openScheduleEditor(project, existing = null) {
       return;
     }
     if (type === "monthly") {
-      const day = document.createElement("select");
-      for (let value = 1; value <= 28; value += 1) {
-        const option = document.createElement("option"); option.value = String(value); option.textContent = `${value} 日`; day.appendChild(option);
-      }
-      day.value = String(initialRule.type === type ? initialRule.day ?? 1 : 1);
+      const day = selectField({
+        options: Array.from({ length: 28 }, (_, i) => String(i + 1)).map((value) => ({ value, text: `${value} 日` })),
+        value: String(initialRule.type === type ? initialRule.day ?? 1 : 1),
+      });
       ruleFields.appendChild(formRow("每月", day));
       ruleFields.appendChild(formRow("执行时间", time));
       readRule = () => ({ type, day: Number(day.value), time: time.value });
@@ -336,20 +332,15 @@ export function openScheduleEditor(project, existing = null) {
   const hasLlm = Boolean(existing?.llm?.prompt);
   const initialKind = hasCommand && hasLlm ? "command+llm" : hasCommand ? "command" : "llm";
 
-  const kindSelect = document.createElement("select");
-  for (const [value, label, help] of [
-    ["command", "只执行命令（不调用模型）", "定时直接跑命令，不创建会话，不消耗 token。"],
-    ["llm", "只调用模型（LLM 任务）", "把提示词交给模型执行，会产生会话。"],
-    ["command+llm", "执行命令，再交给模型处理", "先跑命令，再把输出作为上下文交给模型出结论/报告。"],
-  ]) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    option.dataset.help = help;
-    kindSelect.appendChild(option);
-  }
-  kindSelect.className = "schedule-kind-select";
-  kindSelect.value = initialKind;
+  const kindSelect = selectField({
+    options: [
+      ["command", "只执行命令（不调用模型）", "定时直接跑命令，不创建会话，不消耗 token。"],
+      ["llm", "只调用模型（LLM 任务）", "把提示词交给模型执行，会产生会话。"],
+      ["command+llm", "执行命令，再交给模型处理", "先跑命令，再把输出作为上下文交给模型出结论/报告。"],
+    ].map(([value, label, help]) => ({ value, text: label, dataset: { help } })),
+    value: initialKind,
+    className: "schedule-kind-select",
+  });
   modal.appendChild(formRow("执行方式", kindSelect));
   const kindHelp = el("div", "muted schedule-session-help", "");
   modal.appendChild(kindHelp);
@@ -370,14 +361,11 @@ export function openScheduleEditor(project, existing = null) {
   timeout.min = "1";
   timeout.max = "86400";
   timeout.value = String(existing?.command?.timeoutSec ?? 900);
-  const concurrency = document.createElement("select");
-  for (const [value, label] of [["skip", "跳过本次"], ["queue", "允许并行"]]) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    concurrency.appendChild(option);
-  }
-  concurrency.value = existing?.command?.concurrency ?? "skip";
+  const concurrency = selectField({
+    options: [["skip", "跳过本次"], ["queue", "允许并行"]].map(([value, label]) => ({ value, text: label })),
+    value: existing?.command?.concurrency ?? "skip",
+    className: "ui-select-narrow",
+  });
   commandOptions.append(el("span", "", "超时"), timeout, el("span", "", "秒；同一任务重叠时"), concurrency);
   commandWrap.appendChild(commandOptions);
   commandWrap.appendChild(el("div", "muted", "输出写入项目 .pi/schedule-logs/，单次上限 20MB。环境变量沿用容器全局配置。"));
@@ -387,47 +375,36 @@ export function openScheduleEditor(project, existing = null) {
   const llmWrap = el("div", "schedule-section");
   llmWrap.appendChild(el("div", "form-label", "交给哪个角色执行"));
 
-  const agentSelect = document.createElement("select");
-  agentSelect.className = "schedule-agent-select";
-  const assistantOption = document.createElement("option");
-  assistantOption.value = "assistant";
-  // 票 #180 AC-5：助理项显示自定义名，同时保留「项目助理」身份提示（避免与同名 Agent 混淆）。
-  assistantOption.textContent = scheduleAssistantRoleLabel(project);
-  agentSelect.appendChild(assistantOption);
-  agentSelect.value = existing?.llm?.agent && existing.llm.agent !== "assistant" ? String(existing.llm.agent) : "assistant";
+  const agentOptions = () => [{
+    value: "assistant",
+    // 票 #180 AC-5：助理项显示自定义名，同时保留「项目助理」身份提示（避免与同名 Agent 混淆）。
+    text: scheduleAssistantRoleLabel(project),
+  }];
+  const agentValue = () => (existing?.llm?.agent && existing.llm.agent !== "assistant" ? String(existing.llm.agent) : "assistant");
+  const agentSelect = selectField({ options: agentOptions(), value: agentValue(), className: "schedule-agent-select" });
   llmWrap.appendChild(agentSelect);
   fetch(`/api/agents?project=${encodeURIComponent(project)}`)
     .then((response) => (response.ok ? response.json() : { agents: [] }))
     .then((data) => {
       // 定时任务只认助理的直属 Agent：嵌套 Agent 由它自己的上级去派（见 ADR-0001）。
-      for (const agent of (data.agents ?? []).filter((a) => a.parentPath === null)) {
-        const option = document.createElement("option");
-        option.value = `agent:${agent.name}`;
-        option.textContent = `${agent.name}（项目直属 Agent）`;
-        agentSelect.appendChild(option);
-      }
-      agentSelect.value = existing?.llm?.agent && existing.llm.agent !== "assistant" ? String(existing.llm.agent) : "assistant";
+      setSelectOptions(agentSelect, agentOptions().concat(
+        (data.agents ?? []).filter((a) => a.parentPath === null)
+          .map((agent) => ({ value: `agent:${agent.name}`, text: `${agent.name}（项目直属 Agent）` })),
+      ));
+      agentSelect.value = agentValue();
     })
     .catch(() => {});
 
-  const sessionMode = document.createElement("select");
-  for (const [value, label] of [["ephemeral", "每次新建会话（推荐）"], ["persistent", "沿用该角色的持久会话"]]) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    sessionMode.appendChild(option);
-  }
-  sessionMode.value = existing?.llm?.session ?? (existing?.sessionMode === "assistant" ? "persistent" : "ephemeral");
+  const sessionMode = selectField({
+    options: [["ephemeral", "每次新建会话（推荐）"], ["persistent", "沿用该角色的持久会话"]].map(([value, label]) => ({ value, text: label })),
+    value: existing?.llm?.session ?? (existing?.sessionMode === "assistant" ? "persistent" : "ephemeral"),
+  });
   llmWrap.appendChild(formRow("会话方式", sessionMode));
 
-  const onCommandFailure = document.createElement("select");
-  for (const [value, label] of [["run", "继续交给模型处理"], ["skip", "跳过 LLM 段"]]) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    onCommandFailure.appendChild(option);
-  }
-  onCommandFailure.value = existing?.llm?.onCommandFailure ?? "run";
+  const onCommandFailure = selectField({
+    options: [["run", "继续交给模型处理"], ["skip", "跳过 LLM 段"]].map(([value, label]) => ({ value, text: label })),
+    value: existing?.llm?.onCommandFailure ?? "run",
+  });
   llmWrap.appendChild(formRow("命令失败时", onCommandFailure));
 
   llmWrap.appendChild(el("div", "form-label", "提示词（可用 {{stdout}} / {{exitCode}} / {{logPath}} / {{durationMs}} 引用命令结果）"));

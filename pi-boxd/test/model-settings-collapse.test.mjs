@@ -70,6 +70,12 @@ class FakeNode {
     node.parentNode = null;
     return node;
   }
+  // 票 #566：selectField 的 setSelectOptions 用 replaceChildren 整体换选项。
+  replaceChildren(...nodes) {
+    for (const child of this.childNodes) child.parentNode = null;
+    this.childNodes = nodes;
+    for (const node of nodes) node.parentNode = this;
+  }
   /** 支持 "button" / ".cls" / "input, select" 三种写法；不匹配返回 null。 */
   closest(selector) {
     const parts = String(selector).split(",").map((s) => s.trim()).filter(Boolean);
@@ -136,6 +142,11 @@ function setup(state) {
     sliceFunction(frontend, "modelLimitRow"),
     sliceFunction(frontend, "modelThinkingLevelRow"),
     sliceFunction(frontend, "thinkingLevelOptionText"),
+    // 票 #566：思考等级选项构造收敛到 thinkingLevelOptions，下拉改走 selectField。
+    sliceFunction(frontend, "thinkingLevelOptions"),
+    sliceFunction(frontend, "optionNode"),
+    sliceFunction(frontend, "setSelectOptions"),
+    sliceFunction(frontend, "selectField"),
     sliceFunction(frontend, "thinkingLevelEditorOptions"),
     sliceFunction(frontend, "modelCapabilityEditor"),
     sliceFunction(frontend, "modelItemHead"),

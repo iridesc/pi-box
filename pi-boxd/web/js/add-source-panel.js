@@ -2,6 +2,7 @@ import { MASKED_API_KEY } from "../app.js";
 import { addModel, cfgApis, cfgCatalog, cfgCurrentSource, cfgModelsCatalog, cfgSources, fillModelCatalog, setCfgModelsCatalog, sourceById, sourceDisplayName } from "./model-source-form.js";
 import { refresh } from "./render-pipeline.js";
 import { reloadModelSettings, sourceFormPayload } from "./settings.js";
+import { selectField } from "./select-field.js";
 import { el } from "./snapshot.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
@@ -53,14 +54,10 @@ function renderAddSourcePanel() {
   modelInput.type = "text";
   modelInput.placeholder = "模型 ID（逗号分隔，如 qwen3-35b-a3b）";
   modelInput.className = "provider-add-input";
-  const apiSel = document.createElement("select");
-  apiSel.className = "provider-add-input";
-  for (const api of cfgApis) {
-    const o = document.createElement("option");
-    o.value = api;
-    o.textContent = api === "openai-completions" ? "OpenAI 兼容" : "Anthropic 兼容";
-    apiSel.appendChild(o);
-  }
+  const apiSel = selectField({
+    options: cfgApis.map((api) => ({ value: api, text: api === "openai-completions" ? "OpenAI 兼容" : "Anthropic 兼容" })),
+    className: "provider-add-input",
+  });
   panel.appendChild(idInput);
   panel.appendChild(nameInput);
   panel.appendChild(urlInput);
