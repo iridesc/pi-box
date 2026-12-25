@@ -25,7 +25,7 @@ import { LiveDoc } from "@earendil-works/pi-durable";
 import { ConversationMeta } from "./extension.mjs";
 import { scanAllConversations } from "./conversation-scan.mjs";
 import { listDegraded } from "./resilience.mjs";
-import { releaseScheduleLockForOccurrence } from "./schedule-log.mjs";
+import { releaseScheduleLockForOccurrence } from "./schedule-lock.mjs";
 
 /** 判定阈值默认值：running 槽位持续 30 分钟无任何进度输出即判异常（AC-1）。 */
 export const DEFAULT_STUCK_AFTER_MS = 30 * 60 * 1000;
@@ -216,7 +216,8 @@ export function scheduleLockTargetOf(meta) {
 /**
  * 释放某会话所属定时运行的调度锁（AC-4 恢复路径）：上一轮运行被 watchdog 判定
  * 异常并执行动作后，调度锁若仍被这一轮持有，后续 occurrence 会一直 skipped-running。
- * 按 occurrenceId 比对释放（releaseScheduleLockForOccurrence 只删同轮次的锁），
+ * 按 occurrenceId 比对释放（releaseScheduleLockForOccurrence 只删同轮次的锁，
+ * 票 #529 后锁住在 durable 文档 ScheduleStores.locks 字段），
  * 不影响其他轮次；锁本来就不存在时是空操作。
  */
 export async function releaseScheduleLockForConversation(harness, context, conversationId) {

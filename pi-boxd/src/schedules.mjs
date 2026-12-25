@@ -28,6 +28,8 @@ const MAX_COMMAND_TIMEOUT_SEC = 86_400;
 // 票 #528：schedules.json 已迁到 durable 文档 ScheduleStores（key = 项目名）。
 // 读-改-写放进同一个 commit（Session 提交线串行），原来的进程内串行锁
 // （withScheduleStoreLock / storeWriteChains，票 #46）随之删除。
+// 票 #529：运行锁也住在同一文档的 locks 字段（见 schedule-lock.mjs），
+// 本模块的 normalizeStore 透传该字段，各写回路径只改 schedules/runs 不碰它。
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -36,6 +38,7 @@ function normalizeStore(raw) {
     version: 1,
     schedules: Array.isArray(raw?.schedules) ? raw.schedules : [],
     runs: Array.isArray(raw?.runs) ? raw.runs : [],
+    locks: raw?.locks && typeof raw.locks === "object" ? raw.locks : {},
   };
 }
 

@@ -29,9 +29,8 @@ const { initProvider } = await import("../src/model.mjs");
 const { saveAssistantFile } = await import("../src/agents.mjs");
 const { finalizeRun, loadScheduleStore, triggerSchedule, upsertSchedule } = await import("../src/schedules.mjs");
 const { projectCwd } = await import("../src/paths.mjs");
-const { scheduleLogDir } = await import("../src/schedule-log.mjs");
 const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
-const { ScheduleStores, writeFamilyDoc } = await import("../src/config-docs.mjs");
+const { ScheduleStores, updateFamilyDoc, writeFamilyDoc } = await import("../src/config-docs.mjs");
 
 bindTestConfigDocs();
 
@@ -90,10 +89,11 @@ test("抢锁失败的 run 终态回写为 skipped-running；triggerSchedule 返�
       enabled: false, // 不让调度器自动触发，只手动 trigger
     });
 
-    // 模拟上一轮仍在运行：锁文件持有者 pid 存活 → 本次抢锁必失败（skip → skipped-running）。
-    const lockPath = join(scheduleLogDir(project, schedule.id), ".lock");
-    await mkdir(join(scheduleLogDir(project, schedule.id)), { recursive: true });
-    await writeFile(lockPath, `${process.pid} ${Date.now()} other-occurrence\n`, "utf-8");
+    // 模拟上一轮仍在运行：durable 文档里写入存活持有者（本进程 pid）的锁记录
+    // → 抢锁必失败（skip → skipped-running）。
+    await updateFamilyDoc(ScheduleStores, project, { version: 1, schedules: [], runs: [], locks: {} }, (draft) => {
+      draft.locks = { [schedule.id]: { occurrenceId: "other-occurrence", lockToken: `${process.pid} ${Date.now()} other-occurrence`, startedAt: new Date().toISOString() } };
+    });
 
     const run = await triggerSchedule(harness, context, project, schedule, { manual: true });
 
