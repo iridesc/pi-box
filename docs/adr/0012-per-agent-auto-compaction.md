@@ -1,5 +1,7 @@
 # 逐 Agent 自动压缩：定义上配「阈值 / 后台起点 / 保留比例」三个百分比，按模型窗口换算成 durable 的压缩策略
 
+> **修订注记（票 #530，来源 #537）**：本文档写作时的前提「全局 `settings.compaction.enabled = false`」**已被后续变更推翻**：#530 起自动压缩**默认开启**（全局 `enabled: true`，Agent 定义 `autoCompaction: false` 显式关闭）。「逐 Agent 配三个百分比、按模型窗口换算、管理台色彩对齐」等主体决策仍然有效；被取代的条款见文末「修订注记」。**原决策文本保留不删。**
+
 pi-box 现在全局关掉了 `pi-durable` 的自动压缩（`settings.compaction.enabled = false`），只用页面上的「压缩上下文」手动按钮。本决策把自动压缩做成**逐 Agent 定义可配**：Agent 定义（含项目助理）的 frontmatter 上声明是否自动压缩、压缩阈值、后台压缩起点与压缩保留比例三个**百分比**；运行期按该会话当前模型的 `contextWindow` 换算成 durable 的 `reserveTokens` / `backgroundTokens` / `keepRecentTokens` 写进会话配置（per-conversation compaction）。管理台的上下文占用色彩与该配置对齐：黄 = 后台压缩起点，红 = 已尝试压缩仍高或压缩失败。
 
 （编号：按 docs/adr/ 现有最大编号顺延，本决策取 0012。论证依据：spec #109 的 Implementation Decisions，实现落在下列 ticket。）
@@ -13,7 +15,7 @@ pi-box 现在全局关掉了 `pi-durable` 的自动压缩（`settings.compaction
 
 ## 决策
 
-- **自动压缩按 Agent 定义逐 agent 配置**：在 Agent 定义（以及项目助理定义）的 frontmatter 上声明；未声明时行为不变（禁用，沿用 harness 全局 `enabled: false`）。一个定义上的配置约束以它创建的会话（助理会话、派发出来的子会话、定时任务会话、手动会话）。
+- **自动压缩按 Agent 定义逐 agent 配置**：在 Agent 定义（以及项目助理定义）的 frontmatter 上声明；未声明时行为不变（禁用，沿用 harness 全局 `enabled: false`；**此括注已随票 #530 推翻，现行默认开启，见文末修订注记**）。一个定义上的配置约束以它创建的会话（助理会话、派发出来的子会话、定时任务会话、手动会话）。
 - **配三个百分比，不配绝对 token**：
   - **压缩阈值**（默认 90%）：用到窗口的这个比例就触发**阻塞压缩**（这一轮压完才发请求）。
   - **后台压缩起点**（默认 80%）：到窗口的这个比例就先起**后台压缩**（不挡当前请求）。
@@ -24,7 +26,7 @@ pi-box 现在全局关掉了 `pi-durable` 的自动压缩（`settings.compaction
   - `keepRecentTokens = round(W × 保留比例)`
   - 配置存的是百分比，换算发生在会话 `configure` 时；模型变化时按新模型的窗口重算。
 - **保留比例按「窗口」而不是按「reserveTokens」**：按窗口，128k 窗口留 3.84 万而不是 3.84 千，持久会话不会因压缩而失忆（3.84 千只有两三轮对话）。
-- **全局 `settings.compaction.enabled = false` 保持不动**：只在 per-conversation 层覆盖为 `enabled: true`；未配置的会话行为与今天完全一致（不自动压缩）。
+- **全局 `settings.compaction.enabled = false` 保持不动**（**superseded，票 #530 推翻，见文末修订注记**）：只在 per-conversation 层覆盖为 `enabled: true`；未配置的会话行为与今天完全一致（不自动压缩）。
 - **打开自动压缩也就打开了「溢出压缩」**：`enabled: true` 同时启用阈值压缩与溢出恢复压缩（durable 同一个开关）。这是接受的行为：溢出时不再直接报错，而是先压缩再继续。
 - **管理台色彩语义与压缩配置对齐**：上下文占用的黄/红不再硬编码 80%/95%，而是由该会话的压缩配置算出——**黄 = 后台压缩起点**（默认 80%），**红 = 已过阻塞阈值（默认 90%）或压缩失败**。手动「压缩上下文」按钮仍在，提示改由「压缩失败 / 压后仍高」触发。
 - **配置在 UI 上可编辑**：Agent / 项目助理配置里给出自动压缩开关与这三个百分比输入（默认 90 / 80 / 30），保存到定义文件；前端保存不得丢这些字段（未改动时原样保留）。
@@ -48,3 +50,15 @@ pi-box 现在全局关掉了 `pi-durable` 的自动压缩（`settings.compaction
 - 定时任务与持有会话的压缩配置归属：定时任务会话（持久或一次性）与子会话都按其 Agent 定义的配置
 - 自动压缩的历史改写（摘要条目）不再「不出现」；原始记录仍保留在页面历史里（durable 的 AppCompactionEntry 语义不变）
 - 不改 durable 本身；不改会话模式（ADR 0008）与遗传提示词（ADR 0011）的语义
+
+## 修订注记（票 #530：全局默认开启自动压缩）
+
+#530（来源 #537 验证 follow-up）把「自动压缩全局关闭、逐 agent 显式打开」翻转为「**默认开启、`autoCompaction: false` 显式关闭**」：harness `settings.compaction.enabled` 改为 `true`（与上游 durable 一致）；Agent 定义未声明压缩字段时按默认开启（阈值/后台起点/保留比例取默认 90 / 80 / 30）；显式 `autoCompaction: false` 的会话写入会话级 `enabled: false`，压过全局开关（票 #530 AC-4）。
+
+本注记取代的条款（原决策文本保留不删，仅供追溯）：
+
+- 决策中「**全局 `settings.compaction.enabled = false` 保持不动**」及其推导「未配置的会话不自动压缩」：**口径反转**。#530 起全局开关为 `enabled: true`，未显式关闭的会话默认自动压缩。
+- 备选方案（否决记录）中「**全局默认开启自动压缩：否决**」：该否决**已被 #530 推翻**，现行立场即「默认开启」。
+- 影响中「全局 `settings.compaction.enabled` 仍为 false；per-conversation 覆盖为 true 生效」：已陈旧，现行是全局默认 `true`、per-conversation 显式 `false` 关断。
+
+仍有效的条款：三个百分比按模型窗口换算成 durable 字段的算法、保留比例按「窗口」而非 `reserveTokens`、管理台黄/红色彩由压缩配置算出、配置在 UI 可编辑——这些不依赖全局开关默认值的决策在 #530 后原样保留。
