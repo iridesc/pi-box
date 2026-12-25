@@ -247,7 +247,8 @@ export async function resolveScheduleRole(project, agentRef) {
     const assistant = await loadAssistant(project);
     const agents = await listAgents(project);
     const assistantModel = resolveAgentModel(assistant.model);
-    // 票 #112 AC-1：定时任务会话的压缩配置按助理定义 + 目标模型窗口换算（未启用 → null，不写）。
+    // 票 #112 AC-1：定时任务会话的压缩配置按助理定义 + 目标模型窗口换算
+    // （未声明 = 默认开启照常换算；仅模型窗口未知时返回 null → 不写，票 #530/#545）。
     const assistantCompaction = compactionForModel(assistant, assistantModel);
     // 票 #307：定时任务角色会话写入解析后的思考等级。
     const assistantThinkingLevel = await resolveThinkingLevel(assistant, assistantModel);
