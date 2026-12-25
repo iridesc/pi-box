@@ -23,6 +23,7 @@ import { setConversationMeta } from "./conversation-meta.mjs";
 import { listSchedules } from "./schedules.mjs";
 import { listGroups, listReports, readReport } from "./reports.mjs";
 import { buildConversationSubtree, buildConversationTrees } from "./conversation-tree.mjs";
+import { createProjectDir, listDirectory, readFilePreview, renameProjectPath } from "./files.mjs";
 
 // 协议版本协商：客户端版本在支持列表内就原样回显，否则回最新支持版本。
 const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -36,10 +37,14 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 
-// ---------- 工具定义（AC-6：只含这 10 个，无文件读写/改配/删除类） ----------
+// ---------- 工具定义（AC-6：只含这 14 个，无写文件内容/改配/删除类） ----------
 //
 // 票 #557：新增 3 个会话树工具（spec #555）。权限面：它们只挂在本 /mcp 服务端，
 // 不额外接入模型可见工具列表（不改 tool-catalog / subagent）。
+//
+// 票 #589：新增 4 个文件领域工具（list_files / read_file / mkdir / rename_file）。
+// 全部复用 files.mjs 的既有校验（路径越界 / 受保护目录 / 项目存在性），不自造路径规则；
+// 仍不含写文件内容（write_file 未做）、删除、上传、下载。
 //
 // 单一事实来源：外部 /mcp 端点与内部进程内直连（票 #506）共用这份定义，
 // 内外不会出现「两套工具」的漂移（#506 AC-6）。
@@ -157,6 +162,59 @@ export const PI_BOX_MCP_TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "list_files",
+    description: "列出项目内某目录下的条目（name/path/type/link/size/mtime/birthtime），条目超过 LIST_MAX_ENTRIES 时带 truncated 标记。路径为项目内相对路径，缺省列项目根目录。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名" },
+        path: { type: "string", description: "项目内相对路径；缺省为项目根目录" },
+      },
+      required: ["project"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "read_file",
+    description: "读取项目内文件的文本预览（前 1MB，kind=text 时含 content/previewBytes/truncated/language）。二进制/媒体文件返回对应 kind 与 mime，不返回文本内容。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名" },
+        path: { type: "string", description: "项目内相对文件路径" },
+      },
+      required: ["project", "path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mkdir",
+    description: "在项目内新建目录（不支持递归创建，上级目录必须已存在）。受保护目录（.git/.pi/.pi-box 开头）不允许创建。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名" },
+        path: { type: "string", description: "要创建的目录的项目内相对路径" },
+      },
+      required: ["project", "path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rename_file",
+    description: "同目录内重命名项目内的文件/目录（不跨目录移动）。受保护目录（.git/.pi/.pi-box 开头）不允许改名；同名已存在时报错。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名" },
+        path: { type: "string", description: "现有文件/目录的项目内相对路径" },
+        name: { type: "string", description: "新文件名（仅 basename，不含路径）" },
+      },
+      required: ["project", "path", "name"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 const TOOL_BY_NAME = new Map(PI_BOX_MCP_TOOL_DEFINITIONS.map((tool) => [tool.name, tool]));
@@ -252,6 +310,25 @@ export function createPiBoxToolCallers({ harness, context }) {
       const tree = await buildConversationSubtree(harness, id);
       if (tree === null) throw new Error(`会话不存在：${id}`);
       return { tree };
+    },
+    // ── 文件领域（票 #589）：全部走 files.mjs 既有实现，越界 / 受保护目录 /
+    // 项目存在性校验由其内部完成；fileError 的可读文案经 executePiBoxTool 变 isError。
+    async list_files(args) {
+      const path = typeof args.path === "string" ? args.path : "";
+      return listDirectory(requireString(args, "project"), path);
+    },
+    async read_file(args) {
+      return readFilePreview(requireString(args, "project"), requireString(args, "path"));
+    },
+    async mkdir(args) {
+      return createProjectDir(requireString(args, "project"), requireString(args, "path"));
+    },
+    async rename_file(args) {
+      return renameProjectPath(
+        requireString(args, "project"),
+        requireString(args, "path"),
+        requireString(args, "name"),
+      );
     },
     async abort_conversation(args) {
       const id = requireId(args);

@@ -36,7 +36,7 @@ Agent，会话、定时任务与配置在容器重启后原样恢复，不依赖
 - 作为 MCP 客户端：任意 stdio / Streamable HTTP MCP server 按 server 接入，`mcps` / `mcpTools` 按角色收窄，server 级 / per-tool 级输出上限，连不上可见且自愈；
 - 作为 MCP 服务端：`/mcp` 端点（Streamable HTTP）+「🔑 MCP Token」管理（明文只出现一次、只存 sha256），调用审计落 `mcp-audit.log`；
 - 自己的 Agent 可进程内直连自己的 MCP（`url: "internal://pi-box"`，不握手不校验 token）；
-- 平台自己也能通过 MCP 被管理：列项目、列会话 / 读会话、发消息、列定时任务、列报告 / 读报告、活跃会话树、会话树、终止会话——共 10 个工具。
+- 平台自己也能通过 MCP 被管理：列项目、列会话 / 读会话、发消息、列定时任务、列报告 / 读报告、活跃会话树、会话树、终止会话、浏览项目文件（列目录 / 读预览 / 建目录 / 改名）——共 14 个工具。
 
 **模型与上下文**
 

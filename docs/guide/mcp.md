@@ -65,9 +65,9 @@ pi-box 自己的 Agent 要用这套工具时，不走 HTTP——在 `mcp.json` �
 - 在助理 / Agent 的 frontmatter 里写 `mcps: [<server 名>]` 启用；再用 `mcpTools` 收窄（某个 server 的工具有出现在 `mcpTools` 里就只给列出的，没出现就给该 server 的全部工具）。
 - 内外工具集合同源：外部 `/mcp` 端点与内部直连用的是同一份 `PI_BOX_MCP_TOOL_DEFINITIONS`，不存在「两套工具」的漂移。内部调用的审计同样写 `DATA_DIR/mcp-audit.log`，caller 记调用会话的 Agent 路径。
 
-### 工具清单（10 个）
+### 工具清单（14 个）
 
-内外两条路径都是这 10 个，不多不少：
+内外两条路径都是这 14 个，不多不少：
 
 | 工具 | 作用 | 参数 |
 |---|---|---|
@@ -81,5 +81,9 @@ pi-box 自己的 Agent 要用这套工具时，不走 HTTP——在 `mcp.json` �
 | `list_alive_conversation_trees` | 列出全局活跃会话树森林 | 无 |
 | `show_conversation_tree` | 以一个会话为根返回其下完整子树 | `conversationId` |
 | `abort_conversation` | 递归终止一个会话的整棵子树（叶→根，已 idle 的幂等 no-op） | `conversationId` |
+| `list_files` | 列出项目内某目录下的条目（与 `GET /api/files/list` 同口径，带 `truncated` 标记） | `project`、`path?` |
+| `read_file` | 读取文件文本预览（与 `GET /api/files/read` 同口径；二进制/媒体不返回文本） | `project`、`path` |
+| `mkdir` | 在项目内新建目录（上级须已存在；受保护目录不可写） | `project`、`path` |
+| `rename_file` | 同目录内改名（受保护目录不可改） | `project`、`path`、`name` |
 
-**不含**文件读写、设置 / 模型改配、删除类能力：这套工具只覆盖「看项目与会话、发消息、看定时任务与报告、看会话树、中止会话树」。需要改配置、读写文件、删数据的能力不在 `/mcp` 暴露面上。
+**不含**写文件内容（`write_file` 未做）、设置 / 模型改配、删除 / 上传 / 下载类能力：这套工具只覆盖「看项目与会话、发消息、看定时任务与报告、看会话树、中止会话树、浏览项目文件（列目录 / 读预览 / 建目录 / 改名）」。需要写文件内容、改配置、删数据的能力不在 `/mcp` 暴露面上。
