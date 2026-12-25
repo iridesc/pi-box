@@ -76,8 +76,10 @@ function speakerOf(context) {
   return "assistant";
 }
 
+// 队列容量注（票 #525）：onYield 钩子会把「已派发」回执打回继续干（每份回执最多 3 次 continue），
+// 助理/lead 每次派发都比以前多几轮模型请求；放宽的是队列容量，不是断言语义。
 faux.appendResponses(
-  Array(20).fill((context) => {
+  Array(60).fill((context) => {
     const who = speakerOf(context);
     if (!captured[who]) {
       const system = context.messages.find((m) => m.role === "system");

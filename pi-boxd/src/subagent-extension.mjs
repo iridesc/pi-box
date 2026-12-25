@@ -7,7 +7,7 @@
 // 层级纪律：每个会话通过 ConversationMeta.agentPath 知道自己是谁；
 //   只能派发到自己的直属 Agent（assertDirectChild），答案经 Reporter 逐级回流。
 import { bool, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
-import { AssistantEntry, LiveDoc, SubmissionSettled, configure, defineDoc, defineExtension, defineTask, defineTool, section } from "@earendil-works/pi-durable";
+import { AssistantEntry, GenerationTask, LiveDoc, SubmissionSettled, configure, defineDoc, defineExtension, defineTask, defineTool, hook, section } from "@earendil-works/pi-durable";
 import {
   answerText,
   forcedSessionModeBase,
@@ -525,6 +525,62 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
   });
 }
 
+// ─── onYield：「半成品答复不算最终结果」（票 #525） ───
+//
+// 根因（选品官场景）：子会话一轮只答「已派给下游、等回流」，这个回执就被当作最终答复，
+// SubmissionSettled 当场兑现 → 上层 Reporter 拿着回执结算；之后真正干完的结果再无通道回上层。
+// 修法：onYield 钩子把回执打回继续干（run 的 inputs 保持 open，wait() 不半成品兑现），
+// 只有「成立」的回答（下游已回流、会话给出结论）才兑现 SubmissionSettled。
+
+/** continue 文案的起始标记。钩子靠它数本 run 已 continue 的次数（AC-5 上限），是稳定协议，不要改字面。 */
+export const ONYIELD_CONTINUE_MARKER = "[pibox:onyield]";
+
+/** AC-5：同一 run 连续 continue 的次数上限。上游规则「an onYield continuation starts it over」会重置
+ *  turns，循环必须由扩展自己封顶：达到上限就放行，让当前回答成立（避免派发-等待死循环）。 */
+export const MAX_ONYIELD_CONTINUES = 3;
+
+/**
+ * AC-2「半成品答复」口径（可判定、可测），两条同时满足才判半成品：
+ * 1. 本会话当前 run（LiveDoc.run.first 起的条目段）里调用过 subagent 工具且 action 为 spawn 或 send；
+ * 2. 本会话名下存在仍未回流的下游 reporter——Subagents.reporters 非空即成立：ReporterTask 只在
+ *    report / abort 阶段删除自己的注册，非空 = 还有下游答案没回流到本会话。
+ * 不判半成品的两种放行（都不拦截，AC-4）：run 缺失或没有 first（防御，老数据）；本 run 没派发过。
+ * AC-5 封顶：本 run 已 continue 满 MAX_ONYIELD_CONTINUES 次 → 不再判半成品，让回答成立。
+ */
+export async function halfBakedDispatchAnswer(api, context) {
+  const live = await api.snapshot(LiveDoc, api.conversationId, context);
+  const first = live?.run?.first;
+  if (first === undefined) return false;
+  // 先查活跃下游（一次 snapshot，最便宜）：没有未回流的 reporter 就绝不是半成品。
+  const subagents = await api.snapshot(Subagents, api.conversationId, context);
+  if (Object.keys(subagents?.reporters ?? {}).length === 0) return false;
+  // 扫本 run 的条目段：是否派发过 + 已 continue 几次。continue 上限一到即可停扫。
+  let dispatched = false;
+  let continues = 0;
+  let cursor;
+  do {
+    const page = await api.entries({ minEntryId: first, order: "ascending" }, 500, cursor, context);
+    for (const entry of page.items) {
+      if (entry.kind === "pi.assistant") {
+        for (const message of entry.model ?? []) {
+          if (!Array.isArray(message?.content)) continue;
+          for (const item of message.content) {
+            const action = item?.type === "toolCall" && item.name === "subagent" ? item.arguments?.action : undefined;
+            if (action === "spawn" || action === "send") dispatched = true;
+          }
+        }
+      } else if (entry.kind === "pi.user") {
+        for (const message of entry.model ?? []) {
+          if (typeof message?.content === "string" && message.content.startsWith(ONYIELD_CONTINUE_MARKER)) continues += 1;
+        }
+      }
+    }
+    cursor = page.next;
+  } while (cursor !== undefined && !(dispatched && continues >= MAX_ONYIELD_CONTINUES));
+  if (!dispatched) return false;
+  return continues < MAX_ONYIELD_CONTINUES;
+}
+
 /** 直属 Agent 名单（名字 + 会话模式声明摘要 + 一句话说明），与服务端授权同一事实来源。
  *  票 #284（AC-6）：每条带该 Agent 的会话模式声明摘要（未指定也渲染）。 */
 function describeChildren(children) {
@@ -555,6 +611,18 @@ export function createSubagentExtension(getPiBoxExtension = () => null) {
     name: "pi-box-subagent",
     tools: [tool],
     tasks: [AnchorTask, ReporterTask],
+    // 票 #525 AC-1/AC-3：onYield 钩子挂在派发扩展上（不是 pi-box 主扩展）——Agent 会话创建时
+    // 只 remove 主扩展，派发扩展对子会话可见，钩子因此对所有会派发的会话生效。
+    hooks: [hook(GenerationTask, {
+      onYield: async (_answer, api, context) => {
+        if (!(await halfBakedDispatchAnswer(api, context))) return undefined;
+        return {
+          kind: "continue",
+          continue: `${ONYIELD_CONTINUE_MARKER} 你刚才的回答只是「已派发」回执：你的下游还在跑，这次回答不算最终结果，wait() 不会兑现。` +
+            "不要重复派发；等下游回流到达后再补齐最终结论。若下游确实仍在运行，简短说明当前进度即可，回流后会自动继续。",
+        };
+      },
+    })],
     sections: [section("agent-hierarchy", async (input, context) => {
       const meta = await input.read.snapshot(ConversationMeta, input.conversationId, context);
       // 助理的提示词已由 assistantInstructions 注入直属 Agent 名单；
