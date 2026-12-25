@@ -42,6 +42,8 @@ const { isPublicReportRequest } = await import("../src/report-pages.mjs");
 const EXPECTED_TOOL_NAMES = [
   "list_projects", "list_conversations", "get_conversation", "send_message",
   "list_schedules", "list_reports", "read_report",
+  // 票 #557：会话树 3 工具（内外同源，内部清单随共享定义增长）。
+  "list_alive_conversation_trees", "show_conversation_tree", "abort_conversation",
 ];
 const EXPECTED_TOOL_IDS = EXPECTED_TOOL_NAMES.map((name) => `mcp__pibox__${name}`);
 
@@ -98,7 +100,7 @@ test("AC-3: 内部 server 出现在 MCP 工具目录里，可被勾选", () => {
 // ---------- AC-4：mcps / mcpTools 收窄复用既有模型 ----------
 
 test("AC-4: 勾整组给全部；mcpTools 收窄只给勾选的；没勾的一律没有", () => {
-  // 勾整组（mcps 列出、mcpTools 空）→ 该 server 全部 7 个工具；
+  // 勾整组（mcps 列出、mcpTools 空）→ 该 server 全部 10 个工具（含 #557 会话树 3 个）；
   // 附带 codemode 是既有机制（codemode 暴露的 MCP 工具需要 codemode 支撑工具，resolveAgentTools 追加）。
   assert.deepEqual(resolveAgentTools([], ["pibox"], null).map((tool) => tool.name),
     [...EXPECTED_TOOL_IDS, "codemode"]);
@@ -168,7 +170,7 @@ test("AC-2/AC-5: 内部 server 直连注入，不建客户端与传输层，也�
   assert.equal(entry.server, "pibox");
   assert.equal(entry.connected, true);
   assert.equal(entry.error, null);
-  // 7 个工具，名字沿用既有 mcp__<server>__<tool> 约定。
+  // 10 个工具，名字沿用既有 mcp__<server>__<tool> 约定。
   assert.deepEqual(entry.tools.map((tool) => tool.name), EXPECTED_TOOL_IDS);
   // 内部路径全程不经过 token 校验（不读 token 文件、不走 HTTP 认证）：
   // transportFor/createClient 一旦被调用会直接报错，而连接照样成功（AC-5）。
