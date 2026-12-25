@@ -605,7 +605,8 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
 }
 .toggle-switch[aria-checked="true"] { background: rgba(46, 160, 67, .18); border-color: rgba(46, 160, 67, .55); }
 .toggle-switch[aria-checked="true"]::after { margin-left: 16px; background: #7ee787; }
-.toggle-switch:disabled { opacity: .5; cursor: default; }
+/* 开关是 button，禁用态由 #567 的全局 button:disabled 规则统一覆盖，
+   不再单独写按控件的禁用补丁。 */
 /* 开关统一落位行最右端（票 #565 AC-2）。 */
 .form-row > .toggle-switch,
 .schedule-card-title .toggle-switch,
