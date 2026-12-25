@@ -22,6 +22,7 @@ import { loadConversationDetail } from "./conversation-detail-read.mjs";
 import { setConversationMeta } from "./conversation-meta.mjs";
 import { listSchedules } from "./schedules.mjs";
 import { listGroups, listReports, readReport } from "./reports.mjs";
+import { buildConversationSubtree, buildConversationTrees } from "./conversation-tree.mjs";
 
 // 协议版本协商：客户端版本在支持列表内就原样回显，否则回最新支持版本。
 const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -35,7 +36,10 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 
-// ---------- 工具定义（AC-6：只含这 7 个，无文件读写/改配/删除类） ----------
+// ---------- 工具定义（AC-6：只含这 10 个，无文件读写/改配/删除类） ----------
+//
+// 票 #557：新增 3 个会话树工具（spec #555）。权限面：它们只挂在本 /mcp 服务端，
+// 不额外接入模型可见工具列表（不改 tool-catalog / subagent）。
 //
 // 单一事实来源：外部 /mcp 端点与内部进程内直连（票 #506）共用这份定义，
 // 内外不会出现「两套工具」的漂移（#506 AC-6）。
@@ -121,6 +125,35 @@ export const PI_BOX_MCP_TOOL_DEFINITIONS = [
         stamp: { type: "string", description: "报告时间戳（列表条目里的 stamp）" },
       },
       required: ["project", "slug", "stamp"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_alive_conversation_trees",
+    description: "列出全局活跃会话树森林（种子驱动：非 idle ∪ 最近窗口内有更新；含父链与子孙补全）。查询类结果可能滞后至多 10 秒（缓存）；abort_conversation 为实时计算。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "show_conversation_tree",
+    description: "以一个会话为根返回其下完整子树（所有会话，含 idle/已结束的）。查询类结果可能滞后至多 10 秒（缓存）；abort_conversation 为实时计算。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        conversationId: { type: ["integer", "string"], description: "根会话 id" },
+      },
+      required: ["conversationId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "abort_conversation",
+    description: "递归终止一个会话的整棵子树：实时构建子树（不吃 10 秒缓存），后序（叶→根）逐个中止，已 idle 会话幂等 no-op。返回 { aborted, failed }。查询类结果可能滞后至多 10 秒（缓存）；abort_conversation 为实时计算。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        conversationId: { type: ["integer", "string"], description: "根会话 id" },
+      },
+      required: ["conversationId"],
       additionalProperties: false,
     },
   },
@@ -210,6 +243,43 @@ export function createPiBoxToolCallers({ harness, context }) {
         requireString(args, "slug"),
         requireString(args, "stamp"),
       );
+    },
+    async list_alive_conversation_trees() {
+      return { trees: await buildConversationTrees(harness) };
+    },
+    async show_conversation_tree(args) {
+      const id = requireId(args);
+      const tree = await buildConversationSubtree(harness, id);
+      if (tree === null) throw new Error(`会话不存在：${id}`);
+      return { tree };
+    },
+    async abort_conversation(args) {
+      const id = requireId(args);
+      // 实时语义（spec #555）：fresh 强制重建子树、不读不写缓存，
+      // 免得漏掉刚 spawn、还没进缓存的子会话。
+      const tree = await buildConversationSubtree(harness, id, { fresh: true });
+      if (tree === null) throw new Error(`会话不存在：${id}`);
+      const aborted = [];
+      const failed = [];
+      /** 后序递归（叶→根）：先终止全部子孙，再终止自己；无子节点时即中止自己。 */
+      async function abortSubtree(node) {
+        for (const child of node.children) await abortSubtree(child);
+        // 已 idle：幂等 no-op（与「中止成功」等价，不调 abort）。
+        if (node.status === "idle") {
+          aborted.push(node.id);
+          return;
+        }
+        try {
+          const conversation = await harness.conversation(node.id, context);
+          if (!conversation) throw new Error("会话不存在");
+          await conversation.abort(context, { background: true });
+          aborted.push(node.id);
+        } catch (error) {
+          failed.push({ id: node.id, error: String(error?.message ?? error) });
+        }
+      }
+      await abortSubtree(tree);
+      return { aborted, failed };
     },
   };
 }

@@ -1,6 +1,6 @@
 // 票 #504：/mcp Streamable HTTP 端点（真实 durable harness + buildExtraRoutes 起真 HTTP 服务，不打桩）。
 // 覆盖 AC-1（JSON-RPC + session）、AC-2（豁免 cookie 认证）、AC-3（401 形态、无 WWW-Authenticate）、
-// AC-4（仅 cookie 不构成 MCP 授权）、AC-6（工具清单只含 7 个）、AC-7（工具真实完成操作）、
+// AC-4（仅 cookie 不构成 MCP 授权）、AC-6（工具清单只含 10 个）、AC-7（工具真实完成操作）、
 // AC-8（GET → 405、DELETE 清理 session）。
 // 隔离纪律：helpers/isolated-env.mjs 在任何动态 import ../src/* 之前隔离 env。
 import test from "node:test";
@@ -174,18 +174,21 @@ test("AC-2: /mcp 豁免 cookie 认证 —— 有效 Bearer 无 cookie 也能通�
 const PROJECT = "mcp-demo";
 const projectDir = join(process.env.PI_BOX_PROJECTS_DIR, PROJECT);
 
-test("AC-6: tools/list 只含 7 个既定工具", async () => {
+test("AC-6: tools/list 只含 10 个既定工具（含 #557 的 3 个会话树工具）", async () => {
   const res = await rpc({ jsonrpc: "2.0", id: 10, method: "tools/list" }, { sessionId });
   assert.equal(res.status, 200);
   const names = res.data.result.tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
+    "abort_conversation",
     "get_conversation",
+    "list_alive_conversation_trees",
     "list_conversations",
     "list_projects",
     "list_reports",
     "list_schedules",
     "read_report",
     "send_message",
+    "show_conversation_tree",
   ]);
   for (const tool of res.data.result.tools) {
     assert.ok(tool.description, `${tool.name} 应有 description`);
