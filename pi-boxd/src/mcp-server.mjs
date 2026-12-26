@@ -47,6 +47,7 @@ import { renameAgentReferences, syncAfterConfigChange } from "./harness.mjs";
 import { META_PROJECT } from "./paths.mjs";
 import { getSettingsSummary, getSystemInfo, saveSettingsSource } from "./settings-system-tools.mjs";
 import { resolveSkills } from "./skills.mjs";
+import { createProject, renameConversationTitle, renameProject } from "./project-mutations.mjs";
 
 // 协议版本协商：客户端版本在支持列表内就原样回显，否则回最新支持版本。
 const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -80,6 +81,11 @@ const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url
 // get_settings 脱敏（只回 hasKey/keyFromEnv），任何工具不输出 MCP token。
 // 不做 MCP token 管理、/api/settings/test|default|delete（票 #591 范围外）。
 //
+// 票 #593：新增 create_project / rename_project / rename_conversation 三个写操作工具
+// （链路上提到 project-mutations.mjs，与 /api/projects*、/api/conversation/rename 同一条实现）；
+// list_conversations 增加 actorType / agentPath 过滤参数（直通 queryConversationSummaries）。
+// 仍不含任何删除 / 物理销毁入口（AC-6）。
+//
 // 单一事实来源：外部 /mcp 端点与内部进程内直连（票 #506）共用这份定义，
 // 内外不会出现「两套工具」的漂移（#506 AC-6）。
 
@@ -91,11 +97,13 @@ export const PI_BOX_MCP_TOOL_DEFINITIONS = [
   },
   {
     name: "list_conversations",
-    description: "列出会话摘要（可按项目过滤，游标分页）。返回 { conversations, nextCursor, total }。",
+    description: "列出会话摘要（可按项目 / 角色过滤，游标分页）。返回 { conversations, nextCursor, total }。",
     inputSchema: {
       type: "object",
       properties: {
         project: { type: "string", description: "项目名；缺省列出全部项目的会话" },
+        actorType: { type: "string", enum: ["assistant", "agent"], description: "会话角色类型过滤；缺省不过滤" },
+        agentPath: { type: "string", description: "只返回该 Agent 的会话（Agent 路径）；缺省不过滤" },
         cursor: { type: "string", description: "上一页返回的 nextCursor" },
         limit: { type: "integer", minimum: 1, maximum: 500 },
       },
@@ -366,6 +374,44 @@ export const PI_BOX_MCP_TOOL_DEFINITIONS = [
     description: "读取系统运行时信息（container/paths/providers 的 configured 布尔，与 GET /api/system 同口径），不含任何凭据。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
+  {
+    name: "create_project",
+    description: "新建项目：建目录 + 主会话 + 元数据（与页面 POST /api/projects 同一条链路）。非法名 / 保留字 meta / 已存在 → 报错。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "项目名（只能含字母、数字、-、_）" },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rename_project",
+    description: "项目改名：目录与相关会话的 cwd / project 归属跟随更新（与页面 POST /api/projects/rename 同口径）。非法名 / 已存在 / 不存在 → 报错。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        oldName: { type: "string", description: "现有项目名" },
+        newName: { type: "string", description: "新项目名（只能含字母、数字、-、_）" },
+      },
+      required: ["oldName", "newName"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rename_conversation",
+    description: "给会话改标题（最多 120 字符，与页面同口径）。非法 id / 空标题 / 会话不存在 → 报错。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        conversationId: { type: ["integer", "string"], description: "会话 id" },
+        title: { type: "string", description: "新标题（非空，≤120 字符）" },
+      },
+      required: ["conversationId", "title"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 const TOOL_BY_NAME = new Map(PI_BOX_MCP_TOOL_DEFINITIONS.map((tool) => [tool.name, tool]));
@@ -415,9 +461,19 @@ export function createPiBoxToolCallers({ harness, context }) {
     },
     async list_conversations(args) {
       const project = typeof args.project === "string" && args.project !== "" ? args.project : null;
+      // 票 #593：actorType / agentPath 直通领域层既有过滤（queryConversationSummaries）；
+      // actorType 只认既定枚举，其它值入口拒绝（不隐式当「不过滤」）。
+      const actorType = typeof args.actorType === "string" && args.actorType !== "" ? args.actorType : null;
+      if (actorType !== null && actorType !== "assistant" && actorType !== "agent") {
+        throw new Error(`actorType 只支持 assistant / agent：${actorType}`);
+      }
+      const agentPath = typeof args.agentPath === "string" && args.agentPath !== "" ? args.agentPath : null;
       const limit = args.limit !== undefined ? Number(args.limit) : undefined;
       const cursor = typeof args.cursor === "string" && args.cursor !== "" ? args.cursor : null;
-      return queryConversationSummaries(harness, { project, cursor, ...(limit === undefined ? {} : { limit }) });
+      return queryConversationSummaries(harness, {
+        project, actorType, agentPath, cursor,
+        ...(limit === undefined ? {} : { limit }),
+      });
     },
     async get_conversation(args) {
       const id = requireId(args);
@@ -672,6 +728,17 @@ export function createPiBoxToolCallers({ harness, context }) {
     },
     async get_system() {
       return getSystemInfo();
+    },
+    // ── 项目 / 会话领域（票 #593）：全部走 project-mutations.mjs 既有链路，
+    // 校验失败抛 ProjectMutationError，经 executePiBoxTool 统一变 isError。
+    async create_project(args) {
+      return createProject(harness, context, requireString(args, "name"));
+    },
+    async rename_project(args) {
+      return renameProject(harness, context, requireString(args, "oldName"), requireString(args, "newName"));
+    },
+    async rename_conversation(args) {
+      return renameConversationTitle(harness, context, requireId(args), requireString(args, "title"));
     },
     async abort_conversation(args) {
       const id = requireId(args);

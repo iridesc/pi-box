@@ -2,21 +2,17 @@
 
 import { CONVERSATION_ENTRY_MAX, CONVERSATION_ENTRY_PAGE, NAME_RE, queryOf, sendFileError, sendJson, sleep } from "./routes-shared.mjs";
 
-import { assistantInstructions, compactionForModel, listAgents, listProjects, loadAssistant, loadProjectIcon, loadProjectReportsEnabled, resolveAgentModel, resolveAssistantTools, resolveThinkingLevel, saveProjectIcon, saveProjectReportsEnabled, setAgentIcon, setAssistantIcon } from "./agents.mjs";
-import { scanAllConversations } from "./conversation-scan.mjs";
-import { ConversationMeta, setConversationMeta } from "./extension.mjs";
-import { syncAfterConfigChange } from "./harness.mjs";
+import { listProjects, loadProjectIcon, loadProjectReportsEnabled, saveProjectIcon, saveProjectReportsEnabled, setAgentIcon, setAssistantIcon } from "./agents.mjs";
 import { readBody } from "./io.mjs";
-import { META_PROJECT, PROJECTS_DIR, projectCwd } from "./paths.mjs";
+import { META_PROJECT, projectCwd } from "./paths.mjs";
 import { collectProjectConversationIds, dirFootprintBytes, markProjectDestroyed } from "./project-destroy.mjs";
 import { buildProjectExport } from "./project-export.mjs";
 import { importProjectPackage, readUploadBuffer, validateProjectPackage } from "./project-import.mjs";
+import { createProject, ProjectMutationError, renameProject } from "./project-mutations.mjs";
 import { isDegraded } from "./resilience.mjs";
 import { restartRuntime } from "./runtime.mjs";
 import { invalidateStaticCache } from "./snapshot-cache.mjs";
-import { AgentDoc, configure } from "@earendil-works/pi-durable";
-import { mkdir, rename, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
 
 export function projectsRoutes({harness, context}) {
   return {
@@ -29,53 +25,21 @@ export function projectsRoutes({harness, context}) {
           res.end(JSON.stringify({ projects: await listProjects() }));
           return;
         }
+        // 票 #593：链路上提到 project-mutations.mjs，与 MCP 工具 create_project 同一份实现；
+        // 状态码映射保持原口径：exists → 409，其余校验失败 → 400。
         let { name } = await readBody(req);
-        if (!name || !NAME_RE.test(name)) {
-          res.writeHead(400);
-          res.end(JSON.stringify({ error: "项目名只能含字母、数字、-、_" }));
-          return;
+        try {
+          const result = await createProject(harness, context, name);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(result));
+        } catch (error) {
+          // 与原实现同口径：非领域校验错误照常上抛（guardErrors 兜底 500）；
+          // exists → 409，其余校验失败 → 400。
+          if (!(error instanceof ProjectMutationError)) throw error;
+          const status = error.code === "exists" ? 409 : 400;
+          res.writeHead(status, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error.message }));
         }
-        if (name === META_PROJECT) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: `项目名 "${META_PROJECT}" 是保留字（系统元项目）` }));
-        }
-        if ((await listProjects()).includes(name)) {
-          res.writeHead(409);
-          res.end(JSON.stringify({ error: `项目 "${name}" 已存在` }));
-          return;
-        }
-        const cwd = join(PROJECTS_DIR, name);
-        await mkdir(cwd, { recursive: true });
-        const assistant = await loadAssistant(name);
-        const agents = await listAgents(name);
-        const mainModel = resolveAgentModel(assistant.model);
-        // 票 #112 AC-1：新建项目的主会话同样按助理定义 + 目标模型窗口换算压缩配置
-        // （未声明 = 默认开启照常换算；仅模型窗口未知时不写，票 #530/#545）。
-        const mainCompaction = compactionForModel(assistant, mainModel);
-        // 票 #307：主会话创建时写入解析后的思考等级（定义 → 模型默认 → off，并钳位）。
-        const mainThinkingLevel = await resolveThinkingLevel(assistant, mainModel);
-        const conv = await harness.createConversation(
-          {
-            ownership: { kind: "ownerless" },
-            agent: {
-              model: mainModel,
-              instructions: await assistantInstructions(name, assistant, agents),
-              tools: resolveAssistantTools(assistant.tools, assistant.mcps),
-              cwd,
-              thinkingLevel: mainThinkingLevel,
-              ...(mainCompaction ? { compaction: mainCompaction } : {}),
-            },
-            init: (tx, conversationId) => setConversationMeta(tx, conversationId, {
-              project: name, actorType: "assistant", actorName: "助理", source: "main",
-              title: "项目主会话", createdAt: new Date().toISOString(),
-            }),
-          },
-          context,
-        );
-        console.log(`[project] 新建项目 ${name} → 会话 #${conv.id}`);
-        invalidateStaticCache();
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, project: name, conversationId: conv.id }));
       },
     },
     // 项目重命名：目录与所有相关会话 cwd 一起更新
@@ -273,61 +237,20 @@ export function projectsRoutes({harness, context}) {
     "/api/projects/rename": {
       method: "POST",
       async handler(req, res) {
+        // 票 #593：链路上提到 project-mutations.mjs，与 MCP 工具 rename_project 同一份实现；
+        // 状态码映射保持原口径：not_found → 404，exists → 409，其余校验失败 → 400。
         const { oldName, newName } = await readBody(req);
-        if (!oldName || !newName || !NAME_RE.test(newName)) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "项目名只能含字母、数字、-、_" }));
-          return;
-        }
-        const projects = await listProjects();
-        if (!projects.includes(oldName)) {
-          res.writeHead(404, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: `项目 \"${oldName}\" 不存在` }));
-          return;
-        }
-        if (oldName !== newName && projects.includes(newName)) {
-          res.writeHead(409, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: `项目 \"${newName}\" 已存在` }));
-          return;
-        }
-        if (oldName === newName) {
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ ok: true, project: newName, updatedConversations: 0 }));
-          return;
-        }
-        const oldCwd = join(PROJECTS_DIR, oldName);
-        const newCwd = join(PROJECTS_DIR, newName);
-        await rename(oldCwd, newCwd);
         try {
-          const records = await scanAllConversations(harness, context);
-          const affected = [];
-          for (const record of records) {
-            if (isDegraded(record.id)) continue; // 降级会话不读它的文档（会把 durable 会话再打 failed）
-            const agent = await harness.snapshot(AgentDoc, record.id, context);
-            const meta = await harness.snapshot(ConversationMeta, record.id, context);
-            // 票 #201：归属数据两处都要跟随改名——AgentDoc.cwd 与 ConversationMeta.project。
-            // 只改 cwd 不改 meta.project 时，exclusionReason 会把 meta.project 命中旧名的
-            // 会话判为孤儿（从快照与主会话查找里消失）；无 AgentDoc 的历史会话只靠 meta 归属。
-            const cwdStale = agent?.cwd === oldCwd;
-            const metaStale = meta?.project === oldName;
-            if (!cwdStale && !metaStale) continue;
-            affected.push({ id: record.id, cwd: cwdStale, meta: metaStale });
-          }
-          await harness.commit(async (tx) => {
-            for (const item of affected) {
-              if (item.cwd) await configure(tx, item.id, { cwd: newCwd });
-              if (item.meta) await setConversationMeta(tx, item.id, { project: newName });
-            }
-          }, context);
-          await syncAfterConfigChange(harness, { scope: "project", projectName: newName, agentName: null });
+          const result = await renameProject(harness, context, oldName, newName);
           res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ ok: true, project: newName, updatedConversations: affected.length }));
+          res.end(JSON.stringify(result));
         } catch (error) {
-          await rename(newCwd, oldCwd).catch(() => {
-            // 判据：回滚失败不掩盖真实 error（error 照常上抛）；
-            // 目录状态偏差由下次改名/维护窗口收敛。
-          });
-          throw error;
+          // 与原实现同口径：非领域校验错误（如目录 rename 失败，已在上游回滚）照常上抛，
+          // 由 guardErrors 兜底成 500；领域校验错误映射为原有状态码。
+          if (!(error instanceof ProjectMutationError)) throw error;
+          const status = error.code === "not_found" ? 404 : error.code === "exists" ? 409 : 400;
+          res.writeHead(status, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error.message }));
         }
       },
     },
