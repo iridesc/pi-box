@@ -184,12 +184,20 @@ _Avoid_: 实测速率、真实 token/s
 会话的 Agent 正在执行时，用户插话补充意图或纠偏的那条消息：它不打断 Agent 当前步骤，等 durable 在下一个阶段边界把它 placed 进会话流后，才成为会话流里的一条消息。决策过程见 `docs/adr/0029-steer-queue-overlay-and-batched-steer.md`。
 _Avoid_: 插断消息、中断（steer 不打断执行）、追问（follow-up 是另一概念，`followUp` 语义不在本词条范围）
 
+**后续（Follow-up）**:
+Agent 执行中发出的消息，等 Agent 这一整轮执行完、由 durable 在轮末（final）边界 placed 进会话流，与**引导（Steer）**（下一个阶段边界插入）并列；排队期间在**后续队列**中可见、可撤回，不做乐观插入会话流。`followUp` 仍只在轮末被 durable 消费，`followUpMode` 不因此改变。决策过程见 `docs/adr/0029-steer-queue-overlay-and-batched-steer.md`（文末修订注记）。
+_Avoid_: 引导（后续不打断中途执行，引导才插话）、延迟发送（后续是独立的排队条目，不是延时的普通发送）
+
 **引导队列（Steer Queue）**:
-引导在服务端 durable `pi.inbox` 中排队形成的队列，只含尚未 placed（状态 `queued`）的 steer：队列以服务端 durable 队列为**唯一真相**，前端不另造内存排队状态；条目从 `queued` 变 `placed`（durable 已把它 append 为会话流 entry，带 entryId）后不再属于队列。排队中的 steer 经服务端只读接口可见。
+引导在服务端 durable `pi.inbox` 中排队形成的队列，只含尚未 placed（状态 `queued`）的 steer——**只含引导，不含后续**（`mode:"followUp"` 的条目另行构成**后续队列**）：队列以服务端 durable 队列为**唯一真相**，前端不另造内存排队状态；条目从 `queued` 变 `placed`（durable 已把它 append 为会话流 entry，带 entryId）后不再属于队列。排队中的 steer 经服务端只读接口可见。
+_Avoid_: 前端内存队列、本地待发列表（真相在服务端，不在前端）
+
+**后续队列（Follow-up Queue）**:
+服务端 durable `pi.inbox` 中 `mode:"followUp"` 的 queued 条目构成的队列，与**引导队列**并列：真相同样在服务端 durable 队列，前端不另造内存排队状态；条目从 `queued` 变 `placed`（轮末被 placed，带 entryId）后不再属于队列。排队中的后续经服务端只读接口可见、可撤回。
 _Avoid_: 前端内存队列、本地待发列表（真相在服务端，不在前端）
 
 **引导悬浮框（Steer Queue Popover）**:
-贴在输入区上边缘（非 modal）的悬浮列表，展示**引导队列**中尚未 placed 的 steer：每条带「引导」标识、内容摘要与撤回按钮；可继续写引导叠加在下面，输入区照常可用。某条从 `queued` 变 `placed` 时，其悬浮框播放「插入到会话流」的过渡动画并从队列移除。撤回只对有 `queued` 有效：撤回成功后内容放回输入框继续编辑；已 placed 的撤回返回 `already_placed`，照常播插入动画。
+贴在输入区上边缘（非 modal）的悬浮列表，同时展示**引导队列**与**后续队列**两组尚未 placed 的条目：引导组每条带「引导」标识（引导配色），后续组每条带「后续」标识（另一套配色，与引导以颜色和标识区分）；引导组只含 steer，不含 followUp。每条带内容摘要与撤回按钮；可继续写并叠加在下面，输入区照常可用。某条从 `queued` 变 `placed` 时（引导在阶段边界、后续在轮末），其悬浮框播放「插入到会话流」的过渡动画并从队列移除。撤回对两组队列都只对有 `queued` 有效：撤回成功后内容放回输入框继续编辑；已 placed 的撤回返回 `already_placed`，照常播插入动画。
 _Avoid_: 弹窗 / modal（悬浮框贴输入区、不遮会话）、提示气泡（tooltip）
 
 **合并引导（Batched Steer）**:
