@@ -1,0 +1,80 @@
+// 服务代理路由表（票 #608 AC-1）：纯逻辑、可注入时钟，进程内存态。
+// token → 目标 127.0.0.1 端口 + 租约 + 可选 Basic 凭据哈希。
+// 进程重启即清空（跨进程持久化明确不在本票范围内）。
+//
+// 安全口径：表里只存 passwordHash（sha256 hex，与 auth-sessions.mjs 的
+// hashToken 同算法）；创建入口拒绝携带明文 password，保证明文口令
+// 不会进路由表、快照或日志。
+
+/** 路由记录：{ token, port, expiresAt, user?, passwordHash?, conversationId, agentName, createdAt }。
+ *  时间字段是毫秒数（进程内比较用）；对外 API 的快照形状由后续票决定。 */
+
+/** 校验端口：整数且在合法范围内（AC-5 的 404 判定同源）。 */
+export function isValidProxyPort(port) {
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+/**
+ * 创建路由表。
+ * @param {{ now?: () => number }} options 时钟注入点（测试用短 TTL / 假时钟，AC-7）
+ */
+export function createProxyRouteTable({ now = Date.now } = {}) {
+  const routes = new Map();
+
+  return {
+    /** 新建路由，返回冻结的记录。同 token 重复创建 = 覆盖旧路由（续租语义）。
+     *  非法输入直接抛出（入口严格校验，不带隐式兜底进表）。 */
+    create(input) {
+      const { token, port, ttlMs, user, passwordHash, conversationId, agentName } = input;
+      if (typeof token !== "string" || token.length === 0) {
+        throw new Error("proxy route: token 必须是非空字符串");
+      }
+      if (!isValidProxyPort(port)) {
+        throw new Error("proxy route: port 必须是 1-65535 的整数");
+      }
+      if (!Number.isInteger(ttlMs) || ttlMs <= 0) {
+        throw new Error("proxy route: ttlMs 必须是正整数毫秒");
+      }
+      if (typeof conversationId !== "string" || typeof agentName !== "string") {
+        throw new Error("proxy route: conversationId / agentName 必须是字符串");
+      }
+      // 明文口令判据：任何调用方传入 password 字段都说明它想存明文，
+      // 这里必须炸而不是静默丢弃（丢弃会让调用方误以为凭据已生效）。
+      if (input.password !== undefined) {
+        throw new Error("proxy route: 不接受明文 password，只接受 passwordHash");
+      }
+      // Basic 凭据是成对语义：有哈希必有用户名，反之亦然。
+      if ((user === undefined) !== (passwordHash === undefined)) {
+        throw new Error("proxy route: user 与 passwordHash 必须同时提供或同时省略");
+      }
+      if (user !== undefined && (typeof user !== "string" || typeof passwordHash !== "string")) {
+        throw new Error("proxy route: user / passwordHash 必须是字符串");
+      }
+
+      const createdAt = now();
+      const record = Object.freeze({
+        token,
+        port,
+        createdAt,
+        expiresAt: createdAt + ttlMs,
+        ...(user !== undefined ? { user, passwordHash } : {}),
+        conversationId,
+        agentName,
+      });
+      routes.set(token, record);
+      return record;
+    },
+
+    /** 按 token 查未过期路由；未知或已过期一律返回 null（不区分原因）。
+     *  过期条目顺手清掉，避免死路由占内存。 */
+    lookup(token) {
+      const route = routes.get(token);
+      if (!route) return null;
+      if (now() >= route.expiresAt) {
+        routes.delete(token);
+        return null;
+      }
+      return route;
+    },
+  };
+}
