@@ -45,6 +45,7 @@ import { AGENT_SEGMENT_RE, canonicalAgentPath } from "./agent-paths.mjs";
 import { buildHeredityChain, loadSystemHeredity, saveSystemHeredity } from "./heredity.mjs";
 import { renameAgentReferences, syncAfterConfigChange } from "./harness.mjs";
 import { META_PROJECT } from "./paths.mjs";
+import { getSettingsSummary, getSystemInfo, saveSettingsSource } from "./settings-system-tools.mjs";
 import { resolveSkills } from "./skills.mjs";
 
 // 协议版本协商：客户端版本在支持列表内就原样回显，否则回最新支持版本。
@@ -59,7 +60,7 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 
-// ---------- 工具定义（无写文件内容/上传/下载类；删除类仅 abort_conversation） ----------
+// ---------- 工具定义（单一事实来源；各批次的权限面见下方票注） ----------
 //
 // 票 #557：新增 3 个会话树工具（spec #555）。权限面：它们只挂在本 /mcp 服务端，
 // 不额外接入模型可见工具列表（不改 tool-catalog / subagent）。
@@ -73,6 +74,11 @@ const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url
 // 写路径全部复用界面保存链的同一套校验与回滚（validateAgentCandidate +
 // saveAgentWithRollback；助理保存链 validateModelRef / resolveAssistantTools /
 // ensureSkillReadTool / 报告组绑定），不自造校验；不含 Agent 删除（out of scope）。
+//
+// 票 #591：新增 3 个系统配置/信息工具（get_settings / save_settings / get_system）。
+// 与 /api/settings、/api/system 同一条校验链（settings-system-tools.mjs 复用底层模块）；
+// get_settings 脱敏（只回 hasKey/keyFromEnv），任何工具不输出 MCP token。
+// 不做 MCP token 管理、/api/settings/test|default|delete（票 #591 范围外）。
 //
 // 单一事实来源：外部 /mcp 端点与内部进程内直连（票 #506）共用这份定义，
 // 内外不会出现「两套工具」的漂移（#506 AC-6）。
@@ -333,6 +339,32 @@ export const PI_BOX_MCP_TOOL_DEFINITIONS = [
       required: ["project", "fields"],
       additionalProperties: false,
     },
+  },
+  {
+    name: "get_settings",
+    description: "读取系统设置（模型来源 / 模型 / 并发上限 / 思考等级 / 默认模型等，与 GET /api/settings 同口径）。脱敏：来源只回 hasKey/keyFromEnv，不含 apiKey。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "save_settings",
+    description: "保存一个模型来源（id + fields，与 POST /api/settings 同一条校验链：validateSourceEntry / 思考等级校验 / retry 校验）。apiKey 传 *** 或空 = 保留原值。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "来源 id（内置来源 id 或自建来源 id）" },
+        fields: {
+          type: "object",
+          description: "保存字段：name/baseUrl/api/apiKey/models/enabledModels/modelLimits/modelThinkingLevels/retry/setDefault/defaultModelId",
+        },
+      },
+      required: ["id", "fields"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_system",
+    description: "读取系统运行时信息（container/paths/providers 的 configured 布尔，与 GET /api/system 同口径），不含任何凭据。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
 ];
 
@@ -628,6 +660,18 @@ export function createPiBoxToolCallers({ harness, context }) {
       });
       await syncAfterConfigChange(harness, { scope: "project", projectName: project, agentName: null });
       return { ok: true, project, file };
+    },
+    // ── 系统配置/信息（票 #591）：settings-system-tools.mjs 复用端点同款
+    // 底层模块与校验链；get_settings 脱敏，校验失败经 executePiBoxTool 变 isError。
+    async get_settings() {
+      return getSettingsSummary({ harness });
+    },
+    async save_settings(args) {
+      const id = requireString(args, "id");
+      return saveSettingsSource(harness, context, { id, fields: args?.fields });
+    },
+    async get_system() {
+      return getSystemInfo();
     },
     async abort_conversation(args) {
       const id = requireId(args);

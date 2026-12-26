@@ -174,7 +174,7 @@ test("AC-2: /mcp 豁免 cookie 认证 —— 有效 Bearer 无 cookie 也能通�
 const PROJECT = "mcp-demo";
 const projectDir = join(process.env.PI_BOX_PROJECTS_DIR, PROJECT);
 
-test("AC-6: tools/list 只含 21 个既定工具（含 #557 会话树 3 个、#589 文件领域 4 个、#590 Agent 领域 7 个）", async () => {
+test("AC-6: tools/list 只含 24 个既定工具（含 #557 会话树 3 个、#589 文件领域 4 个、#590 Agent 领域 7 个、#591 系统配置 3 个）", async () => {
   const res = await rpc({ jsonrpc: "2.0", id: 10, method: "tools/list" }, { sessionId });
   assert.equal(res.status, 200);
   const names = res.data.result.tools.map((tool) => tool.name).sort();
@@ -183,6 +183,8 @@ test("AC-6: tools/list 只含 21 个既定工具（含 #557 会话树 3 个、#5
     "get_agent",
     "get_conversation",
     "get_heredity",
+    "get_settings",
+    "get_system",
     "list_agents",
     "list_alive_conversation_trees",
     "list_conversations",
@@ -198,6 +200,7 @@ test("AC-6: tools/list 只含 21 个既定工具（含 #557 会话树 3 个、#5
     "save_agent",
     "save_assistant",
     "save_heredity",
+    "save_settings",
     "send_message",
     "show_conversation_tree",
   ]);
