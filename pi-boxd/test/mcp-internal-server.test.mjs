@@ -46,6 +46,9 @@ const EXPECTED_TOOL_NAMES = [
   "list_alive_conversation_trees", "show_conversation_tree", "abort_conversation",
   // 票 #589：文件领域 4 工具（内外同源）。
   "list_files", "read_file", "mkdir", "rename_file",
+  // 票 #590：Agent / 助理 / heredity 领域 7 工具（内外同源）。
+  "list_agents", "get_agent", "save_agent", "rename_agent",
+  "get_heredity", "save_heredity", "save_assistant",
 ];
 const EXPECTED_TOOL_IDS = EXPECTED_TOOL_NAMES.map((name) => `mcp__pibox__${name}`);
 

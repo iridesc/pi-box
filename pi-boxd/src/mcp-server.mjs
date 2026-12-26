@@ -24,6 +24,28 @@ import { listSchedules } from "./schedules.mjs";
 import { listGroups, listReports, readReport } from "./reports.mjs";
 import { buildConversationSubtree, buildConversationTrees } from "./conversation-tree.mjs";
 import { createProjectDir, listDirectory, readFilePreview, renameProjectPath } from "./files.mjs";
+import {
+  DEFAULT_COMPACTION,
+  ensureSkillReadTool,
+  listAgentTree,
+  loadAgentDef,
+  loadAssistant,
+  normalizeCompactionInput,
+  normalizeHeredity,
+  normalizeIcon,
+  normalizeThinkingLevel,
+  resolveAssistantTools,
+  saveAgentWithRollback,
+  saveAssistantFile,
+  validateAgentCandidate,
+  validateAgentConfig,
+  validateModelRef,
+} from "./agents.mjs";
+import { AGENT_SEGMENT_RE, canonicalAgentPath } from "./agent-paths.mjs";
+import { buildHeredityChain, loadSystemHeredity, saveSystemHeredity } from "./heredity.mjs";
+import { renameAgentReferences, syncAfterConfigChange } from "./harness.mjs";
+import { META_PROJECT } from "./paths.mjs";
+import { resolveSkills } from "./skills.mjs";
 
 // 协议版本协商：客户端版本在支持列表内就原样回显，否则回最新支持版本。
 const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -37,7 +59,7 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 
-// ---------- 工具定义（AC-6：只含这 14 个，无写文件内容/改配/删除类） ----------
+// ---------- 工具定义（无写文件内容/上传/下载类；删除类仅 abort_conversation） ----------
 //
 // 票 #557：新增 3 个会话树工具（spec #555）。权限面：它们只挂在本 /mcp 服务端，
 // 不额外接入模型可见工具列表（不改 tool-catalog / subagent）。
@@ -45,6 +67,12 @@ const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url
 // 票 #589：新增 4 个文件领域工具（list_files / read_file / mkdir / rename_file）。
 // 全部复用 files.mjs 的既有校验（路径越界 / 受保护目录 / 项目存在性），不自造路径规则；
 // 仍不含写文件内容（write_file 未做）、删除、上传、下载。
+//
+// 票 #590：新增 7 个 Agent / 助理 / heredity 领域工具（list_agents / get_agent /
+// save_agent / rename_agent / get_heredity / save_heredity / save_assistant）。
+// 写路径全部复用界面保存链的同一套校验与回滚（validateAgentCandidate +
+// saveAgentWithRollback；助理保存链 validateModelRef / resolveAssistantTools /
+// ensureSkillReadTool / 报告组绑定），不自造校验；不含 Agent 删除（out of scope）。
 //
 // 单一事实来源：外部 /mcp 端点与内部进程内直连（票 #506）共用这份定义，
 // 内外不会出现「两套工具」的漂移（#506 AC-6）。
@@ -215,6 +243,97 @@ export const PI_BOX_MCP_TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "list_agents",
+    description: "列出项目的 Agent 层级树，含项目助理节点（path=null、depth=0、children=直属 Agent 路径）；其余节点与 GET /api/agents 同口径（path/parentPath/depth/children）。返回 { project, agents, compactionDefaults }。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名" },
+      },
+      required: ["project"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_agent",
+    description: "读取一个 Agent 的完整定义（tools/mcps/mcpTools/skills/reports/instructions/heredity/compaction/thinkingLevel/sessionMode/icon）。path 缺省时返回项目助理（助理即项目根 Agent，定义 key 为 null，path 也为 null）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名" },
+        path: { type: "string", description: "Agent 路径（相对路径）；缺省返回项目助理" },
+      },
+      required: ["project"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "save_agent",
+    description: "保存 Agent 定义：复用 POST /api/agents 的校验与回滚链（validateAgentCandidate + saveAgentWithRollback），非法输入被拒且不留半提交。fields 内必填 name 与 instructions，另可带 model/tools/mcps/mcpTools/skills/reports/icon/sessionMode/heredity/thinkingLevel/compaction；改名迁移用 fields.oldName/oldPath。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名" },
+        path: { type: "string", description: "目标 Agent 路径（相对路径，如 research/web）；新建嵌套 Agent 时上级必须已存在" },
+        fields: { type: "object", description: "Agent 定义字段（name 与 instructions 必填）" },
+      },
+      required: ["project", "fields"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rename_agent",
+    description: "重命名 Agent：path 为现有 Agent 路径，name 为新名（仅最后一段）。子树定义与会话引用随路径一起迁移；改名后层级树可见新路径。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名" },
+        path: { type: "string", description: "现有 Agent 路径" },
+        name: { type: "string", description: "新名字（单段）" },
+      },
+      required: ["project", "path", "name"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_heredity",
+    description: "读取遗传提示词。不带 project：返回系统级 { level:\"system\", entries }；带 project：返回生效链 { project, path, chain }（外→内有序，每层含 source/entries/self）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名；缺省读系统级 heredity" },
+        path: { type: "string", description: "Agent 路径；缺省读项目助理层（外→内链）" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "save_heredity",
+    description: "写入遗传提示词：不带 project 写系统级；带 project 写该项目助理（项目根）层。null / 空数组 = 清空；写入后可用 get_heredity 读回一致。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名；缺省写系统级 heredity" },
+        entries: { type: ["array", "null"], items: { type: "string" }, description: "遗传提示词条目；null / 空数组清空" },
+      },
+      required: ["entries"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "save_assistant",
+    description: "保存项目助理定义与提示词：复用 POST /api/assistant 的校验链（validateModelRef / resolveAssistantTools / ensureSkillReadTool / 报告组绑定校验等）。fields 内可带 model/tools/mcps/mcpTools/skills/agents/reports/instructions/icon/heredity/thinkingLevel/compaction。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名" },
+        fields: { type: "object", description: "助理定义字段" },
+      },
+      required: ["project", "fields"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 const TOOL_BY_NAME = new Map(PI_BOX_MCP_TOOL_DEFINITIONS.map((tool) => [tool.name, tool]));
@@ -231,6 +350,23 @@ function requireId(args) {
   const id = Number(args?.conversationId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error("conversationId 无效");
   return id;
+}
+
+/** 可选 Agent 路径参数：缺省 / null / 空串 → null；否则走 canonicalAgentPath
+ *  （与读 / 写 / 派发同一处路径规则，非法路径抛可读的 AgentPathError）。 */
+function optionalAgentPath(args) {
+  const value = args?.path;
+  if (value === undefined || value === null || value === "") return null;
+  return canonicalAgentPath(String(value));
+}
+
+/** fields 入参形状校验：必须是普通对象（save_agent / save_assistant 共用）。 */
+function requireFieldsObject(args) {
+  const fields = args?.fields;
+  if (fields === null || typeof fields !== "object" || Array.isArray(fields)) {
+    throw new Error("fields 必须是对象（定义字段）");
+  }
+  return fields;
 }
 
 function optionalCursor(value) {
@@ -329,6 +465,169 @@ export function createPiBoxToolCallers({ harness, context }) {
         requireString(args, "path"),
         requireString(args, "name"),
       );
+    },
+    // ── Agent / 助理 / heredity 领域（票 #590）：全部复用 agents.mjs /
+    // heredity.mjs 的既有实现与校验链；失败经 executePiBoxTool 变 isError。
+    async list_agents(args) {
+      const project = requireString(args, "project");
+      const [tree, assistant] = [await listAgentTree(project), await loadAssistant(project)];
+      // 助理节点排在最前：助理是项目根（path=null），children = 直属 Agent 路径；
+      // Agent 节点保持与 GET /api/agents 完全同构（根层 parentPath 仍为 null）。
+      const assistantNode = {
+        name: assistant.name ?? null,
+        path: null,
+        parentPath: null,
+        depth: 0,
+        parentMissing: false,
+        children: tree.filter((node) => node.parentPath === null).map((node) => node.path),
+        isAssistant: true,
+        scope: project === META_PROJECT ? "meta" : "project",
+        model: assistant.model ?? null,
+        tools: assistant.tools ?? null,
+        mcps: assistant.mcps ?? null,
+        mcpTools: assistant.mcpTools ?? null,
+        skills: assistant.skills ?? null,
+        reports: assistant.reports ?? null,
+        thinkingLevel: assistant.thinkingLevel ?? null,
+        heredity: assistant.heredity ?? null,
+        compaction: assistant.compaction ?? {},
+        icon: assistant.icon ?? null,
+        instructions: assistant.instructions ?? "",
+      };
+      return { project, agents: [assistantNode, ...tree], compactionDefaults: DEFAULT_COMPACTION };
+    },
+    async get_agent(args) {
+      const project = requireString(args, "project");
+      const path = optionalAgentPath(args);
+      if (path === null) {
+        // 助理就是项目根 Agent（定义 key 为 null），与 Agent 同一种 AgentDef。
+        const assistant = await loadAssistant(project);
+        return { project, path: null, agent: { ...assistant, path: null, scope: project === META_PROJECT ? "meta" : "project" } };
+      }
+      const def = await loadAgentDef(project, path);
+      if (def === null) throw new Error(`Agent 不存在：${path}`);
+      return { project, path: def.path, agent: def };
+    },
+    async save_agent(args) {
+      const project = requireString(args, "project");
+      const fields = requireFieldsObject(args);
+      const path = optionalAgentPath(args);
+      // 与 POST /api/agents 同一条校验 + 回滚链：候选校验只读不落盘，
+      // 保存/子树迁移/引用迁移失败时整体回滚，不留半提交。
+      const candidate = await validateAgentCandidate({
+        ...fields,
+        project,
+        path: path ?? fields.path ?? null,
+      });
+      const saved = await saveAgentWithRollback(candidate.project, {
+        name: candidate.name,
+        scope: candidate.scope,
+        agentPath: candidate.agentPath,
+        oldName: candidate.oldName,
+        oldPath: candidate.oldPath,
+        fields: candidate.fields,
+        migrateReferences: (from, to) => renameAgentReferences(harness, { scope: candidate.scope, projectName: candidate.project, oldPath: from, newPath: to }),
+        sync: ({ agentName }) => syncAfterConfigChange(harness, { scope: candidate.scope, projectName: candidate.project, agentName }),
+      });
+      return { ok: true, project: candidate.project, name: candidate.name, scope: candidate.scope, path: saved };
+    },
+    async rename_agent(args) {
+      const project = requireString(args, "project");
+      const oldPath = canonicalAgentPath(requireString(args, "path"));
+      const name = requireString(args, "name");
+      if (!AGENT_SEGMENT_RE.test(name)) {
+        throw new Error("Agent 名只能含中文或其他语言的字母、数字、-、_");
+      }
+      // 新路径 = 原上级 + 新名；迁移与引用同步复用 saveAgentWithRollback。
+      const parent = oldPath.includes("/") ? oldPath.slice(0, oldPath.lastIndexOf("/")) : null;
+      const newPath = parent !== null ? `${parent}/${name}` : name;
+      const saved = await saveAgentWithRollback(project, {
+        name,
+        scope: "project",
+        agentPath: newPath,
+        oldName: oldPath.split("/").pop(),
+        oldPath,
+        // 改名不动配置：空 patch 经存储层合并语义保留全部现有字段。
+        fields: {},
+        migrateReferences: (from, to) => renameAgentReferences(harness, { scope: "project", projectName: project, oldPath: from, newPath: to }),
+        sync: ({ agentName }) => syncAfterConfigChange(harness, { scope: "project", projectName: project, agentName }),
+      });
+      return { ok: true, project, oldPath, path: saved, name };
+    },
+    async get_heredity(args) {
+      const project = typeof args.project === "string" && args.project !== "" ? args.project : null;
+      if (project === null) {
+        // 不带 project：系统级 heredity（未设置 = 空数组）。
+        return { level: "system", entries: (await loadSystemHeredity()) ?? [] };
+      }
+      const path = optionalAgentPath(args);
+      // 与 /api/agents/heredity-preview 同源：外→内生效链（只含有条目的层）。
+      const chain = await buildHeredityChain({ projectName: project, agentPath: path });
+      return { project, path, chain };
+    },
+    async save_heredity(args) {
+      const entries = args.entries;
+      if (entries !== null && !Array.isArray(entries)) {
+        throw new Error("entries 必须是字符串数组，或 null 清空");
+      }
+      const project = typeof args.project === "string" && args.project !== "" ? args.project : null;
+      if (project === null) {
+        // 系统级：saveSystemHeredity 内部同规则校验（null/空数组 = 清空）。
+        const saved = await saveSystemHeredity(entries);
+        return { level: "system", entries: saved ?? [] };
+      }
+      // 项目级：heredity 的项目根层就是项目助理定义（key null）。
+      const heredity = normalizeHeredity(entries);
+      await saveAssistantFile(project, { heredity });
+      await syncAfterConfigChange(harness, { scope: "project", projectName: project, agentName: null });
+      const back = await loadAssistant(project);
+      return { project, path: null, entries: back.heredity ?? [] };
+    },
+    async save_assistant(args) {
+      const project = requireString(args, "project");
+      const fields = requireFieldsObject(args);
+      // 与 POST /api/assistant 同一条校验链，顺序一致：
+      // 模型引用 → 工具/MCP 可用性 → 配置一致性 → 压缩 → heredity → 思考等级
+      // → Skill 解析 → skill read 工具 → 报告组绑定 → 落盘 + 配置同步。
+      validateModelRef(fields.model);
+      resolveAssistantTools(fields.tools, fields.mcps, fields.mcpTools);
+      validateAgentConfig({ tools: fields.tools, mcps: fields.mcps, mcpTools: fields.mcpTools, reports: fields.reports, skills: fields.skills, role: "assistant" });
+      const compaction = normalizeCompactionInput(fields.compaction);
+      const heredity = normalizeHeredity(fields.heredity);
+      const thinkingLevel = normalizeThinkingLevel(fields.thinkingLevel);
+      const { skills: resolvedSkills, missing, invalid } = await resolveSkills(fields.skills, project);
+      if (missing.length > 0) {
+        throw new Error(`未知 Skill：${missing.join(", ")}（请先在系统设置 → Skills 中上传）`);
+      }
+      if (invalid.length > 0) {
+        throw new Error(`Skill 定义非法：${invalid.map((item) => `${item.name}（${item.error}）`).join("; ")}`);
+      }
+      ensureSkillReadTool(resolveAssistantTools(fields.tools, fields.mcps, fields.mcpTools), resolvedSkills.length);
+      let resolvedReports = null;
+      if (Array.isArray(fields.reports)) {
+        const known = new Set((await listGroups(project)).map((group) => group.slug));
+        const unknown = fields.reports.filter((slug) => !known.has(slug));
+        if (unknown.length > 0) {
+          throw new Error(`报告组不存在：${unknown.join(", ")}（请先在左栏「报告」里创建）`);
+        }
+        resolvedReports = fields.reports;
+      }
+      const file = await saveAssistantFile(project, {
+        model: fields.model,
+        tools: Array.isArray(fields.tools) ? fields.tools : [],
+        mcps: Array.isArray(fields.mcps) ? fields.mcps : [],
+        mcpTools: Array.isArray(fields.mcpTools) && fields.mcpTools.length > 0 ? fields.mcpTools : null,
+        skills: Array.isArray(fields.skills) ? fields.skills : null,
+        agents: Array.isArray(fields.agents) ? fields.agents : [],
+        reports: resolvedReports,
+        icon: fields.icon === undefined ? undefined : normalizeIcon(fields.icon),
+        heredity,
+        compaction,
+        thinkingLevel,
+        instructions: fields.instructions,
+      });
+      await syncAfterConfigChange(harness, { scope: "project", projectName: project, agentName: null });
+      return { ok: true, project, file };
     },
     async abort_conversation(args) {
       const id = requireId(args);
