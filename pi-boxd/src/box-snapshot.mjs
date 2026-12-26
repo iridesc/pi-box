@@ -52,15 +52,26 @@ const PARKED_SLOT_STATUSES = new Set(["pending", "sleeping", "waiting"]);
 
 /**
  * 票 #339 AC-3：`statusDetail` 判据（纯函数）。
- * run 活跃 + 存在停放的 subagent 派发槽 + 没有任何 running 槽 → "waiting-subagent"
- * （主会话在等子会话回流，而不是等普通工具结果）；其余一律 null。
+ * run 活跃 + 没有任何 running 槽时按 parked 槽细分：
+ *   存在停放的举手槽（await_human）→ "waiting-human"（票 #649：等人工裁决）；
+ *   否则存在停放的 subagent 派发槽 → "waiting-subagent"（等子会话回流）；
+ *   其余一律 null。
  * 只加派生字段，不改 status 取值与状态枚举。
+ *
+ * 优先级（票 #649 AC-2）：parked 举手槽与 parked subagent 槽**同时**成立时
+ * waiting-human 优先——spec #646 的核心不变量「通知存在 ⟺ parked 的举手工具槽
+ * ⟺ statusDetail === "waiting-human"」要求举手槽 parked 时必须表达为 waiting-human，
+ * 不能被 waiting-subagent 截走（测试钉住此优先级）。
+ * 工具名硬编码 "await_human"：与 awaiting-tools.mjs 的 AWAITING_HUMAN_TOOL 同名
+ * （同一成例：waiting-subagent 判据硬编码 "subagent"），一致性由单测钉住。
  */
 export function deriveStatusDetail(live) {
   if (!live?.run) return null;
   const tools = live.tools ?? [];
-  const parkedSubagent = tools.some((t) => t.name === "subagent" && PARKED_SLOT_STATUSES.has(t.status));
-  if (parkedSubagent && !tools.some((t) => t.status === "running")) return "waiting-subagent";
+  if (tools.some((t) => t.status === "running")) return null;
+  const parked = (name) => tools.some((t) => t.name === name && PARKED_SLOT_STATUSES.has(t.status));
+  if (parked("await_human")) return "waiting-human";
+  if (parked("subagent")) return "waiting-subagent";
   return null;
 }
 

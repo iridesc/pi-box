@@ -17,9 +17,12 @@ await mkdir(join(root, "meta"), { recursive: true });
 
 const {
   boxSnapshot,
+  deriveAgentStatus,
   deriveStatusDetail,
   statusSinceOf,
 } = await import("../src/box-snapshot.mjs");
+// 举手工具名唯一事实源（#647）：判据里硬编码 "await_human"，一致性由下方单测钉住。
+const { AWAITING_HUMAN_TOOL } = await import("../src/awaiting-tools.mjs");
 
 // 票 #528：配置文档存储绑定（本文件不起完整 harness，用独立内存 Session）。
 const { bindTestConfigDocs } = await import("./helpers/config-store.mjs");
@@ -100,6 +103,63 @@ test("#339 AC-3：run 不活跃 / 无槽 → null（null 退化）", () => {
     deriveStatusDetail({ run: {}, tools: [{ name: "subagent", status: "done" }] }),
     null,
     "done 槽不是停放槽",
+  );
+});
+
+// ---- 票 #649：deriveStatusDetail 的 waiting-human 分支 ----
+
+test("#649 AC-1：parked 的 await_human 槽且无 running 槽 → waiting-human（三种 parked 状态）", () => {
+  for (const status of ["pending", "sleeping", "waiting"]) {
+    assert.equal(
+      deriveStatusDetail({ run: {}, tools: [{ name: AWAITING_HUMAN_TOOL, status }] }),
+      "waiting-human",
+      `await_human 槽 status=${status} 应判 waiting-human`,
+    );
+  }
+});
+
+test("#649 AC-1：有 running 槽 → null；无举手工具槽 → null", () => {
+  assert.equal(
+    deriveStatusDetail({ run: {}, tools: [
+      { name: AWAITING_HUMAN_TOOL, status: "sleeping" },
+      { name: "bash", status: "running" },
+    ] }),
+    null,
+    "有 running 槽时不判 waiting-human",
+  );
+  assert.equal(
+    deriveStatusDetail({ run: {}, tools: [{ name: AWAITING_HUMAN_TOOL, status: "done" }] }),
+    null,
+    "done 槽不是停放槽 → null",
+  );
+  assert.equal(
+    deriveStatusDetail({ run: {}, tools: [{ name: "bash", status: "waiting" }] }),
+    null,
+    "无举手工具槽 → null",
+  );
+});
+
+test("#649 AC-2：waiting-subagent 口径不回归；两者同时成立时 waiting-human 优先（优先级钉住）", () => {
+  assert.equal(
+    deriveStatusDetail({ run: {}, tools: [{ name: "subagent", status: "waiting" }] }),
+    "waiting-subagent",
+    "同样输入仍判 waiting-subagent，不被新分支截走",
+  );
+  assert.equal(
+    deriveStatusDetail({ run: {}, tools: [
+      { name: AWAITING_HUMAN_TOOL, status: "sleeping" },
+      { name: "subagent", status: "waiting" },
+    ] }),
+    "waiting-human",
+    "parked 举手槽与 parked subagent 槽同时成立 → waiting-human 优先",
+  );
+});
+
+test("#649 AC-3：deriveAgentStatus 枚举不变——等人工的会话仍是 waiting-tool", () => {
+  assert.equal(
+    deriveAgentStatus({ run: {}, tools: [{ name: AWAITING_HUMAN_TOOL, status: "sleeping" }] }),
+    "waiting-tool",
+    "status 枚举不因 waiting-human 新增取值",
   );
 });
 

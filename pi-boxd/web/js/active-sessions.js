@@ -69,10 +69,15 @@ function deriveActiveAgentStrip(snapshot, options = {}) {
 // 是树上没有的展示增强字段，按 id 从快照会话摘要 join
 // （只影响气泡文案，不参与状态判定）。
 /** 会话状态 → 弹窗状态描述（票 #340 AC-7，纯函数）。waiting-tool 按后端
- *  statusDetail 细分两档：waiting-subagent →「等待子会话」，否则「等待工具结果」；
- *  queued / running 沿用既有中文文案。「待启动」档（pending）已删（票 #338）。 */
+ *  statusDetail 细分：waiting-subagent →「等待子会话」（票 #339），
+ *  waiting-human →「等待人工」（票 #649，后端只在 waiting-tool 时下发该值）；
+ *  否则「等待工具结果」；queued / running 沿用既有中文文案。
+ *  「待启动」档（pending）已删（票 #338）。 */
 function activeSessionStatusLabel(status, statusDetail = null) {
-  if (status === "waiting-tool" && statusDetail === "waiting-subagent") return "等待子会话";
+  if (status === "waiting-tool") {
+    if (statusDetail === "waiting-subagent") return "等待子会话";
+    if (statusDetail === "waiting-human") return "等待人工";
+  }
   return {
     running: "运行中",
     "waiting-tool": "等待工具结果",
