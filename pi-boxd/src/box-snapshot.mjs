@@ -75,6 +75,28 @@ export function deriveStatusDetail(live) {
   return null;
 }
 
+/**
+ * 票 #651 AC-3：提取 parked 举手槽（await_human）的通知详情 → 随快照下发。
+ * live 是当前快照 tick 已读到的 LiveDoc——不产生额外扫描/读取（AC-2）。
+ * 判据与 deriveStatusDetail 的 waiting-human 分支同源（同工具名、同停放状态集）：
+ * 返回非 null ⟺ deriveStatusDetail === "waiting-human"。
+ * 只取 requestId / question / options 三个字段：context 是可长文且信箱不消费它，
+ * 不进快照（会话摘要瘦身口径，同 instructions 不下发）；details 缺失/形状异常
+ * 时各字段按空退化，不抛错（快照装配不因单条坏数据中断）。
+ */
+export function parkedAwaitingSlotInfo(live) {
+  if (!live?.run) return null;
+  const tools = live.tools ?? [];
+  const slot = tools.find((t) => t.name === "await_human" && PARKED_SLOT_STATUSES.has(t.status));
+  if (!slot) return null;
+  const details = slot.details && typeof slot.details === "object" ? slot.details : {};
+  return {
+    requestId: typeof details.requestId === "string" ? details.requestId : null,
+    question: typeof details.question === "string" ? details.question : "",
+    options: (Array.isArray(details.options) ? details.options : []).filter((o) => typeof o === "string"),
+  };
+}
+
 // 票 #339 AC-2：statusSince 的内存账本（conversationId → {status, since}）。
 // 进程重启后账本为空，首轮回落 now；持久化不在本票范围（已知语义，留 follow-up）。
 const statusSinceLedger = new Map();
@@ -301,6 +323,9 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
         status: deriveAgentStatus(live, { queued: gate?.isQueued(id) === true, stuck: stuckIds.has(id) }),
         // 票 #339 AC-3：等待细分（等子会话 vs 等工具）在 live 还在手上时算好。
         statusDetail: deriveStatusDetail(live),
+        // 票 #651 AC-3：「待人工」信箱的通知详情（requestId / question / options）
+        // 从同一份 live 提取，随快照下发（非 waiting-human 的会话恒为 null）。
+        awaiting: parkedAwaitingSlotInfo(live),
         // 票 #211「模型运行」视图需要的字段：目标模型 / 活跃运行 / 活跃压缩 /
         // 运行记录关联键。都放在内部 info 里，不进会话摘要（快照瘦身守卫）。
         model: agent?.model?.provider && agent?.model?.modelId
@@ -361,6 +386,9 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
       model: info.model ?? null,
       statusSince: statusSinceOf(c.id, info.status ?? "idle"),
       statusDetail: info.statusDetail ?? null,
+      // 票 #651 AC-3：待人工信箱详情只在有 parked 举手槽时下发（其余会话
+      // 不带此键，保持会话摘要瘦身）。
+      ...(info.awaiting ? { awaiting: info.awaiting } : {}),
     };
   });
   // 票 #349：statusSinceLedger 只写不删会随历史会话数无界增长。每轮装配后按本轮

@@ -1789,6 +1789,37 @@ body.mode-reports #file-upload-btn { display: none; }
 .proxy-route-meta { color: #8b949e; font-size: 11px; }
 .active-sessions-placeholder { color: #8b949e; font-size: 13px; margin: 0; }
 
+/* ─── 顶栏「待人工」信箱入口（票 #651 AC-1）：与 ⚙ 设置并列（右侧）─── */
+/* margin-left:auto 把入口 + 设置一起推到右边（两个 auto 均分剩余空间，
+   设置仍贴右缘）。配色/圆角与 #open-settings 同口径。 */
+#awaiting-inbox-entry {
+  position: relative; margin-left: auto;
+  background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
+  border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+}
+#awaiting-inbox-entry:hover { background: #30363d; }
+/* 未读角标：与头像条角标（.active-agent-badge）同款；未读数为 0 时 JS 加 hidden。 */
+.awaiting-inbox-badge {
+  position: absolute; top: -5px; right: -5px;
+  min-width: 15px; height: 15px; padding: 0 3px; box-sizing: border-box;
+  border-radius: 8px; background: #1f6feb; color: #fff;
+  font-size: 10px; line-height: 15px; text-align: center;
+}
+/* 未读数为 0 时 JS 给角标加全局 .hidden（AC-1），不另写隐藏规则。
+   提交中的禁用态走全站唯一 :disabled 规则（票 #567 token 化），不另写规则。 */
+/* 信箱条目（弹窗内）：归属 / 摘要 / 选项 + 打开会话。 */
+.awaiting-inbox-item { padding: 8px 0; border-bottom: 1px solid #21262d; }
+.awaiting-inbox-item:last-child { border-bottom: none; }
+.awaiting-inbox-item-read { opacity: 0.6; }
+.awaiting-inbox-item-head { color: #8b949e; font-size: 11px; }
+.awaiting-inbox-item-question { color: #c9d1d9; font-size: 13px; margin: 4px 0 6px; }
+.awaiting-inbox-item-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.awaiting-inbox-choice, .awaiting-inbox-open {
+  background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
+  border-radius: 4px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+}
+.awaiting-inbox-choice:hover, .awaiting-inbox-open:hover { background: #30363d; }
+
 /* ─── 活跃会话弹窗（票 #96 / #340）：项目分区 + 会话树（节点=会话）+ 气泡 ─── */
 /* 树比单行文案宽，用专用宽度；内容多时由 .modal-body 滚动（AC-9 保位）。 */
 .modal-sessions { width: 460px; }

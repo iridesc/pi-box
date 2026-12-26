@@ -30,6 +30,7 @@ export const FRONTEND_SCRIPT_FILES = [
   "js/add-source-panel.js",
   "js/agent-editor.js",
   "js/assistant-editor.js",
+  "js/awaiting-inbox.js",
   "js/backup-section.js",
   "js/branding.js",
   "js/column-resize.js",
