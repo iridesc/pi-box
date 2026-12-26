@@ -34,6 +34,7 @@ export const FRONTEND_SCRIPT_FILES = [
   "js/branding.js",
   "js/column-resize.js",
   "js/conversation-tree.js",
+  "js/proxy-routes.js",
   "js/compaction-form.js",
   "js/context-usage.js",
   "js/conversation-actions.js",

@@ -6,8 +6,10 @@
 // hashToken 同算法）；创建入口拒绝携带明文 password，保证明文口令
 // 不会进路由表、快照或日志。
 
-/** 路由记录：{ token, port, expiresAt, user?, passwordHash?, conversationId, agentName, createdAt }。
- *  时间字段是毫秒数（进程内比较用）；对外 API 的快照形状由后续票决定。 */
+/** 路由记录：{ token, port, expiresAt, user?, passwordHash?, conversationId, agentName, project, createdAt }。
+ *  时间字段是毫秒数（进程内比较用）；对外 API 的快照形状由后续票决定。
+ *  project 是创建时刻的会话所属项目（票 #611：与 conversationId / agentName
+ *  同一时刻的去规范化身份，GET /api/proxy-routes 直接读表，不在读取侧回查库）。 */
 
 /** 校验端口：整数且在合法范围内（AC-5 的 404 判定同源）。 */
 export function isValidProxyPort(port) {
@@ -25,7 +27,7 @@ export function createProxyRouteTable({ now = Date.now } = {}) {
     /** 新建路由，返回冻结的记录。同 token 重复创建 = 覆盖旧路由（续租语义）。
      *  非法输入直接抛出（入口严格校验，不带隐式兜底进表）。 */
     create(input) {
-      const { token, port, ttlMs, user, passwordHash, conversationId, agentName } = input;
+      const { token, port, ttlMs, user, passwordHash, conversationId, agentName, project } = input;
       if (typeof token !== "string" || token.length === 0) {
         throw new Error("proxy route: token 必须是非空字符串");
       }
@@ -37,6 +39,10 @@ export function createProxyRouteTable({ now = Date.now } = {}) {
       }
       if (typeof conversationId !== "string" || typeof agentName !== "string") {
         throw new Error("proxy route: conversationId / agentName 必须是字符串");
+      }
+      // project 可省略（历史会话可能没有项目归属）；提供时必须是字符串。
+      if (project !== undefined && project !== null && typeof project !== "string") {
+        throw new Error("proxy route: project 必须是字符串或 null");
       }
       // 明文口令判据：任何调用方传入 password 字段都说明它想存明文，
       // 这里必须炸而不是静默丢弃（丢弃会让调用方误以为凭据已生效）。
@@ -60,6 +66,7 @@ export function createProxyRouteTable({ now = Date.now } = {}) {
         ...(user !== undefined ? { user, passwordHash } : {}),
         conversationId,
         agentName,
+        project: project ?? null,
       });
       routes.set(token, record);
       return record;

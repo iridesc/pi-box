@@ -76,12 +76,15 @@ function guarded(handler) {
   };
 }
 
-/** 会话身份：路由记录要求 conversationId / agentName 为字符串。 */
+/** 会话身份：路由记录要求 conversationId / agentName 为字符串。
+ *  project 取创建时刻的会话项目归属（票 #611：GET /api/proxy-routes 直接读表，
+ *  不在读取侧回查库；meta 缺失时记 null，与历史会话同口径）。 */
 async function sessionIdentity(api, ctx) {
   const conversationId = String(api.conversationId);
   const meta = await api.snapshot(ConversationMeta, api.conversationId, ctx).catch(() => null);
   const agentName = meta?.agentPath ?? meta?.actorName ?? "unknown";
-  return { conversationId, agentName: String(agentName) };
+  const project = typeof meta?.project === "string" ? meta.project : null;
+  return { conversationId, agentName: String(agentName), project };
 }
 
 /** 路由的对外三件套：url（PI_BOX_PUBLIC_URL 拼出；未配置为空并显式说明，AC-9）、
@@ -168,6 +171,7 @@ function createProxyRouteTool(routeTable) {
         ...(custom ? { user, passwordHash: passwordHashOf(password) } : {}),
         conversationId: identity.conversationId,
         agentName: identity.agentName,
+        project: identity.project,
       });
       const view = routeView(record);
       const lines = [
