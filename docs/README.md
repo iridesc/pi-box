@@ -12,6 +12,7 @@
 | [Skill 管理](guide/skills.md) | 技能库位置、角色级启用、read 硬依赖、注入机制与上传 API |
 | [项目定时任务](guide/schedules.md) | 定时任务的三类形态（命令/模型/命令+模型）、运行日志与兼容性 |
 | [项目与 Agent](guide/projects-agents.md) | `/workspace` 项目结构、项目助理与 Agent 层级、`sessionMode` 与 `heredity` |
+| [项目分享](guide/project-share.md) | 项目包导出 / 导入：勾选面板默认值、包内容边界（不含会话历史与报告正文）与冲突即拒绝策略 |
 | [项目文件浏览](guide/file-browser.md) | 文件树的浏览/预览/下载/上传能力、安全边界与接口 |
 | [元项目（pi-box-expert）](guide/meta-project.md) | 平台级管理员项目的定位、能力边界与宿主机修改方式 |
 | [系统维护](guide/data-cleanup.md) | 日志与数据库保留策略、维护窗口与清理安全边界 |

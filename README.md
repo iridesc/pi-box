@@ -17,6 +17,7 @@ Agent，会话、定时任务与配置在容器重启后原样恢复，不依赖
 **多项目与 Skill**
 
 - 多项目：`/workspace` 下每个目录一个项目，项目之间数据与 Agent 完全隔离；
+- 项目分享：把一个项目连同助理与全部 Agent 的层级、配置、提示词导出成项目包（zip），在另一处导入还原；不含会话历史与报告正文，项目名冲突即拒绝、不覆盖不合并；
 - Skill：按需加载的专项说明——只登记名字与路径，模型判定匹配时才读正文，不占上下文。
 
 **稳定性与持久化**
@@ -84,6 +85,17 @@ Agent 在做开发/验证时起的临时 HTTP 服务，可以一键变成一条�
 `127.0.0.1`，不支持 WebSocket；pi-box cookie 认证只豁免 `/proxy/` 前缀。完整外链需要配置
 `PI_BOX_PUBLIC_URL`（未配置时只返回 path，不猜对外地址）。
 
+## 项目分享：把一整套 Agent 流水线交给别人
+
+一套调好的 Agent 流水线可以直接交给别人，不用手工重建 Agent：
+
+- **导出**：打开项目配置面板的「分享 / 导出项目」，默认带上助理与全部 Agent 的定义（层级、模型、工具、MCP、skills、思考等级、会话模式、遗传提示词、自动压缩、提示词正文）与报告组定义；额外文件（项目根目录下的文件）默认不选、可手动勾选，勾选的在包内保留项目内层级。
+- **导入**：点「+ 新建项目」→ 弹窗里的「从 zip 文件导入」，项目包即还原成一个新项目。
+- **明确不包含**：会话历史、报告正文（只带报告组定义，含公开状态，原样保持）。
+- **冲突即拒绝**：项目名已存在时导入直接报错，不覆盖、不合并。
+
+详见[项目分享手册](docs/guide/project-share.md)；这是配置分享而不是备份，备份见[运维操作](docs/guide/operations.md)。
+
 ## 3 步快速开始
 
 > 需要你自己的模型 API Key（pi-box 不自带模型，也不承诺零配置）。
@@ -142,7 +154,7 @@ flowchart TD
 全部手册已按主题下沉到 `docs/guide/`，入口索引见 **[docs/README.md](docs/README.md)**：
 
 - [快速开始（架构与启动）](docs/guide/quickstart.md) · [模型配置](docs/guide/model-providers.md) · [MCP 与外部服务](docs/guide/mcp.md)
-- [项目与 Agent](docs/guide/projects-agents.md) · [Skill 管理](docs/guide/skills.md) · [项目定时任务](docs/guide/schedules.md)
+- [项目与 Agent](docs/guide/projects-agents.md) · [项目分享](docs/guide/project-share.md) · [Skill 管理](docs/guide/skills.md) · [项目定时任务](docs/guide/schedules.md)
 - [项目文件浏览](docs/guide/file-browser.md) · [元项目](docs/guide/meta-project.md) · [系统维护](docs/guide/data-cleanup.md)
 - [运维操作（备份 / 环境变量 / 安全）](docs/guide/operations.md) · [大图处理](docs/guide/image-handling.md) · [品牌自定义](docs/guide/branding.md) · [UI 组件规范](docs/guide/ui-components.md)
 
