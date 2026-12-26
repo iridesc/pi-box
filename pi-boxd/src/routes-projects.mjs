@@ -1,6 +1,6 @@
 // 项目管理（创建、列表、实体图标、重命名、删除与影响面统计）（票 #481：从 routes.mjs 的 buildExtraRoutes 按职责搬出，条目代码原样保留）。
 
-import { CONVERSATION_ENTRY_MAX, CONVERSATION_ENTRY_PAGE, NAME_RE, queryOf, sendJson, sleep } from "./routes-shared.mjs";
+import { CONVERSATION_ENTRY_MAX, CONVERSATION_ENTRY_PAGE, NAME_RE, queryOf, sendFileError, sendJson, sleep } from "./routes-shared.mjs";
 
 import { assistantInstructions, compactionForModel, listAgents, listProjects, loadAssistant, loadProjectIcon, loadProjectReportsEnabled, resolveAgentModel, resolveAssistantTools, resolveThinkingLevel, saveProjectIcon, saveProjectReportsEnabled, setAgentIcon, setAssistantIcon } from "./agents.mjs";
 import { scanAllConversations } from "./conversation-scan.mjs";
@@ -9,6 +9,7 @@ import { syncAfterConfigChange } from "./harness.mjs";
 import { readBody } from "./io.mjs";
 import { META_PROJECT, PROJECTS_DIR, projectCwd } from "./paths.mjs";
 import { collectProjectConversationIds, dirFootprintBytes, markProjectDestroyed } from "./project-destroy.mjs";
+import { buildProjectExport } from "./project-export.mjs";
 import { isDegraded } from "./resilience.mjs";
 import { restartRuntime } from "./runtime.mjs";
 import { invalidateStaticCache } from "./snapshot-cache.mjs";
@@ -185,6 +186,42 @@ export function projectsRoutes({harness, context}) {
         } catch (error) {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: error.message }));
+        }
+      },
+    },
+    // 项目导出（票 #604，spec #602）：同步请求-响应，服务端组装项目包 ZIP
+    // 直接以附件下载返回；不创建后台任务、不留任务状态（AC-8）。
+    "/api/projects/export": {
+      method: "POST",
+      async handler(req, res) {
+        const { project, files } = await readBody(req);
+        if (!project || !NAME_RE.test(project)) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "项目名只能含字母、数字、-、_" }));
+        }
+        if (project === META_PROJECT) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: `项目 "${META_PROJECT}" 是系统元项目，不支持导出` }));
+        }
+        if (!(await listProjects()).includes(project)) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: `项目 "${project}" 不存在` }));
+        }
+        if (!Array.isArray(files) || files.some((item) => typeof item !== "string")) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "files 必须是项目内相对路径数组" }));
+        }
+        try {
+          const { zip } = await buildProjectExport(project, files);
+          res.writeHead(200, {
+            "Content-Type": "application/zip",
+            "Content-Disposition": `attachment; filename="project-${project}.zip"`,
+            "Content-Length": String(zip.length),
+          });
+          res.end(zip);
+        } catch (error) {
+          // files / reports 层的错误自带 status（fileError / reportError），统一从这里出。
+          sendFileError(res, error);
         }
       },
     },

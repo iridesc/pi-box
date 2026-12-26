@@ -1,6 +1,7 @@
 import { buildProjectNameForm, buildProjectSettings, buildReportsToggle, selected, setSelected } from "../app.js";
 
 import { claimModal } from "./modal-guard.js";
+import { buildExportSection } from "./project-export.js";
 import { refresh, render } from "./render-pipeline.js";
 import { fillScheduleList, openScheduleEditor, reloadSchedules } from "./schedules.js";
 import { openSectionedModal } from "./sectioned-modal.js";
@@ -47,6 +48,8 @@ export function openProjectSettings(project) {
     ? [
         { id: "project", label: "⚙ 项目", render: (container) => buildProjectNameForm(container, project, { onRenamed }) },
         { id: "reports", label: "📄 报告功能", render: (container) => buildReportsToggle(container, project) },
+        // 票 #604：分享 / 导出项目入口（勾选面板在 project-export.js）。
+        { id: "export", label: "📦 分享 / 导出项目", render: (container) => buildExportSection(container, project) },
         { id: "schedules", label: "⏰ 定时任务", render: (container) => buildScheduleSection(container, project) },
       ]
     : [
