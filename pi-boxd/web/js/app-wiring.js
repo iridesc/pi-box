@@ -1,5 +1,6 @@
-import { actorFromSelection, expandedProjects, saveExpandedProjects, setMobilePanel, setSelected, syncNewConversationButton } from "../app.js";
+import { actorFromSelection, setMobilePanel, setSelected, syncNewConversationButton } from "../app.js";
 import { fileBrowser, isFileDrag, loadFileDir, openFilePreview, pendingUploadDir, setPendingUploadDir, uploadFiles } from "./files.js";
+import { openNewProjectModal } from "./new-project-modal.js";
 import { refresh, render } from "./render-pipeline.js";
 import { trackPendingConversation } from "./session-list.js";
 
@@ -7,25 +8,10 @@ import { trackPendingConversation } from "./session-list.js";
 // 从 app.js 拆出；均为独立 DOM 事件接线，求值顺序不影响行为。
 
 // ─── 交互 ───────────────────────────────────────────────────────────────────
-document.getElementById("new-project").onclick = async () => {
-  const name = prompt("项目名称（字母 / 数字 / - / _）：");
-  if (!name) return;
-  const res = await fetch("/api/projects", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    alert(data.error || "创建失败");
-    return;
-  }
-  expandedProjects.add(name);
-  saveExpandedProjects();
-  // Agent 永远展开，无需 agents-${name} 标记。
-  setSelected({ type: "conversation", project: name, id: String(data.conversationId) });
-  setMobilePanel("view");
-  refresh();
+// 票 #605（AC-1）：「+ 新建项目」改为模态框（替换浏览器 prompt()），
+// 模态框内可普通新建或「从 zip 文件导入」（new-project-modal.js）。
+document.getElementById("new-project").onclick = () => {
+  openNewProjectModal();
 };
 
 for (const button of document.querySelectorAll("[data-mobile-panel]")) {

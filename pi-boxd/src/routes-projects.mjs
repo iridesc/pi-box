@@ -10,6 +10,7 @@ import { readBody } from "./io.mjs";
 import { META_PROJECT, PROJECTS_DIR, projectCwd } from "./paths.mjs";
 import { collectProjectConversationIds, dirFootprintBytes, markProjectDestroyed } from "./project-destroy.mjs";
 import { buildProjectExport } from "./project-export.mjs";
+import { importProjectPackage, readUploadBuffer, validateProjectPackage } from "./project-import.mjs";
 import { isDegraded } from "./resilience.mjs";
 import { restartRuntime } from "./runtime.mjs";
 import { invalidateStaticCache } from "./snapshot-cache.mjs";
@@ -221,6 +222,50 @@ export function projectsRoutes({harness, context}) {
           res.end(zip);
         } catch (error) {
           // files / reports 层的错误自带 status（fileError / reportError），统一从这里出。
+          sendFileError(res, error);
+        }
+      },
+    },
+    // 项目导入预检（票 #605，spec #602）：请求体是项目包 zip 原始字节，
+    // 只读校验不写盘，返回 manifest.project 供「新建项目」模态框预填项目名（AC-2）。
+    "/api/projects/import/preview": {
+      method: "POST",
+      async handler(req, res) {
+        try {
+          const buffer = await readUploadBuffer(req);
+          const { manifest } = validateProjectPackage(buffer);
+          sendJson(res, 200, {
+            ok: true,
+            project: manifest.project,
+            counts: manifest.counts,
+            files: manifest.files.length,
+          });
+        } catch (error) {
+          sendFileError(res, error);
+        }
+      },
+    },
+    // 项目导入（票 #605）：项目名走 query，请求体是项目包 zip 原始字节；
+    // 冲突 409 拒绝、校验不通过 400、写入失败回滚（AC-3 ~ AC-9）。
+    "/api/projects/import": {
+      method: "POST",
+      async handler(req, res) {
+        const name = queryOf(req).get("name");
+        if (!name || !NAME_RE.test(name)) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "项目名只能含字母、数字、-、_" }));
+        }
+        if (name === META_PROJECT) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: `项目名 "${META_PROJECT}" 是保留字（系统元项目）` }));
+        }
+        try {
+          const buffer = await readUploadBuffer(req);
+          const result = await importProjectPackage({ name, buffer });
+          invalidateStaticCache();
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (error) {
+          // 冲突 / 校验 / 回滚错误自带 status（importError / reportError）。
           sendFileError(res, error);
         }
       },
