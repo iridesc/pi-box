@@ -43,15 +43,17 @@ startMaintenanceScheduler()
 createWebServer({harness, context, getSnapshot, createConversation, extraRoutes, webDir})
 installStaticOptimizer(server)    gzip + ETag + 缓存头（静态资源）
 installApiCompression(server)     API 响应按 Accept-Encoding gzip（JSON/文本，SSE 排除）
+installSseHeartbeat(server, {...})  /api/events 心跳（sse.mjs；认证内侧）
+installProxyForward(server, proxyRouteTable)   /proxy/* 服务代理转发层（proxy-forward.mjs，ADR 0034；认证外侧）
 installReportPages(server)        /reports 与公开报告 /r/*（认证外侧）
-installSessionAuth(server, {exempt: isPublicReportRequest})   服务端会话 cookie 认证 + 退出登录 POST /api/auth/logout（auth.mjs，ADR 0031）
+installSessionAuth(server, {exempt: isMcpEndpointRequest ‖ isPublicReportRequest ‖ isProxyRequest})   服务端会话 cookie 认证 + 退出登录 POST /api/auth/logout（auth.mjs，ADR 0031；/mcp、/r/*、/proxy/* 豁免）
 installLoginRoutes(server)        /login 登录页与 POST /api/auth/login（auth.mjs；装在 installSessionAuth 之后 = 监听器最外层）
 server.listen(PORT)
 ```
 
 两条关键事实：
 
-- **中间件顺序有意义。** 静态优化装在认证内侧（认证仍覆盖静态资源）。API 压缩装在静态优化之后（静态层直接命中就结束，不重复压）、认证之前。登录页与登录端点必须装在 `installSessionAuth` **之后**（= 监听器最外层，`installLoginRoutes`），否则未认证请求会先被 302/401 分流拦掉、永远到不了 `/login`；退出登录（`POST /api/auth/logout`）由认证层 `installSessionAuth` 自己处理（auth.mjs）；报告页（`/reports`、`/r/*`）必须装在认证**之前**（外侧），否则豁免后的请求还要再穿一层。
+- **中间件顺序有意义。** 静态优化装在认证内侧（认证仍覆盖静态资源）。API 压缩装在静态优化之后（静态层直接命中就结束，不重复压）、认证之前。登录页与登录端点必须装在 `installSessionAuth` **之后**（= 监听器最外层，`installLoginRoutes`），否则未认证请求会先被 302/401 分流拦掉、永远到不了 `/login`；退出登录（`POST /api/auth/logout`）由认证层 `installSessionAuth` 自己处理（auth.mjs）；报告页（`/reports`、`/r/*`）与服务代理转发（`/proxy/*`，`installProxyForward`）都必须装在认证**之前**（外侧），否则豁免后的请求还要再穿一层。
 - **`harness` / `context` 是转发代理（Proxy）。** 系统维护会在同一进程内重建 Harness，代理自动指向新实例。任何模块都不要长期持有 `harness` 的原始引用，只持有代理。
 
 ## 3. 目录布局（容器内）
@@ -69,7 +71,7 @@ server.listen(PORT)
 
 ## 4. 后端模块表
 
-`src/` 下 106 个模块（口径：`ls pi-boxd/src/*.mjs | wc -l` 实测，含入口 `index.mjs`，不含 seed/web；下表列主要模块）。一句话职责，细节读文件头注释。
+`src/` 下 114 个模块（口径：`ls pi-boxd/src/*.mjs | wc -l` 实测，含入口 `index.mjs`，不含 seed/web；下表列主要模块）。一句话职责，细节读文件头注释。
 
 | 模块 | 职责 |
 |---|---|
@@ -87,6 +89,7 @@ server.listen(PORT)
 | `routes-mcp-tokens.mjs` | `/api/mcp-tokens` CRUD 路由：MCP token 管理，与 `/mcp` 共用存储层 |
 | `routes-preferences.mjs` | 用户偏好与平台品牌图标路由 |
 | `routes-projects.mjs` | 项目管理路由：创建、列表、实体图标、重命名、删除与影响面统计 |
+| `routes-proxy.mjs` | 代理路由只读接口 `GET /api/proxy-routes`：路由表 → 展示字段快照（不含 token 字段与口令派生物；不写快照，`/api/state` 不变） |
 | `routes-reports.mjs` | 报告分组与条目管理路由 |
 | `routes-schedules.mjs` | 定时任务管理路由：列表、增删改、日志与手动触发 |
 | `routes-settings.mjs` | 模型供应商与平台设置路由：providers、models、settings 读写与连通性测试 |
@@ -123,6 +126,9 @@ server.listen(PORT)
 | `report-tools.mjs` | 报告工具扩展：`report_publish/list/read/delete` |
 | `reports.mjs` | 报告组存储层：CRUD、publish、敏感扫描、保留期清理 |
 | `report-pages.mjs` | 报告阅读页 `/reports` 与公开访问 `/r/*`，含 CSP |
+| `proxy-routes.mjs` | 服务代理路由表（ADR 0034）：纯逻辑、进程内存态，token → 回环端口 + 租约 + 可选凭据哈希；只存口令哈希不存明文；进程重启即清空 |
+| `proxy-tools.mjs` | 服务代理工具扩展 `pi-box-proxy`（独立扩展，同 report-tools 模式）：`proxy_route / proxy_release / proxy_list` + 进程内路由表单例 `proxyRouteTable`（转发层与工具共用） |
+| `proxy-forward.mjs` | `/proxy/*` 转发核心（ADR 0034）：原样转发到硬编码回环目标 + 自定义路径的 Basic 校验 + 豁免判定 `isProxyRequest`（认证豁免的组合在 `index.mjs`） |
 | `schedules.mjs` | 定时任务定义：规则类型、会话模式、增删改 |
 | `schedule-outcome.mjs` | 定时任务成败判定（纯函数，避免与 extension 循环依赖） |
 | `schedule-log.mjs` | 定时任务运行日志：落盘、保留清理、并发锁、幂等标记 |
