@@ -16,6 +16,7 @@ import { DEFAULT_IMAGE_LIMITS, detectImageMime, prepareImageBlocks } from "./ima
 import { readBody } from "./io.mjs";
 import { mcpConfigCacheStats } from "./mcp-config-cache.mjs";
 import { isConversationPendingDestroy } from "./project-destroy.mjs";
+import { ProjectMutationError, renameConversationTitle } from "./project-mutations.mjs";
 import { staticCacheStats } from "./snapshot-cache.mjs";
 import { forgetSubmission, steeringQueueOf, trackIfQueued } from "./steering-queue.mjs";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
@@ -389,34 +390,21 @@ export function conversationRoutes({harness, context}) {
     "/api/conversation/rename": {
       method: "POST",
       async handler(req, res) {
+        // 票 #593：链路上提到 project-mutations.mjs，与 MCP 工具 rename_conversation
+        // 同一份实现；状态码映射保持原口径：会话不存在 → 404，其余校验失败 → 400。
         const { conversationId, title } = await readBody(req);
-        const id = conversationId ? String(conversationId) : undefined;
-        const value = String(title ?? "").trim();
-        if (!id || !value) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "缺少 conversationId 或名称" }));
+        try {
+          const result = await renameConversationTitle(harness, context, conversationId, title);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(result));
+        } catch (error) {
+          // 与原实现同口径：非领域校验错误照常上抛（guardErrors 兜底 500）；
+          // 会话不存在 → 404，其余校验失败 → 400。
+          if (!(error instanceof ProjectMutationError)) throw error;
+          const status = error.code === "conversation_not_found" ? 404 : 400;
+          res.writeHead(status, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: error.message }));
         }
-        if (value.length > 120) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "名称过长（最多 120 字符）" }));
-        }
-        // 前端拿到的会话 id 是字符串（/api/conversations 返回 String(conv.id)），
-        // 但存储层 document 的 owner 必须是 number —— 传字符串会被 pi-durable
-        // 的 ownerId() 判为非法直接抛 TypeError。
-        const numericId = Number(id);
-        if (!Number.isSafeInteger(numericId) || numericId <= 0) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "conversationId 无效" }));
-        }
-        const conversation = await harness.conversation(numericId, context);
-        // ADR 0016（票 #184 AC-3）：待销毁会话不提供任何写入口（无恢复/复活路径）。
-        if (!conversation || (await isConversationPendingDestroy(numericId))) {
-          res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "会话不存在" }));
-        }
-        await harness.commit((tx) => setConversationMeta(tx, numericId, { title: value }), context);
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, title: value }));
       },
     },
     // 页面为当前助理或 Agent 新建独立持久会话。

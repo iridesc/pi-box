@@ -51,6 +51,8 @@ const EXPECTED_TOOL_NAMES = [
   "get_heredity", "save_heredity", "save_assistant",
   // 票 #591：系统配置/信息 3 工具（内外同源）。
   "get_settings", "save_settings", "get_system",
+  // 票 #593：项目 / 会话领域 3 工具（内外同源）。
+  "create_project", "rename_project", "rename_conversation",
 ];
 const EXPECTED_TOOL_IDS = EXPECTED_TOOL_NAMES.map((name) => `mcp__pibox__${name}`);
 
@@ -107,7 +109,7 @@ test("AC-3: 内部 server 出现在 MCP 工具目录里，可被勾选", () => {
 // ---------- AC-4：mcps / mcpTools 收窄复用既有模型 ----------
 
 test("AC-4: 勾整组给全部；mcpTools 收窄只给勾选的；没勾的一律没有", () => {
-  // 勾整组（mcps 列出、mcpTools 空）→ 该 server 全部 14 个工具（含 #557 会话树 3 个、#589 文件 4 个）；
+  // 勾整组（mcps 列出、mcpTools 空）→ 该 server 全部 24 个工具（含 #557 会话树 3 个、#589 文件 4 个、#590 Agent 7 个、#593 项目/会话 3 个）；
   // 附带 codemode 是既有机制（codemode 暴露的 MCP 工具需要 codemode 支撑工具，resolveAgentTools 追加）。
   assert.deepEqual(resolveAgentTools([], ["pibox"], null).map((tool) => tool.name),
     [...EXPECTED_TOOL_IDS, "codemode"]);

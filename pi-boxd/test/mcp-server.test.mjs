@@ -25,6 +25,8 @@ const { createSession } = await import("../src/auth-sessions.mjs");
 const { isMcpEndpointRequest } = await import("../src/mcp-server.mjs");
 const { isPublicReportRequest } = await import("../src/report-pages.mjs");
 const { createGroup, publishReport } = await import("../src/reports.mjs");
+const { setConversationMeta } = await import("../src/conversation-meta.mjs");
+const { access } = await import("node:fs/promises");
 
 await initProvider();
 const { harness, context, mcpBridge } = await createHarness();
@@ -174,12 +176,13 @@ test("AC-2: /mcp 豁免 cookie 认证 —— 有效 Bearer 无 cookie 也能通�
 const PROJECT = "mcp-demo";
 const projectDir = join(process.env.PI_BOX_PROJECTS_DIR, PROJECT);
 
-test("AC-6: tools/list 只含 24 个既定工具（含 #557 会话树 3 个、#589 文件领域 4 个、#590 Agent 领域 7 个、#591 系统配置 3 个）", async () => {
+test("AC-6: tools/list 只含 27 个既定工具（含 #557 会话树 3 个、#589 文件领域 4 个、#590 Agent 领域 7 个、#591 系统配置 3 个、#593 项目/会话领域 3 个）", async () => {
   const res = await rpc({ jsonrpc: "2.0", id: 10, method: "tools/list" }, { sessionId });
   assert.equal(res.status, 200);
   const names = res.data.result.tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
     "abort_conversation",
+    "create_project",
     "get_agent",
     "get_conversation",
     "get_heredity",
@@ -196,7 +199,9 @@ test("AC-6: tools/list 只含 24 个既定工具（含 #557 会话树 3 个、#5
     "read_file",
     "read_report",
     "rename_agent",
+    "rename_conversation",
     "rename_file",
+    "rename_project",
     "save_agent",
     "save_assistant",
     "save_heredity",
@@ -278,6 +283,140 @@ test("AC-7 边界：未知工具 → -32602；工具执行失败 → isError 结
     { sessionId },
   );
   assert.equal(failed.data.result.isError, true, "不存在的会话应返回 isError 工具结果");
+});
+
+// ---------- 票 #593：项目 / 会话领域工具 + list_conversations 过滤参数 ----------
+
+/** 调一个工具并断言成功，返回解析后的 payload。 */
+async function callTool(name, args) {
+  const res = await rpc(
+    { jsonrpc: "2.0", id: 30, method: "tools/call", params: { name, arguments: args } },
+    { sessionId },
+  );
+  assert.equal(res.status, 200);
+  const result = res.data.result;
+  assert.ok(!result.isError, `${name} 不应 isError：${JSON.stringify(result)}`);
+  return JSON.parse(result.content[0].text);
+}
+
+/** 调一个工具并断言返回 isError（AC-6：失败一律 isError）。 */
+async function callToolErr(name, args) {
+  const res = await rpc(
+    { jsonrpc: "2.0", id: 31, method: "tools/call", params: { name, arguments: args } },
+    { sessionId },
+  );
+  assert.equal(res.status, 200);
+  const result = res.data.result;
+  assert.equal(result.isError, true, `${name} 应返回 isError：${JSON.stringify(result)}`);
+  assert.ok(result.content[0].text.length > 0, `${name} 应带可读错误文案`);
+}
+
+test("#593 AC-1：list_conversations 的 actorType / agentPath 过滤与组合、不传不回归", async () => {
+  // 在同一项目下造三条归属不同的会话（复用 AC-7 建的真实项目目录）。
+  const makeConv = async (meta) => {
+    const conv = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent: { cwd: projectDir } },
+      context,
+    );
+    await harness.commit((tx) => setConversationMeta(tx, conv.id, {
+      project: PROJECT, createdAt: new Date().toISOString(), ...meta,
+    }), context);
+    return String(conv.id);
+  };
+  const assistantId = await makeConv({ actorType: "assistant", actorName: "助理", title: "过滤-助理" });
+  const researcherId = await makeConv({ actorType: "agent", actorName: "researcher", agentPath: "researcher", title: "过滤-researcher" });
+  await makeConv({ actorType: "agent", actorName: "reviewer", agentPath: "reviewer", title: "过滤-reviewer" });
+
+  const ids = (page) => page.conversations.map((c) => String(c.id));
+
+  // actorType 过滤：只返回该类型的会话。
+  const byActor = await callTool("list_conversations", { project: PROJECT, actorType: "agent" });
+  assert.ok(ids(byActor).includes(researcherId), "actorType=agent 应含 agent 会话");
+  assert.ok(!ids(byActor).includes(assistantId), "actorType=agent 不应含助会话");
+
+  // agentPath 过滤：只返回该 Agent 的会话。
+  const byPath = await callTool("list_conversations", { project: PROJECT, agentPath: "researcher" });
+  assert.deepEqual(ids(byPath), [researcherId]);
+
+  // 组合：project + actorType + agentPath + limit（limit=1 触发游标）。
+  const combined = await callTool("list_conversations", {
+    project: PROJECT, actorType: "agent", agentPath: "researcher", limit: 1,
+  });
+  assert.deepEqual(ids(combined), [researcherId]);
+  assert.equal(combined.nextCursor, null, "单条结果不应有下一页");
+
+  // 不传新参数时行为与之前一致（回归）：仍能看到无归属的历史会话。
+  const plain = await callTool("list_conversations", { project: PROJECT });
+  assert.ok(plain.conversations.length >= 4, "不传过滤参数应返回全部项目会话");
+
+  // 非法 actorType → isError（入口拒绝，不隐式当「不过滤」）。
+  await callToolErr("list_conversations", { project: PROJECT, actorType: "human" });
+});
+
+test("#593 AC-2：create_project 与 POST /api/projects 同一条链路；list_projects 可读回", async () => {
+  const created = await callTool("create_project", { name: "mcp-created" });
+  assert.equal(created.ok, true);
+  assert.equal(created.project, "mcp-created");
+  assert.ok(created.conversationId, "应返回主会话 id");
+
+  // 目录已建。
+  await access(join(process.env.PI_BOX_PROJECTS_DIR, "mcp-created"));
+
+  // list_projects 能读到。
+  const projects = await callTool("list_projects", {});
+  assert.ok(projects.projects.includes("mcp-created"), "新建项目应出现在 list_projects 里");
+
+  // 主会话元数据已写（建目录 + 主会话 + 元数据同一条链路）。
+  const convs = await callTool("list_conversations", { project: "mcp-created" });
+  assert.equal(convs.conversations.length, 1, "新项目应恰好有一个主会话");
+  assert.equal(convs.conversations[0].title, "项目主会话");
+  assert.equal(String(convs.conversations[0].id), String(created.conversationId));
+
+  // 非法名 / 保留字 / 已存在 → isError。
+  await callToolErr("create_project", { name: "bad name!" });
+  await callToolErr("create_project", { name: "meta" });
+  await callToolErr("create_project", { name: "mcp-created" });
+});
+
+test("#593 AC-3：rename_project 目录与会话归属跟随；非法名/已存在/不存在 → isError", async () => {
+  const renamed = await callTool("rename_project", { oldName: "mcp-created", newName: "mcp-renamed" });
+  assert.equal(renamed.ok, true);
+  assert.equal(renamed.project, "mcp-renamed");
+  assert.equal(renamed.updatedConversations, 1, "主会话应跟随改名");
+
+  // 目录跟随：新目录在、旧目录不在。
+  await access(join(process.env.PI_BOX_PROJECTS_DIR, "mcp-renamed"));
+  await assert.rejects(access(join(process.env.PI_BOX_PROJECTS_DIR, "mcp-created")));
+
+  // 会话归属跟随：新名下能查到主会话，旧名下为空。
+  const convs = await callTool("list_conversations", { project: "mcp-renamed" });
+  assert.ok(convs.conversations.some((c) => c.title === "项目主会话"), "主会话应随项目改名");
+  const oldName = await callTool("list_conversations", { project: "mcp-created" });
+  assert.equal(oldName.total, 0, "旧项目名下不应再有会话");
+
+  // 非法名 / 已存在 / 不存在 → isError。
+  await callToolErr("rename_project", { oldName: "mcp-renamed", newName: "bad name" });
+  await callToolErr("rename_project", { oldName: "mcp-renamed", newName: PROJECT });
+  await callToolErr("rename_project", { oldName: "no-such-project", newName: "whatever-ok" });
+});
+
+test("#593 AC-4：rename_conversation 改标题；非法 id/空标题/超长 → isError", async () => {
+  const convs = await callTool("list_conversations", { project: "mcp-renamed" });
+  const id = convs.conversations[0].id;
+
+  const renamed = await callTool("rename_conversation", { conversationId: String(id), title: "新标题" });
+  assert.equal(renamed.ok, true);
+  assert.equal(renamed.title, "新标题");
+
+  // 读回：标题已更新。
+  const after = await callTool("list_conversations", { project: "mcp-renamed" });
+  assert.ok(after.conversations.some((c) => String(c.id) === String(id) && c.title === "新标题"),
+    "标题应能读回");
+
+  // 非法 id / 空标题 / 超过 120 字符 → isError。
+  await callToolErr("rename_conversation", { conversationId: 999999, title: "x" });
+  await callToolErr("rename_conversation", { conversationId: id, title: "   " });
+  await callToolErr("rename_conversation", { conversationId: id, title: "a".repeat(121) });
 });
 
 // ---------- AC-8：GET 405 / DELETE 清理 session ----------
