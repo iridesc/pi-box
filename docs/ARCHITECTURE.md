@@ -71,7 +71,7 @@ server.listen(PORT)
 
 ## 4. 后端模块表
 
-`src/` 下 114 个模块（口径：`ls pi-boxd/src/*.mjs | wc -l` 实测，含入口 `index.mjs`，不含 seed/web；下表列主要模块）。一句话职责，细节读文件头注释。
+`src/` 下 115 个模块（口径：`ls pi-boxd/src/*.mjs | wc -l` 实测，含入口 `index.mjs`，不含 seed/web；下表列主要模块）。一句话职责，细节读文件头注释。
 
 | 模块 | 职责 |
 |---|---|
@@ -128,6 +128,7 @@ server.listen(PORT)
 | `report-pages.mjs` | 报告阅读页 `/reports` 与公开访问 `/r/*`，含 CSP |
 | `proxy-routes.mjs` | 服务代理路由表（ADR 0034）：纯逻辑、进程内存态，token → 回环端口 + 租约 + 可选凭据哈希；只存口令哈希不存明文；进程重启即清空 |
 | `proxy-tools.mjs` | 服务代理工具扩展 `pi-box-proxy`（独立扩展，同 report-tools 模式）：`proxy_route / proxy_release / proxy_list` + 进程内路由表单例 `proxyRouteTable`（转发层与工具共用） |
+| `awaiting-tools.mjs` | 举手工具扩展 `pi-box-awaiting-human`（独立扩展，同 report-tools 模式，ADR 0035）：`await_human`——Agent park 在信号上等人工裁决（无超时、不占模型并发额度）；信号投递出口 `deliverAwaitingAnswer()` 由答题路由与「人在会话里发消息」路径调用 |
 | `proxy-forward.mjs` | `/proxy/*` 转发核心（ADR 0034）：原样转发到硬编码回环目标 + 自定义路径的 Basic 校验 + 豁免判定 `isProxyRequest`（认证豁免的组合在 `index.mjs`） |
 | `schedules.mjs` | 定时任务定义：规则类型、会话模式、增删改 |
 | `schedule-outcome.mjs` | 定时任务成败判定（纯函数，避免与 extension 循环依赖） |
@@ -364,6 +365,7 @@ Agent 的 frontmatter 写 `reports: [组名]` 才能发布到该组。没绑定�
 | 加定时任务规则 | `schedules.mjs` 的 `RULE_TYPES` + 前端对应表单 |
 | 改维护/清理策略 | `maintenance.mjs` |
 | 改报告机制 | `reports.mjs`（存储）+ `report-tools.mjs`（工具）+ `report-pages.mjs`（阅读页） |
+| 改举手 / 待人工机制（ADR 0035） | `awaiting-tools.mjs`（工具与信号）+ `routes-conversation.mjs`（答题路由 / 发消息同投 signal）+ `web/js/awaiting-inbox.js`（信箱前端） |
 | 改 Skill 注入 | `skills.mjs`（库）+ `skills-extension.mjs`（注入） |
 | 起隔离实例做验证 | `scripts/dev-sandbox.mjs`（隔离环境复用 `runtime-guard.mjs` 的清单，不另拼变量） |
 
