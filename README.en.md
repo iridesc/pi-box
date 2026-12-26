@@ -60,6 +60,10 @@ Built on **pi-durable** (a durable execution kernel): all state becomes **visibl
 - Session attachments land in `.pi-box/uploads/`;
 - Large-image handling: tall images are split into chunks with 15% overlap / proportionally scaled, with the side-length threshold 1568 configurable.
 
+**Service Proxy**
+
+- Service proxy: after an Agent starts a local HTTP service, it calls `proxy_route` to request a `/proxy/<token>` route; users can open it in the browser as soon as they have the link. Leased (5 minutes by default), actively releasable, with an optional custom path + Basic username/password; `proxy_list` lists the routes still valid for the session.
+
 **Operations & UI**
 
 - Online backup of the session database (🧰 System maintenance → 💾 Backup, without interrupting the service), log / database retention policies, unified maintenance time points and maintenance windows;
@@ -69,6 +73,20 @@ Built on **pi-durable** (a durable execution kernel): all state becomes **visibl
 ![Main UI: project tree + session list + dispatch and backflow conversation](docs/images/01-overview.png)
 
 ![Project file browsing: file tree + code preview](docs/images/03-files-preview.png)
+
+### Service Proxy: turn an Agent's temporary service into a shareable link
+
+A temporary HTTP service that an Agent starts while working can be turned into a shareable
+link with one call. The shortest flow is: **start the service → call `proxy_route` → get the
+`url` → call `proxy_release` when done** (`proxy_list` lists the routes still valid for the
+session). Two forms: a random token needs no cookie authentication — anyone with the link can
+access it; a custom path with HTTP Basic requires a strong password and buys a longer lease.
+The lease is 5 minutes by default; random tokens are capped at 1 hour and custom paths at
+7 days; they expire automatically, can be released actively, and are reclaimed when the
+session ends. The forwarding prefix is fixed at `/proxy/` and only forwards to `127.0.0.1`;
+WebSocket is not supported; pi-box cookie authentication is exempted only for the `/proxy/`
+prefix. A full external URL requires `PI_BOX_PUBLIC_URL` to be set (otherwise only the path
+is returned — no guessing of a public address).
 
 ## Quick Start in 3 Steps
 
@@ -120,6 +138,7 @@ See [Operations · Environment Variables](docs/guide/operations.md) for the full
 
 - Authentication has moved from the HTTP Basic prompt to a **login page + server-side session cookie**: visiting the console while logged out redirects to `/login`, the logged-in state is carried by the `pisid` cookie (30-day sliding TTL), and a logout entry is provided in the page.
 - Public reports at `/r/<slug>/...` remain **reachable anonymously** (anyone with the link can view them); confirm the content is safe to expose before publishing a public group.
+- The `/proxy/` proxy-route prefix is **reachable anonymously** just like `/r/*` (anyone with the link can access it); confirm the content is safe to expose before publishing. Custom-path proxy routes use HTTP Basic (username + password).
 - **Do not expose local direct access to the public internet**: over http, credentials and session cookies are transmitted in plaintext; if you must serve externally via an HTTPS reverse proxy, set `PI_BOX_COOKIE_SECURE=1`.
 
 ## Documentation Index
