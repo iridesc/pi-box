@@ -1756,6 +1756,37 @@ body.mode-reports #file-upload-btn { display: none; }
   border-radius: 10px; padding: 2px 8px; font-size: 11px; cursor: pointer;
 }
 .active-agent-more:hover { background: #30363d; }
+
+/* ─── 顶栏代理路由区（票 #611）：活跃 Agent 条右侧，竖线分隔 ─── */
+/* 绝对定位不挤压 header 流内元素（同头像条口径）；left 由 JS 按
+   活跃 Agent 条实测右缘摆放，无 Agent 条时回退整行居中。
+   没有活跃路由时 .hidden 整区不占位（AC-3）。 */
+.proxy-routes-strip {
+  position: absolute; top: 50%;
+  transform: translate(-50%, -50%); /* 默认居中；JS 摆放时覆写 */
+  display: flex; align-items: center; gap: 8px;
+  white-space: nowrap;
+}
+.proxy-routes-strip.hidden { display: none; }
+.proxy-routes-divider {
+  flex: 0 0 auto; width: 1px; height: 16px;
+  background: #30363d;
+}
+.proxy-routes-entry {
+  flex: 0 0 auto;
+  background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
+  border-radius: 10px; padding: 2px 8px; font-size: 11px; cursor: pointer;
+}
+.proxy-routes-entry:hover { background: #30363d; }
+
+/* 弹窗路由列表（票 #611：与活跃会话同一个弹窗，只列路由）。 */
+.proxy-route-item { padding: 4px 0; border-bottom: 1px solid #21262d; }
+.proxy-route-item:last-child { border-bottom: none; }
+.proxy-route-url {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: #58a6ff; font-size: 12px;
+}
+.proxy-route-meta { color: #8b949e; font-size: 11px; }
 .active-sessions-placeholder { color: #8b949e; font-size: 13px; margin: 0; }
 
 /* ─── 活跃会话弹窗（票 #96 / #340）：项目分区 + 会话树（节点=会话）+ 气泡 ─── */

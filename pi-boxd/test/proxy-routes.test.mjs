@@ -43,6 +43,7 @@ test("AC-1: 创建后可按 token 查到完整记录，字段齐全", () => {
     passwordHash: "abc123",
     conversationId: "conv-9",
     agentName: "analyst",
+    project: null, // 票 #611：未传 project 时记 null（与历史会话同口径）
   });
   assert.equal(table.lookup("tok-1"), record);
   assert.equal(table.lookup("nope"), null);
@@ -78,6 +79,11 @@ test("AC-1: 入口严格校验——非法端口 / 空 token / 非正 TTL / 凭�
   assert.throws(() => table.create({ ...base, port: 80, ttlMs: 0 }));
   assert.throws(() => table.create({ ...base, port: 80, user: "u" })); // 有 user 无哈希
   assert.throws(() => table.create({ ...base, port: 80, passwordHash: "h" })); // 有哈希无 user
+  // 票 #611：project 提供时必须是字符串（非法类型直接拒绝，不静默兑底）。
+  assert.throws(() => table.create({ ...base, port: 80, project: 42 }));
+  const withProject = table.create({ ...base, port: 80, project: "proj-a" });
+  assert.equal(withProject.project, "proj-a");
+  assert.equal(table.create({ ...base, port: 80, project: null }).project, null);
   assert.equal(isValidProxyPort(65535), true);
   assert.equal(isValidProxyPort(65536), false);
 });

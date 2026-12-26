@@ -1,6 +1,7 @@
 import { assistantDisplayNameFor, conversationDisplayTitle, expandedProjects, selectConversation } from "../app.js";
 import { appendTreeGuides, treeRowPadding } from "./files.js";
 import { conversationTreeForest, ensureConversationTree } from "./conversation-tree.js";
+import { deriveProxyRouteList, deriveProxyRoutesStrip, ensureProxyRoutes, proxyRoutesList } from "./proxy-routes.js";
 import { el, isActiveConversationStatus, state } from "./snapshot.js";
 import { DEFAULT_ICONS, iconOf } from "./tree.js";
 
@@ -292,11 +293,65 @@ export function renderActiveAgentStrip() {
   }
 }
 
+// ─── 顶栏代理路由区（票 #611）：活跃 Agent 条右侧，竖线分隔 ──────────────
+// 数据走 ensureProxyRoutes 的 TTL 拉取（AC-6，不新增高频轮询）；
+// 没有活跃路由时整区与竖线都不渲染（AC-3）；入口计数 = 当前活跃路由数（AC-4），
+// 点击打开与活跃会话同一个弹窗（只展示路由列表）。
+
+/** 代理路由区的摆放（AC-3）：有活跃 Agent 条时贴其右缘（竖线分隔），
+ *  没有时回退整行居中。绝对定位不挤压 header 流内元素。 */
+function layoutProxyRoutesStrip(zone, placeRightOfStrip) {
+  const strip = document.getElementById("active-agent-strip");
+  const header = zone.parentElement; // header 是 position:relative 的定位锚点
+  if (placeRightOfStrip && strip && header) {
+    zone.style.left = `${strip.getBoundingClientRect().right - header.getBoundingClientRect().left + 10}px`;
+    zone.style.transform = "translateY(-50%)";
+  } else {
+    zone.style.left = "50%";
+    zone.style.transform = "translate(-50%, -50%)";
+  }
+}
+
+/** 重绘顶栏代理路由区（票 #611 AC-3/AC-4）：无活跃路由时整区与竖线都不渲染；
+ *  内容签名未变不动 DOM（同头像条口径）。 */
+export function renderProxyRoutesStrip() {
+  const zone = document.getElementById("proxy-routes-strip");
+  if (!zone) return;
+  // TTL 门控的后台拉取：拉到新数据后重绘（TTL 内立即返回 false，不成环）。
+  void ensureProxyRoutes().then((refreshed) => { if (refreshed) renderProxyRoutesStrip(); });
+  const strip = document.getElementById("active-agent-strip");
+  const stripVisible = !!strip && !strip.classList.contains("hidden");
+  const derived = deriveProxyRoutesStrip(proxyRoutesList(), { stripVisible });
+  layoutProxyRoutesStrip(zone, stripVisible && derived.visible);
+  if (!derived.visible) {
+    zone.classList.add("hidden");
+    zone.dataset.signature = "";
+    while (zone.firstChild) zone.removeChild(zone.firstChild);
+    return;
+  }
+  zone.classList.remove("hidden");
+  const signature = `${derived.count}#${derived.showDivider ? 1 : 0}`;
+  if (zone.dataset.signature === signature) return;
+  zone.dataset.signature = signature;
+  while (zone.firstChild) zone.removeChild(zone.firstChild);
+  if (derived.showDivider) {
+    zone.appendChild(el("span", "proxy-routes-divider"));
+  }
+  const entry = el("button", "proxy-routes-entry", `🔗 代理路由 ${derived.count}`);
+  entry.type = "button";
+  entry.title = `当前有 ${derived.count} 条活跃代理路由，点击查看`;
+  entry.onclick = () => openActiveSessionsModal(null, "routes");
+  zone.appendChild(entry);
+}
+
 // ─── 活跃会话弹窗（票 #96 / #277 / #340）：会话树 + 状态圆点 + 气泡详情 ──
 /** 当前打开气泡的会话 id（字符串归一）；再点同一节点、点空白或关弹窗时复位（票 #340 AC-6）。 */
 let activeSessionsBubbleConvId = null;
+/** 弹窗当前展示模式（票 #611）："sessions" = 会话树（既有），
+ *  "routes" = 代理路由列表（顶栏代理路由区入口打开时）。 */
+let activeSessionsMode = "sessions";
 
-function openActiveSessionsModal(focus) {
+function openActiveSessionsModal(focus, mode = "sessions") {
   const modal = document.getElementById("active-sessions-modal");
   if (!modal) return;
   // 票 #473（AC-1）：弹窗已打开时忽略重复点击。
@@ -307,6 +362,9 @@ function openActiveSessionsModal(focus) {
     body.dataset.focusAgentPath = focus?.agentPath ?? "";
     body.dataset.signature = ""; // 打开时强制重建，并定位到 focus 项目
   }
+  activeSessionsMode = mode === "routes" ? "routes" : "sessions";
+  const title = document.getElementById("active-sessions-title");
+  if (title) title.textContent = activeSessionsMode === "routes" ? "代理路由" : "活跃会话";
   activeSessionsBubbleConvId = null;
   modal.classList.remove("hidden");
   // 票 #340 AC-6：弹窗打开期间点空白处（含弹窗内空白）关闭气泡。
@@ -333,10 +391,15 @@ function stopActiveSessionsTicker() {
 
 /** 弹窗打开期间随 SSE 快照实时更新（AC-9）：内容签名（含状态持续时长与气泡
  * 开关态）没变不动 DOM；重建时保持滚动位置（打开时定位 focus 项目，之后恢复原位），
- * 不被高频推送冲掉。票 #340：节点 = 会话，非骨架节点点击弹气泡。 */
+ * 不被高频推送冲掉。票 #340：节点 = 会话，非骨架节点点击弹气泡。
+ * 票 #611：routes 模式（顶栏代理路由区入口）只渲染路由列表，不碰会话树分支。 */
 export function renderActiveSessionsModal() {
   const modal = document.getElementById("active-sessions-modal");
   if (!modal || modal.classList.contains("hidden")) return;
+  if (activeSessionsMode === "routes") {
+    renderProxyRoutesInModal();
+    return;
+  }
   // 票 #558：树数据陈旧时后台拉取，拉到新数据后重绘
   // （TTL 门控：重绘→ensure 在 TTL 内立即返回 false，不会成环）。
   void ensureConversationTree().then((refreshed) => { if (refreshed) renderActiveSessionsModal(); });
@@ -436,6 +499,46 @@ export function renderActiveSessionsModal() {
   }
 }
 
+/** 路由列表模式下的弹窗内容（票 #611 AC-5/AC-7）：TTL 拉取 + 签名未变不动 DOM；
+ *  剩余租约由 1s ticker 从注入 now 的纯派生现算；空态有明确文案。 */
+function renderProxyRoutesInModal() {
+  const body = document.getElementById("active-sessions-body");
+  const scroll = body?.parentElement; // .modal-body 是滚动容器
+  if (!body || !scroll) return;
+  void ensureProxyRoutes().then((refreshed) => { if (refreshed) renderProxyRoutesInModal(); });
+  const derived = deriveProxyRouteList(proxyRoutesList(), Date.now());
+  const signature = JSON.stringify(derived);
+  if (body.dataset.signature === signature) return;
+  const prevScroll = scroll.scrollTop;
+  body.dataset.signature = signature;
+  while (body.firstChild) body.removeChild(body.firstChild);
+  if (derived.length === 0) {
+    body.className = "active-sessions-placeholder";
+    body.textContent = "当前没有活跃的代理路由";
+    scroll.scrollTop = 0;
+    return;
+  }
+  body.className = "";
+  for (const route of derived) {
+    const item = el("div", "proxy-route-item");
+    // 完整可访问 URL（AC-5）：PI_BOX_PUBLIC_URL 未配置时 url 为空，退回展示 path。
+    if (route.url) {
+      const link = el("a", "proxy-route-url", route.url);
+      link.href = route.url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      item.appendChild(link);
+    } else {
+      item.appendChild(el("span", "proxy-route-url", route.path || "（URL 未知）"));
+    }
+    // Agent 名与所属项目 + 剩余租约（1s ticker 驱动现算）。
+    item.appendChild(el("div", "proxy-route-meta",
+      `${route.agentName || "未知 Agent"} · ${route.project || "未知项目"} · ${route.remainingLabel}`));
+    body.appendChild(item);
+  }
+  scroll.scrollTop = prevScroll;
+}
+
 /** 气泡（票 #340 AC-4 / AC-5）：会话 id（可点跳转）+ 标题 + 状态描述 +
  *  状态持续时长 + 模型（缺省显示占位文案）。 */
 function buildActiveSessionBubble(node, project) {
@@ -468,6 +571,10 @@ export function closeActiveSessionsModal() {
   document.getElementById("active-sessions-modal")?.classList.add("hidden");
   document.removeEventListener("click", onActiveSessionsBlankClick);
   activeSessionsBubbleConvId = null;
+  // 票 #611：关闭后复位展示模式与标题（下次打开默认会话树）。
+  activeSessionsMode = "sessions";
+  const title = document.getElementById("active-sessions-title");
+  if (title) title.textContent = "活跃会话";
   stopActiveSessionsTicker();
 }
 
@@ -488,7 +595,11 @@ document.getElementById("close-active-sessions").onclick = closeActiveSessionsMo
 document.getElementById("active-sessions-modal").onclick = (ev) => {
   if (ev.target.id === "active-sessions-modal") closeActiveSessionsModal();
 };
-// 移动端断点来回切换时重算可见头像数（＋N 折叠）。
+// 移动端断点来回切换时重算可见头像数（＋N 折叠）；
+// 代理路由区的摆放依赖头像条实测宽度，同步重摆（票 #611 AC-8）。
 if (typeof window !== "undefined") {
-  window.addEventListener("resize", () => renderActiveAgentStrip());
+  window.addEventListener("resize", () => {
+    renderActiveAgentStrip();
+    renderProxyRoutesStrip();
+  });
 }

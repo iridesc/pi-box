@@ -2,7 +2,7 @@
 // 全局快照状态（state / agentsCache / schedulesCache）也住在这里：写入口收敛为 adoptSnapshot / applySnapshotFrame / applyResyncedSnapshot。
 
 import { SSE_DELTA_VERSION, renderSessions, renderStatus, selected } from "../app.js";
-import { renderActiveAgentStrip, renderActiveSessionsModal } from "./active-sessions.js";
+import { renderActiveAgentStrip, renderActiveSessionsModal, renderProxyRoutesStrip } from "./active-sessions.js";
 import { notifyConversationFinished } from "./notifications.js";
 import { convHistoryCache, prunePendingConversations } from "./session-list.js";
 import { trackUnreadConversations } from "./unread.js";
@@ -136,6 +136,7 @@ export function applySnapshotDiff(prev, diff) {
     if (diff.status) renderStatus();
     if (diff.projects || diff.agents || diff.assistants || diff.reports) renderTree();
     if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
+    renderProxyRoutesStrip(); // 票 #611：顶栏代理路由区随快照同步更新（TTL 门控拉取）
     renderActiveSessionsModal(); // 票 #96/#277：SSE 驱动弹窗实时更新
     if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
     if (filesPanel) {
@@ -149,6 +150,7 @@ export function applySnapshotDiff(prev, diff) {
   if (diff.status) renderStatus();
   if (diff.projects || diff.agents || diff.assistants || diff.reports) renderTree();
   if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
+  renderProxyRoutesStrip(); // 票 #611：顶栏代理路由区随快照同步更新（TTL 门控拉取）
   renderActiveSessionsModal(); // 票 #96/#277：SSE 驱动弹窗实时更新
   // 报告数据不在快照里，靠 TTL 自己刷新（agent 刚发完报告能很快看到）。
   if (diff.projects || diff.conversationList) refreshReportCachesIfStale();

@@ -19,6 +19,7 @@ import { backupsRoutes } from "./routes-backups.mjs";
 import { maintenanceRoutes } from "./routes-maintenance.mjs";
 import { conversationDeleteRoute } from "./routes-conversation-delete.mjs";
 import { systemRoute } from "./routes-system.mjs";
+import { proxyRoutesRoutes } from "./routes-proxy.mjs";
 import { mcpEndpointRoutes } from "./mcp-server.mjs";
 
 export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
@@ -51,6 +52,9 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
     ...maintenanceRoutes(deps),
     ...conversationDeleteRoute(deps),
     ...systemRoute(deps),
+    // 票 #611：代理路由只读接口（GET /api/proxy-routes）。
+    // 只读进程内路由表，不进 /api/state 快照（AC-2）。
+    ...proxyRoutesRoutes(deps),
     // 票 #504：/mcp Streamable HTTP 端点。自带 MCP token 认证，
     // installSessionAuth 对本路径豁免（见 index.mjs 的 exempt 组合）。
     ...mcpEndpointRoutes(deps),

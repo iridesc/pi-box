@@ -15,6 +15,11 @@
          票 #542：tabindex=0 让标题可键盘聚焦，Enter 打开「关于」弹窗（AC-1）。 -->
     <h1 class="sse-ok" title="SSE 已连接（15 秒一次心跳）" tabindex="0">pi-box</h1>
     <div id="active-agent-strip" class="active-agent-strip hidden" role="group" aria-label="活跃 Agent" title="活跃 Agent"></div>
+    <!-- 票 #611：顶栏代理路由区（活跃 Agent 条右侧，竖线分隔）。
+         没有活跃路由时整区 hidden（不占位，AC-3）；内容由 JS 按签名构建。
+         位置由 renderProxyRoutesStrip 按活跃 Agent 条实测宽度摆放（绝对定位，
+         不挤压 h1 / 设置按钮，与头像条同一套居中口径）。 -->
+    <div id="proxy-routes-strip" class="proxy-routes-strip hidden" role="group" aria-label="代理路由"></div>
     <button id="open-settings" title="系统设置（模型 / Skills / MCP / MCP Token / 系统）">⚙ 设置</button>
   </header>
 
@@ -31,7 +36,7 @@
   <div id="active-sessions-modal" class="modal hidden" aria-label="活跃会话">
     <div class="modal-content modal-sessions">
       <div class="modal-head">
-        <h2>活跃会话</h2>
+        <h2 id="active-sessions-title">活跃会话</h2>
         <button id="close-active-sessions" class="close-btn" type="button" aria-label="关闭">×</button>
       </div>
       <div class="modal-body active-sessions-scroll">
