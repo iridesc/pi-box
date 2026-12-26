@@ -17,7 +17,7 @@ import { readBody } from "./io.mjs";
 import { mcpConfigCacheStats } from "./mcp-config-cache.mjs";
 import { isConversationPendingDestroy } from "./project-destroy.mjs";
 import { staticCacheStats } from "./snapshot-cache.mjs";
-import { forgetSteer, steeringQueueOf, trackSteer } from "./steering-queue.mjs";
+import { forgetSubmission, steeringQueueOf, trackIfQueued } from "./steering-queue.mjs";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import { rename } from "node:fs/promises";
@@ -183,11 +183,13 @@ export function conversationRoutes({harness, context}) {
           res.writeHead(400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "内容为空" }));
         }
+        // whenBusy 归一口径：非 steer 一律按 followUp（与 durable inbox 的 mode 同名）。
+        const kind = whenBusy === "steer" ? "steer" : "followUp";
         const submission = await conversation.submit(
           {
             type: "input",
             content: payload,
-            whenBusy: whenBusy === "steer" ? "steer" : "followUp",
+            whenBusy: kind,
             ...(entry === undefined ? {} : { entry }),
           },
           context,
@@ -196,15 +198,15 @@ export function conversationRoutes({harness, context}) {
           // 判据：引导队列的等待失败不改变提交结果（提交已完成/已失败都会经
           // 各自路径回报）；这里只是不让登记链路产生 unhandledRejection。
         });
-        // 票 #312：steer 提交登记进引导队列视图，供 /api/steering-queue 展示 placed 态
-        // （durable inbox 落库后丢掉 mode 标记，内存登记补齐）。
-        if (whenBusy === "steer") {
-          trackSteer(submission.id, {
-            conversationId: Number(conversation.id),
-            text: payload,
-            ...(entry === undefined ? {} : { attachments: entry.data.attachments }),
-          });
-        }
+        // 票 #312/#624：进入排队的 steer / followUp 提交登记进双队列视图，供
+        // /api/steering-queue 展示 placed 态（durable inbox 落库后条目即被
+        // 移除，内存登记补齐 placed；空闲即 placed 的提交不登记）。
+        await trackIfQueued(harness, context, Number(conversation.id), submission.id, {
+          conversationId: Number(conversation.id),
+          kind,
+          text: payload,
+          ...(entry === undefined ? {} : { attachments: entry.data.attachments }),
+        });
         // 票 #149 AC-2 + 票 #152 覆盖语义：人类经「发送消息」入口提交成功 →
         // 覆盖写 humanIntervened=true（最后一次写入是人类 → 跑完标待读）；
         // 非人类写入经 refreshLastActivity 覆盖写 false（定时任务 persistent 复用主会话不再误报）。
@@ -294,8 +296,8 @@ export function conversationRoutes({harness, context}) {
         }
       },
     },
-    // 引导队列只读接口（票 #312 AC-1/AC-2）：按会话返回引导（steer）队列，
-    // 按 submissionId 升序（即发送顺序）；会话不存在 → 404。
+    // 队列只读接口（票 #312 AC-1/AC-2，票 #624 扩展双队列）：按会话返回
+    // steer / followUp 队列，按 submissionId 升序（即发送顺序）；会话不存在 → 404。
     "/api/steering-queue": {
       method: "GET",
       async handler(req, res) {
@@ -310,7 +312,8 @@ export function conversationRoutes({harness, context}) {
         sendJson(res, 200, { ok: true, queue });
       },
     },
-    // 引导撤回接口（票 #312 AC-3）：对 queued 的引导调 durable 撤回；
+    // 队列撤回接口（票 #312 AC-3，票 #624 对 followUp 同样生效）：
+    // 对 queued 的 steer / followUp 调 durable 撤回；
     // placed → already_placed，不存在 → not_found，已结算 → settled，都不抛 500。
     "/api/steering-queue/abort": {
       method: "POST",
@@ -328,7 +331,7 @@ export function conversationRoutes({harness, context}) {
           return res.end(JSON.stringify({ error: "conversationId 无效" }));
         }
         const result = await harness.abortSubmission(id, context, numericConversationId);
-        if (result === "aborted") forgetSteer(id);
+        if (result === "aborted") forgetSubmission(id);
         sendJson(res, 200, { ok: true, result });
       },
     },
