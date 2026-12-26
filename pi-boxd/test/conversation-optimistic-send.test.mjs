@@ -5,7 +5,8 @@
 // - AC-2：真实气泡先到时撤乐观气泡（不重复）、回复区可渲染时占位被替换（不闪失）；
 // - AC-3：dropOptimisticSend 精确撤销本次条目（发送失败路径），不动其它未到达条目；
 // - AC-4：非当前会话不插；乐观层不写进 conversationDetailCache；删除会话时清理；
-// - AC-5：不发送时无占位；send() 的接线（steer 排除 / catch 撤占位 / 请求体不变）源码级核对。
+// - AC-5：不发送时无占位；send() 的接线（队列通道排除 / catch 撤占位 / 请求体不变）源码级核对；
+//   票 #626 AC-4：执行中的 followUp 与 steer 一样属于队列通道，同样不插乐观条目。
 //
 // 沿用既有 seam：从前端源码按函数名切片真实实现 + 最小 DOM 垫片
 // （与 conversation-shard-render.test.mjs 同一套路，无浏览器可用）。
@@ -486,7 +487,7 @@ test("AC-3：dropOptimisticSend 只撤本次条目，不影响其它未到达条
 
 // ── AC-5：send() 接线（源码级核对，send 是 getComposer 内闭包无法直接切片运行） ──
 
-test("AC-5：send() 接线 —— 成功后有乐观占位、失败 catch 撤占位、steer 不插、请求体不变", () => {
+test("AC-5：send() 接线 —— 成功后有乐观占位、失败 catch 撤占位、队列通道（steer/执行中 followUp）不插、请求体不变", () => {
   const anchor = source.indexOf("const send = async (whenBusy) => {");
   assert.ok(anchor >= 0, "找不到 send() 定义");
   let depth = 0;
@@ -501,7 +502,13 @@ test("AC-5：send() 接线 —— 成功后有乐观占位、失败 catch 撤占
   const sendSrc = source.slice(anchor, end + 1);
 
   assert.ok(sendSrc.includes("addOptimisticSend(convKey"), "send() 必须接入乐观插入");
-  assert.match(sendSrc, /whenBusy !== "steer"[\s\S]{0,200}addOptimisticSend/, "steer（队列通道）必须排除在乐观插入之外");
+  // 票 #626 AC-4：队列通道口径 = steer 或执行中的 followUp。
+  assert.match(sendSrc, /const queued = whenBusy === "steer" \|\| \(whenBusy === "followUp" && busy\);/,
+    "队列通道口径：steer 或执行中的 followUp");
+  assert.match(sendSrc, /if \(!queued\) \{[\s\S]{0,200}addOptimisticSend/,
+    "队列通道（含执行中 followUp）必须排除在乐观插入之外");
+  assert.match(sendSrc, /if \(queued\) \{[\s\S]{0,200}steerQueueCache\.delete\(convKey\)/,
+    "队列条目提交成功后强刷悬浮队列视图");
   assert.match(sendSrc, /catch \(error\) \{[\s\S]{0,200}dropOptimisticSend\(convKey, optimistic\)/, "失败 catch 必须先撤占位");
   // 请求体契约不变：/api/send 仍只收 { path }。
   assert.ok(sendSrc.includes("attachments: attachments.map((item) => ({ path: item.path }))"), "发送请求体必须保持 { path } 口径");

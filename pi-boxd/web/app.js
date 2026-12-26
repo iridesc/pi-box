@@ -381,7 +381,9 @@ export function getComposer(convKey, conv) {
       const hasContent = input.value.trim().length > 0 || pending.length > 0;
       steerBtn.hidden = !(busy && hasContent);
       sendBtn.disabled = !hasContent || !state.hasKey;
-      sendBtn.title = busy && hasContent ? "发送：当前回答结束后处理" : "发送";
+      // 票 #626 AC-3：执行中主按钮变「后续」（仍发 followUp），空闲时为「发送」。
+      sendBtn.textContent = busy ? "后续" : "发送";
+      sendBtn.title = busy ? "后续：这一轮执行完后处理" : "发送";
       steerBtn.title = "引导：立即插话，让 Agent 据此调整当前回复";
       steerBtn.disabled = !hasContent;
     };
@@ -487,11 +489,13 @@ export function getComposer(convKey, conv) {
     });
 
     // Enter 发送 / Shift+Enter 换行（输入法组合中不拦，否则中文选词会误发）
+    // 票 #626 AC-1/AC-2：执行中回车默认发「引导」（whenBusy:"steer"）；空闲时仍走普通发送。
     input.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || event.shiftKey) return;
       if (event.isComposing) return;
       event.preventDefault();
-      form.requestSubmit();
+      if (conversationBusy(composer.conv)) send("steer");
+      else form.requestSubmit();
     });
 
     // 粘贴：图片走 clipboardData.files，纯文本仍然走默认粘贴
@@ -540,6 +544,9 @@ export function getComposer(convKey, conv) {
     };
 
     const send = async (whenBusy) => {
+      const busy = conversationBusy(composer.conv);
+      // 票 #626 AC-4：执行中的 followUp 与 steer 一样走服务端队列通道（不插乐观条目）。
+      const queued = whenBusy === "steer" || (whenBusy === "followUp" && busy);
       const content = input.value.trim();
       const attachments = pending.filter((item) => !item.uploading && item.path).map((item) => ({ path: item.path, name: item.name, size: item.size, isImage: item.isImage, mimeType: item.mimeType }));
       if (!content && attachments.length === 0) return;
@@ -558,8 +565,8 @@ export function getComposer(convKey, conv) {
       let optimistic = null;
       try {
         // 票 #474：乐观插入用户气泡 + 「正在等待响应」占位，不等 SSE / 详情刷新；
-        // steer 走服务端队列通道，不在本票范围（不插乐观条目）。
-        if (whenBusy !== "steer") {
+        // 队列通道（steer / 执行中的 followUp）不在本票范围（不插乐观条目，#626 AC-4）。
+        if (!queued) {
           optimistic = addOptimisticSend(convKey, {
             text: content,
             attachments: attachments.map((item) => ({ path: item.path, name: item.name, size: item.size, inline: item.isImage, mimeType: item.mimeType })),
@@ -574,8 +581,9 @@ export function getComposer(convKey, conv) {
           const data = await res.json().catch(() => ({}));
           throw new Error(data.error || "发送失败");
         }
-        // 票 #314：引导进入服务端队列，立即强刷悬浮队列（内容以服务端只读接口为准）。
-        if (whenBusy === "steer") {
+        // 票 #314/#626：队列条目（steer / 执行中的 followUp）进服务端双队列，
+        // 立即强刷悬浮队列（内容以服务端只读接口为准）。
+        if (queued) {
           steerQueueCache.delete(convKey);
           if (form.parentElement) syncSteerQueue(convKey, form.parentElement, form).catch(() => {});
         }
