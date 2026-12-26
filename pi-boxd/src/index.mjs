@@ -12,6 +12,8 @@ import { installStaticOptimizer } from "./static.mjs";
 import { installApiCompression } from "./compress.mjs";
 import { installReportPages, isPublicReportRequest } from "./report-pages.mjs";
 import { installSseHeartbeat } from "./sse.mjs";
+import { createProxyRouteTable } from "./proxy-routes.mjs";
+import { installProxyForward } from "./proxy-forward.mjs";
 import { releaseAllSandboxes } from "./runtime-guard.mjs";
 import { acquireDataDirLock, releaseDataDirLock } from "./data-dir-lock.mjs";
 
@@ -84,6 +86,13 @@ installApiCompression(server);
 // SSE 快照 tick 默认 1s（票 #132；旧值 300ms）走 parts 通道（静态块命中缓存，只推变化块）；
 // /api/state 走上面的 getSnapshot。
 installSseHeartbeat(server, { getSnapshotParts: getSnapshotParts });
+
+// 服务代理转发核心（票 #608）：/proxy/* 前缀的纯转发层。
+// 路由表在本票内没有创建入口（工具面与 /api/proxy-routes 是后续票），
+// 当前任何 /proxy/* 都按未知 token 404；认证豁免也在后续票接线，
+// 所以这里装在 sessionAuth 内侧 —— 未认证请求仍被认证层拦截，
+// /api/* 与认证行为完全不变（AC-10）。
+installProxyForward(server, createProxyRouteTable());
 
 // 报告阅读页（/reports）与公开报告（/r/<slug>）。
 // 必须在会话认证之前安装，否则豁免后的请求还得再穿过一层。
