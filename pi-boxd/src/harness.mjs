@@ -44,6 +44,7 @@ import { exclusionReason, pendingDestroyState } from "./project-destroy.mjs";
 import { AnchorTask, ConversationMeta, ScheduleTasks, Subagents, setConversationMeta, setPiBoxExtensionGetter } from "./extension.mjs";
 import { allSessionsOf, createSubagentExtension } from "./subagent-extension.mjs";
 import { ReportExtension } from "./report-tools.mjs";
+import { ProxyExtension } from "./proxy-tools.mjs";
 import { McpDurableBridge } from "./mcp-bridge.mjs";
 import { createImageBudgetExtension, imageBudgetLimits } from "./image-budget.mjs";
 import { createImageSliceExtension } from "./image-slices.mjs";
@@ -126,6 +127,10 @@ export async function createHarness() {
   // 报告工具单独一个扩展：Agent 会话创建时会 remove pi-box 主扩展，
   // 而写报告的主力正是 Agent，挂在 pi-box 上会让它们失去报告能力。
   registry.install(ReportExtension);
+  // 服务代理工具单独一个扩展（票 #610）：与 ReportExtension 同一模式——Agent 会话
+  // 移除 pi-box 主扩展后仍能看到/使用；路由表是 proxy-tools 里的进程内单例，
+  // 与 index.mjs 的 /proxy/* 转发层共享同一张表。
+  registry.install(ProxyExtension);
   // skill 注入单独一个扩展：Agent 会话创建时只 remove pi-box 主扩展，skill 能力得以保留。
   registry.install(SkillsExtension);
   // 缺工具必须报错的硬约束；同样不能挂在 pi-box 扩展上，否则Agent 拿不到。

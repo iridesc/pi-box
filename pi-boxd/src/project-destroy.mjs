@@ -12,6 +12,7 @@ import { AgentDoc } from "@earendil-works/pi-durable";
 import { DATA_DIR, projectCwd } from "./paths.mjs";
 import { PendingDestroyDoc, snapshotConfigDoc, writeSingletonDoc } from "./config-docs.mjs";
 import { releaseConversationSandboxes } from "./runtime-guard.mjs";
+import { releaseProxyRoutesForConversations } from "./proxy-tools.mjs";
 import { isDegraded } from "./resilience.mjs";
 import { listProjects } from "./agents.mjs";
 import { ConversationMeta } from "./conversation-meta.mjs";
@@ -47,6 +48,9 @@ export async function markConversationDestroyed({ conversationId }) {
   const record = { kind: "conversation", conversationId: id, recordedAt: new Date().toISOString() };
   records.push(record);
   await savePendingDestroy(records);
+  // 票 #610 AC-10 保底回收：会话被删即回收其申请的全部代理路由
+  //（记账成功 = 对用户侧已删除；内存路由表同步清理，不依赖后续维护窗口）。
+  releaseProxyRoutesForConversations([id]);
   return { conversationId: id, recordedAt: record.recordedAt };
 }
 
@@ -258,6 +262,8 @@ function deleteConversationRowsFromDb(db, conversationId) {
   }
   // 会话被销毁了，它的一次性沙箱也一并回收（即发即忘，不阻塞清理主流程）。
   releaseConversationSandboxes([id]);
+  // 票 #610 AC-10：物理销毁同步回收该会话的代理路由（覆盖项目/孤儿清理等未经记账入口的删除）。
+  releaseProxyRoutesForConversations([id]);
   return outcome;
 }
 
@@ -323,6 +329,8 @@ function deleteConversationsFromDb(db, ledgerIds) {
   }
   // 会话被删了，它们的一次性沙箱也一并回收（即发即忘，不阻塞删除主流程）。
   releaseConversationSandboxes(conversationIds);
+  // 票 #610 AC-10：物理销毁同步回收这批会话的代理路由。
+  releaseProxyRoutesForConversations(conversationIds);
   return outcome;
 }
 

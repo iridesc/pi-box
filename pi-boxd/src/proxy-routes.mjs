@@ -21,7 +21,7 @@ export function isValidProxyPort(port) {
 export function createProxyRouteTable({ now = Date.now } = {}) {
   const routes = new Map();
 
-  return {
+  const table = {
     /** 新建路由，返回冻结的记录。同 token 重复创建 = 覆盖旧路由（续租语义）。
      *  非法输入直接抛出（入口严格校验，不带隐式兜底进表）。 */
     create(input) {
@@ -76,5 +76,49 @@ export function createProxyRouteTable({ now = Date.now } = {}) {
       }
       return route;
     },
+
+    /** token 是否存在且仍有效（票 #610：自定义路径重名判定的入口）。 */
+    has(token) {
+      return table.lookup(token) !== null;
+    },
+
+    /** 按 token 取记录原样（**不判过期**）：释放入口要用它做归属判定——
+     *  过期但仍在表里的条目也要能认出「是谁申请的」。 */
+    find(token) {
+      return routes.get(token) ?? null;
+    },
+
+    /** 移除路由并返回被移除的记录；不存在返回 null（幂等）。 */
+    release(token) {
+      const route = routes.get(token);
+      if (!route) return null;
+      routes.delete(token);
+      return route;
+    },
+
+    /** 全部记录的快照（含已过期未清扫的；消费方自行按有效期过滤）。 */
+    list() {
+      return [...routes.values()];
+    },
+
+    /** 表自己的时钟（毫秒）：消费方（工具层）判有效期必须用它，
+     *  不能另拿进程时钟——否则与 lookup 的过期口径不一致。 */
+    nowMs() {
+      return now();
+    },
+
+    /** 按会话回收该会话申请的全部路由（票 #610 AC-10 保底回收），返回被回收的记录。 */
+    releaseByConversation(conversationId) {
+      const removed = [];
+      for (const [token, route] of routes) {
+        if (route.conversationId === conversationId) {
+          routes.delete(token);
+          removed.push(route);
+        }
+      }
+      return removed;
+    },
   };
+
+  return table;
 }

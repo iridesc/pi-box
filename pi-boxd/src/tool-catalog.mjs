@@ -25,6 +25,7 @@ const GROUP_LABELS = {
   "pi-box": "系统",
   "pi-box-subagent": "系统",
   "pi-box-reports": "报告",
+  "pi-box-proxy": "代理",
   codemode: "高级",
   "tool-search": "高级",
 };

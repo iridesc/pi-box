@@ -12,7 +12,7 @@ import { installStaticOptimizer } from "./static.mjs";
 import { installApiCompression } from "./compress.mjs";
 import { installReportPages, isPublicReportRequest } from "./report-pages.mjs";
 import { installSseHeartbeat } from "./sse.mjs";
-import { createProxyRouteTable } from "./proxy-routes.mjs";
+import { proxyRouteTable } from "./proxy-tools.mjs";
 import { installProxyForward, isProxyRequest } from "./proxy-forward.mjs";
 import { releaseAllSandboxes } from "./runtime-guard.mjs";
 import { acquireDataDirLock, releaseDataDirLock } from "./data-dir-lock.mjs";
@@ -88,9 +88,9 @@ installApiCompression(server);
 installSseHeartbeat(server, { getSnapshotParts: getSnapshotParts });
 
 // 服务代理转发核心（票 #608）：/proxy/* 前缀的纯转发层。
-// 路由表在本票内没有创建入口（工具面与 /api/proxy-routes 是后续票），
-// 当前任何 /proxy/* 都按未知 token 404。
-installProxyForward(server, createProxyRouteTable());
+// 路由表用 proxy-tools 里的进程内单例（票 #610）：工具申请的路由与
+// 转发层查的是同一张表；harness 重建（维护窗口）也不换表。
+installProxyForward(server, proxyRouteTable);
 
 // 报告阅读页（/reports）与公开报告（/r/<slug>）。
 // 必须在会话认证之前安装，否则豁免后的请求还得再穿过一层。
