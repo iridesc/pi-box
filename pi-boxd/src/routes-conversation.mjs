@@ -3,6 +3,7 @@
 import { queryOf, sendJson } from "./routes-shared.mjs";
 
 import { listProjects } from "./agents.mjs";
+import { deliverAwaitingAnswer, findAwaitingSlot } from "./awaiting-tools.mjs";
 // 不经 agents.mjs 桶文件：桶文件有导出契约（test/agents-split.test.mjs），新符号不扩契约。
 import { effectiveKeepRecentTokens } from "./agent-compaction.mjs";
 import { buildAttachmentContent, deleteAttachment, readAttachment, saveAttachment } from "./attachments.mjs";
@@ -220,8 +221,63 @@ export function conversationRoutes({harness, context}) {
           humanIntervened: true,
         }), context)
           .catch((error) => console.error(`[send] 写会话元数据（人类介入标记/最后活跃时间）失败：${error}`));
+        // 票 #650 AC-2：该会话有「等待人工」的举手槽时，人的消息也是一次答案——
+        // 同时投一条 text signal 唤醒 park 的 Agent（会话 asleep 时模型不跑，
+        // 消息只进 inbox 没人消费是死路）。没有槽时不进这条分支，行为完全不变。
+        // AC-4：不预判槽是否已睡——上游 signal() 语义覆盖「值先存、槽后睡上」（即醒）；
+        // duplicate（重复答）与 delivered 一样不是错误。
+        const slot = await findAwaitingSlot(harness, context, { conversationId: numericId });
+        let awaitingSignal;
+        if (slot !== null) {
+          awaitingSignal = await deliverAwaitingAnswer(harness, context, slot.taskId, slot.requestId, {
+            kind: "text",
+            value: text,
+          });
+          // AC-3：投递失败（not_found/closed/invalid）不假装成功：响应原样带出上游结果，
+          // 并留日志；消息本身已提交，ok 仍为 true，但调用方能从 awaitingSignal 看出未唤醒。
+          if (awaitingSignal !== "delivered" && awaitingSignal !== "duplicate") {
+            console.error(`[send] 等待人工信号投递失败（${awaitingSignal}）：会话 #${numericId} requestId=${slot.requestId}`);
+          }
+        }
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, submissionId: String(submission.id) }));
+        res.end(JSON.stringify({
+          ok: true,
+          submissionId: String(submission.id),
+          ...(awaitingSignal === undefined ? {} : { awaitingSignal }),
+        }));
+      },
+    },
+    // 回答路由（票 #650 AC-1）：人在「等待人工」槽上选选项 → 向 park 的 Agent 投
+    // choice signal 唤醒它。requestId 来自槽位 checkpoint（= 信号 key），槽位是唯一
+    // 事实源，不另存「人对哪个 requestId 答过」（AC-7）。
+    "/api/awaiting/answer": {
+      method: "POST",
+      async handler(req, res) {
+        const { requestId, choice } = await readBody(req);
+        // 入口严格校验：两个字段都必须是字符串，缺任一直接 400，不往下走。
+        if (typeof requestId !== "string" || requestId === "" || typeof choice !== "string") {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "requestId 与 choice 必填且为字符串" }));
+        }
+        const slot = await findAwaitingSlot(harness, context, { requestId });
+        if (slot === null) {
+          // AC-3：槽位已不在（或从未存在）→ 明确报，不假装成功。
+          res.writeHead(404, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "等待人工的槽位已不存在", result: "not_found" }));
+        }
+        // AC-4：不预判槽是否已睡，直接投——上游 signal() 把值存进任务 memo，
+        // 睡上该 key 即醒；duplicate（重复答/已存值）同样不是错误。
+        const result = await deliverAwaitingAnswer(harness, context, slot.taskId, slot.requestId, {
+          kind: "choice",
+          value: choice,
+        });
+        if (result === "delivered" || result === "duplicate") {
+          return sendJson(res, 200, { ok: true, result });
+        }
+        // AC-3：投递失败不假装成功——把上游结果原样报出（not_found/closed/invalid）。
+        const status = result === "not_found" ? 404 : result === "closed" ? 409 : 400;
+        res.writeHead(status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: `答案未被接受：${result}`, result }));
       },
     },
     // 附件上传：请求体就是文件裸流（同 /api/files/upload 的口径）。

@@ -45,6 +45,31 @@ export async function deliverAwaitingAnswer(harness, context, taskId, requestId,
   return harness.signal(taskId, AwaitingHumanSignal, requestId, answer, context);
 }
 
+/**
+ * 在会话里找「等待人工」的举手槽（票 #650 AC-7：槽位是唯一事实源，不另存答案账本）：
+ * 举手工具的 pi.tool 任务 park 成 sleeping，signals 挂着本信号的 key，checkpoint 里有 requestId。
+ * conversationId / requestId 为可选过滤（答题路由按 requestId 精确定位槽）。
+ * 找到返回 { taskId, requestId }，没有返回 null。
+ * 只看 sleeping：park 提交前 requestId 尚不可见（mailbox 也无从展示），无需覆盖。
+ */
+export async function findAwaitingSlot(harness, context, { conversationId, requestId } = {}) {
+  const { tasks } = await harness.inspect(context);
+  for (const task of tasks) {
+    if (task.record.kind !== "pi.tool") continue;
+    const state = task.record.state;
+    if (state?.status !== "sleeping") continue;
+    const listed = (state.signals ?? []).some(
+      (s) => s.signal === AwaitingHumanSignal.name && (requestId === undefined || s.key === requestId),
+    );
+    if (!listed) continue;
+    const slotRequestId = state.checkpoint?.checkpoint?.requestId;
+    if (typeof slotRequestId !== "string" || (requestId !== undefined && slotRequestId !== requestId)) continue;
+    if (conversationId !== undefined && Number(task.record.conversationId) !== Number(conversationId)) continue;
+    return { taskId: task.record.id, requestId: slotRequestId };
+  }
+  return null;
+}
+
 const text = (value) => ({ output: [{ type: "text", text: value }] });
 
 /** 交给模型的答案文本：choice = 人选的选项；text = 人说的话。 */

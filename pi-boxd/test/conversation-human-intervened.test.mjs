@@ -117,6 +117,8 @@ function fakeHarness({ metas = {}, lives = {}, agents = {}, records = null } = {
         },
       };
     },
+    // 票 #650：/api/send 会经 findAwaitingSlot 查 parked 槽——假 harness 补 inspect（无槽）。
+    async inspect() { return { tasks: [] }; },
     async watchTaskGraph() { return { value: null, stop: async () => {} }; },
   };
 }
