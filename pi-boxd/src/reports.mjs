@@ -329,8 +329,8 @@ async function listAllProjects() {
   }
 }
 
-/** 把某个 publicSlug 从索引里摘掉（删组 / 取消公开时调用）。 */
-async function removePublicEntry(publicSlug) {
+/** 把某个 publicSlug 从索引里摘掉（删组 / 取消公开 / 导入回滚时调用）。 */
+export async function removePublicEntry(publicSlug) {
   if (!publicSlug) return;
   const index = await loadPublicIndex();
   if (!(publicSlug in index)) return;
@@ -404,6 +404,39 @@ export async function createGroup(project, { name, slug, retentionDays, createdB
   );
   await mkdir(root, { recursive: true });
   await saveGroupMeta(project, safeSlug, meta);
+  return meta;
+}
+
+/**
+ * 项目导入（票 #605，spec #602）时还原组定义：slug / name / visibility / publicSlug
+ * 原样写入并重建公开索引条目（AC-7）。与 setGroupVisibility 不同，这里不查
+ * publicAllowed()：导入是「还原既有定义」而不是新发布；包的公开状态是导出侧
+ * 冻结的契约。字段合法性由导入模块在校验阶段保证，这里只做写入。
+ * 目录已存在时报 409（与 createGroup 同口径）。
+ */
+export async function importGroupMeta(project, group) {
+  const root = await reportsRoot(project);
+  const slug = normalizeGroupSlug(group.slug);
+  const dir = await groupDir(project, slug);
+  const info = await stat(dir).catch(() => null);
+  if (info) throw reportError(409, `报告组已存在：${slug}`);
+  const meta = normalizeGroupMeta(
+    {
+      name: group.name,
+      visibility: group.visibility,
+      publicSlug: group.publicSlug,
+      retentionDays: group.retentionDays,
+      createdAt: group.createdAt,
+      createdBy: group.createdBy,
+      reports: [],
+    },
+    slug,
+  );
+  await mkdir(root, { recursive: true });
+  await saveGroupMeta(project, slug, meta);
+  if (meta.visibility === "public" && meta.publicSlug) {
+    await putPublicEntry(meta.publicSlug, project, slug);
+  }
   return meta;
 }
 
