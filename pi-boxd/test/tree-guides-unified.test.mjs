@@ -176,8 +176,8 @@ test("#500 AC-3：三棵树都传入「下一行深度」（文件树递归 / �
     "文件树：末位条目看外层后续行深度，其余通高");
   assert.match(filesSrc, /appendFileRows\(container, fb, item\.path, depth \+ 1, isLast \? outerNextDepth : depth\)/,
     "文件树嵌套目录：后续行深度逐层下传");
-  assert.match(activeSessionsSrc, /const nextDepth = p \+ 1 < section\.nodes\.length \? section\.nodes\[p \+ 1\]\.depth : null/,
-    "弹窗：DFS 扁平序取下一节点深度");
+  assert.match(activeSessionsSrc, /const nextDepth = p \+ 1 < tree\.nodes\.length \? tree\.nodes\[p \+ 1\]\.depth : null/,
+    "弹窗：本棵树的 DFS 扁平序取下一节点深度（票 #629：树内收口）");
   assert.match(treeSrc, /agentNextDepth\.set\(flat\[i\]\.path, i \+ 1 < flat\.length \? flat\[i \+ 1\]\.depth : null\)/,
     "Agent 树：DFS 展平后逐行记录下一行深度");
 });

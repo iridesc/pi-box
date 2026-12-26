@@ -1748,6 +1748,11 @@ body.mode-reports #file-upload-btn { display: none; }
 /* ─── 活跃会话弹窗（票 #96 / #340）：项目分区 + 会话树（节点=会话）+ 气泡 ─── */
 /* 树比单行文案宽，用专用宽度；内容多时由 .modal-body 滚动（AC-9 保位）。 */
 .modal-sessions { width: 460px; }
+/* 票 #629 AC-5：同一项目分区下多棵独立树之间的细分隔线（最后一棵后不画）。 */
+.active-sessions-tree-sep {
+  height: 1px; margin: 6px 0;
+  background: #21262d;
+}
 .active-agent-node {
   position: relative; /* 气泡锚点（票 #340） */
   display: flex; align-items: center; gap: 6px;
