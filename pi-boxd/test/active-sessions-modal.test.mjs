@@ -1,7 +1,10 @@
-// 票 #340（父 spec #337）+ 票 #558（spec #555）：活跃会话弹窗会话树派生单测。
+// 票 #340（父 spec #337）+ 票 #558（spec #555）+ 票 #629（spec #628）：
+// 活跃会话弹窗会话树派生单测。
 // 票 #558 起弹窗骨架改吃会话树同源森林（/api/conversation-tree）：
 // 派生输入从「快照 conversations[]」换成「森林 trees + 快照（只 join
 // statusSince/model 增强字段与图标）」。
+// 票 #629 起输出按项目分区、每项目下挂多棵独立树：assistant 节点
+// 一律自成树根，树内 depth/guides/skeleton 口径不变。
 //
 // 沿用既有 seam（同旧 #277 版）：从前端源码按函数名切出真实实现（逐字），
 // 用 new Function 搭最小求值环境，不引入 DOM。
@@ -115,10 +118,13 @@ function snapConv(over = {}) {
 
 // 生产调用是 deriveActiveSessionsModal(forest, state)（同一份快照），
 // 测试先 setState 再派生，assistantDisplayNameFor 才能读到快照里的助理名。
-const nodesOf = (trees, snapshot, now) => {
+// 票 #629：输出按项目分区、每项目下挂多棵独立树，取树用 treesOf、
+// 取单棵树的扁平节点用 nodesOf。
+const treesOf = (trees, snapshot, now) => {
   setState(snapshot ?? null);
-  return deriveActiveSessionsModal(trees, snapshot, now).sections[0].nodes;
+  return deriveActiveSessionsModal(trees, snapshot, now).sections[0].trees;
 };
+const nodesOf = (trees, snapshot, now) => treesOf(trees, snapshot, now)[0].nodes;
 
 test("#558 AC-1：弹窗树从会话树森林派生，父子关系即树的 children（根层 depth 从 1 起）", () => {
   const parent = treeNode({ id: "10", agentPath: "lead", actorName: "lead" });
@@ -168,8 +174,8 @@ test("#558 AC-1/AC-6：按 project 分区、按项目名排序；空态判据不
   ], {});
   assert.equal(derived.empty, false);
   assert.deepEqual(derived.sections.map((s) => s.project), ["proj-a", "proj-b"]);
-  assert.deepEqual(derived.sections[0].nodes.map((n) => n.id), ["61"]);
-  assert.deepEqual(derived.sections[1].nodes.map((n) => n.id), ["60"]);
+  assert.deepEqual(derived.sections[0].trees[0].nodes.map((n) => n.id), ["61"]);
+  assert.deepEqual(derived.sections[1].trees[0].nodes.map((n) => n.id), ["60"]);
 
   const onlyIdle = deriveActiveSessionsModal([
     treeNode({ id: "70", status: "idle" }),
@@ -232,27 +238,101 @@ test("#370 AC-1/AC-2：助理会话节点恒显当前助理名，actorName 旧�
   );
   assert.equal(nodes[0].name, "小管家");
 
-  // actorName 为空串 / null → 同样是当前助理名。
-  const emptyNodes = nodesOf(
+  // actorName 为空串 / null → 同样是当前助理名（两个独立助理各自一棵树，票 #629）。
+  const emptyTrees = treesOf(
     [asst({ id: "91", actorName: "" }), asst({ id: "92", actorName: null })],
     { assistantByProject: { "proj-a": { name: "小管家" } } },
   );
-  assert.deepEqual(emptyNodes.map((n) => n.name), ["小管家", "小管家"]);
+  assert.deepEqual(emptyTrees.map((t) => t.nodes.map((n) => n.name)),
+    [["小管家"], ["小管家"]], "每棵树内节点名都是当前助理名");
 
   // assistantByProject 缺省 → 回落「助理」（assistantDisplayNameFor 既有行为，与左栏/会话标题一致）。
   const fallback = nodesOf([asst({ id: "93", actorName: "旧助理" })]);
   assert.equal(fallback[0].name, "助理", "无快照助理名时回落「助理」，actorName 不生效");
 });
 
-test("#370 AC-3：同项目多个活跃助理会话同名、不合并节点（每会话一个，同级按 id 排序）", () => {
+test("#370 AC-3：同项目多个独立助理会话 → 各自一棵树（票 #629 树根），同名不合并节点", () => {
   const asst = (over) => treeNode({ actorType: "assistant", agentPath: null, ...over });
-  // 两个独立助理会话（各自成树、同项目）→ 合入同一分区，按 id 排序。
-  const nodes = nodesOf(
+  // 两个独立助理会话（森林根、各自成树、同项目）→ 两棵树，按根 id 升序。
+  const trees = treesOf(
     [asst({ id: "95", actorName: "助理" }), asst({ id: "94", actorName: "旧助理" })],
     { assistantByProject: { "proj-a": { name: "小管家" } } },
   );
-  assert.deepEqual(nodes.map((n) => n.id), ["94", "95"], "每会话一个节点，同级按 id 排序，不合并");
-  assert.deepEqual(nodes.map((n) => n.name), ["小管家", "小管家"], "同名是预期结果");
+  assert.deepEqual(trees.map((t) => t.root.id), ["94", "95"], "分区内树按根会话 id 升序");
+  assert.deepEqual(trees.map((t) => t.nodes.map((n) => n.name)), [["小管家"], ["小管家"]],
+    "同名是预期结果（每会话一个节点，不合并）");
+});
+
+// ─── 票 #629（spec #628）：assistant 节点自成树根，项目分区下挂多棵独立树 ───
+
+test("#629 AC-7/AC-2：主会话 + 手动助理会话(parent=主) + 其派发链 → 两棵树，不再出现助理→助理层级", () => {
+  // 主会话（assistant，森林根）→ 手动助理会话（assistant，parent=主）→ 派发链 agent。
+  const main = treeNode({ id: "1", actorType: "assistant", agentPath: null, title: "主会话" });
+  const manual = treeNode({ id: "2", actorType: "assistant", agentPath: null, parentConversationId: "1" });
+  const worker = treeNode({ id: "3", agentPath: "t/worker", actorName: "worker", parentConversationId: "2" });
+  const scout = treeNode({ id: "4", agentPath: "t/scout", actorName: "scout", parentConversationId: "3" });
+  main.children.push(manual);
+  manual.children.push(worker);
+  worker.children.push(scout);
+
+  const trees = treesOf([main], {});
+  assert.equal(trees.length, 2, "主会话一棵、手动助理会话自成另一棵");
+  assert.deepEqual(trees.map((t) => t.root.id), ["1", "2"], "树按根会话 id 升序");
+  // 主会话树：手动助理被提根，不再挂在主会话下。
+  assert.deepEqual(trees[0].nodes.map((n) => n.id), ["1"]);
+  assert.deepEqual(trees[0].nodes.map((n) => n.depth), [1]);
+  // 手动助理树：子孙照旧挂在它下面，depth 从各自树内 1 起。
+  assert.deepEqual(trees[1].nodes.map((n) => n.id), ["2", "3", "4"]);
+  assert.deepEqual(trees[1].nodes.map((n) => n.depth), [1, 2, 3]);
+  assert.deepEqual(trees[1].nodes.map((n) => n.guides), [[], ["live"], ["live", "live"]]);
+  // 跨树挂接消失：主会话树与手动助理树各自独立，手动助理不是主会话的子孙。
+  assert.ok(!trees[0].nodes.some((n) => n.id === "2"), "手动助理不再是主会话树的节点");
+});
+
+test("#629 AC-3：assistant 提根后子孙骨架/引导线只在树内收口，不回归", () => {
+  // 手动助理（parent=主）下挂 idle 中间层 + 活跃叶子：骨架祖先照旧，
+  // guides 骨架段淡化；主会话树不受影响。
+  const main = treeNode({ id: "10", actorType: "assistant", agentPath: null });
+  const manual = treeNode({ id: "11", actorType: "assistant", agentPath: null, parentConversationId: "10" });
+  const idleMid = treeNode({ id: "12", status: "idle", agentPath: "m", actorName: "m", parentConversationId: "11" });
+  const leaf = treeNode({ id: "13", agentPath: "l", actorName: "l", parentConversationId: "12" });
+  main.children.push(manual);
+  manual.children.push(idleMid);
+  idleMid.children.push(leaf);
+
+  const trees = treesOf([main], {});
+  assert.deepEqual(trees.map((t) => t.root.id), ["10", "11"]);
+  assert.deepEqual(trees[0].nodes.map((n) => n.skeleton), [false]);
+  assert.deepEqual(trees[1].nodes.map((n) => n.skeleton), [false, true, false]);
+  assert.deepEqual(trees[1].nodes.map((n) => n.depth), [1, 2, 3]);
+  assert.deepEqual(trees[1].nodes[2].guides, ["live", "skeleton"],
+    "骨架祖先段淡化，且只在手动助理树内");
+});
+
+test("#629 AC-3/AC-6：只含 idle 的 assistant 子树不入弹窗；提根后整树 idle 同样不入", () => {
+  const main = treeNode({ id: "20", status: "idle", actorType: "assistant", agentPath: null });
+  const idleAsst = treeNode({ id: "21", status: "idle", actorType: "assistant", agentPath: null, parentConversationId: "20" });
+  const alive = treeNode({ id: "22", agentPath: "a", actorName: "a" });
+  main.children.push(idleAsst);
+  const derived = deriveActiveSessionsModal([main, alive], {});
+  assert.deepEqual(derived.sections.map((s) => s.project), ["proj-a"]);
+  const trees = derived.sections[0].trees;
+  assert.deepEqual(trees.map((t) => t.root.id), ["22"],
+    "idle 主会话树与其 idle 助理子树都不入弹窗，只留活跃树");
+});
+
+test("#629 AC-4：同项目多棵树并列，顺序按根会话 id 升序（提根与森林根混排，确定性）", () => {
+  // 森林根：id 200（agent）；嵌套提根：id 50（assistant，parent=200）；
+  // 再加一个更深层的 assistant 提根（id 300，挂在 50 下面）。
+  const root = treeNode({ id: "200", agentPath: "r", actorName: "r" });
+  const asst50 = treeNode({ id: "50", actorType: "assistant", agentPath: null, parentConversationId: "200" });
+  const asst300 = treeNode({ id: "300", actorType: "assistant", agentPath: null, parentConversationId: "50" });
+  root.children.push(asst50);
+  asst50.children.push(asst300);
+  const trees = treesOf([root], {});
+  assert.deepEqual(trees.map((t) => t.root.id), ["50", "200", "300"], "按根会话 id 升序");
+  assert.deepEqual(trees.map((t) => t.nodes.map((n) => n.id)),
+    [["50"], ["200"], ["300"]], "每个 assistant 提根自成树，子孙不跨树重复");
 });
 
 test("#558：statusSince / model 从快照会话摘要按 id join（展示增强字段）", () => {
@@ -459,6 +539,15 @@ test("#107：renderActiveSessionsModal 消费签名函数（非孤儿函数）",
   const renderSrc = sliceFunction("renderActiveSessionsModal");
   assert.ok(renderSrc.includes("activeSessionsModalSignature("),
     "渲染层必须经签名函数算签名，防止有人改回内联拼接漏掉字段");
+});
+
+test("#629 AC-5：渲染层按树分组、引导线树内收口、树间分隔（静态可查）", () => {
+  const renderSrc = sliceFunction("renderActiveSessionsModal");
+  assert.ok(renderSrc.includes("section.trees"), "渲染层必须逐棵消费 section.trees");
+  assert.ok(renderSrc.includes("active-sessions-tree-sep"), "树与树之间必须有分隔");
+  // nextDepth 只能取自本棵树的 nodes（树内收口，末行不通高到下一棵树）。
+  assert.match(renderSrc, /tree\.nodes\[p \+ 1\]\.depth/);
+  assert.ok(!/section\.nodes\[p \+ 1\]\.depth/.test(renderSrc), "不得再从分区级 nodes 取 nextDepth");
 });
 
 test("#371 AC-6：guides 只是新增派生字段，节点字段集不变", () => {
