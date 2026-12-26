@@ -20,8 +20,9 @@ import { listProjects } from "./project-list.mjs";
 import { queryConversationSummaries } from "./box-snapshot.mjs";
 import { loadConversationDetail } from "./conversation-detail-read.mjs";
 import { setConversationMeta } from "./conversation-meta.mjs";
-import { listSchedules } from "./schedules.mjs";
+import { listSchedules, setScheduleEnabled, upsertSchedule } from "./schedules.mjs";
 import { listGroups, listReports, readReport } from "./reports.mjs";
+import { invalidateStaticCache } from "./snapshot-cache.mjs";
 import { buildConversationSubtree, buildConversationTrees } from "./conversation-tree.mjs";
 import { createProjectDir, listDirectory, readFilePreview, renameProjectPath } from "./files.mjs";
 import {
@@ -85,6 +86,11 @@ const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url
 // （链路上提到 project-mutations.mjs，与 /api/projects*、/api/conversation/rename 同一条实现）；
 // list_conversations 增加 actorType / agentPath 过滤参数（直通 queryConversationSummaries）。
 // 仍不含任何删除 / 物理销毁入口（AC-6）。
+//
+// 票 #592：新增 2 个定时任务写工具（save_schedule / set_schedule_enabled）。
+// 全部复用 schedules.mjs 的既有校验与落盘（upsertSchedule / setScheduleEnabled），
+// 副作用（invalidateStaticCache）与 POST /api/schedules / /api/schedules/enabled 同口径；
+// 仍不含删除（delete_schedule）与手动触发（run_schedule）。
 //
 // 单一事实来源：外部 /mcp 端点与内部进程内直连（票 #506）共用这份定义，
 // 内外不会出现「两套工具」的漂移（#506 AC-6）。
@@ -412,6 +418,34 @@ export const PI_BOX_MCP_TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "save_schedule",
+    description: "新建或更新定时任务：id 缺省为新建，id 存在为更新该任务。fields 为任务字段（name、rule 或 cron、timezone、command / llm 等，与 POST /api/schedules 请求体同口径）；非法输入（执行规则、时区、llm.agent 不存在等）被拒。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名" },
+        id: { type: "string", description: "要更新的定时任务 id；缺省为新建" },
+        fields: { type: "object", description: "任务字段对象（与 POST /api/schedules 请求体同口径）" },
+      },
+      required: ["project", "fields"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "set_schedule_enabled",
+    description: "启用/停用定时任务（与 POST /api/schedules/enabled 同口径）。任务不存在或 enabled 非布尔 → isError。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "项目名" },
+        id: { type: "string", description: "定时任务 id" },
+        enabled: { type: "boolean", description: "true 启用 / false 停用" },
+      },
+      required: ["project", "id", "enabled"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 const TOOL_BY_NAME = new Map(PI_BOX_MCP_TOOL_DEFINITIONS.map((tool) => [tool.name, tool]));
@@ -511,6 +545,31 @@ export function createPiBoxToolCallers({ harness, context }) {
     },
     async list_schedules(args) {
       return listSchedules(requireString(args, "project"));
+    },
+    // ── 定时任务写工具（票 #592）：校验与落盘全走 schedules.mjs 既有实现；
+    // 项目存在性与 invalidateStaticCache 与 routes-schedules.mjs 的两个端点同口径。
+    async save_schedule(args) {
+      const project = requireString(args, "project");
+      const fields = args.fields;
+      if (fields === null || typeof fields !== "object" || Array.isArray(fields)) {
+        throw new Error("fields 必须是对象（任务字段）");
+      }
+      if (!(await listProjects()).includes(project)) throw new Error(`项目不存在：${project}`);
+      const input = { ...fields };
+      if (typeof args.id === "string" && args.id !== "") input.id = args.id;
+      const schedule = await upsertSchedule(project, input);
+      invalidateStaticCache();
+      return { ok: true, schedule };
+    },
+    async set_schedule_enabled(args) {
+      const project = requireString(args, "project");
+      const id = requireString(args, "id");
+      // enabled 非布尔由 setScheduleEnabled 既有校验拒绝（「enabled 必须是布尔值」）；
+      // 任务不存在同样由其抛出可读消息，不假装成功。
+      if (!(await listProjects()).includes(project)) throw new Error(`项目不存在：${project}`);
+      const schedule = await setScheduleEnabled(project, id, args.enabled);
+      invalidateStaticCache();
+      return { ok: true, schedule };
     },
     async list_reports(args) {
       const project = requireString(args, "project");
