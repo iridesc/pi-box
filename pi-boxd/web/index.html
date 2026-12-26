@@ -20,6 +20,9 @@
          位置由 renderProxyRoutesStrip 按活跃 Agent 条实测宽度摆放（绝对定位，
          不挤压 h1 / 设置按钮，与头像条同一套居中口径）。 -->
     <div id="proxy-routes-strip" class="proxy-routes-strip hidden" role="group" aria-label="代理路由"></div>
+    <!-- 票 #651 AC-1：「待人工」信箱入口，与 ⚙ 设置并列；
+         未读数为 0 时角标 hidden（JS 按快照驱动）。 -->
+    <button id="awaiting-inbox-entry" type="button" title="待人工">🙋 待人工<span id="awaiting-inbox-badge" class="awaiting-inbox-badge hidden">0</span></button>
     <button id="open-settings" title="系统设置（模型 / Skills / MCP / MCP Token / 系统）">⚙ 设置</button>
   </header>
 
@@ -41,6 +44,20 @@
       </div>
       <div class="modal-body active-sessions-scroll">
         <div id="active-sessions-body" class="active-sessions-placeholder">当前没有正在运行的会话</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 票 #651 AC-1：「待人工」信箱弹窗（照 active-sessions-modal 的既有弹窗模式）。
+       条目完全由快照驱动（AC-6），没有「已处理/完成」按钮。 -->
+  <div id="awaiting-inbox-modal" class="modal hidden" aria-label="待人工">
+    <div class="modal-content">
+      <div class="modal-head">
+        <h2>待人工</h2>
+        <button id="close-awaiting-inbox" class="close-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="awaiting-inbox-body" class="active-sessions-placeholder">当前没有待人工处理的事项</div>
       </div>
     </div>
   </div>

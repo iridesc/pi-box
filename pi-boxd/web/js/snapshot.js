@@ -3,6 +3,7 @@
 
 import { SSE_DELTA_VERSION, renderSessions, renderStatus, selected } from "../app.js";
 import { renderActiveAgentStrip, renderActiveSessionsModal, renderProxyRoutesStrip } from "./active-sessions.js";
+import { renderAwaitingInbox } from "./awaiting-inbox.js";
 import { notifyConversationFinished } from "./notifications.js";
 import { convHistoryCache, prunePendingConversations } from "./session-list.js";
 import { trackUnreadConversations } from "./unread.js";
@@ -138,6 +139,7 @@ export function applySnapshotDiff(prev, diff) {
     if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
     renderProxyRoutesStrip(); // 票 #611：顶栏代理路由区随快照同步更新（TTL 门控拉取）
     renderActiveSessionsModal(); // 票 #96/#277：SSE 驱动弹窗实时更新
+    renderAwaitingInbox(); // 票 #651：待人工信箱（入口角标 + 开着时的弹窗）随快照更新
     if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
     if (filesPanel) {
       ensureFileBrowser(fileBrowser.project);
@@ -152,6 +154,7 @@ export function applySnapshotDiff(prev, diff) {
   if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
   renderProxyRoutesStrip(); // 票 #611：顶栏代理路由区随快照同步更新（TTL 门控拉取）
   renderActiveSessionsModal(); // 票 #96/#277：SSE 驱动弹窗实时更新
+  renderAwaitingInbox(); // 票 #651：待人工信箱（入口角标 + 开着时的弹窗）随快照更新
   // 报告数据不在快照里，靠 TTL 自己刷新（agent 刚发完报告能很快看到）。
   if (diff.projects || diff.conversationList) refreshReportCachesIfStale();
   if (diff.conversations.size > 0 || diff.conversationList || diff.assistants) renderSessions();

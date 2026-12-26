@@ -1,5 +1,6 @@
 import { expandedProjects, renderSessions, saveExpandedProjects, selected, setExpandedProjects } from "../app.js";
 import { renderActiveAgentStrip, renderActiveSessionsModal, renderProxyRoutesStrip } from "./active-sessions.js";
+import { renderAwaitingInbox } from "./awaiting-inbox.js";
 import { ensureFileBrowser, fileBrowser, filePanelOpen, renderFilePanels, setFilesChrome } from "./files.js";
 import { updateTitleBadge } from "./notifications.js";
 import { renderReportsPanels, reportPanelOpen, setReportsChrome } from "./reports.js";
@@ -47,6 +48,7 @@ export function render() {
   renderActiveAgentStrip();
   renderProxyRoutesStrip(); // 票 #611：顶栏代理路由区随全量重绘同步更新
   renderActiveSessionsModal(); // 票 #96/#277：弹窗开着时随全量重绘同步更新
+  renderAwaitingInbox(); // 票 #651：待人工信箱（入口角标 + 开着时的弹窗）随全量重绘同步更新
   renderTree();
   // 三视图互斥（票 #495 AC-2）：真 else 链，一支渲染完不再往第二栏写别的内容。
   // 门禁都以 selected.type 为准（filePanelOpen / reportPanelOpen）。
