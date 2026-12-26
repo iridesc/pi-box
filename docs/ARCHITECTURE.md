@@ -69,7 +69,7 @@ server.listen(PORT)
 
 ## 4. 后端模块表
 
-`src/` 下 105 个模块（口径：`ls pi-boxd/src/*.mjs | wc -l` 实测，含入口 `index.mjs`，不含 seed/web；下表列主要模块）。一句话职责，细节读文件头注释。
+`src/` 下 106 个模块（口径：`ls pi-boxd/src/*.mjs | wc -l` 实测，含入口 `index.mjs`，不含 seed/web；下表列主要模块）。一句话职责，细节读文件头注释。
 
 | 模块 | 职责 |
 |---|---|
@@ -132,6 +132,7 @@ server.listen(PORT)
 | `runtime-guard.mjs` | 派生子进程的环境隔离：数据目录变量改写到一次性沙箱、令牌摄掉（shell 与定时任务命令段共用一根清单） |
 | `tool-watchdog.mjs` | tool 任务运行时长 watchdog 与卡死自愈：running 槽位持续无进度超阈值 → abort 该 tool task，仍无进度则升级 abort 整个会话并释放调度锁 |
 | `files.mjs` | 项目文件浏览：列目录、文本预览、原文件流（Range）、上传 |
+| `project-package.mjs` | 项目包（分享导出/导入）的纯逻辑读写：内置 zlib 手写 ZIP、manifest 编解码与包内路径安全校验（ADR 0033） |
 | `attachments.mjs` | 会话附件：落盘 `.pi-box/uploads/`、路径校验、组装成消息内容 |
 | `image-slices.mjs` | 视觉输入的唯一入口 `prepareImageBlocks`：宽高比 > 1.85 切正方形块（15% 重叠），否则整图缩放；长边统一到边长阈值 |
 | `image-budget.mjs` | 上下文图片预算：按消息「组」原子淘汰，跨组按内容哈希去重 |
