@@ -19,6 +19,10 @@
   --warn-border-strong: rgba(210, 153, 34, .55);
   --warn-bg: rgba(210, 153, 34, .15);
   --warn-bg-hover: #2d2416;
+  /* 票 #626：后续队列配色（与引导的 warn 色区分）；后续相关样式一律从这三个 token 取值，不散落硬编码。 */
+  --followup-fg: #58a6ff;
+  --followup-border: rgba(88, 166, 255, .5);
+  --followup-bg: rgba(88, 166, 255, .15);
   /* 禁用态唯二数值来源（#567 收敛）：全站禁用态样式只从这两个 token 取值，
      任何地方不得再写死禁用透明度 / 前景色。 */
   --disabled-opacity: 0.5;
@@ -350,6 +354,8 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
 }
 /* display 覆盖 [hidden] 的 UA 默认，需自己补隐藏规则（同 .agent-process-follow）。 */
 .steer-queue[hidden] { display: none; }
+/* 票 #626 AC-5：双队列分组容器（引导组恒在后续组之上）；空组无节点，不需样式。 */
+.steer-queue-group { display: flex; flex-direction: column; gap: 6px; }
 .steer-item {
   display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 8px;
   background: #0d1117;
@@ -373,6 +379,13 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
   border-radius: 4px; padding: 2px 10px; cursor: pointer;
 }
 .steer-item-abort:hover:not(:disabled) { border-color: var(--warn-fg); color: var(--warn-fg); }
+/* 票 #626 AC-5/AC-7：后续条目用 followup token 配色，与引导的 warn 色可区分。 */
+.steer-item-followup { border-color: var(--followup-border); }
+.steer-item-followup .steer-item-badge {
+  color: var(--followup-fg); background: var(--followup-bg);
+  border-color: var(--followup-border);
+}
+.steer-item-followup .steer-item-abort:hover:not(:disabled) { border-color: var(--followup-fg); color: var(--followup-fg); }
 /* AC-4：撤回失败的可见错误，显示在悬浮条目内部。 */
 .steer-item-error { flex-basis: 100%; font-size: 11px; color: #f85149; }
 /* AC-3：placed 时的「插入会话流」过渡：上移淡出，结束后节点由 JS 摘除。 */

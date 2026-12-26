@@ -41,6 +41,8 @@ function steerQueueRowView(row) {
     submissionId: String(row?.submissionId ?? ""),
     text: String(row?.text ?? ""),
     status,
+    /** 票 #626 AC-5：kind ∈ steer / followUp（服务端 #624 归一口径）；缺行按 steer 兜底。 */
+    kind: row?.kind === "followUp" ? "followUp" : "steer",
     /** AC-4：只有 queued 条目能撤回；placed 条目只播插入动画。 */
     canAbort: status === "queued",
   };
@@ -70,16 +72,39 @@ function updateSteerBoxVisibility(box) {
   box.hidden = box.childNodes.length === 0;
 }
 
-/** 单个悬浮条目：「引导」标识 + 文本 + 撤回按钮（仅 queued）+ 错误提示（默认隐藏）。 */
+/** 票 #626 AC-5：引导组容器恒在后续组容器之上（后建的引导组插到后续组之前）。 */
+function steerGroupEl(box, kind) {
+  const cls = kind === "followUp" ? "steer-queue-group-followup" : "steer-queue-group-steer";
+  const existing = box.querySelector(`.${cls}`);
+  if (existing) return existing;
+  const group = el("div", `steer-queue-group ${cls}`);
+  const followup = box.querySelector(".steer-queue-group-followup");
+  if (kind === "steer" && followup) box.insertBefore(group, followup);
+  else box.appendChild(group);
+  return group;
+}
+
+/** 票 #626 AC-5/AC-7：空组不渲染不占位——组内条目清空即移除容器。 */
+function pruneSteerGroups(box) {
+  for (const cls of ["steer-queue-group-steer", "steer-queue-group-followup"]) {
+    const group = box.querySelector(`.${cls}`);
+    if (group && group.childNodes.length === 0) group.remove();
+  }
+}
+
+/** 单个悬浮条目：「引导」/「后续」标识 + 文本 + 撤回按钮（仅 queued）+ 错误提示（默认隐藏）。 */
 function createSteerItemEl(convKey, view) {
-  const item = el("div", "steer-item");
+  const followUp = view.kind === "followUp";
+  const item = el("div", followUp ? "steer-item steer-item-followup" : "steer-item");
   item.dataset.steerId = view.submissionId;
-  item.appendChild(el("span", "steer-item-badge", "引导"));
+  item.appendChild(el("span", "steer-item-badge", followUp ? "后续" : "引导"));
   item.appendChild(el("span", "steer-item-text", view.text));
   if (view.canAbort) {
     const abortBtn = el("button", "steer-item-abort", "撤回");
     abortBtn.type = "button";
-    abortBtn.title = "撤回这条引导：文本回到输入框继续编辑";
+    abortBtn.title = followUp
+      ? "撤回这条后续：文本回到输入框继续编辑"
+      : "撤回这条引导：文本回到输入框继续编辑";
     abortBtn.onclick = () => abortSteerItem(convKey, item, view.text);
     item.appendChild(abortBtn);
   }
@@ -116,6 +141,7 @@ async function abortSteerItem(convKey, item, text) {
       item.remove();
       // 服务端队列已变化：作废缓存，下次渲染强制重拉，避免悬浮项残留。
       steerQueueCache.delete(convKey);
+      pruneSteerGroups(steerQueueBox());
       updateSteerBoxVisibility(steerQueueBox());
       const composer = composerCache.get(convKey);
       if (composer) {
@@ -152,7 +178,8 @@ function startSteerPlacing(convKey, item) {
     item.remove();
     if (id) steerAnimating.delete(id);
     steerRendered.get(convKey)?.delete(id);
-    // 条目摘除后可能已无可见项：立即收起，不等下次同步（避免空框占位）。
+    // 条目摘除后可能已无可见项：立即收起空组与空框，不等下次同步（避免占位）。
+    pruneSteerGroups(steerQueueBox());
     updateSteerBoxVisibility(steerQueueBox());
   };
   item.addEventListener?.("animationend", finish, { once: true });
@@ -168,11 +195,11 @@ function refreshDetailAfterSteerPlaced(convKey) {
   }).catch(() => {});
 }
 
-/** AC-2/AC-3/AC-6：按服务端队列 diff 渲染悬浮队列。
- *  - 新 queued 条目按发送顺序自上而下追加；
+/** AC-2/AC-3/AC-6（票 #626 AC-5 起按 kind 分组）：按服务端队列 diff 渲染悬浮队列。
+ *  - 条目按 kind 归入引导 / 后续两个组容器，组内按发送顺序自上而下叠放；
  *  - 已渲染的 queued 条目变为 placed → 播插入动画并从队列消失；
  *  - 不再出现在队列里（且未播动画）的悬浮条目直接摘除；
- *  - 没有任何可见条目时整体隐藏（AC-6，不占位）。 */
+ *  - 空组移除、没有任何可见条目时整体隐藏（AC-6/AC-7，不占位）。 */
 function renderSteerQueueBox(box, convKey, queue) {
   let items = steerRendered.get(convKey);
   if (!items) {
@@ -190,7 +217,7 @@ function renderSteerQueueBox(box, convKey, queue) {
       seen.add(view.submissionId);
       const item = createSteerItemEl(convKey, view);
       items.set(view.submissionId, item);
-      box.appendChild(item);
+      steerGroupEl(box, view.kind).appendChild(item);
       continue;
     }
     if (view.status === "placed") {
@@ -199,7 +226,7 @@ function renderSteerQueueBox(box, convKey, queue) {
       continue;
     }
     seen.add(view.submissionId);
-    box.appendChild(existing); // appendChild 会移动已有节点：保持按发送顺序叠放
+    steerGroupEl(box, view.kind).appendChild(existing); // appendChild 会移动已有节点：保持组内按发送顺序叠放
   }
   for (const [id, item] of [...items]) {
     if (!seen.has(id)) {
@@ -207,6 +234,7 @@ function renderSteerQueueBox(box, convKey, queue) {
       items.delete(id);
     }
   }
+  pruneSteerGroups(box); // 票 #626 AC-5：空组不渲染不占位。
   // AC-6：空队列不占位（播动画中的条目仍在 childNodes 里，动画期间保持可见）。
   updateSteerBoxVisibility(box);
 }
