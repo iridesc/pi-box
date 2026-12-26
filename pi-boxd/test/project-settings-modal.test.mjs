@@ -2,7 +2,7 @@
 //
 // AC-1：openProjectSettings 走 openSectionedModal（modal-content modal-settings
 //   sectioned-modal + modal-head h2/× + sectioned-modal-foot + Esc/遮罩关闭）。
-// AC-2：左侧 drawer-nav 三个 section（项目 / 报告功能 / 定时任务）可切换。
+// AC-2：左侧 drawer-nav 四个 section（项目 / 报告功能 / 分享导出（票 #604）/ 定时任务）可切换。
 // AC-3：第三栏 renderProjectForm（buildProjectSettings 单列组合）输出不回归。
 // AC-4：改名（重开弹窗）/ 删除入口 / 报告开关 / 定时任务入口 / 关闭后 refresh 都在。
 //
@@ -179,6 +179,8 @@ function makeRuntime({ respond } = {}) {
     "openProjectDeleteDialog",
     "expandedProjectSchedules", "schedulesCache", "fillScheduleList",
     "openScheduleEditor", "reloadSchedules",
+    // 票 #604：导出面板有自己的 UI 测试，这里注入同名桩占住 section。
+    "buildExportSection",
     // 票 #568：buildProjectNameForm / buildReportsToggle / buildScheduleSection
     // 改挂 helpTip，这里注入同名桩。
     "helpTip",
@@ -209,6 +211,12 @@ function makeRuntime({ respond } = {}) {
     new Set(), {}, () => {},
     (project) => calls.scheduleEditors.push(project),
     async () => ({ schedules: [] }),
+    // 票 #604 桩：导出面板只验入口存在，内容见 project-export-ui.test.mjs。
+    async (container) => {
+      const node = document.createElement("div");
+      node.className = "project-export-stub";
+      container.appendChild(node);
+    },
     // #568 桩：helpTip(说明文本) → 带文案的 help-tip 节点。
     (text) => {
       const node = document.createElement("span");
@@ -280,30 +288,33 @@ for (const [name, closeIt] of [
 
 // ── AC-2：左侧导航 3 个 section 可切换 ─────────────────────────────────
 
-test("AC-2：左侧 drawer-nav 有三个 section，点击切换 active/隐藏", () => {
+test("AC-2：左侧 drawer-nav 有四个 section，点击切换 active/隐藏", () => {
   const rt = makeRuntime();
   rt.openProjectSettings("demo");
   const modal = openModal(rt);
   const navItems = findAll(modal, "drawer-nav-item");
   assert.deepEqual(
     navItems.map((n) => n.textContent),
-    ["⚙ 项目", "📄 报告功能", "⏰ 定时任务"],
-    "导航应为 项目 / 报告功能 / 定时任务 三个 section",
+    ["⚙ 项目", "📄 报告功能", "📦 分享 / 导出项目", "⏰ 定时任务"],
+    "导航应为 项目 / 报告功能 / 分享导出（票 #604）/ 定时任务 四个 section",
   );
   const tabs = findAll(modal, "drawer-tab");
-  assert.equal(tabs.length, 3, "右侧应有三个对应 tab");
+  assert.equal(tabs.length, 4, "右侧应有四个对应 tab");
   // 初始展示第一个 section。
   assert.ok(navItems[0].classList.contains("active"), "首个 nav 项默认 active");
   assert.ok(!tabs[0].classList.contains("hidden"), "首个 tab 默认展示");
-  // 切到「报告功能」。
-  navItems[1].onclick();
-  assert.ok(navItems[1].classList.contains("active"), "点击后该项 active");
-  assert.ok(!navItems[0].classList.contains("active"), "旧 active 被移除");
-  assert.ok(!tabs[1].classList.contains("hidden"), "对应 tab 展示");
-  assert.ok(tabs[0].classList.contains("hidden") && tabs[2].classList.contains("hidden"), "其余 tab 隐藏");
-  // 切回「定时任务」。
+  // 切到「分享 / 导出项目」（票 #604 AC-1）。
   navItems[2].onclick();
-  assert.ok(!tabs[2].classList.contains("hidden"), "定时任务 tab 可切回");
+  assert.ok(navItems[2].classList.contains("active"), "点击后该项 active");
+  assert.ok(!navItems[0].classList.contains("active"), "旧 active 被移除");
+  assert.ok(!tabs[2].classList.contains("hidden"), "对应 tab 展示");
+  assert.ok(
+    tabs[0].classList.contains("hidden") && tabs[1].classList.contains("hidden") && tabs[3].classList.contains("hidden"),
+    "其余 tab 隐藏",
+  );
+  // 切回「定时任务」。
+  navItems[3].onclick();
+  assert.ok(!tabs[3].classList.contains("hidden"), "定时任务 tab 可切回");
 });
 
 // ── AC-4：三个 section 的入口与行为不丢 ─────────────────────────────────
@@ -342,7 +353,8 @@ test("AC-4：报告功能 section 有默认关的滑动开关；打开后可再�
 test("AC-4：定时任务 section 常驻展开（无折叠）且有「＋ 新建定时任务」入口", () => {
   const rt = makeRuntime();
   rt.openProjectSettings("demo");
-  const schedulesTab = findAll(openModal(rt), "drawer-tab")[2];
+  // 票 #604：新增「分享 / 导出项目」section 后定时任务 tab 下标后移一位。
+  const schedulesTab = findAll(openModal(rt), "drawer-tab")[3];
   // 票 #490（人决策 seq=3 豁免 DETAILS 断言）：去掉 details/summary 折叠语义，改断言常驻区块。
   assert.equal(findByTag(schedulesTab, "DETAILS").length, 0, "定时任务区块不应再有 details 折叠");
   assert.equal(findByTag(schedulesTab, "SUMMARY").length, 0, "定时任务区块不应再有 summary");

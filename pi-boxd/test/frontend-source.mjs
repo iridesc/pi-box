@@ -46,6 +46,7 @@ export const FRONTEND_SCRIPT_FILES = [
   "js/notifications.js",
   "js/panel-collapse.js",
   "js/project-form.js",
+  "js/project-export.js",
   "js/prompt-modal.js",
   "js/schedules.js",
   "js/sectioned-modal.js",

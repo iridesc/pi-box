@@ -22,7 +22,8 @@ assert.ok(!process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd"));
 const { buildExtraRoutes } = await import("../src/routes.mjs");
 
 // 拆分前冻结的 82 个路由键（顺序即注册顺序）+ 票 #504 新增的 /mcp + 票 #505 新增的 /api/mcp-tokens
-// + 票 #558 新增的 /api/conversation-tree（紧跟 /api/conversations/query 之后，同属会话查询域）。
+// + 票 #558 新增的 /api/conversation-tree（紧跟 /api/conversations/query 之后，同属会话查询域）
+// + 票 #604 新增的 /api/projects/export（项目导出，紧跟 /api/projects/reports-enabled 之后）。
 const EXPECTED_ORDER = [
   "/favicon.svg", "/api/conversation", "/api/snapshot-stats", "/api/mcp-stats",
   "/api/context", "/api/prompt", "/api/compact", "/api/send",
@@ -32,7 +33,7 @@ const EXPECTED_ORDER = [
   "/api/schedules", "/api/schedules/delete", "/api/schedules/enabled",
   "/api/schedules/logs", "/api/schedules/run",
   "/api/projects", "/api/entities/icon", "/api/projects/icon",
-  "/api/projects/reports-enabled", "/api/projects/rename", "/api/projects/delete",
+  "/api/projects/reports-enabled", "/api/projects/export", "/api/projects/rename", "/api/projects/delete",
   "/api/projects/delete-impact",
   "/api/files/list", "/api/files/read", "/api/files/raw", "/api/files/upload",
   "/api/files/delete", "/api/files/mkdir", "/api/files/rename",
@@ -57,14 +58,14 @@ const EXPECTED_ORDER = [
   "/mcp",
 ];
 
-test("路由键数量与注册顺序与拆分前完全一致（82 个 + #504 的 /mcp + #505 的 /api/mcp-tokens + #558 的 /api/conversation-tree）", () => {
+test("路由键数量与注册顺序与拆分前完全一致（82 个 + #504 的 /mcp + #505 的 /api/mcp-tokens + #558 的 /api/conversation-tree + #604 的 /api/projects/export）", () => {
   const routes = buildExtraRoutes(
     { conversation: async () => undefined, snapshot: async () => undefined },
     {},
     {},
   );
   const keys = Object.keys(routes);
-  assert.equal(keys.length, 85);
+  assert.equal(keys.length, 86);
   assert.deepEqual(keys, EXPECTED_ORDER);
   for (const [path, route] of Object.entries(routes)) {
     assert.equal(typeof route.handler, "function", `${path} 缺少 handler`);
