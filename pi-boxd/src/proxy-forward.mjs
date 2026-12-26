@@ -4,7 +4,9 @@
 // 安全口径：
 // - 上游 host 硬编码 127.0.0.1（AC-5）：目标 host 不可由调用方指定，
 //   路由记录里就算混进 host 字段也不消费；
-// - 未知 token / 已过期 / 端口非法 / 凭据不符一律 404，不区分原因；
+// - 未知 token / 已过期 / 端口非法一律 404，不区分原因；
+// - 带凭据的路由缺 Basic / 凭据不符 → 401 + WWW-Authenticate（票 #609 AC-3），
+//   不转发给上游；
 // - 错误体是固定 JSON，不回显内部路径/堆栈（AC-6）；
 // - 不注入 X-Forwarded-*、不改写 Host、不改写响应 Location/Set-Cookie（AC-3）。
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -84,8 +86,16 @@ export function createProxyHandler(routes, { upstreamTimeoutMs = PROXY_UPSTREAM_
     const target = parseProxyTarget(req.url ?? "/");
     const route = target ? routes.lookup(target.token) : null;
     if (!route || !isValidProxyPort(route.port)) return sendJson(res, 404, "not_found");
+    // 票 #609 AC-3：自定义路径路由的 Basic 校验独立于主站会话——
+    // 缺凭据或凭据不符一律 401 + realm 提示，绝不转发给上游。
     if (route.user !== undefined && !basicCredentialMatches(req.headers.authorization, route)) {
-      return sendJson(res, 404, "not_found");
+      res.writeHead(401, {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "WWW-Authenticate": 'Basic realm="pi-box proxy"',
+      });
+      res.end(JSON.stringify({ error: "basic_auth_required" }));
+      return;
     }
 
     // 请求头原样透传：req.headers 里含原始 Host，Node 会照发（不注入、不改写，AC-3）。

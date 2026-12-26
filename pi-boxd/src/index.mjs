@@ -13,7 +13,7 @@ import { installApiCompression } from "./compress.mjs";
 import { installReportPages, isPublicReportRequest } from "./report-pages.mjs";
 import { installSseHeartbeat } from "./sse.mjs";
 import { createProxyRouteTable } from "./proxy-routes.mjs";
-import { installProxyForward } from "./proxy-forward.mjs";
+import { installProxyForward, isProxyRequest } from "./proxy-forward.mjs";
 import { releaseAllSandboxes } from "./runtime-guard.mjs";
 import { acquireDataDirLock, releaseDataDirLock } from "./data-dir-lock.mjs";
 
@@ -89,9 +89,7 @@ installSseHeartbeat(server, { getSnapshotParts: getSnapshotParts });
 
 // 服务代理转发核心（票 #608）：/proxy/* 前缀的纯转发层。
 // 路由表在本票内没有创建入口（工具面与 /api/proxy-routes 是后续票），
-// 当前任何 /proxy/* 都按未知 token 404；认证豁免也在后续票接线，
-// 所以这里装在 sessionAuth 内侧 —— 未认证请求仍被认证层拦截，
-// /api/* 与认证行为完全不变（AC-10）。
+// 当前任何 /proxy/* 都按未知 token 404。
 installProxyForward(server, createProxyRouteTable());
 
 // 报告阅读页（/reports）与公开报告（/r/<slug>）。
@@ -103,8 +101,12 @@ installReportPages(server, { webDir: WEB_DIR });
 // 只豁免 /r 前缀，且 slug 有效性由 report-pages 自己校验。
 // /mcp 同样豁免（票 #504 AC-2）：它走独立的 MCP token 校验（Bearer），
 // cookie 会话不构成 MCP 授权；token 校验在 mcp-server.mjs 里自己做。
+// /proxy/* 同样豁免（票 #609 AC-1）：它是「拿到 token 就能用」的入口，
+// 授权由转发层自己做（自定义路径路由走 Basic Auth）；豁免在 CSRF 校验
+// 之前生效，所以 /proxy/* 的写方法也不受主站同源校验拦截（AC-6，
+// 该校验只服务 /api/* 语义）。
 const auth = installSessionAuth(server, {
-  exempt: (req) => isMcpEndpointRequest(req) || isPublicReportRequest(req),
+  exempt: (req) => isMcpEndpointRequest(req) || isPublicReportRequest(req) || isProxyRequest(req),
 });
 
 // 登录页与登录端点（票 #377）：装在认证最外侧 —— 未登录请求必须先经过这一层

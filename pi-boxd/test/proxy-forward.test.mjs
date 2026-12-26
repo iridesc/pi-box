@@ -247,18 +247,26 @@ test("AC-5: 路由记录里混进 host 字段也不消费——上游固定 127.
   fakeFront.close();
 });
 
-test("AC-5: Basic 凭据——缺失/错误一律 404，正确则原样转发", async () => {
+test("票 #609 AC-3: Basic 凭据——缺失/错误 401 + WWW-Authenticate 且不转发，正确则原样转发", async () => {
+  upstreamHits.length = 0;
   let res = await requestTo(frontPort, "GET", "/proxy/authtok/echo");
-  assert.equal(res.status, 404);
+  assert.equal(res.status, 401);
+  assert.equal(res.headers["www-authenticate"], 'Basic realm="pi-box proxy"');
+  assert.deepEqual(JSON.parse(res.body), { error: "basic_auth_required" });
 
   const wrong = Buffer.from("pi:wrongpass").toString("base64");
   res = await requestTo(frontPort, "GET", "/proxy/authtok/echo", { headers: { Authorization: `Basic ${wrong}` } });
-  assert.equal(res.status, 404);
+  assert.equal(res.status, 401);
+  assert.equal(res.headers["www-authenticate"], 'Basic realm="pi-box proxy"');
+
+  // 401 不得触碰上游：两次失败后 hits 仍为空。
+  assert.equal(upstreamHits.length, 0);
 
   const ok = Buffer.from("pi:s3cret").toString("base64");
   res = await requestTo(frontPort, "GET", "/proxy/authtok/echo", { headers: { Authorization: `Basic ${ok}` } });
   assert.equal(res.status, 200);
   assert.equal(JSON.parse(res.body).url, "/echo");
+  assert.equal(upstreamHits.length, 1);
 });
 
 // ---------- AC-6：502 / 504 ----------
