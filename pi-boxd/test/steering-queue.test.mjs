@@ -1,17 +1,24 @@
 // 票 #312（父 spec #311）：引导队列只读/撤回接口 + steeringMode 默认 all。
+// 票 #624（父 spec #623）：队列扩展为 steer / followUp 双队列 ——
+// - AC-1 每条带 kind（steer|followUp），两类条目并存，按 submissionId 升序；
+// - AC-2 忙碌时 whenBusy:"followUp" 以 kind:"followUp" queued 出现；
+//        durable inbox 的 mode:"write" 条目不返回；
+// - AC-3 followUp placed 后带 entryId（与 steer 的 placed 补齐机制一致）；
+// - AC-4 撤回对 queued followUp 同样生效（aborted/already_placed/not_found/settled）；
+// - AC-5 followUp 只在轮末（final）边界被 placed，不中途插入当前执行；
+// - AC-6 响应不透传图片 base64；会话不存在 404。
 //
 // 活体验证（真实 durable harness + faux 模型 + buildExtraRoutes 起真 HTTP 服务，不打桩）：
 // - AC-1 GET /api/steering-queue：会话不存在 → 404；空队列 → queue: []；
-//        每条含 submissionId / 文本 / 入队顺序 / status，附件引导带 attachments 元数据；
-// - AC-2 忙碌时经 /api/send whenBusy:"steer" 发出的引导以 queued 出现、顺序与发送顺序一致；
+//        每条含 submissionId / 文本 / 入队顺序 / status / kind，附件引导带 attachments 元数据；
+// - AC-2 忙碌时经 /api/send 发出的 steer/followUp 以 queued 出现、顺序与发送顺序一致；
 //        placed 后状态变为 placed 并带 entryId；
 // - AC-3 POST /api/steering-queue/abort：queued → aborted 且队列里消失；已 placed →
 //        already_placed；不存在 → not_found；已结算 → settled；均不抛 500；
 // - AC-4 默认（all）同一边界把全部 steer 一并落进 transcript（一个边界多条）；
 //        one-at-a-time 时每边界只落一条；
 // - AC-5 /api/prefs 读写 steerBatchMode：非法值回落 "all"；切换后无需重启、下一次边界即生效；
-// - AC-6 缺省 prefs.json 无 steerBatchMode 字段时按 "all" 工作；followUp 行为不变
-//        （忙碌排队的 followUp 不进引导队列，运行结束后仍被正常消费到 done）。
+// - AC-6 缺省 prefs.json 无 steerBatchMode 字段时按 "all" 工作；followUp 消费时机不变。
 //
 // 隔离（pi-box-runtime-guard）：临时 DATA_DIR / 工作区 / MCP 配置 / 独立端口（listen(0)），
 // 不碰生产数据目录、不占用 8790。
@@ -155,6 +162,18 @@ async function sendSteer(id, text, attachments) {
     ...(attachments === undefined ? {} : { attachments }),
   });
   assert.equal(status, 200, `send steer 失败：${JSON.stringify(data)}`);
+  return data.submissionId;
+}
+
+/** 经 /api/send 发一条 followUp，返回 submissionId（票 #624）。 */
+async function sendFollowUp(id, text, attachments) {
+  const { status, data } = await postJson("/api/send", {
+    conversationId: id,
+    content: text,
+    whenBusy: "followUp",
+    ...(attachments === undefined ? {} : { attachments }),
+  });
+  assert.equal(status, 200, `send followUp 失败：${JSON.stringify(data)}`);
   return data.submissionId;
 }
 
@@ -312,25 +331,32 @@ test("AC-4/AC-5：默认 all 一个边界落全部；切 one-at-a-time 后每边
   await postJson("/api/prefs", { steerBatchMode: "all" });
 });
 
-test("AC-6：followUp 行为不变——忙碌排队的 followUp 不进引导队列，运行结束后仍被消费到 done", async () => {
+test("AC-2/AC-5：忙碌排队的 followUp 以 kind:followUp 排队；轮末边界后才被消费（票 #624 更新旧断言）", async () => {
   const { id } = await newConversation();
   const release = await occupyConversation(id, [
     fauxAssistantMessage("第一段"),
     fauxAssistantMessage("followUp 消费完成"),
   ]);
-  const followUp = await postJson("/api/send", { conversationId: id, content: "排队跟进", whenBusy: "followUp" });
-  assert.equal(followUp.status, 200);
+  const fid = await sendFollowUp(id, "排队跟进");
 
   const snap = await getQueue(id);
-  assert.deepEqual(snap.data.queue, [], "followUp 不进引导队列（引导队列只含 steer）");
+  assert.equal(snap.data.queue.length, 1, "followUp 以 kind:followUp 进入队列（票 #624 新契约）");
+  assert.deepEqual(snap.data.queue[0], {
+    submissionId: fid,
+    text: "排队跟进",
+    order: 0,
+    status: "queued",
+    kind: "followUp",
+  }, "队列条目字段形状：submissionId / text / order / status / kind");
 
   release();
-  const submission = await harness.submission(Number(followUp.data.submissionId), context);
+  const submission = await harness.submission(Number(fid), context);
   assert.ok(submission, "followUp 提交应可重获");
   await waitFor(async () => {
     const record = await submission.status(context);
     return record.status === "done";
   }, "followUp 最终被消费（done）");
+  await waitQueueEmpty(id, "followUp 消费完后队列清空");
 });
 
 // 票 #333（follow-up #312/#331）N-1：只读接口不透传整个 UserInput ——
@@ -378,3 +404,162 @@ test("N-1(#333)：带图片附件的 steer → text 为纯字符串、响应不�
   releaseSteerRun();
   await waitQueueEmpty(id, "N-1：图片 steer 消费完后队列清空");
 });
+
+// ———— 票 #624：双队列（steer + followUp 并列暴露，可撤回） ————
+
+test("AC-1/AC-2(#624)：steer 与 followUp 并列、每条带 kind；durable write 条目不返回；按 submissionId 升序", async () => {
+  const { id } = await newConversation();
+  const release = await occupyConversation(id, [
+    fauxAssistantMessage("第一段"),
+    fauxAssistantMessage("边界消费完成"),
+  ]);
+  // 预钉边界后的运行，保持「两条都 placed」中间态可观察。
+  const releaseBoundaryRun = holdNextRun();
+
+  const s1 = await sendSteer(id, "引导一");
+  const f1 = await sendFollowUp(id, "跟进一");
+
+  // durable write 条目：忙碌时提交非 display-only 的 write（带 model）→
+  // inbox mode:"write"；队列视图不得返回它（AC-2）。
+  const conversation = await harness.conversation(Number(id), context);
+  const write = await conversation.submit({
+    type: "write",
+    entry: { kind: "app.test-write", model: [{ role: "user", content: "不应出现在队列里", timestamp: new Date().toISOString() }] },
+  }, context);
+  const writeRecord = await write.status(context);
+  assert.equal(writeRecord.status, "queued", "前置条件：write 条目应在 durable inbox 里排队");
+
+  const queued = await getQueue(id);
+  assert.equal(queued.status, 200);
+  assert.deepEqual(queued.data.queue.map((row) => row.submissionId), [s1, f1], "两类条目并存、按 submissionId 升序");
+  assert.deepEqual(queued.data.queue.map((row) => row.kind), ["steer", "followUp"], "每条带 kind");
+  assert.deepEqual(queued.data.queue.map((row) => row.order), [0, 1], "入队顺序字段");
+  assert.deepEqual(queued.data.queue.map((row) => row.status), ["queued", "queued"]);
+  assert.equal(queued.data.queue[0].text, "引导一");
+  assert.equal(queued.data.queue[1].text, "跟进一");
+  const serialized = JSON.stringify(queued.data);
+  assert.equal(serialized.includes("不应出现在队列里"), false, "durable inbox 的 write 条目不返回");
+
+  release();
+  await waitFor(async () => {
+    const snap = await getQueue(id);
+    return snap.data.queue.length === 2 && snap.data.queue.every((row) => row.status === "placed");
+  }, "steer 与 followUp 在同一边界后都变为 placed");
+  const placed = await getQueue(id);
+  assert.ok(placed.data.queue.every((row) => typeof row.entryId === "string" && row.entryId),
+    "placed 时带 entryId（AC-1）");
+
+  releaseBoundaryRun();
+  await waitQueueEmpty(id, "AC-1：边界运行结束后队列清空");
+});
+
+test("AC-3/AC-5(#624)：followUp 只在轮末边界被 placed，不中途插入；placed 带 entryId；已 placed 撤回 → already_placed", async () => {
+  const { id } = await newConversation();
+  const release = await occupyConversation(id, [
+    fauxAssistantMessage("第一段"),
+    fauxAssistantMessage("followUp 消费完成"),
+  ]);
+  // 预钉消费 followUp 的运行，保持 placed 中间态可观察。
+  const releaseFollowRun = holdNextRun();
+  const fid = await sendFollowUp(id, "轮末跟进");
+
+  // 运行执行中：followUp 仍在队列里 queued（未被中途插入当前执行）。
+  const during = await getQueue(id);
+  assert.deepEqual(during.data.queue.map((row) => [row.submissionId, row.kind, row.status]),
+    [[fid, "followUp", "queued"]], "运行期间 followUp 保持 queued，不中途插入");
+
+  release();
+  await waitFor(async () => {
+    const snap = await getQueue(id);
+    return snap.data.queue.find((row) => row.submissionId === fid)?.status === "placed";
+  }, "followUp 在轮末（final）边界被 placed");
+  const row = (await getQueue(id)).data.queue.find((item) => item.submissionId === fid);
+  assert.ok(typeof row.entryId === "string" && row.entryId, "placed 带 entryId");
+
+  const placedAbort = await postJson("/api/steering-queue/abort", { conversationId: id, submissionId: fid });
+  assert.equal(placedAbort.status, 200);
+  assert.equal(placedAbort.data.result, "already_placed", "已 placed 的 followUp 撤回返回 already_placed");
+
+  releaseFollowRun();
+  await waitQueueEmpty(id, "AC-3：followUp 消费完后队列清空");
+});
+
+test("AC-4(#624)：撤回 queued 的 followUp → aborted 且从队列消失；重复撤回 → settled", async () => {
+  const { id } = await newConversation();
+  const release = await occupyConversation(id, [
+    fauxAssistantMessage("第一段"),
+    fauxAssistantMessage("留下继续排队的"),
+  ]);
+  const releaseSteerRun = holdNextRun();
+  const keep = await sendSteer(id, "留下继续排队的");
+  const fid = await sendFollowUp(id, "被撤回的跟进");
+
+  const aborted = await postJson("/api/steering-queue/abort", { conversationId: id, submissionId: fid });
+  assert.equal(aborted.status, 200, "撤回 followUp 不抛 500");
+  assert.equal(aborted.data.result, "aborted");
+  const after = await getQueue(id);
+  assert.deepEqual(after.data.queue.map((row) => row.submissionId), [keep], "撤回后 followUp 从队列消失，steer 不受影响");
+
+  const settled = await postJson("/api/steering-queue/abort", { submissionId: fid });
+  assert.equal(settled.status, 200);
+  assert.equal(settled.data.result, "settled", "已结算的 followUp 再撤回返回 settled");
+
+  const missing = await postJson("/api/steering-queue/abort", { submissionId: "987654322" });
+  assert.equal(missing.status, 200);
+  assert.equal(missing.data.result, "not_found", "不存在的 submissionId 返回 not_found");
+
+  release();
+  await waitFor(async () => {
+    const snap = await getQueue(id);
+    return snap.data.queue.find((row) => row.submissionId === keep)?.status === "placed";
+  }, "keep 变为 placed");
+
+  releaseSteerRun();
+  await waitQueueEmpty(id, "AC-4：keep 消费完后队列清空");
+});
+
+test("AC-6(#624)：带图片附件的 followUp → text 为纯字符串、响应不含 base64；会话不存在仍 404", async () => {
+  const PNG_1X1 = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const { id, cwd } = await newConversation();
+  await mkdir(join(cwd, ".pi-box", "uploads"), { recursive: true });
+  await writeFile(join(cwd, ".pi-box", "uploads", "pic.png"), PNG_1X1);
+
+  const missing = await getQueue("99999998");
+  assert.equal(missing.status, 404, "会话不存在仍返回 404");
+
+  const release = await occupyConversation(id, [
+    fauxAssistantMessage("第一段"),
+    fauxAssistantMessage("图片 followUp 消费完成"),
+  ]);
+  const releaseFollowRun = holdNextRun();
+  const fid = await sendFollowUp(id, "看看这张图", [".pi-box/uploads/pic.png"]);
+
+  const queued = await getQueue(id);
+  assert.equal(queued.status, 200);
+  const row = queued.data.queue.find((item) => item.submissionId === fid);
+  assert.ok(row, "图片 followUp 应排队");
+  assert.equal(row.kind, "followUp");
+  assert.equal(typeof row.text, "string", "text 应为提取后的字符串，不是内容块数组");
+  assert.equal(row.text, "看看这张图", "text 只含文本块内容");
+  const serialized = JSON.stringify(queued.data);
+  assert.equal(serialized.includes('"type":"image"'), false, "不原样透传 image 块");
+  assert.equal(
+    serialized.includes(PNG_1X1.toString("base64").slice(0, 24)),
+    false,
+    "响应中不泄漏 base64 图片数据",
+  );
+  assert.equal(row.attachments?.[0]?.path, ".pi-box/uploads/pic.png", "附件元数据保留");
+
+  release();
+  await waitFor(async () => {
+    const snap = await getQueue(id);
+    return snap.data.queue.find((item) => item.submissionId === fid)?.status === "placed";
+  }, "图片 followUp 变为 placed");
+
+  releaseFollowRun();
+  await waitQueueEmpty(id, "AC-6：图片 followUp 消费完后队列清空");
+});
+
