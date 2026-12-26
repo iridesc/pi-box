@@ -368,6 +368,22 @@ test("AC-7：状态描述两档 statusDetail 分支；queued/running 沿用既�
   assert.equal(nodes[0].statusDetail, "waiting-subagent");
 });
 
+test("票 #649 AC-4：waiting-human →「等待人工」；null / 其它值不回归", () => {
+  assert.equal(activeSessionStatusLabel("waiting-tool", "waiting-human"), "等待人工");
+  // waiting-subagent 与 null 既有口径不回归（同一函数同一数据源）。
+  assert.equal(activeSessionStatusLabel("waiting-tool", "waiting-subagent"), "等待子会话");
+  assert.equal(activeSessionStatusLabel("waiting-tool", null), "等待工具结果");
+  // waiting-human 只在 waiting-tool 档细分：其它档不受 statusDetail 影响。
+  assert.equal(activeSessionStatusLabel("queued", "waiting-human"), "排队中");
+  assert.equal(activeSessionStatusLabel("running", "waiting-human"), "运行中");
+
+  // 判据随树节点走：statusDetail 原样进节点字段，供渲染层出描述。
+  const nodes = nodesOf(
+    [treeNode({ id: "91", status: "waiting-tool", statusDetail: "waiting-human" })],
+  );
+  assert.equal(nodes[0].statusDetail, "waiting-human");
+});
+
 test("AC-8：pending 不出现在判据里（静态可查，无「待启动」文案）", () => {
   for (const src of [deriveSrc, labelSrc]) {
     assert.ok(!src.includes("pending"), "判据源码里不应再出现 pending");
