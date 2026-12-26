@@ -49,6 +49,8 @@ const EXPECTED_TOOL_NAMES = [
   // 票 #590：Agent / 助理 / heredity 领域 7 工具（内外同源）。
   "list_agents", "get_agent", "save_agent", "rename_agent",
   "get_heredity", "save_heredity", "save_assistant",
+  // 票 #591：系统配置/信息 3 工具（内外同源）。
+  "get_settings", "save_settings", "get_system",
 ];
 const EXPECTED_TOOL_IDS = EXPECTED_TOOL_NAMES.map((name) => `mcp__pibox__${name}`);
 
