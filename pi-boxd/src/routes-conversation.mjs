@@ -143,7 +143,8 @@ export function conversationRoutes({harness, context}) {
         }
       },
     },
-    // 发送消息：whenBusy 决定会话忙碌时是排队（followUp）还是插话引导（steer）。
+    // 发送消息：whenBusy 决定会话忙碌时是排队（followUp）还是插话引导（steer）；
+    // 「等待人工」的会话固定走 steer（票 #658，见下方归一口径）。
     "/api/send": {
       method: "POST",
       async handler(req, res) {
@@ -185,8 +186,14 @@ export function conversationRoutes({harness, context}) {
           res.writeHead(400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "内容为空" }));
         }
-        // whenBusy 归一口径：非 steer 一律按 followUp（与 durable inbox 的 mode 同名）。
-        const kind = whenBusy === "steer" ? "steer" : "followUp";
+        // whenBusy 归一口径：票 #658——「等待人工」的会话 park 后永远给不出
+        // final boundary，followUp 会卡在 pi.inbox 等不到 place；人的消息是新输入，
+        // 有槽明确按 steer 提交（postTools boundary 逐条 place，不打断生成）。
+        // 无槽会话保持原口径：非 steer 一律按 followUp（与 durable inbox 的 mode 同名）。
+        // slot 在 submit 前查，供 whenBusy 归一与下方 signal 投递共用（同一次查询）。
+        const numericId = Number(conversation.id);
+        const slot = await findAwaitingSlot(harness, context, { conversationId: numericId });
+        const kind = slot !== null || whenBusy === "steer" ? "steer" : "followUp";
         const submission = await conversation.submit(
           {
             type: "input",
@@ -213,20 +220,19 @@ export function conversationRoutes({harness, context}) {
         // 覆盖写 humanIntervened=true（最后一次写入是人类 → 跑完标待读）；
         // 非人类写入经 refreshLastActivity 覆盖写 false（定时任务 persistent 复用主会话不再误报）。
         // 票 #362 AC-2：人类消息落库即产生新 entry → 每次成功发送都刷新最后活跃时间。
-        // 写入失败不影响消息投递，只记日志。
-        const numericId = Number(conversation.id);
+        // 写入失败不影响消息投递，只记日志。numericId 见上方 whenBusy 归一处（票 #658）。
         // 存储层 ownerId 要求 number（同 /api/conversation/rename 的口径）。
         await harness.commit((tx) => setConversationMeta(tx, numericId, {
           lastActivityAt: new Date().toISOString(),
           humanIntervened: true,
         }), context)
           .catch((error) => console.error(`[send] 写会话元数据（人类介入标记/最后活跃时间）失败：${error}`));
-        // 票 #650 AC-2：该会话有「等待人工」的举手槽时，人的消息也是一次答案——
-        // 同时投一条 text signal 唤醒 park 的 Agent（会话 asleep 时模型不跑，
-        // 消息只进 inbox 没人消费是死路）。没有槽时不进这条分支，行为完全不变。
+        // 票 #650 AC-2：该会话有「等待人工」的举手槽（submit 前已查好，票 #658），
+        // 人的消息也是一次答案——同时投一条 text signal 唤醒 park 的 Agent
+        // （会话 asleep 时模型不跑，消息只进 inbox 没人消费是死路）。
+        // 没有槽时不进这条分支，行为完全不变。
         // AC-4：不预判槽是否已睡——上游 signal() 语义覆盖「值先存、槽后睡上」（即醒）；
         // duplicate（重复答）与 delivered 一样不是错误。
-        const slot = await findAwaitingSlot(harness, context, { conversationId: numericId });
         let awaitingSignal;
         if (slot !== null) {
           awaitingSignal = await deliverAwaitingAnswer(harness, context, slot.taskId, slot.requestId, {

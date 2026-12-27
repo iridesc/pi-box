@@ -354,3 +354,28 @@ test("AC-4：醒来的三种情况都有出路——expired → 等待超时，u
   assert.equal(lost.outcome.status, "running");
   assert.match(lost.outcome.checkpoint.report, /\[Agent web 失败（会话 #701）: 等待结果丢失\]/);
 });
+
+// ── 票 #658：回流投递统一走 steer ──────────────────────────────────────────
+// 判据：park（sleeping）的父会话永远给不出 final boundary，
+// followUp 回流会卡死在 pi.inbox；steer 在 postTools boundary 被 place，
+// park 被 signal 唤醒、工具返回后即进转录。
+
+test("#658 AC-1：report 阶段回流以 whenBusy=steer 投递（不再用 followUp）", async () => {
+  const { report } = ReporterTask.definition.phases;
+  let submitted;
+  const state = { agents: {}, reporters: { "7": { id: 7 } } };
+  const runtime = {
+    conversationId: 44,
+    conversation: async () => ({ submit: async (draft) => { submitted = draft; } }),
+    commit: async (change) => change({ doc: async () => state }),
+  };
+  await report(
+    { id: 7, input: {}, state: { checkpoint: { phase: "report", report: "[Agent web 回复（会话 #500）] 回流正文" } } },
+    runtime,
+    {},
+  );
+  assert.equal(submitted.whenBusy, "steer", "回流必须走 steer（followUp 会卡死 park 会话）");
+  assert.equal(submitted.type, "input");
+  assert.equal(submitted.requestId, "pibox-report:7", "requestId 幂等口径不变");
+  assert.equal(state.reporters["7"], undefined, "回流后 reporter 记账被清掉");
+});

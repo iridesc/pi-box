@@ -191,3 +191,36 @@ test("AC-1 入口校验：缺 requestId / choice 或类型不对 → 400，不�
   }
   assert.equal(harness.state.signals.length, 0);
 });
+// ── 票 #658：「等待人工」会话的 /api/send 明确走 steer ─────────────────────
+// 判据：park 的会话（waiting-human）永远给不出 final boundary，
+// followUp 条目会卡死在 pi.inbox（AC-3 的 park 场景根因）。
+
+test("#658 AC-2：有等待人工槽时 /api/send 按 whenBusy=steer 提交（park 会话收不到 followUp）", async () => {
+  const harness = fakeHarness({ tasks: [awaitingTask()] });
+  const res = await post(harness, "/api/send", {
+    conversationId: 7, content: "先再想想", whenBusy: "followUp",
+  });
+  assert.equal(res.status, 200);
+  assert.equal(harness.state.submits.length, 1, "消息本身照常提交");
+  assert.equal(harness.state.submits[0].whenBusy, "steer", "有槽的会话必须按 steer 提交");
+  assert.equal(res.json().awaitingSignal, "delivered", "signal 唤醒照旧（#650 行为不变）");
+});
+
+test("#658 AC-2/AC-6：无槽会话保持原归一口径——非 steer 仍按 followUp（双队列语义不变）", async () => {
+  const harness = fakeHarness({ tasks: [] });
+  const res = await post(harness, "/api/send", {
+    conversationId: 7, content: "排队消息", whenBusy: "followUp",
+  });
+  assert.equal(res.status, 200);
+  assert.equal(harness.state.submits[0].whenBusy, "followUp", "无槽会话的 followUp 语义不变");
+  assert.equal(res.json().awaitingSignal, undefined);
+});
+
+test("#658：有槽时显式 steer 与 followUp 殊途同归（都按 steer 提交）", async () => {
+  const harness = fakeHarness({ tasks: [awaitingTask()] });
+  const res = await post(harness, "/api/send", {
+    conversationId: 7, content: "插话", whenBusy: "steer",
+  });
+  assert.equal(res.status, 200);
+  assert.equal(harness.state.submits[0].whenBusy, "steer");
+});
