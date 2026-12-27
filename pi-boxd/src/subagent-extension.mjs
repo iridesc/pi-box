@@ -249,7 +249,10 @@ export const ReporterTask = defineTask({
       const report = reporter.state.checkpoint.report;
       if (report !== undefined) {
         const main = await runtime.conversation(runtime.conversationId, ctx);
-        await main.submit({ type: "input", content: report, whenBusy: "followUp", requestId: `pibox-report:${reporter.id}` }, ctx);
+        // 票 #658：回流是新输入，统一走 steer——steer 在 postTools boundary 被 place
+        // （one-at-a-time 逐条插入、不打断生成）；followUp 要等 final boundary，
+        // park 的会话永远给不出 final，回流会卡死在 pi.inbox。
+        await main.submit({ type: "input", content: report, whenBusy: "steer", requestId: `pibox-report:${reporter.id}` }, ctx);
         // 票 #362 AC-2：子会话回复回流主会话落库 → 刷新主会话的最后活跃时间。
         await refreshLastActivity(runtime, runtime.conversationId, ctx);
       }
