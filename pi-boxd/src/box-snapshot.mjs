@@ -75,13 +75,17 @@ export function deriveStatusDetail(live) {
   return null;
 }
 
+/** 信箱详情的 context 上限（票 #662 AC-1）：超过则截断加省略标记，
+ *  全文让人去会话里看——快照是每次 SSE 推送的载体，不能被长文撑爆。 */
+const AWAITING_CONTEXT_MAX_CHARS = 1000;
+
 /**
  * 票 #651 AC-3：提取 parked 举手槽（await_human）的通知详情 → 随快照下发。
  * live 是当前快照 tick 已读到的 LiveDoc——不产生额外扫描/读取（AC-2）。
  * 判据与 deriveStatusDetail 的 waiting-human 分支同源（同工具名、同停放状态集）：
  * 返回非 null ⟺ deriveStatusDetail === "waiting-human"。
- * 只取 requestId / question / options 三个字段：context 是可长文且信箱不消费它，
- * 不进快照（会话摘要瘦身口径，同 instructions 不下发）；details 缺失/形状异常
+ * 取 requestId / question / options / context 四个字段（票 #662：context 进快照，
+ * 上限 1000 字，超出截断加省略标记；非字符串 → null）；details 缺失/形状异常
  * 时各字段按空退化，不抛错（快照装配不因单条坏数据中断）。
  */
 export function parkedAwaitingSlotInfo(live) {
@@ -94,7 +98,16 @@ export function parkedAwaitingSlotInfo(live) {
     requestId: typeof details.requestId === "string" ? details.requestId : null,
     question: typeof details.question === "string" ? details.question : "",
     options: (Array.isArray(details.options) ? details.options : []).filter((o) => typeof o === "string"),
+    context: awaitingContextOf(details),
   };
+}
+
+/** context 截断（票 #662 AC-1）：非字符串 → null；≤1000 字原样；超出截到 1000 字加省略标记。 */
+function awaitingContextOf(details) {
+  if (typeof details.context !== "string") return null;
+  return details.context.length > AWAITING_CONTEXT_MAX_CHARS
+    ? `${details.context.slice(0, AWAITING_CONTEXT_MAX_CHARS)}…`
+    : details.context;
 }
 
 // 票 #339 AC-2：statusSince 的内存账本（conversationId → {status, since}）。
@@ -323,8 +336,9 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
         status: deriveAgentStatus(live, { queued: gate?.isQueued(id) === true, stuck: stuckIds.has(id) }),
         // 票 #339 AC-3：等待细分（等子会话 vs 等工具）在 live 还在手上时算好。
         statusDetail: deriveStatusDetail(live),
-        // 票 #651 AC-3：「待人工」信箱的通知详情（requestId / question / options）
-        // 从同一份 live 提取，随快照下发（非 waiting-human 的会话恒为 null）。
+        // 票 #651 AC-3：「人类信箱」的通知详情（requestId / question / options /
+        // context，context 上限 1000 字，票 #662）从同一份 live 提取，
+        // 随快照下发（非 waiting-human 的会话恒为 null）。
         awaiting: parkedAwaitingSlotInfo(live),
         // 票 #211「模型运行」视图需要的字段：目标模型 / 活跃运行 / 活跃压缩 /
         // 运行记录关联键。都放在内部 info 里，不进会话摘要（快照瘦身守卫）。
@@ -386,7 +400,7 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
       model: info.model ?? null,
       statusSince: statusSinceOf(c.id, info.status ?? "idle"),
       statusDetail: info.statusDetail ?? null,
-      // 票 #651 AC-3：待人工信箱详情只在有 parked 举手槽时下发（其余会话
+      // 票 #651 AC-3：人类信箱详情只在有 parked 举手槽时下发（其余会话
       // 不带此键，保持会话摘要瘦身）。
       ...(info.awaiting ? { awaiting: info.awaiting } : {}),
     };

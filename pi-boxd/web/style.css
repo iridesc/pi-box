@@ -1815,18 +1815,50 @@ body.mode-reports #file-upload-btn { display: none; }
 }
 /* 未读数为 0 时 JS 给角标加全局 .hidden（AC-1），不另写隐藏规则。
    提交中的禁用态走全站唯一 :disabled 规则（票 #567 token 化），不另写规则。 */
-/* 信箱条目（弹窗内）：归属 / 摘要 / 选项 + 打开会话。 */
-.awaiting-inbox-item { padding: 8px 0; border-bottom: 1px solid #21262d; }
-.awaiting-inbox-item:last-child { border-bottom: none; }
+/* 信箱条目（弹窗内）：归属行 / 选项 + 打开会话（两栏改造后正文与选项在右列详情）。 */
 .awaiting-inbox-item-read { opacity: 0.6; }
 .awaiting-inbox-item-head { color: #8b949e; font-size: 11px; }
-.awaiting-inbox-item-question { color: #c9d1d9; font-size: 13px; margin: 4px 0 6px; }
 .awaiting-inbox-item-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .awaiting-inbox-choice, .awaiting-inbox-open {
   background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
   border-radius: 4px; padding: 3px 10px; font-size: 12px; cursor: pointer;
 }
 .awaiting-inbox-choice:hover, .awaiting-inbox-open:hover { background: #30363d; }
+
+/* 信箱弹窗两栏（票 #662 AC-2/AC-3/AC-6）：骨架复用 .modal-settings /
+   .modal-settings-body / .drawer-nav / .drawer-content，这里只写信箱自己的类。
+   左列条目 = drawer-nav-item + 标题行（未读圆点 + question 过长省略）+ meta 行。 */
+.awaiting-inbox-nav { overflow-y: auto; } /* 条目多时左列独立滚动（骨架本身不设滚动） */
+.awaiting-inbox-nav-item { display: flex; flex-direction: column; align-items: stretch; gap: 2px; }
+.awaiting-inbox-nav-title {
+  display: block; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.awaiting-inbox-nav-dot {
+  display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: #f85149; margin-right: 6px; vertical-align: middle;
+}
+/* 未读加粗（AC-2 未读区别）；已阅降级显示沿用 .awaiting-inbox-item-read。 */
+.awaiting-inbox-nav-item:not(.awaiting-inbox-item-read) .awaiting-inbox-nav-title { font-weight: 700; }
+.awaiting-inbox-nav-meta {
+  display: block; color: #8b949e; font-size: 11px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 右列详情：归属行 + 正文（MD）+ 选项 + 打开会话，纵向排列。 */
+.awaiting-inbox-detail { display: flex; flex-direction: column; gap: 10px; }
+.awaiting-inbox-detail-context {
+  border-left: 2px solid #30363d; padding-left: 10px; color: #c9d1d9; font-size: 13px;
+}
+.awaiting-inbox-open { align-self: flex-start; }
+/* 窄屏（AC-6）：信箱回退堆叠单列 —— 列表在上（竖向限高可滚）、详情在下；
+   id 选择器压过通用 .drawer-nav 的横排规则，不溢出。 */
+@media (max-width: 760px) {
+  #awaiting-inbox-nav.drawer-nav {
+    width: 100%; flex-direction: column;
+    overflow-x: hidden; max-height: 40dvh;
+    border-right: 0; border-bottom: 1px solid #21262d;
+  }
+}
 
 /* ─── 活跃会话弹窗（票 #96 / #340）：项目分区 + 会话树（节点=会话）+ 气泡 ─── */
 /* 树比单行文案宽，用专用宽度；内容多时由 .modal-body 滚动（AC-9 保位）。 */

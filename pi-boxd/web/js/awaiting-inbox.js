@@ -9,6 +9,8 @@
 
 import { conversationDisplayTitle, expandedProjects, selectConversation } from "../app.js";
 import { el, state } from "./snapshot.js";
+// 票 #662 AC-3：正文 MD 渲染复用会话正文的既有管线（markdownBlock），不自写解析。
+import { markdownBlock } from "./conversation-body.js";
 
 /** 已阅账本键（localStorage，按 requestId 记）。与 ADR 0023 的待读口径一致：
  *  换浏览器 / 清缓存会丢，沿用现状（AC-5，与 unread.js 的未读集合同口径）。 */
@@ -53,6 +55,9 @@ export function deriveAwaitingInbox(snapshot, readRequestIds) {
       title: conv.title ?? null,
       question: typeof awaiting.question === "string" ? awaiting.question : "",
       options: (Array.isArray(awaiting.options) ? awaiting.options : []).filter((o) => typeof o === "string"),
+      // 票 #662 AC-1/AC-3：补充背景随快照下发（服务端已截到 1000 字）；
+      // 缺失 / 非字符串 → null（详情区不显示该块）。截断只在服务端做一次（SSOT）。
+      context: typeof awaiting.context === "string" ? awaiting.context : null,
       requestId,
       read: requestId !== null && read.has(requestId),
     });
@@ -87,38 +92,84 @@ export function renderAwaitingInbox() {
   if (modal && !modal.classList.contains("hidden")) renderAwaitingInboxModal(items);
 }
 
+// 票 #662 AC-2：左列选中的条目（按会话 id）。纯前端视图状态：
+// 选中项随快照消失时回落首条（见 renderAwaitingInboxModal），无服务端真相。
+let selectedAwaitingConversationId = null;
+
+/** 弹窗两栏重绘（票 #662 AC-2/AC-3）：左列消息列表（一行一条：question + 哪个 Agent，
+ *  选中高亮，未读加粗加圆点，已阅沿用 .awaiting-inbox-item-read 降级）；
+ *  右列选中条目的正文（question + context，MD 渲染）+ 选项按钮 + 打开会话。
+ *  签名未变不动 DOM（同既有口径，SSE 高频推送下避免反复重建）。 */
 function renderAwaitingInboxModal(items) {
-  const body = document.getElementById("awaiting-inbox-body");
-  if (!body) return;
-  const signature = JSON.stringify(items);
-  if (body.dataset.signature === signature) return;
-  body.dataset.signature = signature;
-  while (body.firstChild) body.removeChild(body.firstChild);
+  const nav = document.getElementById("awaiting-inbox-nav");
+  const detail = document.getElementById("awaiting-inbox-detail");
+  if (!nav || !detail) return;
+  // 选中回落：选中条目已不在箱里（被处理 / 首帧）→ 选第一条；空箱置 null。
+  if (!items.some((item) => item.conversationId === selectedAwaitingConversationId)) {
+    selectedAwaitingConversationId = items.length > 0 ? items[0].conversationId : null;
+  }
+  const signature = JSON.stringify({ items, selected: selectedAwaitingConversationId });
+  if (nav.dataset.signature === signature) return;
+  nav.dataset.signature = signature;
+  while (nav.firstChild) nav.removeChild(nav.firstChild);
+  while (detail.firstChild) detail.removeChild(detail.firstChild);
   if (items.length === 0) {
-    // 空态（AC-7）：沿用既有弹窗占位样式与文案口径。
-    body.className = "active-sessions-placeholder";
-    body.textContent = "人类信箱：当前没有待处理事项";
+    // 空态（沿用既有占位样式与文案口径）：左列留空，右列显示占位文案。
+    detail.appendChild(el("div", "active-sessions-placeholder", "人类信箱：当前没有待处理事项"));
     return;
   }
-  body.className = "";
-  for (const item of items) body.appendChild(buildAwaitingInboxItem(item));
+  for (const item of items) nav.appendChild(buildAwaitingNavItem(item));
+  const selected = items.find((item) => item.conversationId === selectedAwaitingConversationId);
+  if (selected) detail.appendChild(buildAwaitingInboxDetail(selected));
 }
 
-/** 单条信箱条目（AC-3）：归属（项目 · 名字 · 会话 id）+ 摘要 + 选项按钮 + 打开会话。 */
-function buildAwaitingInboxItem(item) {
-  const conv = (state?.conversations ?? []).find((c) => String(c.id) === item.conversationId);
-  const row = el("div", `awaiting-inbox-item${item.read ? " awaiting-inbox-item-read" : ""}`);
-  // 归属名：agent 会话取 actorName；助理会话取助理当前名（走统一显示名口径）。
-  const ownerName = item.actorName || conversationDisplayTitle({
+/** 左列单条（AC-2）：一行一条 —— question（过长由 CSS 截断）+ 哪个 Agent / 项目。
+ *  选中项加 .active（复用 .drawer-nav-item.active 高亮）；已阅降级显示。 */
+function buildAwaitingNavItem(item) {
+  const classes = ["drawer-nav-item", "awaiting-inbox-nav-item"];
+  if (item.read) classes.push("awaiting-inbox-item-read");
+  if (item.conversationId === selectedAwaitingConversationId) classes.push("active");
+  const btn = el("button", classes.join(" "));
+  btn.type = "button";
+  const title = el("span", "awaiting-inbox-nav-title");
+  // 未读圆点钉在标题最前（question 过长时省略号截尾，圆点不被裁）。
+  if (!item.read) title.appendChild(el("span", "awaiting-inbox-nav-dot"));
+  title.appendChild(document.createTextNode(item.question || "（无摘要）"));
+  btn.appendChild(title);
+  btn.appendChild(el("span", "awaiting-inbox-nav-meta",
+    `${item.project || "未知项目"} · ${awaitingOwnerName(item)}`));
+  btn.onclick = () => {
+    selectedAwaitingConversationId = item.conversationId;
+    renderAwaitingInbox();
+  };
+  return btn;
+}
+
+/** 归属名（左列 meta 与右列归属行共用）：agent 会话取 actorName；
+ *  助理会话取助理当前名（走统一显示名口径）。 */
+function awaitingOwnerName(item) {
+  return item.actorName || conversationDisplayTitle({
     id: Number(item.conversationId), title: item.title,
-    actorType: conv?.actorType ?? null, actorName: item.actorName, project: item.project,
+    actorType: (state?.conversations ?? []).find((c) => String(c.id) === item.conversationId)?.actorType ?? null,
+    actorName: item.actorName, project: item.project,
   });
-  const head = el("div", "awaiting-inbox-item-head");
-  head.appendChild(el("span", "awaiting-inbox-item-owner",
-    `${item.project || "未知项目"} · ${ownerName} · #${item.conversationId}`));
-  row.appendChild(head);
-  row.appendChild(el("div", "awaiting-inbox-item-question", item.question || "（无摘要）"));
-  // 选项按钮（AC-3/AC-4）：给了选项才可点选；requestId 缺失的异常条目不给选项。
+}
+
+/** 右列详情（AC-3）：归属行 + question 正文 + context（MD 渲染，null 不显示该块）
+ *  + 选项按钮 + 打开会话。正文走既有 markdownBlock 管线，不自写解析。 */
+function buildAwaitingInboxDetail(item) {
+  const wrap = el("div", "awaiting-inbox-detail");
+  wrap.appendChild(el("div", "awaiting-inbox-item-head",
+    `${item.project || "未知项目"} · ${awaitingOwnerName(item)} · #${item.conversationId}`));
+  // 正文与 context 都走既有 markdownBlock 管线（markdown-body），不自写解析。
+  wrap.appendChild(markdownBlock(item.question || "（无摘要）"));
+  // context 为 null 时该块不显示（不留空壳）。
+  if (item.context !== null) {
+    const context = el("div", "awaiting-inbox-detail-context");
+    context.appendChild(markdownBlock(item.context));
+    wrap.appendChild(context);
+  }
+  // 选项按钮（AC-4）：给了选项才可点选；requestId 缺失的异常条目不给选项。
   if (item.options.length > 0 && item.requestId !== null) {
     const choices = el("div", "awaiting-inbox-item-choices");
     for (const option of item.options) {
@@ -127,13 +178,13 @@ function buildAwaitingInboxItem(item) {
       btn.onclick = () => answerAwaiting(item.requestId, option, btn);
       choices.appendChild(btn);
     }
-    row.appendChild(choices);
+    wrap.appendChild(choices);
   }
   const open = el("button", "awaiting-inbox-open", "打开会话");
   open.type = "button";
   open.onclick = () => openAwaitingConversation(item);
-  row.appendChild(open);
-  return row;
+  wrap.appendChild(open);
+  return wrap;
 }
 
 /** 点选项（AC-4）：调 #650 的回答路由投 choice signal → 槽 done → 条目随快照消失。
