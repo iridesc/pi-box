@@ -1,4 +1,4 @@
-// 「待人工」信箱（票 #651 / spec #646）：人工介入（awaiting-human）在人这一侧的入口。
+// 「人类信箱」（票 #651 / spec #646，票 #659 改名）：人工介入（awaiting-human）在人这一侧的入口。
 //
 // 核心不变量（spec #646）：通知存在 ⟺ parked 举手槽 ⟺ statusDetail === "waiting-human"。
 // 三者是同一份 durable 事实——本模块只从快照 conversations 里筛
@@ -81,7 +81,7 @@ export function renderAwaitingInbox() {
   }
   if (entry.dataset.signature !== signature) {
     entry.dataset.signature = signature;
-    entry.title = unread > 0 ? `待人工：${unread} 条等待你的裁决` : "待人工：当前没有待处理事项";
+    entry.title = unread > 0 ? `人类信箱：${unread} 条等待你的裁决` : "人类信箱：当前没有待处理事项";
   }
   const modal = document.getElementById("awaiting-inbox-modal");
   if (modal && !modal.classList.contains("hidden")) renderAwaitingInboxModal(items);
@@ -97,7 +97,7 @@ function renderAwaitingInboxModal(items) {
   if (items.length === 0) {
     // 空态（AC-7）：沿用既有弹窗占位样式与文案口径。
     body.className = "active-sessions-placeholder";
-    body.textContent = "当前没有待人工处理的事项";
+    body.textContent = "人类信箱：当前没有待处理事项";
     return;
   }
   body.className = "";

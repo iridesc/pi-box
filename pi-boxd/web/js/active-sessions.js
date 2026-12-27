@@ -16,6 +16,10 @@ const ACTIVE_STRIP_MOBILE_MEDIA = "(max-width: 760px)";
 // 移动端（既有 760px 断点）最多展示前 N 个头像，其余收进「＋N」入口（AC-6）。
 const ACTIVE_STRIP_MOBILE_MAX_VISIBLE = 3;
 
+// 票 #659：头像条与 header 两侧内容（h1 / 「人类信箱」+ ⚙ 设置按钮）的最小间距，
+// 参与两侧预留量计算（deriveActiveStripSideReserve）。
+const ACTIVE_STRIP_SIDE_SLACK_PX = 8;
+
 /** 纯函数（AC-2/AC-3/AC-4/AC-8）：SSE 快照形状 → 头像条项与计数。
  * 输入 { conversations, agentsByProject }；输出：
  * - items：按 (project, agentPath) 聚合后的头像条项（project+agentPath 排序），
@@ -317,6 +321,30 @@ function layoutProxyRoutesStrip(zone, placeRightOfStrip) {
   }
 }
 
+/** 纯函数（票 #659 AC-7/AC-8）：头像条两侧预留量 = 2 × (max(左侧占用, 右侧占用) + 余量)。
+ *  头像条整行居中（left:50%）、限宽 calc(100% − reserve)：半宽 ≤ (100% − reserve)/2，
+ *  故头像条任一侧到 header 边缘的距离 ≥ reserve/2 = max(占用) + 余量，
+ *  左右都不会盖住 h1 或右侧两按钮；右侧占用从「人类信箱」按钮左缘起算，
+ *  两按钮及间距都包含在内。不依赖写死的像素值。 */
+function deriveActiveStripSideReserve(leftUsedPx, rightUsedPx, slackPx) {
+  return 2 * (Math.max(leftUsedPx, rightUsedPx) + slackPx);
+}
+
+/** 实测写入 header 的 --active-strip-side-reserve（票 #659 AC-7）：
+ *  CSS 里的 200px/150px 只是 JS 跑起来前的兜底；右侧现在是两个按钮，
+ *  实际占用由这里按 DOM 实测覆盖，断点/宽度变化随 resize 重算。 */
+function syncActiveStripSideReserve() {
+  const header = document.querySelector("header");
+  const h1 = header?.querySelector("h1");
+  const entry = document.getElementById("awaiting-inbox-entry");
+  if (!header || !h1 || !entry) return;
+  const headerRect = header.getBoundingClientRect();
+  const leftUsedPx = h1.getBoundingClientRect().right - headerRect.left;
+  const rightUsedPx = headerRect.right - entry.getBoundingClientRect().left;
+  const reservePx = deriveActiveStripSideReserve(leftUsedPx, rightUsedPx, ACTIVE_STRIP_SIDE_SLACK_PX);
+  header.style.setProperty("--active-strip-side-reserve", `${reservePx}px`);
+}
+
 /** 重绘顶栏代理路由区（票 #611 AC-3/AC-4）：无活跃路由时整区与竖线都不渲染；
  *  内容签名未变不动 DOM（同头像条口径）。 */
 export function renderProxyRoutesStrip() {
@@ -600,11 +628,15 @@ document.getElementById("close-active-sessions").onclick = closeActiveSessionsMo
 document.getElementById("active-sessions-modal").onclick = (ev) => {
   if (ev.target.id === "active-sessions-modal") closeActiveSessionsModal();
 };
-// 移动端断点来回切换时重算可见头像数（＋N 折叠）；
-// 代理路由区的摆放依赖头像条实测宽度，同步重摆（票 #611 AC-8）。
+// 移动端断点来回切换时重算可见头像数（＋N 折叠）；两侧预留量随实测宽度
+// 重算（票 #659，须先于代理路由区重摆）；代理路由区的摆放依赖头像条实测
+// 宽度，同步重摆（票 #611 AC-8）。
 if (typeof window !== "undefined") {
   window.addEventListener("resize", () => {
+    syncActiveStripSideReserve();
     renderActiveAgentStrip();
     renderProxyRoutesStrip();
   });
 }
+// 首帧实测（module 脚本在 DOM 解析后执行，按钮已存在）。
+syncActiveStripSideReserve();
