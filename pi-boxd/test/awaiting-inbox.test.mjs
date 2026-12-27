@@ -86,9 +86,25 @@ test("#651 AC-3：条目带归属（项目/名字/id）、摘要、选项与 req
     title: null,
     question: "问题 7",
     options: ["A", "B"],
+    context: null,
     requestId: "req-7",
     read: false,
   }]);
+});
+
+// ---- #662 AC-1/AC-3：context 透传（截断已在服务端做一次，前端只透传）----
+
+test("#662：awaiting.context 字符串透传；缺失/非字符串 → null", () => {
+  const items = deriveAwaitingInbox({
+    conversations: [
+      { id: "1", statusDetail: "waiting-human", awaiting: { requestId: "r1", context: "# 背景\n- 要点" } },
+      { id: "2", statusDetail: "waiting-human", awaiting: { requestId: "r2", context: 42 } },
+      { id: "3", statusDetail: "waiting-human", awaiting: { requestId: "r3" } },
+    ],
+  }, new Set());
+  assert.equal(items[0].context, "# 背景\n- 要点", "字符串 context 原样透传（不重复截断）");
+  assert.equal(items[1].context, null, "非字符串 → null");
+  assert.equal(items[2].context, null, "缺失 → null");
 });
 
 test("#651 AC-3：awaiting 缺失 / 形状异常按空退化，选项过滤非字符串", () => {

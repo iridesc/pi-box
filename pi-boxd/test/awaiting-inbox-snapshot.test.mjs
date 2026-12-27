@@ -1,7 +1,7 @@
-// 「待人工」信箱的快照出口（票 #651 AC-2/AC-3）：服务端单测。
+// 「人类信箱」的快照出口（票 #651 AC-2/AC-3，票 #662：context 进快照、上限 1000 字）。
 // 覆盖：parkedAwaitingSlotInfo 判据（与 deriveStatusDetail 的 waiting-human 同源）、
-// boxSnapshot 会话摘要按需下发 awaiting（requestId / question / options，不带 context）、
-// 非 waiting-human 会话不带 awaiting 键（摘要瘦身）。
+// boxSnapshot 会话摘要按需下发 awaiting（requestId / question / options / context，
+// context 截到 1000 字）、非 waiting-human 会话不带 awaiting 键（摘要瘦身）。
 //
 // 隔离：数据目录全部 mkdtemp 临时目录（pi-box-runtime-guard），不碰生产
 // /home/agent/.pi-boxd、不监听端口。fakeHarness 与 snapshot-conv-status-fields.test.mjs 同形。
@@ -81,13 +81,18 @@ function parkedLive(overrides = {}) {
 
 // ---- AC-3：parkedAwaitingSlotInfo 判据（纯函数）----
 
-test("#651 AC-3：parked 举手槽 → { requestId, question, options }，与 waiting-human 判据同源", () => {
+test("#651 AC-3 / #662 AC-1：parked 举手槽 → { requestId, question, options, context }，与 waiting-human 判据同源", () => {
   for (const status of ["pending", "sleeping", "waiting"]) {
     const live = parkedLive({ status });
     const info = parkedAwaitingSlotInfo(live);
     assert.deepEqual(
-      { requestId: info.requestId, question: info.question, options: info.options },
-      { requestId: "req-9", question: "发布到哪个组？", options: ["A组", "B组"] },
+      { requestId: info.requestId, question: info.question, options: info.options, context: info.context },
+      {
+        requestId: "req-9",
+        question: "发布到哪个组？",
+        options: ["A组", "B组"],
+        context: "一段可以很长的补充背景".repeat(50), // 550 字 < 1000：原样不截断
+      },
       `await_human 槽 status=${status} 应提取出通知详情`,
     );
     assert.equal(deriveStatusDetail(live), "waiting-human");
@@ -110,21 +115,48 @@ test("#651 AC-3：无 parked 举手槽 / run 不活跃 → null（非 waiting-hu
 test("#651 AC-3：details 缺失 / 形状异常按空退化，不抛错", () => {
   assert.deepEqual(
     parkedAwaitingSlotInfo({ run: {}, tools: [{ name: AWAITING_HUMAN_TOOL, status: "sleeping" }] }),
-    { requestId: null, question: "", options: [] },
+    { requestId: null, question: "", options: [], context: null },
   );
   assert.deepEqual(
     parkedAwaitingSlotInfo({
       run: {},
-      tools: [{ name: AWAITING_HUMAN_TOOL, status: "sleeping", details: { requestId: 42, options: ["A", 7] } }],
+      tools: [{ name: AWAITING_HUMAN_TOOL, status: "sleeping", details: { requestId: 42, options: ["A", 7], context: 42 } }],
     }),
-    { requestId: null, question: "", options: ["A"] },
+    { requestId: null, question: "", options: ["A"], context: null },
   );
+});
+
+// ---- #662 AC-1：context 上限 1000 字，超出截断加省略标记 ----
+
+test("#662 AC-1：context ≤1000 字原样；>1000 字截到 1000 字加省略标记", () => {
+  const info1000 = parkedAwaitingSlotInfo(parkedLive({
+    details: { requestId: "r", question: "q", options: [], context: "x".repeat(1000) },
+  }));
+  assert.equal(info1000.context, "x".repeat(1000), "恰好 1000 字不截断");
+
+  const long = "y".repeat(1500);
+  const infoLong = parkedAwaitingSlotInfo(parkedLive({
+    details: { requestId: "r", question: "q", options: [], context: long },
+  }));
+  assert.equal(infoLong.context, `${"y".repeat(1000)}…`, "截断保留前 1000 字原文 + 省略标记");
+  assert.ok(!infoLong.context.includes(long), "不把原文整段塞进快照");
+});
+
+test("#662 AC-1：context 缺失 → null（不带空字符串占位）", () => {
+  const info = parkedAwaitingSlotInfo(parkedLive({
+    details: { requestId: "r", question: "q", options: [] },
+  }));
+  assert.equal(info.context, null);
 });
 
 // ---- AC-2/AC-3：boxSnapshot 会话摘要按需下发 awaiting ----
 
-test("#651 AC-2/AC-3：waiting-human 会话的摘要带 awaiting（无 context），statusDetail 不变", async () => {
-  const harness = fakeHarness({ live: parkedLive() });
+test("#651 AC-2/AC-3 + #662 AC-1：waiting-human 会话的摘要带 awaiting（含截断后的 context），statusDetail 不变", async () => {
+  const harness = fakeHarness({ live: parkedLive({
+    details: {
+      requestId: "req-9", question: "发布到哪个组？", options: ["A组", "B组"], context: "c".repeat(1200),
+    },
+  }) });
   const snap = await boxSnapshot(harness);
   const conv = snap.conversations.find((c) => String(c.id) === "1");
   assert.equal(conv.statusDetail, "waiting-human");
@@ -132,7 +164,7 @@ test("#651 AC-2/AC-3：waiting-human 会话的摘要带 awaiting（无 context�
     { requestId: conv.awaiting.requestId, question: conv.awaiting.question, options: conv.awaiting.options },
     { requestId: "req-9", question: "发布到哪个组？", options: ["A组", "B组"] },
   );
-  assert.equal("context" in conv.awaiting, false, "context 是可长文，不进快照");
+  assert.equal(conv.awaiting.context, `${"c".repeat(1000)}…`, "context 随快照下发且截到 1000 字");
 });
 
 test("#651 AC-2：非 waiting-human 会话摘要不带 awaiting 键（瘦身口径）", async () => {

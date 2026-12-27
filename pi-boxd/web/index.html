@@ -49,15 +49,20 @@
   </div>
 
   <!-- 票 #651 AC-1 / 票 #659：「人类信箱」弹窗（照 active-sessions-modal 的既有弹窗模式）。
+       票 #662 AC-6：两栏骨架复用设置弹窗的 .modal-settings / .modal-settings-body /
+       .drawer-nav / .drawer-content（左列表 / 右 MD 详情，不另写一份骨架样式）。
        条目完全由快照驱动（AC-6），没有「已处理/完成」按钮。 -->
   <div id="awaiting-inbox-modal" class="modal hidden" aria-label="人类信箱">
-    <div class="modal-content">
+    <div class="modal-content modal-settings">
       <div class="modal-head">
         <h2>人类信箱</h2>
         <button id="close-awaiting-inbox" class="close-btn" type="button" aria-label="关闭">×</button>
       </div>
-      <div class="modal-body">
-        <div id="awaiting-inbox-body" class="active-sessions-placeholder">人类信箱：当前没有待处理事项</div>
+      <div class="modal-body modal-settings-body">
+        <nav id="awaiting-inbox-nav" class="drawer-nav awaiting-inbox-nav" aria-label="消息列表"></nav>
+        <section id="awaiting-inbox-detail" class="drawer-content">
+          <div class="active-sessions-placeholder">人类信箱：当前没有待处理事项</div>
+        </section>
       </div>
     </div>
   </div>
