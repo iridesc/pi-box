@@ -49,8 +49,13 @@ test("AC-1：header 为定位锚点，strip 绝对定位整行居中；h1 在左
   assert.match(strip.body, /transform: translate\(-50%, -50%\)/, "strip 应以 translate(-50%,-50%) 回移实现居中");
   assert.ok(!insideNarrowMedia(strip.start), "strip 主规则应是全局规则（桌面与窄屏共用同一居中定位）");
 
-  // h1 在左、#open-settings 在右：定位方案不得动这两条既有规则。
-  assert.match(css, /#open-settings \{ margin-left: auto; \}/, "#open-settings 桌面仍靠右（margin-left:auto 保留）");
+  // h1 在左、右侧两按钮（票 #659：「人类信箱」+ ⚙ 设置）：定位方案不得动 h1 规则；
+  // 靠右推手已从 #open-settings 移到 #awaiting-inbox-entry（票 #659 AC-2，
+  // 两个 auto 会把信箱推到半路，必须只剩一个推手）。
+  assert.match(css, /#awaiting-inbox-entry \{[^}]*margin-left: auto/, "右侧靠右推手在 #awaiting-inbox-entry（票 #659）");
+  const settingsRule = css.match(/#open-settings \{[^}]*\}/);
+  assert.ok(settingsRule && !/margin-left/.test(settingsRule[0]),
+    "#open-settings 不再自带 margin-left（推手只在信箱入口一处）");
   assert.match(indexHtml, /<h1 class="sse-ok"/, "h1 仍在 header 首位（SSE 变色语义保留）");
 });
 
@@ -77,14 +82,14 @@ test("AC-3：限宽 + 横向滚动语义保留（overflow-x:auto / overflow-y:hi
     "max-width 应为「整宽 − 两侧预留」的自适应上限");
 });
 
-test("AC-4：宽度上限随断点自适应（桌面/窄屏分别定义两侧预留量，非单一固定像素）", () => {
+test("AC-4：宽度上限随断点自适应（桌面/窄屏各有 CSS 兜底值，实际预留由 JS 实测覆盖）", () => {
   const header = headerRules.find((r) => !insideNarrowMedia(r.start) && r.body.includes("display: flex"));
   assert.ok(header, "应有桌面 header 规则");
-  assert.match(header.body, /--active-strip-side-reserve: 200px/, "桌面 header 应定义两侧预留量");
+  assert.match(header.body, /--active-strip-side-reserve: 200px/, "桌面 header 应定义兜底两侧预留量");
   const narrowHeader = headerRules.find((r) => insideNarrowMedia(r.start));
   assert.ok(narrowHeader, "窄屏媒体块内应覆盖 header 规则");
   assert.match(narrowHeader.body, /--active-strip-side-reserve: 150px/,
-    "窄屏应覆盖为更小的两侧预留量（上限自适应，不会盖住 h1）");
+    "窄屏应覆盖为更小的兜底两侧预留量（JS 跑起来前生效）");
   // 预留量必须真的被 strip 的 max-width 消费（AC-3 已断言 calc，这里锁定变量名一致）。
   assert.match(css, /var\(--active-strip-side-reserve\)/, "max-width 应消费两侧预留变量");
 });
@@ -101,5 +106,9 @@ test("AC-6：其它既有行为不被破坏（h1 SSE 变色、.mobile-nav、窄�
   assert.match(css, /\.mobile-nav/, "移动端导航规则应保留");
   const narrowSettings = rulesOf("#open-settings").find((r) => insideNarrowMedia(r.start));
   assert.ok(narrowSettings, "窄屏媒体块内应保留 #open-settings 覆盖");
-  assert.match(narrowSettings.body, /margin-left: 0/, "窄屏 #open-settings 取消靠右推手（既有窄屏规则不变）");
+  // 票 #659：margin-left 推手已全局移到信箱入口，窄屏不再需要 margin-left:0 抵消；
+  // padding 收窄覆盖保留。
+  assert.match(narrowSettings.body, /padding: 5px 8px/, "窄屏 #open-settings 内边距覆盖保留");
+  assert.ok(!/margin-left/.test(narrowSettings.body),
+    `窄屏 #open-settings 不再有 margin-left 声明：${narrowSettings.body}`);
 });
