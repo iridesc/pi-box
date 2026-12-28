@@ -5,7 +5,7 @@ English | [中文](README.zh-CN.md) · [日本語](README.ja.md)
 > The two READMEs are kept in sync; when you change one, update the other.
 
 Bringing "multi-project, multi-level Agents, durable sessions" together in one self-hostable web console:
-**pi-box is for people who want to run a multi-agent workbench on their own machine** — the project Assistant dispatches tasks to multi-level
+**pi-box is for people who want to run a multi-agent workbench on their own machine** — Assistant dispatches tasks to multi-level
 Direct Sub-agents, and Conversations, Project Schedules and configuration are restored as-is after a container restart, with no dependency on any cloud service.
 
 [![build](https://github.com/iridesc/pi-box/actions/workflows/build.yml/badge.svg)](https://github.com/iridesc/pi-box/actions/workflows/build.yml)
@@ -31,7 +31,7 @@ Built on **pi-durable** (a durable execution kernel): all state becomes **visibl
 
 **Multi-level Agents & Inheritance**
 
-- Project Assistant + multi-level Direct Sub-agents (the hierarchy is determined by the Agent path); the hierarchy and Definitions live in the durable database, and every edit keeps a revision that can be rolled back;
+- Assistant + multi-level Direct Sub-agents (the hierarchy is determined by the Agent path); the hierarchy and Definitions live in the durable database, and every edit keeps a revision that can be rolled back;
 - Heredity: inherited along the Agent tree "outside → inside" (system → project root → ancestor chain → self); a change in one place applies to the whole subtree, invisible to sibling branches and ancestors — this is an inheritance chain, not a copy of prompts;
 - Session Mode (`sessionMode`): reuse / create-new is controllable, and the `!` suffix is a forced declaration (a conflict is an immediate error);
 - Sub-agent forking: multi-session, avoiding name clashes, recursive termination (`abort_conversation` terminates in post-order of the session tree).
@@ -128,7 +128,7 @@ For production, pulling the published image `ghcr.io/iridesc/pi-box:latest` is r
 
 ```mermaid
 flowchart TD
-  P["Project directory (under /workspace)"] --> A["Project Assistant (Agent Definition in the durable database)"]
+  P["Project directory (under /workspace)"] --> A["Assistant (Agent Definition in the durable database)"]
   A -->|subagent dispatch| G["Direct Sub-agent (Agent Definition in the durable database)"]
   G -->|can dispatch further| C["Deeper Agent (Agent Definition in the durable database)"]
   A --> S["Conversations (Durable SQLite)"]
