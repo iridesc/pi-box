@@ -6,13 +6,14 @@
 // - 引用是 `blob://<uuid>` 文本，resolveBlobRef 统一解析，不做引用存在性校验；
 // - 不做清理、不做项目隔离（读取不按 project 过滤）——工具与路由层是另外两张票。
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { buffer as readStream } from "node:stream/consumers";
 import { defineDoc } from "@earendil-works/pi-durable";
 import { BLOBS_DIR } from "./paths.mjs";
-import { fileError, looksBinary, mediaKindOf, sniffVideoMime } from "./files.mjs";
+import { fileError, LIST_MAX_ENTRIES, looksBinary, mediaKindOf, sniffVideoMime } from "./files.mjs";
 
 /** 元信息文档：单例（scope session），顶层是 conversationId → blobId → 元信息。
  *  与其他小状态文档一致走 delta（checkpointWhen 恒 false）。 */
@@ -170,10 +171,110 @@ export async function readBlob(ref) {
   }
 }
 
+/** createdAt 升序（同刻按 id 保证确定性）。 */
+function byCreatedAt(a, b) {
+  return a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1;
+}
+
 /** 列出某会话产出的 blob 元信息，按 createdAt 升序（同刻按 id 保证确定性）。 */
 export async function listBlobs(conversationId) {
   const { harness, context } = requireStore();
   const root = (await harness.snapshot(BlobsDoc, context)) ?? {};
-  return Object.values(root[conversationKey(conversationId)] ?? {})
-    .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1));
+  return Object.values(root[conversationKey(conversationId)] ?? {}).sort(byCreatedAt);
+}
+
+// ── 用户审计入口（票 #690）──────────────────────────────────────────────
+
+/** 按 id 查元信息：遍历所有会话（不做项目隔离，ADR 0036 决策 4）；找不到返回 null。
+ *  入参必须是 resolveBlobRef 规范化后的 uuid（本模块内部口径）。 */
+async function getBlobMeta(id) {
+  const { harness, context } = requireStore();
+  const root = (await harness.snapshot(BlobsDoc, context)) ?? {};
+  for (const entries of Object.values(root)) {
+    const meta = entries?.[id];
+    if (meta) return meta;
+  }
+  return null;
+}
+
+/**
+ * 审计列表（GET /api/blobs）：conversationId 省略时列全部，给了就只列该会话。
+ * 上限/截断口径对齐 files.mjs 的 LIST_MAX_ENTRIES（返回 { entries, truncated }）。
+ */
+export async function listBlobsForAudit(conversationId) {
+  const { harness, context } = requireStore();
+  const root = (await harness.snapshot(BlobsDoc, context)) ?? {};
+  const key = conversationKey(conversationId);
+  const scopes = key ? [root[key] ?? {}] : Object.values(root);
+  const all = scopes.flatMap((entries) => Object.values(entries ?? {})).sort(byCreatedAt);
+  const truncated = all.length > LIST_MAX_ENTRIES;
+  return { entries: truncated ? all.slice(0, LIST_MAX_ENTRIES) : all, truncated };
+}
+
+/** 可内联预览的 kind（AC-2：image/audio/video/pdf/text；binary 一律下载）。 */
+const INLINE_BLOB_KINDS = new Set(["image", "audio", "video", "pdf", "text"]);
+
+/**
+ * 把 blob 写进响应（GET /api/blobs/<id>）。
+ * - kind 可内联（image/audio/video/pdf/text）→ inline 预览，否则 attachment 下载；
+ * - Range 语义对齐 files.mjs 的 sendProjectFile：只支持单段，越界 416；
+ * - 不存在的 id 抛 404 fileError（JSON 错误体由路由层写，不落 HTML/空体）。
+ */
+export async function sendBlob(req, res, ref) {
+  const id = resolveBlobRef(ref);
+  const meta = await getBlobMeta(id);
+  if (!meta) throw fileError(404, `找不到该 blob：${id}`);
+  const abs = join(BLOBS_DIR, id);
+  // 元信息与内容文件都要在（内容文件丢了同样是 404，不让 500 漏出去）。
+  let size;
+  try {
+    ({ size } = await stat(abs));
+  } catch (error) {
+    if (error.code === "ENOENT") throw fileError(404, `找不到该 blob：${id}`);
+    throw error;
+  }
+  const inline = INLINE_BLOB_KINDS.has(meta.kind);
+  const headers = {
+    "Content-Type": meta.mime,
+    "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
+    "X-Content-Type-Options": "nosniff",
+    // 与 sendProjectFile 同口径：inline 可缓存但每次验证，下载 no-store。
+    "Cache-Control": inline ? "private, no-cache" : "no-store",
+  };
+  // 内联 SVG 不允许执行脚本（与 sendProjectFile 同一兜底）。
+  if (inline && meta.mime === "image/svg+xml") headers["Content-Security-Policy"] = "sandbox";
+
+  let start = 0;
+  let end = size - 1;
+  let status = 200;
+  const range = String(req.headers.range ?? "").trim();
+  if (range) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (match && (match[1] !== "" || match[2] !== "")) {
+      if (match[1] === "") {
+        const suffix = Number(match[2]);
+        start = Math.max(0, size - suffix);
+      } else {
+        start = Number(match[1]);
+        end = match[2] === "" ? size - 1 : Math.min(Number(match[2]), size - 1);
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) {
+        res.writeHead(416, { "Content-Range": `bytes */${size}` });
+        res.end();
+        return;
+      }
+      status = 206;
+      headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
+    }
+  }
+  headers["Accept-Ranges"] = "bytes";
+  headers["Content-Length"] = String(size === 0 ? 0 : end - start + 1);
+  res.writeHead(status, headers);
+  if (req.method === "HEAD" || size === 0) {
+    res.end();
+    return;
+  }
+  const stream = createReadStream(abs, { start, end });
+  stream.on("error", () => res.destroy());
+  stream.pipe(res);
 }
