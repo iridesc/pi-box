@@ -30,6 +30,9 @@ export const LEGACY_MAINTENANCE_CONFIG_FILE = join(DATA_DIR, "cleanup.json");
 export const REPORTS_PUBLIC_INDEX_FILE = join(DATA_DIR, "reports-public.json");
 // 自定义品牌图标存储目录（branding-icons.mjs 写入）。
 export const BRANDING_DIR = join(DATA_DIR, "branding");
+// blob（工件）内容存储目录（blob.mjs 写入，ADR 0036）：内容以 DATA_DIR/blobs/<uuid> 落盘，
+// 元信息在 durable 文档（pibox.blobs）。跟随 PI_BOXD_DATA_DIR 覆盖，不另设环境变量。
+export const BLOBS_DIR = join(DATA_DIR, "blobs");
 // MCP 输出超限兜底：完整输出落盘目录（mcp-output.mjs 写入，票 #467）。
 // 放在工作区而不是 DATA_DIR：Agent 的 read 工具对 DATA_DIR（业务项目会话）有路径守卫拒绝，
 // 工作区内的文件则任何会话都能直接 read。
