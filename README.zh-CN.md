@@ -47,6 +47,7 @@ Agent，会话、定时任务与配置在容器重启后原样恢复，不依赖
 
 - 提供商（provider）与模型两层：OpenAI / Anthropic / Gemini 等内置来源 + Ollama / vLLM 等自建来源，模型级能力（推理 / 图片 / 上下文 / 输出上限），API Key 可用 `$ENV` 引用密钥；
 - 模型并发上限 + FIFO 排队 + 并发额度；
+- 模型组：平台级有序模型列表（成员可跨提供商、顺序即优先级）——绑定组的会话按顺序挑第一个可用模型，把多个订阅 / 多份 token plan 的产能有序榨干（决策见 docs/adr/0037-model-group-fallback.md）；
 - 自动压缩（默认开启：阈值 90 / 后台起点 80 / 保留比例 30），保留量按模型窗口比例算；
 - 思考等级（`off … max`，模型级默认 + Agent 级覆盖）；
 - Provider 级重试（指数退避 + 抖动）；
@@ -172,7 +173,7 @@ flowchart TD
 
 - [架构说明 docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [变更日志 docs/CHANGELOG.md](docs/CHANGELOG.md)
-- [架构决策记录 docs/adr/](docs/adr/)（含数据目录访问策略、Agent 层级等 36 篇）
+- [架构决策记录 docs/adr/](docs/adr/)（含数据目录访问策略、Agent 层级等 37 篇）
 
 本地开发与验证请使用受支持的隔离入口 `node scripts/dev-sandbox.mjs`，
 详见[运维操作 · 隔离实例](docs/guide/operations.md)。
