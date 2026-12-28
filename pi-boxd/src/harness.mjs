@@ -45,6 +45,7 @@ import { exclusionReason, pendingDestroyState } from "./project-destroy.mjs";
 import { AnchorTask, ConversationMeta, ScheduleTasks, Subagents, setConversationMeta, setPiBoxExtensionGetter } from "./extension.mjs";
 import { allSessionsOf, createSubagentExtension } from "./subagent-extension.mjs";
 import { ReportExtension } from "./report-tools.mjs";
+import { BlobExtension } from "./blob-tools.mjs";
 import { ProxyExtension } from "./proxy-tools.mjs";
 import { AwaitingHumanExtension } from "./awaiting-tools.mjs";
 import { McpDurableBridge } from "./mcp-bridge.mjs";
@@ -129,6 +130,9 @@ export async function createHarness() {
   // 报告工具单独一个扩展：Agent 会话创建时会 remove pi-box 主扩展，
   // 而写报告的主力正是 Agent，挂在 pi-box 上会让它们失去报告能力。
   registry.install(ReportExtension);
+  // blob（工件）工具单独一个扩展（票 #689 / spec #686）：与 ReportExtension 同一模式——
+  // Agent 会话移除 pi-box 主扩展后仍能 put / cp / list blob。
+  registry.install(BlobExtension);
   // 服务代理工具单独一个扩展（票 #610）：与 ReportExtension 同一模式——Agent 会话
   // 移除 pi-box 主扩展后仍能看到/使用；路由表是 proxy-tools 里的进程内单例，
   // 与 index.mjs 的 /proxy/* 转发层共享同一张表。
