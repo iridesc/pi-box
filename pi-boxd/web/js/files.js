@@ -212,30 +212,55 @@ export async function openFilePreview(fb, path) {
   }
 }
 
+/** 目录 list 请求的加载态超时（票 #674 AC-4）：请求挂死超过该阈值即判失败，
+ *  目录进入错误态（「读取超时」+ 点击重试），不再永远钉在「加载中…」。可调。 */
+export const fileDirLoadConfig = { timeoutMs: 30_000 };
+
+// 每个目录请求的代次号：force 重试会顶掉在途请求，迟到的旧响应不得写回缓存。
+let dirLoadSeq = 0;
+
 export async function loadFileDir(rel, { force = false } = {}) {
   const fb = fileBrowser;
   if (!fb) return;
   const known = fb.dirs.get(rel);
-  if (known?.loading) return;
+  // 票 #674 AC-5：手动刷新（force）无视「正在 loading」守卫 —— 挂死时用户唯一的
+  // 自救路径不能也被守卫吞掉。
+  if (known?.loading && !force) return;
   if (known?.loaded && !force) return;
-  fb.dirs.set(rel, { ...(known ?? {}), loading: true, error: null });
+  const seq = (dirLoadSeq += 1);
+  fb.dirs.set(rel, { ...(known ?? {}), loading: true, error: null, seq });
   fb.treeDirty = true;
   renderFilePanels();
+  let timer;
   try {
-    const response = await fetch(filesApi("list", { project: fb.project, path: rel }));
+    const response = await Promise.race([
+      fetch(filesApi("list", { project: fb.project, path: rel })),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("读取超时")), fileDirLoadConfig.timeoutMs);
+      }),
+    ]);
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || "读取目录失败");
     if (fileBrowser !== fb) return;
+    // 已被 force 重试顶掉的旧请求：迟到响应直接丢弃。
+    if (fb.dirs.get(rel)?.seq !== seq) return;
     fb.dirs.set(rel, {
       items: data.entries ?? [],
       truncated: Boolean(data.truncated),
       loaded: true,
       loading: false,
       error: null,
+      seq,
     });
   } catch (error) {
     if (fileBrowser !== fb) return;
-    fb.dirs.set(rel, { items: [], loaded: false, loading: false, error: error.message, truncated: false });
+    if (fb.dirs.get(rel)?.seq !== seq) return;
+    // 票 #674 AC-6：失败 / 超时保留已加载条目（不把整棵树清空），
+    // 错误态沿用既有 .file-error + 「点击重试」（重试走 force）。
+    const prev = fb.dirs.get(rel);
+    fb.dirs.set(rel, { ...(prev ?? {}), loading: false, error: error.message, seq });
+  } finally {
+    clearTimeout(timer);
   }
   fb.treeDirty = true;
   fb.metaDirty = true;
@@ -287,13 +312,16 @@ export function filePanelOpen() {
 
 export function renderFilePanels() {
   const fb = fileBrowser;
-  if (!filePanelOpen()) return;
+  if (!fb) return;
   // 左栏文件树由 renderTree（tree.js）内联重画；这里只管第四栏预览 + 第二栏元信息。
   // treeDirty 时不能直接调 render()（render → renderFilePanels 会重入），用一次微任务调度。
+  // 票 #674 AC-2：树重绘不看面板门禁 —— 面板关闭时（selected 切到 actor / 会话行）
+  // 收起目录行也必须立刻重绘左栏，否则子行残留成「收不起来」的残影。
   if (fb.treeDirty) {
     fb.treeDirty = false;
     scheduleTreeRepaint();
   }
+  if (!filePanelOpen()) return;
   if (fb.previewDirty) {
     renderFilePreview(fb);
     fb.previewDirty = false;
@@ -669,6 +697,8 @@ async function deleteFileEntry(fb, item) {
 function appendFileRows(container, fb, rel, depth, outerNextDepth = null) {
   const node = fb.dirs.get(rel);
   const indent = treeRowPadding(depth);
+  // 票 #674 AC-6：错误态显示 .file-error + 「点击重试」（重试走 force），
+  // 已加载的条目继续画在下面（不清空整棵树）；未加载过则只显示错误行。
   if (node?.error) {
     const row = el("div", "file-error", node.error);
     row.style.paddingLeft = `${indent}px`;
@@ -677,7 +707,7 @@ function appendFileRows(container, fb, rel, depth, outerNextDepth = null) {
     retry.style.paddingLeft = `${indent}px`;
     retry.onclick = () => loadFileDir(rel, { force: true });
     container.appendChild(retry);
-    return;
+    if (!node.loaded) return;
   }
   if (!node?.loaded) {
     const row = el("div", "file-loading", node?.loading === false ? "（空目录）" : "加载中…");
