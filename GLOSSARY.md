@@ -433,3 +433,61 @@ _Avoid_: 挂载点、可配置路由前缀（前缀固定；主站认证与 API 
 **blob（工件）**:
 平台级的持久文件对象：**内容**落 `DATA_DIR/blobs/<uuid>`，**元信息**（id、name、size、sha256、mime、kind、project、agentPath、createdAt）进 durable 文档、**按 conversationId 索引**。用 `blob://<uuid>` 引用（文本引用，**不做存在性校验**）。**无大小上限、不去重、不清理、不按项目隔离**（任何项目/会话凭 id 可取）。工具面三个：`blob_put`（把当前 cwd 的文件存进库）、`blob_cp`（把 blob 拷到当前 cwd，默认不覆盖，`overwrite:true` 才覆盖）、`blob_list`（列本会话产出）；**没有 `blob_get`**——读取 = `blob_cp` 拷出来再用 `read`/`bash`。**模型使用约定**（工具说明里写，不是强制）：用户会看到的、要给上游上报的、要给下游传递的东西才放 blob，否则放项目目录即可。决策过程见 `docs/adr/0036-blob-store.md`。
 _Avoid_: 附件（那是用户上传的另一概念）、缓存、临时文件、对象存储（本项目不引入 S3）
+
+## 中英对照（Chinese–English Term Index）
+
+> 本节是英文 README 与英文文档的译名基线：一个中文术语只有一个英文写法（与上面各词条标题里的英文括注一致）。新增术语时先在这里加一行，再在正文词条里使用。
+
+| 中文术语 | English |
+|---|---|
+| 项目助理 | Assistant |
+| 助理名 | Assistant Name |
+| 项目 † | Project |
+| Agent 定义 | Definition |
+| Agent 会话 | Session |
+| Agent 路径 | Path |
+| 直属 Agent † | Direct Sub-agent |
+| 后代 Agent † | Descendant Agent |
+| 项目 Agent † | Project Agent |
+| 元项目 | Meta Project |
+| 元项目助理 † | Meta Project Assistant |
+| 派发 | Dispatch |
+| 会话模式 | Session Mode |
+| 强制会话模式 | Forced Session Mode |
+| 会话模式倾向 | Session Mode Preference |
+| 遗传提示词 | Heredity |
+| 项目定时任务 † | Project Schedule |
+| 定时任务 † | Schedule |
+| 会话 † | Conversation |
+| 持久会话 † | Durable Session |
+| 平台数据目录 | Platform Data Directory |
+| 受保护面 | Protected Surface |
+| 只读分析通道 | Read-Only Analysis Access |
+| 豁免名单 | Exemption List |
+| 降级会话 | Degraded Session |
+| 模型并发上限 | Model Concurrency Limit |
+| 并发额度 | Concurrency Quota |
+| 排队中 | Queued |
+| 登录会话 | Login Session |
+| 登录页 | Login Page |
+| 维护窗口 | Maintenance Window |
+| 维护态快照 | Maintenance Snapshot |
+| 会话详情 | Conversation Detail |
+| 对话轮次 | Conversation Turn |
+| 引导 | Steer |
+| 引导队列 | Steer Queue |
+| 合并引导 | Batched Steer |
+| 自动压缩 | Auto Compaction |
+| 活跃 Agent † | Active Agent |
+| 活跃会话弹窗 | Active Sessions Modal |
+| 启用开关 | Toggle Switch |
+| 帮助提示 | Help Tip |
+| 禁用态 | Disabled State |
+| 文件浏览 † | File Browser |
+| 能力地图 † | Capability Map |
+| 系统设置 † | System Settings |
+| 技能（Skill） † | Skill |
+| MCP † | MCP |
+| Durable † | Durable |
+
+† 标注行的英文由本票补定：既有词条无英文括注（直属 Agent、后代 Agent、项目 Agent、活跃 Agent），或该术语尚无独立词条（其余行）。后续如调整，以词条标题括注为准并同步本表。
