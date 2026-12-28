@@ -11,6 +11,7 @@ import { isMcpEndpointRequest } from "./mcp-server.mjs";
 import { installStaticOptimizer } from "./static.mjs";
 import { installApiCompression } from "./compress.mjs";
 import { installReportPages, isPublicReportRequest } from "./report-pages.mjs";
+import { installBlobRoutes } from "./routes-blobs.mjs";
 import { installSseHeartbeat } from "./sse.mjs";
 import { proxyRouteTable } from "./proxy-tools.mjs";
 import { installProxyForward, isProxyRequest } from "./proxy-forward.mjs";
@@ -95,6 +96,10 @@ installProxyForward(server, proxyRouteTable);
 // 报告阅读页（/reports）与公开报告（/r/<slug>）。
 // 必须在会话认证之前安装，否则豁免后的请求还得再穿过一层。
 installReportPages(server, { webDir: WEB_DIR });
+
+// blob（工件）审计入口的下载路由（票 #690）：/api/blobs/<id>。
+// 必须在会话认证之前安装：/api/* 仍被 installSessionAuth 保护（不豁免，AC-3）。
+installBlobRoutes(server);
 
 // 会话 cookie 认证（票 #376）：/api/* 未认证返 401 JSON，其余 302 到 /login?next=。
 // 公开报告（/r/*）豁免不变：这是「拿到链接就能看」的入口，

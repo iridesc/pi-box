@@ -7,6 +7,7 @@ import { conversationRoutes } from "./routes-conversation.mjs";
 import { schedulesRoutes } from "./routes-schedules.mjs";
 import { projectsRoutes } from "./routes-projects.mjs";
 import { filesRoutes } from "./routes-files.mjs";
+import { blobRoutes } from "./routes-blobs.mjs";
 import { settingsRoutes } from "./routes-settings.mjs";
 import { agentsRoutes } from "./routes-agents.mjs";
 import { mcpRoutes } from "./routes-mcp.mjs";
@@ -38,6 +39,9 @@ export function buildExtraRoutes(harnessArg, contextArg, mcpBridgeArg) {
     ...schedulesRoutes(deps),
     ...projectsRoutes(deps),
     ...filesRoutes(deps),
+    // 票 #690：blob（工件）用户审计入口的列表路由（GET /api/blobs）；
+    // /api/blobs/<id> 带路径参数，走 routes-blobs.mjs 的 installBlobRoutes（见 index.mjs）。
+    ...blobRoutes(deps),
     ...vendorRoutes(deps),
     ...settingsRoutes(deps),
     ...agentsRoutes(deps),

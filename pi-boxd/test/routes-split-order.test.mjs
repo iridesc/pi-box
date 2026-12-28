@@ -28,6 +28,7 @@ const { buildExtraRoutes } = await import("../src/routes.mjs");
 //   （项目导入，紧跟 /api/projects/export 之后，同属项目包域）。
 // + 票 #611 新增的 /api/proxy-routes（代理路由只读，/api/system 之后、/mcp 之前）。
 // + 票 #650 新增的 /api/awaiting/answer（回答路由，紧跟 /api/send，同属人工动作路径）。
+// + 票 #690 新增的 /api/blobs（blob 审计列表，紧跟 /api/files/rename，同属文件域）。
 const EXPECTED_ORDER = [
   "/favicon.svg", "/api/conversation", "/api/snapshot-stats", "/api/mcp-stats",
   "/api/context", "/api/prompt", "/api/compact", "/api/send", "/api/awaiting/answer",
@@ -43,6 +44,7 @@ const EXPECTED_ORDER = [
   "/api/projects/delete-impact",
   "/api/files/list", "/api/files/read", "/api/files/raw", "/api/files/upload",
   "/api/files/delete", "/api/files/mkdir", "/api/files/rename",
+  "/api/blobs",
   "/vendor/hljs.js", "/vendor/hljs.css",
   "/api/providers", "/api/models", "/api/settings/test", "/api/settings",
   "/api/settings/default", "/api/settings/delete",
@@ -64,14 +66,14 @@ const EXPECTED_ORDER = [
   "/mcp",
 ];
 
-test("路由键数量与注册顺序与拆分前完全一致（82 个 + #504 的 /mcp + #505 的 /api/mcp-tokens + #558 的 /api/conversation-tree + #604 的 /api/projects/export + #605 的导入两路由 + #611 的 /api/proxy-routes + #650 的 /api/awaiting/answer）", () => {
+test("路由键数量与注册顺序与拆分前完全一致（82 个 + #504 的 /mcp + #505 的 /api/mcp-tokens + #558 的 /api/conversation-tree + #604 的 /api/projects/export + #605 的导入两路由 + #611 的 /api/proxy-routes + #650 的 /api/awaiting/answer + #690 的 /api/blobs）", () => {
   const routes = buildExtraRoutes(
     { conversation: async () => undefined, snapshot: async () => undefined },
     {},
     {},
   );
   const keys = Object.keys(routes);
-  assert.equal(keys.length, 90);
+  assert.equal(keys.length, 91);
   assert.deepEqual(keys, EXPECTED_ORDER);
   for (const [path, route] of Object.entries(routes)) {
     assert.equal(typeof route.handler, "function", `${path} 缺少 handler`);
