@@ -3,6 +3,7 @@ import { wireAboutModal } from "./js/about-modal.js";
 import { applyBranding } from "./js/branding.js";
 import { initColumnResizers } from "./js/column-resize.js";
 import { conversationBusy } from "./js/conversation-actions.js";
+import { startFileAutoRefresh } from "./js/files.js";
 import { ATTACH_MAX_COUNT, addOptimisticSend, dropOptimisticSend, fileExtLabel } from "./js/conversation-body.js";
 import { formatBytes } from "./js/format-bytes.js";
 import { claimModal, releaseModal } from "./js/modal-guard.js";
@@ -664,6 +665,7 @@ if (REPORT_ROUTE) {
   bootReportView(REPORT_ROUTE);
 } else {
   startEventStream();
+  startFileAutoRefresh(); // 票 #676：文件浏览独立的 5s 自动刷新定时器（不复用 SSE 看门狗）
   initPrefs();
   initColumnResizers(); // #145：恢复记忆栏宽 + 挂拖拽把手（报告全屏页不挂）
   wireAboutModal(); // 票 #542：页头 h1 点击 / Enter → 「关于」弹窗
