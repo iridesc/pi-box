@@ -327,6 +327,136 @@ export async function refreshFilePanel() {
   }
 }
 
+// ─── 自动刷新（票 #676） ─────────────────────────────────────────────────
+
+/** 自动刷新间隔：常量 5s（AC-1）。需要调整时只改这里，
+ *  刻意不做成用户配置项（票 #676 Out of scope 明确排除）。 */
+export const FILE_AUTO_REFRESH_INTERVAL_MS = 5000;
+
+let autoRefreshTimer = null;
+let autoRefreshVisibilityBound = false;
+// 在途的自动刷新目录（AC-5：同一目录已有请求在途时不重复发）。
+const autoRefreshDirInFlight = new Set();
+// 选中文件的预览是否在途（同上一理由，避免 tick 重叠时重复 read）。
+let autoRefreshPreviewInFlight = false;
+
+/** AC-4 目录条目比对：name/path/type/size/mtime 逐字段比；
+ *  条数不同或任一字段不同即视为有变化。 */
+function dirEntriesEqual(prevItems, nextItems) {
+  if (!Array.isArray(prevItems) || prevItems.length !== nextItems.length) return false;
+  return prevItems.every((item, index) => {
+    const next = nextItems[index];
+    return next.name === item.name && next.path === item.path
+      && next.type === item.type && next.size === item.size && next.mtime === item.mtime;
+  });
+}
+
+/** 自动刷一个新目录（AC-2/AC-4/AC-5/AC-6）：不置 loading（不弹加载态、
+ *  不触发重绘），但先占代次号——手动 force 重试顶掉后，迟到的响应被丢弃。
+ *  返回本轮是否置了 dirty（调用方据此决定是否 renderFilePanels）。 */
+async function autoRefreshDir(fb, rel) {
+  const seq = (dirLoadSeq += 1);
+  const prevNode = fb.dirs.get(rel);
+  fb.dirs.set(rel, { ...(prevNode ?? {}), seq });
+  autoRefreshDirInFlight.add(rel);
+  try {
+    const response = await fetch(filesApi("list", { project: fb.project, path: rel }));
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "读取目录失败");
+    if (fileBrowser !== fb || fb.dirs.get(rel)?.seq !== seq) return false;
+    const items = data.entries ?? [];
+    const hadError = Boolean(prevNode?.error);
+    // AC-4：内容没变（且不在错误态）→ 不置 dirty、不重绘。
+    if (!hadError && dirEntriesEqual(prevNode?.items, items)) return false;
+    fb.dirs.set(rel, { items, truncated: Boolean(data.truncated), loaded: true, loading: false, error: null, seq });
+    fb.treeDirty = true;
+    fb.metaDirty = true; // 元信息面板的条目可能来自目录条目（fileEntryInfo）。
+    return true;
+  } catch (error) {
+    if (fileBrowser !== fb || fb.dirs.get(rel)?.seq !== seq) return false;
+    const prev = fb.dirs.get(rel);
+    if (prev?.error === error.message) return false; // 已是同一错误态，不反复重绘。
+    // AC-6：已加载条目保留在内存（不清空），目录转错误态
+    // （.file-error + 「点击重试」可见提示），不静默吞错。
+    fb.dirs.set(rel, { ...(prev ?? {}), loading: false, error: error.message, seq });
+    fb.treeDirty = true;
+    return true;
+  } finally {
+    autoRefreshDirInFlight.delete(rel);
+  }
+}
+
+/** 自动刷新选中文件的预览（AC-4/AC-5）：不触碰 selected / expanded /
+ *  currentDir；失败时第四栏转错误态（带重试按钮），旧预览保留在内存。 */
+async function autoRefreshPreview(fb, path) {
+  autoRefreshPreviewInFlight = true;
+  try {
+    const response = await fetch(filesApi("read", { project: fb.project, path }));
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "读取文件失败");
+    if (fileBrowser !== fb || fb.selected !== path) return false;
+    const prev = fb.preview;
+    const hadError = Boolean(fb.previewError);
+    // AC-4：content/size/mtime 逐字段比对，无变化不重绘。
+    const unchanged = prev && prev.path === path
+      && prev.content === data.content && prev.size === data.size && prev.mtime === data.mtime;
+    if (!hadError && unchanged) return false;
+    fb.preview = data;
+    fb.previewError = null;
+    fb.previewDirty = true;
+    fb.metaDirty = true;
+    return true;
+  } catch (error) {
+    if (fileBrowser !== fb || fb.selected !== path) return false;
+    if (fb.previewError === error.message) return false;
+    fb.previewError = error.message;
+    fb.previewDirty = true;
+    return true;
+  } finally {
+    autoRefreshPreviewInFlight = false;
+  }
+}
+
+/** 自动刷新的一轮 tick（AC-1/AC-2/AC-3/AC-5）：独立定时器调用，
+ *  不复用 SSE 看门狗 tick，也不依赖 SSE 连接状态。
+ *  请求集合精确 = 当前展开目录的 list + 选中文件的 read。 */
+export async function autoRefreshFilePanel() {
+  const fb = fileBrowser;
+  // AC-2：文件面板未打开时整轮跳过。
+  if (!fb || !filePanelOpen()) return;
+  // AC-3：页面不可见时跳过 tick。
+  if (document.hidden === true) return;
+  // AC-5：手动统一刷新 / 预览加载在途时不与用户操作抢状态。
+  if (fb.refreshing || fb.previewLoading) return;
+  const jobs = [];
+  // AC-5：行内编辑 / 上传中时本轮跳过目录刷新 —— 树重绘是整树重画
+  // （scheduleTreeRepaint → render），编辑中刷新任何目录都可能因内容变化
+  // 触发重画而毁掉输入行 / 上传进度行，故整组目录本轮统一跳过。
+  if (!fb.edit && !fb.uploading) {
+    for (const rel of [...fb.expanded]) {
+      if (fb.dirs.get(rel)?.loading) continue; // loadFileDir（手动刷新/重试）在途不重复发。
+      if (autoRefreshDirInFlight.has(rel)) continue;
+      jobs.push(autoRefreshDir(fb, rel));
+    }
+  }
+  if (fb.selected && !autoRefreshPreviewInFlight) jobs.push(autoRefreshPreview(fb, fb.selected));
+  const changed = (await Promise.all(jobs)).some(Boolean);
+  if (changed && fileBrowser === fb) renderFilePanels();
+}
+
+/** 启动自动刷新定时器并接线 visibilitychange（AC-1/AC-3）。幂等：
+ *  重复调用只保留一个定时器；visibilitychange 监听只挂一次。 */
+export function startFileAutoRefresh() {
+  if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+  autoRefreshTimer = setInterval(autoRefreshFilePanel, FILE_AUTO_REFRESH_INTERVAL_MS);
+  if (autoRefreshVisibilityBound) return;
+  autoRefreshVisibilityBound = true;
+  document.addEventListener("visibilitychange", () => {
+    // AC-3：回到前台可见时立即补一次刷新（仍不可见时 tick 内部会跳过）。
+    void autoRefreshFilePanel();
+  });
+}
+
 /** 文件模式下的面板头（标题 / 下载 / 刷新）。幂等，可反复调用。
  *  票 #444：文件树内联到左栏，第二栏改为选中项元信息 → 不再把第二栏标题改成「文件」。 */
 export function setFilesChrome(on) {
