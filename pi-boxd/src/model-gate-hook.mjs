@@ -371,9 +371,11 @@ export function createModelGateExtension(options = {}) {
    * durable 的每轮首个请求在 prepare 阶段就定死模型，hook 拦不住；预选让首个请求
    * 也落在健康成员上，而不是上一轮留下的、可能已进冷却的模型。尽力而为：
    * 没有可用成员就不写（下一轮 beforeRequest 会等），失败不影响轮结束。
+   * 轮内锁定进行中（会话正有活跃轮）→ 不改锁定的模型（AC-6：轮内不抖动）。
    */
   async function preselectForNextRound(conversationId) {
     try {
+      if (groupLocks.has(ownerOf(conversationId))) return;
       const binding = (await groupRuntime?.bindingOf?.(conversationId)) ?? null;
       if (!binding) return;
       const cfg = await readConfig().catch(() => null);
@@ -717,6 +719,23 @@ export function createModelGateExtension(options = {}) {
     adoptActiveRuns,
     attachLiveRunProbe,
     attachGroupRuntime,
+    /**
+     * 组成员可用性预选（票 #667 F-1）：按组序取第一个「可用」成员
+     * （不在不可用冷却、并发未满）；没有立即可用的成员 → null。
+     * 会话创建路径在写文档前用它预选（prepare 阶段就定死本轮模型，hook 拦不住）。
+     */
+    async preselectMember(members) {
+      const cfg = await readConfig().catch(() => null);
+      return pickUsableMember(members ?? [], cfg)?.member ?? null;
+    },
+    /**
+     * 既有会话的提交输入前预选（票 #667 F-1）：复用轮结束预选的同一逻辑——
+     * 空闲期可用性变化（首选进冷却）后，新轮首个请求不再撞冷却成员。
+     * 轮内锁定进行中 / 非组会话 / 无可用成员 → 不写。永不抛。
+     */
+    preselectConversation(conversationId) {
+      return preselectForNextRound(conversationId);
+    },
     startHeartbeat,
     stopHeartbeat,
     close,

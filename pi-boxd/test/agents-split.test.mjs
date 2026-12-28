@@ -22,7 +22,7 @@ const CONTRACT_EXPORTS = Object.freeze([
   "META_ASSISTANT_REQUIRED_TOOLS", "listDirectAgents", "listAgents", "listAgentCatalog",
   "loadEnabledAgentDef", "loadActorAgentDef", "loadDirectChildDef",
   "resolveSessionToolsForAgent", "loadAssistant", "assistantInstructions", "validateModelRef",
-  "resolveAgentModel", "resolveGroupModels", "answerText", "listProjects", "saveAgentFile", "validateAgentCandidate",
+  "resolveAgentModel", "resolveAgentModelForCreate", "resolveGroupModels", "answerText", "listProjects", "saveAgentFile", "validateAgentCandidate",
   "saveAgentWithRollback", "planAgentDeletion", "deleteAgentSubtree", "deleteAgentFile",
   "saveAssistantFile", "normalizeIcon", "loadProjectIcon", "saveProjectIcon",
   "loadProjectReportsEnabled", "saveProjectReportsEnabled", "setAssistantIcon", "setAgentIcon",

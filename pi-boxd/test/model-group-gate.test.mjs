@@ -374,3 +374,42 @@ test("组绑定解析：meta 角色 → 定义 model=group:<id> → 组内成员
   }).bindingOf(3);
   assert.equal(missing, null);
 });
+// ── F-1（动态验证返工）：创建/提交前预选，堵 prepare 时序缺口 ──────────
+
+test("F-1：preselectConversation 提交输入前 —— 首选冷却中写回可用成员", async () => {
+  const env = setup();
+  env.cooldown.markUnavailable(KEY_A, "insufficient_quota");
+  await withTimeout(env.gate.preselectConversation(7), 2000, "预选");
+  assert.deepEqual(env.writes, [{ provider: "faux", modelId: "m-b" }], "首选 A 冷却 → 写回 B");
+  env.gate.close();
+});
+
+test("F-1：preselectConversation 轮内锁定进行中不覆盖锁定模型（AC-6 轮内不抖动）", async () => {
+  const env = setup();
+  await withTimeout(env.beforeRequest({ messages: [] }, env.api, ctx), 2000, "轮内锁定");
+  assert.deepEqual(env.writes, [], "锁定模型与会话当前模型一致 → 不写");
+  env.cooldown.markUnavailable(KEY_A, "insufficient_quota"); // A 轮内进冷却
+  await withTimeout(env.gate.preselectConversation(7), 2000, "预选");
+  assert.deepEqual(env.writes, [], "锁定进行中 → 不改锁定的模型");
+  env.gate.close();
+});
+
+test("F-1：首选冷却中新会话（创建时已预选 B）第一轮直接打到 B，不顺退", async () => {
+  // 创建路径的可用性预选（resolveAgentModelForCreate，见 model-group-preselect.test.mjs）
+  // 已把会话文档初始模型写成 B；第一轮 prepare 定死 B，hook 里 A 冷却跳过、不写回。
+  const env = setup({ agentModel: B });
+  env.cooldown.markUnavailable(KEY_A, "insufficient_quota");
+  await withTimeout(env.beforeRequest({ messages: [] }, env.api, ctx), 2000, "首轮选模");
+  assert.equal(heldKeyOf(env), KEY_B, "第一轮请求落在预选的 B（不撞冷却中的 A）");
+  assert.deepEqual(env.writes, [], "B 与文档模型一致 → 无需写回");
+  env.gate.close();
+});
+
+test("F-1：preselectConversation 全组冷却 → 不写（留给轮内 hook 兜底等待）", async () => {
+  const env = setup();
+  env.cooldown.markUnavailable(KEY_A, "insufficient_quota");
+  env.cooldown.markUnavailable(KEY_B, "invalid_api_key");
+  await withTimeout(env.gate.preselectConversation(7), 2000, "预选");
+  assert.deepEqual(env.writes, [], "无可用成员 → 不写");
+  env.gate.close();
+});

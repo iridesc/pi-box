@@ -15,7 +15,7 @@ import {
   listAgentTree,
   listProjects,
   loadDirectChildDef,
-  resolveAgentModel,
+  resolveAgentModelForCreate,
   resolveSessionToolsForAgent,
   sessionModeSummary,
   compactionForModel,
@@ -554,6 +554,9 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       }
       // 本次操作目标会话的标识（commit 内算出，回执与 details 用）。
       let targetConversationId;
+      // 票 #667 F-1：新建子会话的模型在 commit 外做可用性预选（需读闸门冷却账本与
+      // 并发快照，不适合在事务里读）：组引用时从第一个可用成员起轮，避免首轮撞冷却成员。
+      const childModel = await resolveAgentModelForCreate(enabledDef.model, getHarness());
       const result = await api.commit(async (tx) => {
         const s = await tx.doc(Subagents, api.conversationId);
         const background = { ownership: { kind: "conversation" }, background: true };
@@ -567,7 +570,6 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
           // 所以直属 Agent 自己的派发能力不会被摘掉。
           const piBoxExtension = getPiBoxExtension?.();
           const extensions = piBoxExtension ? { remove: [piBoxExtension] } : undefined;
-          const childModel = await resolveAgentModel(def.model);
           // 票 #112 AC-1：新子会话按该 Agent 定义 + 目标模型的 contextWindow 换算压缩配置；
           // 未启用（null）→ 不传（保留从上级会话复制来的旧配置，未配置的会话不受影响）。
           const childCompaction = compactionForModel(def, childModel);
