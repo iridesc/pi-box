@@ -1,5 +1,5 @@
 import { actorFromSelection, setMobilePanel, setSelected, syncNewConversationButton } from "../app.js";
-import { fileBrowser, isFileDrag, loadFileDir, openFilePreview, pendingUploadDir, setPendingUploadDir, uploadFiles } from "./files.js";
+import { fileBrowser, isFileDrag, refreshFilePanel, pendingUploadDir, setPendingUploadDir, uploadFiles } from "./files.js";
 import { openNewProjectModal } from "./new-project-modal.js";
 import { refresh, render } from "./render-pipeline.js";
 import { trackPendingConversation } from "./session-list.js";
@@ -44,11 +44,8 @@ if (sessionListEl) {
 }
 const fileRefreshBtn = document.getElementById("file-refresh-btn");
 if (fileRefreshBtn) {
-  fileRefreshBtn.onclick = () => {
-    if (!fileBrowser) return;
-    if (fileBrowser.selected) openFilePreview(fileBrowser, fileBrowser.selected);
-    else loadFileDir(fileBrowser.currentDir ?? "", { force: true });
-  };
+  // 票 #675 AC-1：统一刷新语义 —— 展开目录（含根）+ 选中文件预览。
+  fileRefreshBtn.onclick = () => refreshFilePanel();
 }
 
 document.getElementById("new-conversation").onclick = async () => {
