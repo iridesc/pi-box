@@ -134,6 +134,9 @@ const EDITOR_FUNCTION_NAMES = [
   "openAssistantEditor", "openAgentEditor",
   // 票 #566：下拉单选改走 selectField 薄封装，真实实现一并切入求值环境。
   "optionNode", "setSelectOptions", "selectField",
+  // 票 #668：模型行的不可用指示位（本用例里没有不可用模型，
+  // 只需真实实现能跑通空路径）。
+  "cooldownEntries", "isModelUnavailable", "cooldownMark", "unavailableMembersOf", "appendModelUnavailableSlot",
 ];
 
 /** 编辑器真实渲染路径的假 DOM：多了 append / 选择器 / 事件监听，够 openSectionedModal 跑完。

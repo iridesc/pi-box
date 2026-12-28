@@ -1,6 +1,7 @@
 import { renderDrawerMcpTokens } from "./mcp-tokens-drawer.js";
 import { closeActiveSessionsModal } from "./active-sessions.js";
 import { renderDrawerMcp } from "./mcp-drawer.js";
+import { renderDrawerModelGroups } from "./model-groups-drawer.js";
 import { reloadModelSettings, renderDrawerMaintenance } from "./settings.js";
 import { renderDrawerSkills } from "./skills-drawer.js";
 import { renderDrawerSystem } from "./system-drawer.js";
@@ -24,11 +25,17 @@ export async function switchSettingsTab(tab) {
   for (const btn of document.querySelectorAll(".drawer-nav-item")) {
     btn.classList.toggle("active", btn.dataset.tab === tab);
   }
-  for (const id of ["tab-models", "tab-skills", "tab-mcp", "tab-mcp-tokens", "tab-maintenance", "tab-system"]) {
+  for (const id of ["tab-models", "tab-model-groups", "tab-skills", "tab-mcp", "tab-mcp-tokens", "tab-maintenance", "tab-system"]) {
     document.getElementById(id).classList.toggle("hidden", id !== `tab-${tab}`);
   }
   if (tab === "models") return;
   const panel = document.getElementById(`tab-${tab}`);
+  // 票 #668 AC-1/AC-5：模型组 Tab 每次切入都重拉（组列表与不可用红标
+  // 都跟着服务端最新状态走），不进 settingsLoadedTabs 的一次性缓存。
+  if (tab === "model-groups") {
+    await renderDrawerModelGroups(panel);
+    return;
+  }
   if (!settingsLoadedTabs.has(tab)) {
     settingsLoadedTabs.add(tab);
     if (tab === "skills") await renderDrawerSkills(panel);

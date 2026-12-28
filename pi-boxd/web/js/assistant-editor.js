@@ -4,6 +4,7 @@ import { openEditorWithSkeleton } from "./editor-skeleton.js";
 import { helpTip } from "./help-tip.js";
 import { fetchMcpConfig } from "./mcp-drawer.js";
 import { appendMcpPicker } from "./mcp-picker.js";
+import { appendModelUnavailableSlot, isModelUnavailable } from "./model-cooldown.js";
 import { appendThinkingLevelSection } from "./model-source-form.js";
 import { refresh, render } from "./render-pipeline.js";
 import { selectField } from "./select-field.js";
@@ -86,6 +87,8 @@ async function buildAssistantEditor(proj, host) {
         container.appendChild(formRow("存放位置", el("div", "fixed-field", `项目专属（${proj}，不可移动或删除）`)));
         const modelRow = formRow("模型", modelSelect);
         modelRow.firstChild.appendChild(assistantModelScopeTip());
+        // 票 #668 AC-3②/AC-4：选中项（具体模型或组）里不可用成员的红色标指示位。
+        appendModelUnavailableSlot(modelRow, modelSelect, modelSettings);
         container.appendChild(modelRow);
         // 票 #308 AC-4/AC-5：「模型」行下方的思考等级覆盖（未设置 = 跟随模型默认）。
         thinkingLevelForm = appendThinkingLevelSection(container, {
@@ -290,8 +293,20 @@ export async function populateAgentModelSelect(select, selectedValue) {
         const option = document.createElement("option");
         option.value = `${source.id}/${modelId}`;
         option.textContent = `${shown} › ${modelId}`;
+        // 票 #668 AC-3②：不可用模型在下拉内标红（仅冷却中/已判不可用；
+        // 并发满排队不算，AC-6）。红字样式在 style.css 的
+        // option.model-option-unavailable。
+        if (isModelUnavailable(option.value)) option.className = "model-option-unavailable";
         select.appendChild(option);
       }
+    }
+    // 票 #668 AC-2：二选一的另一支——模型组选项；值就是定义里的
+    // `group:<组 id>`，再次打开时按同值回显（下方保留当前值逻辑对失效组同样生效）。
+    for (const group of settings.modelGroups ?? []) {
+      const option = document.createElement("option");
+      option.value = `group:${group.id}`;
+      option.textContent = `模型组 › ${group.name || group.id}`;
+      select.appendChild(option);
     }
     // 保留当前已保存但可能不再在列表里的值（例如厂商被删或模型被移出）
     if (selectedValue && ![...select.options].some((o) => o.value === selectedValue)) {

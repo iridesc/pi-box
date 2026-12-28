@@ -21,15 +21,19 @@ function closeActiveTip() {
 
 /**
  * 生成一个「? 字符图标 + 点击气泡」帮助提示节点。
- * @param {string} text 说明文本；以纯文本展示（textContent，换行由 CSS
- *        white-space: pre-line 保留，不做 markdown 渲染）。
+ * @param {string|function():string} text 说明文本；也可以传函数（票 #668：
+ *        打开气泡时才求值，用于内容随运行时状态变化的场景，如模型不可用信息）。
+ *        以纯文本展示（textContent，换行由 CSS white-space: pre-line 保留，
+ *        不做 markdown 渲染）。
+ * @param {{ className?: string }} [options] className 追加到外层 span 的样式类
+ *        （票 #668：不可用模型的红色标变体 help-tip-unavailable，仍是同一个载体）。
  * @returns {HTMLSpanElement} <span class="help-tip">：? 按钮 + 隐藏气泡。
  */
-export function helpTip(text) {
+export function helpTip(text, { className = "" } = {}) {
   popSeq += 1;
   const popId = `help-tip-pop-${popSeq}`;
   const wrap = document.createElement("span");
-  wrap.className = "help-tip";
+  wrap.className = className ? `help-tip ${className}` : "help-tip";
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "help-tip-btn";
@@ -40,7 +44,9 @@ export function helpTip(text) {
   pop.className = "help-tip-pop";
   pop.id = popId;
   pop.hidden = true;
-  pop.textContent = text;
+  // 文本为函数时打开气泡才求值（状态型内容每次打开都是新的）。
+  const renderText = () => { pop.textContent = typeof text === "function" ? text() : text; };
+  renderText();
   wrap.append(btn, pop);
 
   const state = { wrap, btn, pop };
@@ -61,6 +67,7 @@ export function helpTip(text) {
     closeActiveTip(); // 先关旧的（可能是自己 = 收起，也可能是别的气泡）。
     if (wasOpen) return;
     active = state;
+    renderText();
     pop.hidden = false;
     btn.setAttribute("aria-expanded", "true");
     document.addEventListener("click", onDocClick, true);

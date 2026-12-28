@@ -1,4 +1,5 @@
 import { MASKED_API_KEY, cfgSettings, formRow } from "../app.js";
+import { cooldownMark } from "./model-cooldown.js";
 import { helpTip } from "./help-tip.js";
 import { refresh } from "./render-pipeline.js";
 import { selectField, setSelectOptions } from "./select-field.js";
@@ -435,6 +436,10 @@ function renderSourceModels() {
       const tags = el("span", "cfg-model-tags");
       if (def.reasoning) tags.appendChild(el("span", "provider-tab-badge", "推理"));
       if ((def.input ?? []).includes("image")) tags.appendChild(el("span", "provider-tab-badge", "图片"));
+      // 票 #668 AC-3③：不可用模型标红（不论在不在组里）；红标点开看
+      // 最后可用时间与最后报错（AC-4，只读运行时快照）。
+      const mark = cooldownMark(`${limitSourceId}/${id}`);
+      if (mark) tags.appendChild(mark);
       // 票 #269 AC-5：内置来源的已启用模型也能通过条目勾选设为默认
       //（仅对已保存的来源；未保存的新建草稿没有服务端模型，不提供勾选）。
       const actions = el("div", "cfg-model-actions");
@@ -470,6 +475,9 @@ function renderSourceModels() {
     if (m.reasoning) tags.appendChild(el("span", "provider-tab-badge", "推理"));
     if ((m.input ?? []).includes("image")) tags.appendChild(el("span", "provider-tab-badge", "图片"));
     tags.appendChild(el("span", "muted", `${m.contextWindow ?? 128000} / ${m.maxTokens ?? 16384}`));
+    // 票 #668 AC-3③：不可用模型标红（自建来源同样，不论在不在组里）。
+    const mark = cooldownMark(`${source.id}/${m.id}`);
+    if (mark) tags.appendChild(mark);
     // 票 #267 AC-4：操作入口收进独立容器，与 ID/徽标不挤在一层；
     // 默认勾选控件的预留槽位（控件本体由默认模型票提供，这里只占位）。
     const actions = el("div", "cfg-model-actions");

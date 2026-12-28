@@ -157,14 +157,15 @@ export function mcpEmptyTip() {
 }
 
 /** 模型作用域说明气泡（助理编辑器 / Agent 编辑器各一处）。
+ *  票 #668 AC-2：二选一——具体模型或模型组。
  *  文案与出现次数被 help-tip 回归测试钉在 settings.js（设置入口），
  *  因此两个编辑器各引用一个本模块工厂，而不是各自内联同样的 helpTip 文案。 */
 export function assistantModelScopeTip() {
-  return helpTip("只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。");
+  return helpTip("二选一：provider/modelId 精确指定，或整组引用模型组（保存为 group:<组 id>）；不指定则跟随全局默认模型。");
 }
 
 export function agentModelScopeTip() {
-  return helpTip("只支持 provider/modelId 精确指定；不指定则跟随全局默认模型。");
+  return helpTip("二选一：provider/modelId 精确指定，或整组引用模型组（保存为 group:<组 id>）；不指定则跟随全局默认模型。");
 }
 
 /** 重新拉取模型设置数据（保存/删除后调用）。全局设置经 setCfgSettings 落库，
