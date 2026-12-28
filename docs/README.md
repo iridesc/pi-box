@@ -1,31 +1,35 @@
-# pi-box 文档索引
+# pi-box Documentation Index
 
-> 本文解决什么问题：为 `docs/guide/` 下的手册文档提供索引，以及「原 README 章节 → 新位置」迁移映射表。适合从 README 跳转过来、想直达某个主题的读者阅读。
+English | [中文](README.zh-CN.md)
 
-## 指南目录（docs/guide/）
+> The two READMEs are kept in sync; when you change one, update the other.
 
-| 文档 | 说明 |
+> What this page is for: it indexes the manual documents under `docs/guide/`, plus a "original README section → new location" migration map. It is meant for readers who arrive from the README and want to go straight to a topic.
+
+## Guide Index (docs/guide/)
+
+| Document | Description |
 |---|---|
-| [快速开始](guide/quickstart.md) | pi-box 是什么、目录架构，以及如何在自己的机器上跑起来并打开管理台 |
-| [模型配置](guide/model-providers.md) | 提供商与模型两层概念、内置/自建提供商、默认模型、配置持久化与生产镜像部署 |
-| [MCP 与外部服务](guide/mcp.md) | pi-box 不内置 MCP 服务；如何部署外部服务并在管理台接入 |
-| [Skill 管理](guide/skills.md) | 技能库位置、角色级启用、read 硬依赖、注入机制与上传 API |
-| [项目定时任务](guide/schedules.md) | 定时任务的三类形态（命令/模型/命令+模型）、运行日志与兼容性 |
-| [项目与 Agent](guide/projects-agents.md) | `/workspace` 项目结构、项目助理与 Agent 层级、`sessionMode` 与 `heredity` |
-| [项目分享](guide/project-share.md) | 项目包导出 / 导入：勾选面板默认值、包内容边界（不含会话历史与报告正文）与冲突即拒绝策略 |
-| [项目文件浏览](guide/file-browser.md) | 文件树的浏览/预览/下载/上传能力、安全边界与接口 |
-| [元项目（pi-box-expert）](guide/meta-project.md) | 平台级管理员项目的定位、能力边界与宿主机修改方式 |
-| [系统维护](guide/data-cleanup.md) | 日志与数据库保留策略、维护窗口与清理安全边界 |
-| [运维操作](guide/operations.md) | 持久化与备份、常用命令、环境变量、安全建议与隔离实例（开发验证） |
-| [大图处理](guide/image-handling.md) | 长条图切块与等比缩放规则、边长阈值与切块重叠参数 |
-| [品牌](guide/branding.md) | 自定义浏览器标签页标题与图标的界面入口、持久化与接口 |
-| [UI 组件规范](guide/ui-components.md) | 每类控件唯一写法 + 反例（启用开关、下拉单选、禁用态、帮助提示、树状引导线） |
+| [Quick Start](guide/quickstart.md) | What pi-box is, the directory architecture, and how to run it on your own machine and open the console |
+| [Model Configuration](guide/model-providers.md) | The two layers of providers and models, built-in and self-hosted providers, the default model, configuration persistence and production image deployment |
+| [MCP & External Services](guide/mcp.md) | pi-box does not bundle an MCP server; how to deploy an external service and connect it in the console |
+| [Skill Management](guide/skills.md) | Where the skill library lives, per-role enablement, the `read` hard dependency, the injection mechanism and the upload API |
+| [Project Schedules](guide/schedules.md) | The three shapes of a schedule (command / model / command + model), run logs and compatibility |
+| [Projects & Agents](guide/projects-agents.md) | The `/workspace` project structure, the Assistant and the Agent hierarchy, `sessionMode` and `heredity` |
+| [Project Sharing](guide/project-share.md) | Project package export / import: default values in the selection panel, the boundary of package contents (no conversation history and no report bodies), and the reject-on-conflict policy |
+| [Project File Browsing](guide/file-browser.md) | Browsing / previewing / downloading / uploading in the file tree, its security boundaries and its API |
+| [Meta Project (pi-box-expert)](guide/meta-project.md) | The positioning, capability boundaries and host-machine modification method of the platform-administrator project |
+| [System Maintenance](guide/data-cleanup.md) | Log and database retention policies, maintenance windows and the security boundaries of cleanup |
+| [Operations](guide/operations.md) | Persistence and backup, common commands, environment variables, security recommendations and isolated instances (development verification) |
+| [Large-image Handling](guide/image-handling.md) | Slicing rules for tall images and proportional scaling, side-length thresholds and slice overlap parameters |
+| [Branding](guide/branding.md) | The UI entry points for customizing the browser tab title and icon, their persistence and their API |
+| [UI Component Guidelines](guide/ui-components.md) | The single canonical way to write each control, plus counter-examples (Toggle Switch, single-select dropdown, Disabled State, Help Tip, tree guide lines) |
 
-## 迁移映射表（原 README 章节 → 新位置）
+## Migration Map (original README section → new location)
 
-本表逐条对应 README 重构前的章节标题，方便老读者与老链接找到原文位置：
+This table corresponds line by line to the section titles from before the README was restructured, so that long-time readers and old links can find where the original text now lives:
 
-| 原 README 章节 | 新位置 |
+| Original README section | New location |
 |---|---|
 | （标题引言：pi-box 是什么） | [quickstart.md](guide/quickstart.md) |
 | 架构 | [quickstart.md](guide/quickstart.md#架构) |
@@ -46,19 +50,19 @@
 | 环境变量 | [operations.md](guide/operations.md#环境变量) |
 | 安全建议 | [operations.md](guide/operations.md#安全建议) |
 
-> 迁移时按事实核对清单修正了与当前实现不符的描述：镜像地址统一为 `ghcr.io/iridesc/pi-box:latest`；界面布局按当前 main 的三栏实现改写（不再宣称「第四栏展示 Durable 任务图」，第四栏仅在文件浏览模式作为预览区出现）。
+> During the migration, the fact-check list was used to correct descriptions that no longer matched the implementation: the image address is now unified to `ghcr.io/iridesc/pi-box:latest`; the UI layout description was rewritten to match the current three-column layout on main (it no longer claims that "the fourth column shows the Durable task graph" — the fourth column only appears as the preview area in File Browser mode).
 
-## 许可证
+## License
 
-本项目采用 [MIT 许可证](../LICENSE)（标准 MIT 全文，版权行 `Copyright (c) 2026 iridesc`）。
+This project is licensed under the [MIT License](../LICENSE) (standard full MIT text, copyright line `Copyright (c) 2026 iridesc`).
 
-## 仓库元信息（人工设置清单）
+## Repository Metadata (manual settings checklist)
 
-以下两项**只能在 GitHub 仓库设置页（Settings → General）修改，代码无法代劳**，请仓库管理员照单执行：
+The two items below **can only be changed on the GitHub repository settings page (Settings → General) — code cannot do it for you**, so repository administrators should apply them as listed:
 
-| 字段 | 建议值 |
+| Field | Suggested value |
 |---|---|
-| Description | `多项目、多 Agent 的持久化 AI 工作台：会话/定时任务落盘可恢复，自托管 Docker，MCP 接入`（围绕「多项目、多 Agent 的持久化管理台」；不要沿用含已废弃 pi-web / cron 说法的旧描述） |
+| Description | `多项目、多 Agent 的持久化 AI 工作台：会话/定时任务落盘可恢复，自托管 Docker，MCP 接入` (built around "a durable console for multiple projects and multiple Agents"; do not reuse the old description that mentions the deprecated pi-web / cron wording) |
 | Topics | `pi-box` · `agent` · `multi-agent` · `ai` · `llm` · `self-hosted` · `docker` · `mcp` · `durable` · `automation` |
 
-> 设置入口：仓库主页 → Settings → General → Description / Topics。LICENSE 文件已随本票提交（仓库根目录），GitHub 会自动识别为 MIT。
+> Settings entry: repository home page → Settings → General → Description / Topics. The LICENSE file has already been committed at the repository root, and GitHub recognizes it as MIT automatically.
