@@ -13,6 +13,7 @@ import { AgentDoc } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { initAgentDefStore, migrateAgentDefinitionsFromFileLayer } from "./agent-def-store.mjs";
 import { bindConfigDocs, migrateLegacyConfigFiles } from "./config-docs.mjs";
+import { bindBlobStore } from "./blob.mjs";
 import { MODEL_GATE } from "./model-gate-handle.mjs";
 import { TOOL_WATCHDOG } from "./tool-watchdog-handle.mjs";
 import { createToolWatchdogRunner } from "./tool-watchdog.mjs";
@@ -197,6 +198,8 @@ export async function createHarness() {
   // 的一次性导入迁移；再把 prefs 读进内存（steerBatchMode 的同步副本，
   // harnessSettings 每次使用时现读，绑定前的默认值窗口不会漏到流量上）。
   bindConfigDocs({ harness, context });
+  // blob（工件）存储层的文档绑定（票 #688 / ADR 0036）：与 config-docs 同一时机。
+  bindBlobStore({ harness, context });
   try {
     const { imported } = await migrateLegacyConfigFiles();
     if (imported.length > 0) {
