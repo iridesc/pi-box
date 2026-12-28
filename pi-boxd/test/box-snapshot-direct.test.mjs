@@ -217,6 +217,7 @@ const FIXTURE = {
       "queued": 0
     }
   },
+  "modelCooldown": [],
   "toolWatchdog": {
     "stuckAfterMs": 1800000,
     "stuck": []

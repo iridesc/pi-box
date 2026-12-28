@@ -2,6 +2,7 @@
 // 票 #666 扩展：模型引用二选一——精确模型 `provider/modelId` 或模型组 `group:<组 id>`。
 import { currentModel, resolveModelRef } from "./model.mjs";
 import { loadConfig } from "./io.mjs";
+import { modelGateOf } from "./model-gate-handle.mjs";
 
 /** 模型组引用的前缀（落进 Agent / 助理定义的 model 字段就是 `group:<组 id>`）。 */
 export const MODEL_GROUP_PREFIX = "group:";
@@ -62,4 +63,23 @@ export async function resolveAgentModel(defModel) {
   const provider = raw.slice(0, slash);
   const modelId = raw.slice(slash + 1);
   return resolveModelRef(provider, modelId) ?? fallback;
+}
+
+/**
+ * 新建会话创建路径的模型引用解析（票 #667 动态验证 F-1 修复）：
+ * 定义是组引用 → 按组序取第一个「可用」成员（不在不可用冷却、并发未满）作为新会话的初始模型。
+ * 为什么必须在创建时就预选：durable 在 prepare 阶段就把本轮请求的模型定死
+ * （beforeRequest 里写回的选模只对下一个请求生效），创建时不预选，组首选在冷却时
+ * 新会话第一轮会撞冷却成员（违反 AC-1「首个可用即使用」与 AC-7「还有可等成员就不直接失败」）。
+ * 没有立即可用成员（如全组冷却）→ 组内第一个可解析成员（本轮 hook 兜底等待）；
+ * 组解析不到 → 全局默认模型（与 resolveAgentModel 同一回落口径）；
+ * harness / 闸门缺失 → 等价 resolveAgentModel（组内第一个可解析成员）。
+ */
+export async function resolveAgentModelForCreate(defModel, harness) {
+  const raw = typeof defModel === "string" ? defModel.trim() : "";
+  if (!raw.startsWith(MODEL_GROUP_PREFIX)) return resolveAgentModel(defModel);
+  const cfg = await loadConfig();
+  const members = resolveGroupModels(cfg, raw.slice(MODEL_GROUP_PREFIX.length).trim());
+  const picked = (await modelGateOf(harness)?.preselectMember?.(members)) ?? null;
+  return picked ?? members[0] ?? currentModel;
 }

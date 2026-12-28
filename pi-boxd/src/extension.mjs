@@ -7,7 +7,7 @@ import {
   loadAssistant,
   assistantDisplayName,
   loadEnabledAgentDef,
-  resolveAgentModel,
+  resolveAgentModelForCreate,
   resolveAgentTools,
   resolveAssistantTools,
   compactionForModel,
@@ -34,6 +34,13 @@ export { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
 let piBoxExtensionGetter = () => null;
 export function setPiBoxExtensionGetter(getter) {
   piBoxExtensionGetter = getter;
+}
+
+/** harness 的晚绑定 getter（票 #667 F-1）：定时任务新建会话时做可用性预选；
+ *  扩展在 harness 创建之前构建，拿不到 harness → 等价旧行为（组内第一个可解析成员）。 */
+let piBoxHarnessGetter = () => null;
+export function setPiBoxHarnessGetter(getter) {
+  piBoxHarnessGetter = getter;
 }
 
 // ── 定时任务：命令段 + 可选的 LLM 段 ──────────────────────────────────────
@@ -246,7 +253,8 @@ export async function resolveScheduleRole(project, agentRef) {
   if (!agentRef || agentRef === "assistant") {
     const assistant = await loadAssistant(project);
     const agents = await listAgents(project);
-    const assistantModel = await resolveAgentModel(assistant.model);
+    // 票 #667 F-1：定时任务新建会话同样做可用性预选（组引用取第一个可用成员）。
+    const assistantModel = await resolveAgentModelForCreate(assistant.model, piBoxHarnessGetter());
     // 票 #112 AC-1：定时任务会话的压缩配置按助理定义 + 目标模型窗口换算
     // （未声明 = 默认开启照常换算；仅模型窗口未知时返回 null → 不写，票 #530/#545）。
     const assistantCompaction = compactionForModel(assistant, assistantModel);
@@ -271,7 +279,7 @@ export async function resolveScheduleRole(project, agentRef) {
   const def = await loadEnabledAgentDef(project, name);
   if (!def) throw new Error(`定时任务指定的 Agent“${name}”不存在或未在当前项目中启用`);
   const agentPath = def.path ?? name;
-  const agentModel = await resolveAgentModel(def.model);
+  const agentModel = await resolveAgentModelForCreate(def.model, piBoxHarnessGetter());
   // 票 #112 AC-1：Agent 角色同理。
   const agentCompaction = compactionForModel(def, agentModel);
   // 票 #307：Agent 角色同理，写入解析后的思考等级。

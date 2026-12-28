@@ -34,6 +34,7 @@ import {
   loadEnabledAgentDef,
   assistantInstructions,
   resolveAgentModel,
+  resolveAgentModelForCreate,
   loadAgentDef,
   resolveAssistantTools,
   resolveSessionToolsForAgent,
@@ -42,7 +43,7 @@ import {
 } from "./agents.mjs";
 import { setAssistantRequiredTools, setMcpToolsByServer, setToolCatalog } from "./tool-catalog.mjs";
 import { exclusionReason, pendingDestroyState } from "./project-destroy.mjs";
-import { AnchorTask, ConversationMeta, ScheduleTasks, Subagents, setConversationMeta, setPiBoxExtensionGetter } from "./extension.mjs";
+import { AnchorTask, ConversationMeta, ScheduleTasks, Subagents, setConversationMeta, setPiBoxExtensionGetter, setPiBoxHarnessGetter } from "./extension.mjs";
 import { allSessionsOf, createSubagentExtension } from "./subagent-extension.mjs";
 import { ReportExtension } from "./report-tools.mjs";
 import { BlobExtension } from "./blob-tools.mjs";
@@ -54,6 +55,7 @@ import { createImageSliceExtension } from "./image-slices.mjs";
 import { SkillsExtension } from "./skills-extension.mjs";
 import { ToolGuardExtension } from "./tool-guard-extension.mjs";
 import { createModelGateExtension } from "./model-gate-hook.mjs";
+import { createGroupRuntime } from "./model-group-runtime.mjs";
 import { PathGuardExtension } from "./path-guard-extension.mjs";
 import { invalidateStaticCache } from "./snapshot-cache.mjs";
 import { ensureSandbox, conversationSandboxScope, sandboxDirFor, sandboxEnv } from "./runtime-guard.mjs";
@@ -124,6 +126,8 @@ export async function createHarness() {
   setAssistantRequiredTools([SubagentTool]);
   piBoxExt = defineExtension({ name: "pi-box", tools: [], tasks: ScheduleTasks });
   setPiBoxExtensionGetter(() => piBoxExt);
+  // 票 #667 F-1：定时任务新建会话的可用性预选需要闸门账本（挂在 harness 上）。
+  setPiBoxHarnessGetter(() => harness);
   registry.install(piBoxExt);
   // 派发能力单独一个扩展：Agent 会话只移除 pi-box 主扩展，自身仍能派发给直属 Agent。
   registry.install(SubagentExtension);
@@ -224,6 +228,8 @@ export async function createHarness() {
     const live = await harness.snapshot(LiveDoc, Number(conversationId), context);
     return { run: Boolean(live?.run), compaction: (live?.compactions?.length ?? 0) > 0 };
   });
+  // 模型组运行期接线（票 #667 / ADR 0037）：组绑定解析 + 选中模型写回会话。
+  modelGate.attachGroupRuntime(createGroupRuntime({ harness, context }));
   // 闸门心跳：对账 + 租约过期回收（AC-4 / AC-5）。harness 关闭时由 closeModelGate 停掉。
   modelGate.startHeartbeat();
 
@@ -329,7 +335,8 @@ export async function createRoleConversation(harness, projectName, actorType, ac
   if (actorType === "assistant") {
     const assistant = await loadAssistant(projectName);
     const agents = await listAgents(projectName);
-    const assistantModel = await resolveAgentModel(assistant.model);
+    // 票 #667 F-1：可用性感知预选——组引用时新会话从第一个可用成员起轮。
+    const assistantModel = await resolveAgentModelForCreate(assistant.model, harness);
     const assistantCompaction = compactionFor(assistant, assistantModel);
     // 票 #307：思考等级按「定义 → 模型默认 → off」解析并钳位后写进会话。
     const assistantThinking = await resolveThinkingLevel(assistant, assistantModel);
@@ -352,7 +359,7 @@ export async function createRoleConversation(harness, projectName, actorType, ac
         ? `Agent“${actorName}”是嵌套 Agent，暂不能直接作为会话角色；请等它的上级派发`
         : `Agent“${actorName || ""}”不存在或未在当前项目启用`);
     }
-    const agentModel = await resolveAgentModel(def.model);
+    const agentModel = await resolveAgentModelForCreate(def.model, harness);
     const agentCompaction = compactionFor(def, agentModel);
     // 票 #307：同助理分支，解析后的思考等级写进会话。
     const agentThinking = await resolveThinkingLevel(def, agentModel);

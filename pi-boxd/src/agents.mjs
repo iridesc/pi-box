@@ -83,6 +83,7 @@ export {
 export {
   validateModelRef,
   resolveAgentModel,
+  resolveAgentModelForCreate,
   resolveGroupModels,
 } from "./agent-model-ref.mjs";
 

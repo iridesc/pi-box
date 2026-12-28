@@ -11,7 +11,7 @@
 import { AgentDoc, configure } from "@earendil-works/pi-durable";
 import {
   assistantInstructions, compactionForModel, listAgents, listProjects, loadAssistant,
-  resolveAgentModel, resolveAssistantTools, resolveThinkingLevel,
+  resolveAgentModelForCreate, resolveAssistantTools, resolveThinkingLevel,
 } from "./agents.mjs";
 import { setConversationMeta } from "./conversation-meta.mjs";
 import { scanAllConversations } from "./conversation-scan.mjs";
@@ -56,7 +56,8 @@ export async function createProject(harness, context, rawName) {
   await mkdir(cwd, { recursive: true });
   const assistant = await loadAssistant(name);
   const agents = await listAgents(name);
-  const mainModel = await resolveAgentModel(assistant.model);
+  // 票 #667 F-1：可用性感知预选（组引用取第一个可用成员，避免首轮撞冷却成员）。
+  const mainModel = await resolveAgentModelForCreate(assistant.model, harness);
   // 票 #112 AC-1：新建项目的主会话同样按助理定义 + 目标模型窗口换算压缩配置
   // （未声明 = 默认开启照常换算；仅模型窗口未知时不写，票 #530/#545）。
   const mainCompaction = compactionForModel(assistant, mainModel);

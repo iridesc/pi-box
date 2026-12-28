@@ -17,6 +17,7 @@ import { DEFAULT_IMAGE_LIMITS, detectImageMime, prepareImageBlocks } from "./ima
 import { readBody } from "./io.mjs";
 import { mcpConfigCacheStats } from "./mcp-config-cache.mjs";
 import { isConversationPendingDestroy } from "./project-destroy.mjs";
+import { modelGateOf } from "./model-gate-handle.mjs";
 import { ProjectMutationError, renameConversationTitle } from "./project-mutations.mjs";
 import { staticCacheStats } from "./snapshot-cache.mjs";
 import { forgetSubmission, steeringQueueOf, trackIfQueued } from "./steering-queue.mjs";
@@ -194,6 +195,11 @@ export function conversationRoutes({harness, context}) {
         const numericId = Number(conversation.id);
         const slot = await findAwaitingSlot(harness, context, { conversationId: numericId });
         const kind = slot !== null || whenBusy === "steer" ? "steer" : "followUp";
+        // 票 #667 F-1：组绑定会话在提交输入前做一次可用性预选 —— durable 在
+        // prepare 阶段就定死本轮请求的模型，空闲期可用性变化（首选进冷却）后，
+        // 新轮首个请求会撞冷却成员。尽力而为：非组会话 / 轮内锁定中 / 无可用
+        // 成员都不写，失败不阻断提交（preselectConversation 内部已吃错误）。
+        await modelGateOf(harness)?.preselectConversation?.(conversation.id);
         const submission = await conversation.submit(
           {
             type: "input",

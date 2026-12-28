@@ -344,6 +344,9 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
         // 运行记录关联键。都放在内部 info 里，不进会话摘要（快照瘦身守卫）。
         model: agent?.model?.provider && agent?.model?.modelId
           ? `${agent.model.provider}/${agent.model.modelId}` : null,
+        // 票 #667 AC-9：组会话的模型组状态（当前锁定的组内模型 + 各成员不可用
+        // 状态与冷却到期时刻）；非组会话 / 未锁定 → null，不带进会话摘要。
+        modelGroup: gate?.groupStateOf?.(id) ?? null,
         hasRun: Boolean(live?.run),
         scheduleRunId: meta?.scheduleRunId ?? null,
         compactions: (Array.isArray(live?.compactions) ? live.compactions : []).map((entry) => ({
@@ -403,6 +406,9 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
       // 票 #651 AC-3：人类信箱详情只在有 parked 举手槽时下发（其余会话
       // 不带此键，保持会话摘要瘦身）。
       ...(info.awaiting ? { awaiting: info.awaiting } : {}),
+      // 票 #667 AC-9：组会话随摘要下发模型组状态（供 UI 标红与排障）；
+      // 非组会话不带此键，保持摘要瘦身。
+      ...(info.modelGroup ? { modelGroup: info.modelGroup } : {}),
     };
   });
   // 票 #349：statusSinceLedger 只写不删会随历史会话数无界增长。每轮装配后按本轮
@@ -510,6 +516,9 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
     agentsStatus,
     assistantStatus,
     modelRuns,
+    // 票 #667 AC-9：模型不可用冷却账本（全局一份，内存）：每个被记过不可用
+    // 的模型的不可用状态 / 冷却到期时刻 / 最后报错 / 最后可用时间。
+    modelCooldown: gate?.cooldownSnapshot?.() ?? [],
     // 票 #381 AC-3：tool watchdog 的卡死账本与阈值（会话详情可见：
     // 哪个会话的哪个工具卡了多久、已执行过什么动作）。
     toolWatchdog: {
