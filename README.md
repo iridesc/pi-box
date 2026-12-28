@@ -47,6 +47,7 @@ Built on **pi-durable** (a durable execution kernel): all state becomes **visibl
 
 - Two layers — providers and models: built-in sources such as OpenAI / Anthropic / Gemini plus self-hosted sources such as Ollama / vLLM, with model-level capabilities (reasoning / images / context / output caps), and API keys can reference secrets via `$ENV`;
 - Model Concurrency Limit + FIFO queueing + concurrency quota;
+- Model Groups: a platform-level ordered model list (members may span providers, order is priority) — a session bound to a group picks the first available model in order, squeezing multiple subscriptions / multiple token plans dry in an orderly fashion (decision: docs/adr/0037-model-group-fallback.md);
 - Auto Compaction (on by default: threshold 90 / background start 80 / keep ratio 30), with the kept amount computed as a fraction of the model window;
 - Thinking level (`off … max`, model-level default + Agent-level override);
 - Provider-level retry (exponential backoff + jitter);
@@ -176,7 +177,7 @@ Interface tour:
 
 - [Architecture docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [Changelog docs/CHANGELOG.md](docs/CHANGELOG.md)
-- [Architecture Decision Records docs/adr/](docs/adr/) (36 records, including data-directory access policy, Agent hierarchy, etc.)
+- [Architecture Decision Records docs/adr/](docs/adr/) (37 records, including data-directory access policy, Agent hierarchy, etc.)
 
 For local development and verification, use the supported isolated entry point `node scripts/dev-sandbox.mjs`;
 see [Operations · Isolated Instances](docs/guide/operations.md) for details.
