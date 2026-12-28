@@ -82,6 +82,8 @@ export async function getSettingsSummary({ harness = null } = {}) {
     apis: CUSTOM_API_LIST,
     modelLimits: cfg.modelLimits ?? {},
     modelThinkingLevels: cfg.modelThinkingLevels ?? {},
+    // 与端点同口径：模型组列表（票 #666 AC-4）。
+    modelGroups: cfg.modelGroups ?? [],
     gateStats: Object.fromEntries(Object.keys(cfg.modelLimits ?? {}).map((key) => {
       const snap = modelGateOf(harness)?.gate?.snapshot?.(key);
       return [key, { holders: snap?.holders?.length ?? 0, queued: snap?.queued?.length ?? 0 }];
@@ -138,6 +140,8 @@ export async function saveSettingsSource(harness, context, { id, fields }) {
     providers: { ...(old.providers ?? {}), [cleanId]: entry },
     modelLimits: mergeSourceModelLimits(old.modelLimits, cleanId, modelIds, fields.modelLimits),
     modelThinkingLevels: mergeSourceModelThinkingLevels(old.modelThinkingLevels, cleanId, modelIds, fields.modelThinkingLevels),
+    // 模型组（票 #666 AC-2）：保存来源不抹掉组列表。
+    modelGroups: old.modelGroups ?? [],
   };
   if (fields.setDefault) {
     const modelId = String(fields.defaultModelId ?? entry.enabledModels?.[0] ?? entry.models?.[0]?.id ?? "");

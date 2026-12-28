@@ -329,7 +329,7 @@ export async function createRoleConversation(harness, projectName, actorType, ac
   if (actorType === "assistant") {
     const assistant = await loadAssistant(projectName);
     const agents = await listAgents(projectName);
-    const assistantModel = resolveAgentModel(assistant.model);
+    const assistantModel = await resolveAgentModel(assistant.model);
     const assistantCompaction = compactionFor(assistant, assistantModel);
     // 票 #307：思考等级按「定义 → 模型默认 → off」解析并钳位后写进会话。
     const assistantThinking = await resolveThinkingLevel(assistant, assistantModel);
@@ -352,7 +352,7 @@ export async function createRoleConversation(harness, projectName, actorType, ac
         ? `Agent“${actorName}”是嵌套 Agent，暂不能直接作为会话角色；请等它的上级派发`
         : `Agent“${actorName || ""}”不存在或未在当前项目启用`);
     }
-    const agentModel = resolveAgentModel(def.model);
+    const agentModel = await resolveAgentModel(def.model);
     const agentCompaction = compactionFor(def, agentModel);
     // 票 #307：同助理分支，解析后的思考等级写进会话。
     const agentThinking = await resolveThinkingLevel(def, agentModel);
@@ -467,7 +467,7 @@ async function syncProjectAssistant(harness, projectName, scope = new ConfigSync
   const assistant = await loadAssistant(projectName);
   const agents = await listAgents(projectName);
   const instructions = await assistantInstructions(projectName, assistant, agents);
-  const assistantModel = resolveAgentModel(assistant.model);
+  const assistantModel = await resolveAgentModel(assistant.model);
   const assistantTools = resolveAssistantTools(assistant.tools, assistant.mcps, assistant.mcpTools);
   const assistantCompaction = compactionFor(assistant, assistantModel);
   // 票 #307 AC-5：同步时重算思考等级，已有会话立即按新解析值生效。
@@ -507,7 +507,7 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
   if (!def) return;
   const cwd = projectCwd(projectName);
   const tools = await resolveSessionToolsForAgent(projectName, agentName, def);
-  const agentModel = resolveAgentModel(def.model);
+  const agentModel = await resolveAgentModel(def.model);
   const agentCompaction = compactionFor(def, agentModel);
   // 票 #307 AC-5：同步时重算思考等级，已有会话立即按新解析值生效。
   const agentThinking = await resolveThinkingLevel(def, agentModel);

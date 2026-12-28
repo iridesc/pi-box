@@ -49,7 +49,7 @@ export async function createProjectConversation(harness, name, context) {
   if (name !== META_PROJECT) await mkdir(cwd, { recursive: true });
   const assistant = await loadAssistant(name);
   const agents = await listAgents(name);
-  const mainModel = resolveAgentModel(assistant.model);
+  const mainModel = await resolveAgentModel(assistant.model);
   // 票 #112 AC-1：新建项目主会话按该模型的窗口换算压缩配置写入（未启用时 null = 不写）。
   const mainCompaction = compactionForModel(assistant, mainModel);
   // 票 #307：主会话创建时写入解析后的思考等级（定义 → 模型默认 → off，并钳位）。
