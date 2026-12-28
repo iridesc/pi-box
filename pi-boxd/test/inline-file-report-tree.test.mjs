@@ -141,6 +141,8 @@ const filesRuntime = `
   ${constDecl("PROTECTED_FILE_HEADS")}
   ${constDecl("FILE_TREE_INDENT")}
   ${constDecl("FILE_TREE_ROOT_PAD")}
+  ${constDecl("FILE_REFRESH_TITLE")}
+  ${constDecl("FILE_REFRESH_BUSY_TITLE")}
   ${fn("fileIcon")}
   ${fn("rawFileUrl")}
   ${fn("parentDirOf")}
@@ -225,7 +227,7 @@ function makeFileRuntime({ fbOverrides = {}, collapsedInit = true } = {}) {
     uploading: null,
     ...fbOverrides,
   };
-  const calls = { render: 0, openFilePreview: [], setSelected: [], setMobilePanel: [] };
+  const calls = { render: 0, openFilePreview: [], refreshFilePanel: 0, setSelected: [], setMobilePanel: [] };
   // fileTreeCollapsed / selected 在真实模块里都是可变 module-level 状态：夹具里同样让它们可变
   // （不是常量、也不是注入的假 selected），toggle 的展开↔收起往返才是真的。
   const state = { collapsed: collapsedInit, selected: null };
@@ -235,7 +237,7 @@ function makeFileRuntime({ fbOverrides = {}, collapsedInit = true } = {}) {
   // setSelected 写入来复刻，而不是把一份快照当参数注入（注入快照正是上一版掩盖 F-1 的做法）。
   const runtime = new Function(
     "document", "fileBrowser", "formatDateTime", "formatBytes",
-    "render", "setMobilePanel", "openFilePreview",
+    "render", "setMobilePanel", "openFilePreview", "refreshFilePanel",
     "pickFilesFor", "startMkdir", "startRename", "submitRename", "submitMkdir",
     "deleteFileEntry", "loadFileDir", "ensureFileBrowser", "confirm", "toggleFileBrowserDir",
     "markdownBlock", "el", "state", "recordSetSelected",
@@ -253,6 +255,7 @@ function makeFileRuntime({ fbOverrides = {}, collapsedInit = true } = {}) {
     () => { calls.render += 1; },
     (panel) => calls.setMobilePanel.push(panel),
     (browser, path) => calls.openFilePreview.push([browser, path]),
+    () => { calls.refreshFilePanel += 1; },
     () => {}, () => {}, () => {}, () => {}, () => {},
     () => {}, () => {}, () => {}, () => true,
     (browser, path) => {
@@ -359,12 +362,16 @@ test("AC-1：`🗄️ 文件` 行是树根 —— 箭头随展开态切换，点
   collapsedRuntime.runtime.toggleInlineFileTree("demo");
   assert.equal(collapsedRuntime.calls.render, 1, "toggle 触发一次重绘（左栏 + 元信息）");
 
-  // ⬆ / ＋ 入口挂在根行上（AC-1）。
+  // ⬆ / ＋ 入口挂在根行上（AC-1）；票 #675 AC-2 起追加常显刷新按钮 ↻。
   const ops = runtime.fileTreeRootOps(fb, "demo");
   const labels = ops.children.map((c) => c.textContent);
-  assert.deepEqual(labels, ["⬆", "＋"], "根行操作区保留 ⬆ 上传 / ＋ 新建文件夹");
+  assert.deepEqual(labels, ["⬆", "＋", "↻"], "根行操作区 ⬆ 上传 / ＋ 新建文件夹 / ↻ 刷新（#675）");
   assert.equal(ops.children[0].title, "上传文件到项目根目录");
   assert.equal(ops.children[1].title, "在项目根目录里新建文件夹");
+  assert.equal(ops.children[2].attrs["aria-label"], "刷新文件树（展开的目录与预览）", "↻ 带 aria-label（#675 AC-2）");
+  // 点 ↻ 走统一刷新入口（#675）。
+  ops.children[2].onclick({ stopPropagation() {} });
+  assert.equal(calls.refreshFilePanel, 1, "点 ↻ 触发 refreshFilePanel");
 });
 
 test("AC-1：展开 / 收起由 fileTreeCollapsed 控制，根行箭头据此渲染", () => {

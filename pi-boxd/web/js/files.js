@@ -29,7 +29,8 @@ const MARKDOWN_RE = /\.(md|markdown|mdx)$/i;
 const HIGHLIGHT_MAX_CHARS = 400 * 1024;
 
 // { project, dirs: Map<rel, {items, loaded, loading, error, truncated}>, expanded: Set,
-//   currentDir, selected, preview, previewError, previewLoading, markdownSource, notice }
+//   currentDir, selected, preview, previewError, previewLoading, markdownSource, notice,
+//   refreshing }
 export let fileBrowser = null;
 
 // 文件面板当前是否「已经占着」第二/第四栏。退出文件模式时会被其它渲染函数覆盖，
@@ -162,6 +163,8 @@ export function ensureFileBrowser(project) {
     edit: null,
     // 上传进度：{ dir, index, total, name, percent }，只影响目标目录那一行
     uploading: null,
+    // 统一刷新进行中（票 #675）：刷新入口按钮置 disabled + 原因 title
+    refreshing: false,
   };
   loadFileDir("");
   return fileBrowser;
@@ -268,6 +271,62 @@ export async function loadFileDir(rel, { force = false } = {}) {
 }
 
 
+// ─── 统一刷新入口（票 #675） ─────────────────────────────────────────────
+
+/** 刷新入口统一文案（AC-2）：面板头 ↻ 与根行刷新按钮共用同一语义。 */
+const FILE_REFRESH_TITLE = "刷新文件树（展开的目录与预览）";
+/** 刷新进行中（AC-3，#567 口径）：disabled 必须带解释原因。 */
+const FILE_REFRESH_BUSY_TITLE = "正在刷新文件树…完成后自动恢复";
+
+/** 重读选中文件的预览（票 #675）：只写 preview / previewError ——
+ *  失败时旧 fb.preview 原样保留（不清空已加载内容），不触碰
+ *  selected / expanded / currentDir（AC-5）。 */
+async function reloadFilePreview(fb, path) {
+  try {
+    const response = await fetch(filesApi("read", { project: fb.project, path }));
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "读取文件失败");
+    if (fileBrowser !== fb) return;
+    fb.preview = data;
+    fb.previewError = null;
+  } catch (error) {
+    if (fileBrowser !== fb) return;
+    fb.previewError = error.message;
+  } finally {
+    if (fileBrowser === fb) {
+      fb.previewDirty = true;
+      fb.metaDirty = true;
+    }
+  }
+}
+
+/** 统一刷新入口（票 #675 AC-1/AC-4）：强制重拉所有当前展开的目录（含根）
+ *  + 选中文件的预览。请求集合精确 = 展开目录的 list + 选中文件的 read；
+ *  目录失败沿用 loadFileDir 错误态（保留条目 + 「点击重试」）。
+ *  AC-6：刷新前记下面板滚动位置，完成后恢复。 */
+export async function refreshFilePanel() {
+  const fb = fileBrowser;
+  if (!fb || fb.refreshing) return;
+  fb.refreshing = true;
+  fb.treeDirty = true;
+  renderFilePanels();
+  const previewBox = document.getElementById("task-graph");
+  const savedScrollTop = previewBox?.scrollTop ?? 0;
+  const jobs = [...fb.expanded].map((rel) => loadFileDir(rel, { force: true }));
+  if (fb.selected) jobs.push(reloadFilePreview(fb, fb.selected));
+  try {
+    await Promise.all(jobs);
+  } finally {
+    if (fileBrowser === fb) {
+      fb.refreshing = false;
+      fb.treeDirty = true;
+      fb.metaDirty = true;
+      renderFilePanels();
+      if (previewBox) previewBox.scrollTop = savedScrollTop;
+    }
+  }
+}
+
 /** 文件模式下的面板头（标题 / 下载 / 刷新）。幂等，可反复调用。
  *  票 #444：文件树内联到左栏，第二栏改为选中项元信息 → 不再把第二栏标题改成「文件」。 */
 export function setFilesChrome(on) {
@@ -290,6 +349,10 @@ export function setFilesChrome(on) {
     download.hidden = !hasFile;
     // 预览刷新跟文件无关，始终可用（以前跟「选中文件」绑定，没选文件就刷不了目录）
     refresh.hidden = false;
+    // 票 #675 AC-1/AC-3：语义统一为「刷新当前看得见的东西」；进行中禁用 + 原因。
+    const busy = Boolean(fileBrowser?.refreshing);
+    refresh.disabled = busy;
+    refresh.title = busy ? FILE_REFRESH_BUSY_TITLE : FILE_REFRESH_TITLE;
   } else {
     download.hidden = true;
     refresh.hidden = true;
@@ -432,6 +495,11 @@ export function fileTreeRootOps(fb, project) {
   };
   const startUpload = () => pickFilesFor(ensureOpenBrowser(), "");
   const startNewDir = () => startMkdir(ensureOpenBrowser(), "");
+  // 票 #675 AC-2：根行常显刷新按钮 —— 与面板头 ↻ 完全相同的统一刷新语义。
+  const startRefresh = () => {
+    ensureOpenBrowser();
+    refreshFilePanel();
+  };
   if (fb && fb.uploading && fb.uploading.dir === "") {
     const pct = el("span", "file-op-upload", `${fb.uploading.index}/${fb.uploading.total} ${fb.uploading.percent}%`);
     pct.title = `正在上传 ${fb.uploading.name}`;
@@ -440,6 +508,11 @@ export function fileTreeRootOps(fb, project) {
     ops.appendChild(makeFileOp("⬆", "上传文件到项目根目录", startUpload));
   }
   ops.appendChild(makeFileOp("＋", "在项目根目录里新建文件夹", startNewDir));
+  const busy = Boolean(fb?.refreshing);
+  const refreshBtn = makeFileOp("↻", busy ? FILE_REFRESH_BUSY_TITLE : FILE_REFRESH_TITLE, startRefresh);
+  refreshBtn.setAttribute("aria-label", FILE_REFRESH_TITLE);
+  if (busy) refreshBtn.disabled = true;
+  ops.appendChild(refreshBtn);
   return ops;
 }
 
