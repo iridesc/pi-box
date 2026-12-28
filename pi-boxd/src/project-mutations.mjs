@@ -56,7 +56,7 @@ export async function createProject(harness, context, rawName) {
   await mkdir(cwd, { recursive: true });
   const assistant = await loadAssistant(name);
   const agents = await listAgents(name);
-  const mainModel = resolveAgentModel(assistant.model);
+  const mainModel = await resolveAgentModel(assistant.model);
   // 票 #112 AC-1：新建项目的主会话同样按助理定义 + 目标模型窗口换算压缩配置
   // （未声明 = 默认开启照常换算；仅模型窗口未知时不写，票 #530/#545）。
   const mainCompaction = compactionForModel(assistant, mainModel);

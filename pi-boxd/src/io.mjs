@@ -53,9 +53,14 @@ const mcpPath = process.env.PI_BOX_MCP_CONFIG || join(homedir(), ".pi", "agent",
 //   "modelThinkingLevels": { "openai/gpt-5": "high" }
 // 取值必须是 THINKING_LEVELS 之一；未配置 = 未设置（解析层最终落 "off"）。
 // 同样必须显式保留：漏掉它会在下一次保存时被抹掉。
+//
+// 顶层 modelGroups（票 #666 / ADR 0037）是平台级有序模型组列表：
+//   "modelGroups": [{ "id": "main", "name": "主力组", "models": ["provider/modelId", …] }]
+// 顺序即优先级；成员必须是已配置的模型（providers 的 enabledModels / 自建 models）。
+// 同样必须显式保留，且归一化口径与 modelLimits 一致：非法项丢弃而不报错。
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-const DEFAULT_CONFIG = { version: 4, defaultModel: null, providers: {}, modelLimits: {}, modelThinkingLevels: {} };
+const DEFAULT_CONFIG = { version: 4, defaultModel: null, providers: {}, modelLimits: {}, modelThinkingLevels: {}, modelGroups: [] };
 
 /** 值是否是合法思考等级（trim 后判枚举；非字符串一律 false）。 */
 export function isThinkingLevel(value) {
@@ -241,25 +246,72 @@ function migrateV3(raw) {
   };
 }
 
+/**
+ * modelGroups 归一化（票 #666 AC-1/AC-3，口径与 modelLimits 一致）：
+ * 有序数组，项 `{ id, name, models }`；顺序即优先级，成员恒为 `provider/modelId`。
+ * 非法项丢弃而不报错：缺 id / models 非数组 / 成员不是已配置的模型
+ * （providers 的 enabledModels / 自建 models）→ 丢该成员；成员清空 / 非数组 →
+ * 丢整组。重复 id 保留首个。providers 用归一化后的表（成员校验的基准）。
+ */
+export function normalizeModelGroups(raw, providers) {
+  if (!Array.isArray(raw)) return [];
+  const configured = new Set();
+  for (const [providerId, entry] of Object.entries(providers ?? {})) {
+    for (const m of entry?.models ?? []) configured.add(`${providerId}/${m?.id}`);
+    for (const id of entry?.enabledModels ?? []) configured.add(`${providerId}/${id}`);
+  }
+  const out = [];
+  const seenIds = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const id = String(item.id ?? "").trim();
+    if (!id || seenIds.has(id)) continue;
+    if (!Array.isArray(item.models)) continue;
+    const models = [];
+    const seenMembers = new Set();
+    for (const member of item.models) {
+      const key = String(member ?? "").trim();
+      const slash = key.indexOf("/");
+      if (slash <= 0 || slash === key.length - 1) continue;
+      if (!configured.has(key) || seenMembers.has(key)) continue;
+      seenMembers.add(key);
+      models.push(key);
+    }
+    if (!models.length) continue; // 成员清空（本来就空 / 全部未配置）→ 丢弃该组
+    seenIds.add(id);
+    out.push({ id, name: typeof item.name === "string" ? item.name.trim() : "", models });
+  }
+  return out;
+}
+
 function normalizeConfig(raw) {
   if (raw?.version === 4 && raw.providers && typeof raw.providers === "object") {
+    const providers = Object.fromEntries(
+      Object.entries(raw.providers).map(([id, entry]) => [id, normalizeSourceEntry(entry, id)]).filter(([, e]) => e),
+    );
     return {
       version: 4,
       defaultModel: raw.defaultModel && typeof raw.defaultModel === "object"
         ? { provider: String(raw.defaultModel.provider ?? ""), modelId: String(raw.defaultModel.modelId ?? "") }
         : null,
-      providers: Object.fromEntries(
-        Object.entries(raw.providers).map(([id, entry]) => [id, normalizeSourceEntry(entry, id)]).filter(([, e]) => e),
-      ),
+      providers,
       // 模型并发上限（票 #209 AC-1）：显式保留，非法值按不限（丢弃）。
       modelLimits: normalizeModelLimits(raw.modelLimits),
       // 模型级默认思考等级（票 #307 AC-1）：显式保留，非法值按未设置（丢弃）。
       modelThinkingLevels: normalizeModelThinkingLevels(raw.modelThinkingLevels),
+      // 模型组（票 #666 AC-1/AC-2）：显式保留，非法项丢弃（与 modelLimits 同口径）。
+      modelGroups: normalizeModelGroups(raw.modelGroups, providers),
     };
   }
   // version 3 / 2 / 1：一律按 v3 结构解释后迁移。
   if (raw && typeof raw === "object" && (raw.providers || raw.provider || raw.custom)) {
-    return { ...migrateV3(raw), modelLimits: normalizeModelLimits(raw.modelLimits), modelThinkingLevels: normalizeModelThinkingLevels(raw.modelThinkingLevels) };
+    const migrated = migrateV3(raw);
+    return {
+      ...migrated,
+      modelLimits: normalizeModelLimits(raw.modelLimits),
+      modelThinkingLevels: normalizeModelThinkingLevels(raw.modelThinkingLevels),
+      modelGroups: normalizeModelGroups(raw.modelGroups, migrated.providers),
+    };
   }
   return structuredClone(DEFAULT_CONFIG);
 }

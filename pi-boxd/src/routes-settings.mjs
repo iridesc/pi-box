@@ -2,7 +2,7 @@
 
 import { normalizeThinkingLevel } from "./agents.mjs";
 import { syncAllConfig } from "./harness.mjs";
-import { dropSourceModelLimits, dropSourceModelThinkingLevels, enabledModelIds, isThinkingLevel, loadConfig, mergeSourceModelLimits, mergeSourceModelThinkingLevels, readBody, saveConfig } from "./io.mjs";
+import { dropSourceModelLimits, dropSourceModelThinkingLevels, enabledModelIds, isThinkingLevel, loadConfig, mergeSourceModelLimits, mergeSourceModelThinkingLevels, normalizeModelGroups, readBody, saveConfig } from "./io.mjs";
 import { modelGateOf } from "./model-gate-handle.mjs";
 import { limitGainedKeys } from "./model-gate.mjs";
 import { currentModel, models, refreshProvider, testCustomProviderConnection, testProviderConnection } from "./model.mjs";
@@ -124,6 +124,8 @@ export function settingsRoutes({harness, context}) {
             modelLimits: cfg.modelLimits ?? {},
             // 票 #307：内置来源启用模型的默认思考等级表（与 modelLimits 同形）。
             modelThinkingLevels: cfg.modelThinkingLevels ?? {},
+            // 模型组（票 #666 AC-4）：当前组列表（有序，顺序即优先级）。
+            modelGroups: cfg.modelGroups ?? [],
             gateStats: Object.fromEntries(Object.keys(cfg.modelLimits ?? {}).map((key) => {
               const snap = modelGateOf(harness)?.gate?.snapshot?.(key);
               return [key, { holders: snap?.holders?.length ?? 0, queued: snap?.queued?.length ?? 0 }];
@@ -134,6 +136,16 @@ export function settingsRoutes({harness, context}) {
         const input = await readBody(req);
         const id = String(input.id ?? input.provider ?? "").trim();
         const old = await loadConfig();
+        // 模型组（票 #666 AC-4）：带 modelGroups 即保存整份组列表（新增 / 改名 /
+        // 调序 / 删组 / 增删成员）；非法项归一化丢弃（与 modelLimits 同口径，AC-3）。
+        // 保存即生效：配置每次请求现读，syncAllConfig 把新解析值刷进已有会话。
+        if (input.modelGroups !== undefined) {
+          const next = { ...old, modelGroups: normalizeModelGroups(input.modelGroups, old.providers) };
+          await saveConfig(next);
+          await syncAllConfig(harness);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: true, modelGroups: next.modelGroups }));
+        }
         const existing = old.providers?.[id] ?? null;
         // 思考等级（票 #307 AC-1）：严格校验——非法值返回 400 并列出合法取值；
         // 空 / 未传 = 未设置（合法）。models[] 条目与 modelThinkingLevels 表都验。
@@ -210,6 +222,8 @@ export function settingsRoutes({harness, context}) {
             modelIds,
             input.modelThinkingLevels,
           ),
+          // 模型组（票 #666 AC-2）：保存来源不抹掉组列表。
+          modelGroups: old.modelGroups ?? [],
         };
         // 设为全局默认：模型优先取表单指定，其次该来源第一个可用模型。
         if (input.setDefault) {

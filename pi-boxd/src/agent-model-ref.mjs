@@ -1,13 +1,24 @@
 // Agent 定义 model 字段的引用解析。从 agents.mjs 拆出（票 #484），
-// 职责一句话：Agent 模型引用（provider/modelId）的校验与解析。
+// 票 #666 扩展：模型引用二选一——精确模型 `provider/modelId` 或模型组 `group:<组 id>`。
 import { currentModel, resolveModelRef } from "./model.mjs";
+import { loadConfig } from "./io.mjs";
 
-/** 校验模型引用格式：只接受精确的 `provider/modelId`，不支持只写 modelId 的简写。
- * 空值 / null / undefined 返回 null，表示跟随全局默认模型。 */
+/** 模型组引用的前缀（落进 Agent / 助理定义的 model 字段就是 `group:<组 id>`）。 */
+export const MODEL_GROUP_PREFIX = "group:";
+
+/** 校验模型引用格式：接受精确的 `provider/modelId` 或模型组 `group:<组 id>`，
+ * 不支持只写 modelId 的简写。空值 / null / undefined 返回 null，表示跟随全局默认模型。
+ * 组是否存在不在这里校验——解析层对不存在的组回落到全局默认模型（票 #666 AC-6）。 */
 export function validateModelRef(ref) {
   if (ref === undefined || ref === null) return null;
   const raw = String(ref).trim();
   if (!raw) return null;
+  if (raw.startsWith(MODEL_GROUP_PREFIX)) {
+    if (!raw.slice(MODEL_GROUP_PREFIX.length).trim()) {
+      throw new Error(`模型组引用必须写成 group:<组 id>：${raw}`);
+    }
+    return raw;
+  }
   const slash = raw.indexOf("/");
   if (slash <= 0 || slash === raw.length - 1) {
     throw new Error(`模型必须写成 provider/modelId（不支持简写）：${raw}`);
@@ -15,15 +26,37 @@ export function validateModelRef(ref) {
   return raw;
 }
 
+/** 组 id 对应的可解析模型列表（保留组内顺序）：解析不到的成员（已删除等）跳过；
+ * 组不存在 → 空数组。成员键是 `provider/modelId`（配置来源 id），经 resolveModelRef
+ * 映射成运行时实例引用。 */
+export function resolveGroupModels(cfg, groupId) {
+  const group = (Array.isArray(cfg?.modelGroups) ? cfg.modelGroups : [])
+    .find((g) => g?.id === groupId);
+  if (!group) return [];
+  const out = [];
+  for (const member of group.models ?? []) {
+    const slash = member.indexOf("/");
+    if (slash <= 0 || slash === member.length - 1) continue;
+    const ref = resolveModelRef(member.slice(0, slash), member.slice(slash + 1));
+    if (ref) out.push(ref);
+  }
+  return out;
+}
+
 /** 解析 agent 定义里的 model 字段，跟当前全局 model 派生实际配置。
- * 只支持精确写法：
+ * 支持两种写法：
  *   model: openai/gpt-4o     （provider/modelId；modelId 自身可含 /）
- * 简写、格式错误或解析不到可用模型，一律回退到全局 model。 */
-export function resolveAgentModel(defModel) {
+ *   model: group:<组 id>     （模型组；解析为组内第一个可解析成员，票 #666 AC-6）
+ * 简写、格式错误、组不存在 / 解析不到可用模型，一律回退到全局 model。 */
+export async function resolveAgentModel(defModel) {
   const fallback = currentModel;
   if (!defModel) return fallback;
   const raw = String(defModel).trim();
   if (!raw) return fallback;
+  if (raw.startsWith(MODEL_GROUP_PREFIX)) {
+    const cfg = await loadConfig();
+    return resolveGroupModels(cfg, raw.slice(MODEL_GROUP_PREFIX.length).trim())[0] ?? fallback;
+  }
   const slash = raw.indexOf("/");
   if (slash <= 0 || slash === raw.length - 1) return fallback;
   const provider = raw.slice(0, slash);
