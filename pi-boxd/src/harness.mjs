@@ -54,6 +54,7 @@ import { createImageSliceExtension } from "./image-slices.mjs";
 import { SkillsExtension } from "./skills-extension.mjs";
 import { ToolGuardExtension } from "./tool-guard-extension.mjs";
 import { createModelGateExtension } from "./model-gate-hook.mjs";
+import { createGroupRuntime } from "./model-group-runtime.mjs";
 import { PathGuardExtension } from "./path-guard-extension.mjs";
 import { invalidateStaticCache } from "./snapshot-cache.mjs";
 import { ensureSandbox, conversationSandboxScope, sandboxDirFor, sandboxEnv } from "./runtime-guard.mjs";
@@ -224,6 +225,8 @@ export async function createHarness() {
     const live = await harness.snapshot(LiveDoc, Number(conversationId), context);
     return { run: Boolean(live?.run), compaction: (live?.compactions?.length ?? 0) > 0 };
   });
+  // 模型组运行期接线（票 #667 / ADR 0037）：组绑定解析 + 选中模型写回会话。
+  modelGate.attachGroupRuntime(createGroupRuntime({ harness, context }));
   // 闸门心跳：对账 + 租约过期回收（AC-4 / AC-5）。harness 关闭时由 closeModelGate 停掉。
   modelGate.startHeartbeat();
 

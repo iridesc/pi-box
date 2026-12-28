@@ -23,9 +23,16 @@ import { AgentDoc, CompactionTask, GenerationTask, LiveDoc, defineExtension, hoo
 import { loadConfig, modelLimitOf } from "./io.mjs";
 import { configSourceIdsFor } from "./model.mjs";
 import { createModelGate, gateKey, DEFAULT_LEASE_MS, WAIT_ABORTED } from "./model-gate.mjs";
+import { createModelCooldown, isUnavailableProviderError } from "./model-cooldown.mjs";
 
 /** 排队等待时的中止检查轮询间隔（毫秒）。只是检查条件，条件满足立刻返回。 */
 export const GATE_POLL_MS = 50;
+
+/**
+ * 组内全员冷却时的等待步长上限（毫秒，票 #667 AC-7）：冷却是分钟级的，
+ * 睡到最早到期时刻即可，但中止响应不能拖过一个步长——每至多 1 秒醒一次查 abort。
+ */
+export const GROUP_WAIT_TICK_MS = 1_000;
 
 /** 租约心跳周期：租约时长的 1/4（持有者每隔这么久续租一次，正常的长运行不会被回收）。 */
 export function gateHeartbeatMs(leaseMs = DEFAULT_LEASE_MS) {
@@ -100,14 +107,23 @@ function sleep(ms, signal) {
  * - pollMs → 排队等待时中止检查的轮询间隔（默认 GATE_POLL_MS）
  * - readConfig → 读配置（默认 loadConfig）
  * - sourceIdsOf → 运行时 provider 实例 id → 配置来源 id 候选（默认 model.mjs 的 configSourceIdsFor；票 #219 AC-3）
+ * - cooldown → 模型不可用冷却账本（默认新建一份；票 #667，全局共享一份 = 每 harness 一份）
  */
 export function createModelGateExtension(options = {}) {
-  const { now = () => Date.now(), leaseMs = DEFAULT_LEASE_MS, pollMs = GATE_POLL_MS, readConfig = loadConfig, sourceIdsOf = configSourceIdsFor } = options;
+  const { now = () => Date.now(), leaseMs = DEFAULT_LEASE_MS, pollMs = GATE_POLL_MS, readConfig = loadConfig, sourceIdsOf = configSourceIdsFor, cooldown = createModelCooldown({ now }) } = options;
   const gate = createModelGate({ now, leaseMs });
   const heartbeatMs = gateHeartbeatMs(leaseMs);
 
   /** 持有登记：owner（会话 id 字符串） → 分组键。 */
   const holding = new Map();
+  /**
+   * 轮内锁定登记（票 #667 AC-6）：owner → { key, modelRef, groupId, members }。
+   * 绑定模型组的会话在一轮运行的首个请求选中模型后锁定；轮结束（afterRun /
+   * 对账发现运行消失）即清除，下一轮重新从组首选。只在内存，重启清零。
+   */
+  const groupLocks = new Map();
+  /** 模型组运行期接线（attachGroupRuntime 注入；没接 → 所有会话都走单模型路径）。 */
+  let groupRuntime = null;
   /** 需要读 durable 活跃运行的探针（由 attach 传入：daemon 用 harness.snapshot(LiveDoc)）。 */
   let liveRunProbe = null;
   let heartbeat = null;
@@ -156,6 +172,9 @@ export function createModelGateExtension(options = {}) {
       }
       holding.delete(owner);
       gate.release(key, owner);
+      // 组会话的运行结束（失败 / 中止不走 afterRun 的那条归还路径）：轮内锁定同步解除，
+      // 并预选下一轮模型（票 #667）。
+      if (groupLocks.delete(owner)) void preselectForNextRound(Number(owner));
     }
     return gate.tick();
   }
@@ -187,6 +206,185 @@ export function createModelGateExtension(options = {}) {
   /** 由外部注入「读 durable 活跃运行」的探针（daemon 传 harness.snapshot(LiveDoc)；测试可传桩）。 */
   function attachLiveRunProbe(probe) {
     liveRunProbe = probe;
+  }
+
+  /**
+   * 注入模型组运行期接线（票 #667）：{ bindingOf, writeModel, readModel }（见 model-group-runtime.mjs）。
+   * 没注入 / 注入对象缺方法 → 会话一律按单模型处理（AC-8：行为不变）。
+   */
+  function attachGroupRuntime(runtime) {
+    groupRuntime = runtime ?? null;
+  }
+
+  /**
+   * 按组序找第一个可用候选（票 #667 AC-1/AC-2）：未处于不可用冷却、且并发未满。
+   * 并发满只跳过（不记不可用、不进冷却——并发高不会导致全组不可用）。
+   * 返回 { member, key, limit } 或 null（没有立即可用的成员）。
+   */
+  function pickUsableMember(members, cfg) {
+    for (const member of members) {
+      const key = gateKey(member.provider, member.modelId);
+      if (cooldown.isCooling(key)) continue;
+      const limit = modelLimitOf(cfg, member.provider, member.modelId, sourceIdsOf?.(member.provider));
+      if (limit !== null && gate.snapshot(key).holders.length >= limit) continue;
+      return { member, key, limit };
+    }
+    return null;
+  }
+
+  /** 组内最早的冷却剩余毫秒（没有成员在冷却 → null）。 */
+  function earliestCooldownRemaining(members) {
+    let remaining = null;
+    for (const member of members) {
+      const until = cooldown.cooldownUntilOf(gateKey(member.provider, member.modelId));
+      if (until === null) continue;
+      const left = until - now();
+      if (remaining === null || left < remaining) remaining = left;
+    }
+    return remaining;
+  }
+
+  /**
+   * 锁定选中的模型（票 #667）：记账本持有、写轮内锁定登记，并把选中模型写回会话
+   * ——durable 每个请求都从会话文档读模型，写回后从下一个请求生效；与当前值相同则跳过写。
+   */
+  async function lockMember(api, context, owner, member, binding) {
+    const key = gateKey(member.provider, member.modelId);
+    holding.set(owner, key);
+    groupLocks.set(owner, {
+      key,
+      modelRef: { provider: member.provider, modelId: member.modelId },
+      groupId: binding.groupId,
+      members: binding.members.map((m) => ({ provider: m.provider, modelId: m.modelId, key: gateKey(m.provider, m.modelId) })),
+    });
+    const current = await modelRefOf(api, api.conversationId, context);
+    if (!current || current.provider !== member.provider || current.modelId !== member.modelId) {
+      await groupRuntime?.writeModel?.(api.conversationId, member);
+    }
+  }
+
+  /**
+   * 组会话的取额度 + 选模 + 轮内锁定（票 #667 AC-1/AC-2/AC-6/AC-7）：
+   * - 有立即可用成员（未冷却且并发未满）→ 取额度、锁定、写回会话；
+   * - 没有 → 在所有可排队成员（并发满但健康）上 FIFO 排队，等组内任意一个
+   *   成员空出（等到的那个锁定，其余撤队）；全员冷却就等最早到期；
+   *   等待不失败，可被 abort 打断（WAIT_ABORTED）。
+   */
+  async function waitForGroupQuota({ api, context, binding }) {
+    const owner = ownerOf(api.conversationId);
+    const signal = context.abortSignal;
+    /** 正在排队的 key（整组全满时在多个满员成员上同时排，谁先空等谁）。 */
+    const queuedKeys = [];
+    const dropQueue = (key) => {
+      const index = queuedKeys.indexOf(key);
+      if (index < 0) return;
+      queuedKeys.splice(index, 1);
+      gate.cancelWait(key, owner);
+    };
+    const dropAllQueues = () => {
+      for (const key of [...queuedKeys]) dropQueue(key);
+    };
+    try {
+      for (;;) {
+        if (signal?.aborted === true || (await abortRequested(api, context))) {
+          dropAllQueues();
+          throw waitAbortedError(queuedKeys[0] ?? "", owner);
+        }
+        await reconcile();
+        if (queuedKeys.length > 0) {
+          // 排队中：任一路位被放行 → 锁定该成员（其余撤队）；某成员进了冷却 → 撤它那一路。
+          for (const key of [...queuedKeys]) {
+            if (!gate.isHolder(key, owner)) {
+              if (cooldown.isCooling(key)) dropQueue(key);
+              continue;
+            }
+            const member = binding.members.find((m) => gateKey(m.provider, m.modelId) === key);
+            dropAllQueues();
+            if (!member) {
+              gate.release(key, owner); // 防御：队列只由组成员建，理论上不缺失
+              continue;
+            }
+            if (signal?.aborted === true || (await abortRequested(api, context))) {
+              gate.release(key, owner);
+              throw waitAbortedError(key, owner);
+            }
+            await lockMember(api, context, owner, member, binding);
+            return;
+          }
+          await sleep(pollMs, signal);
+          continue;
+        }
+        const cfg = await readConfig().catch(() => null);
+        const target = pickUsableMember(binding.members, cfg);
+        if (target) {
+          const result = gate.acquire(target.key, owner, target.limit);
+          if (!result.granted) {
+            // 防御：pick 与 acquire 之间无 await，名额不会被抢；真出现（历史排队残留）
+            // 就撤掉回到循环顶部重新决策。
+            gate.cancelWait(target.key, owner);
+            await sleep(pollMs, signal);
+            continue;
+          }
+          if (signal?.aborted === true || (await abortRequested(api, context))) {
+            gate.release(target.key, owner);
+            throw waitAbortedError(target.key, owner);
+          }
+          await lockMember(api, context, owner, target.member, binding);
+          return;
+        }
+        // 没有立即可用成员：在所有可排队成员（未冷却、并发满）上 FIFO 排队，
+        // 等组内任意一个成员空出（AC-7）；全员冷却则无人可排，等最早到期。
+        for (const member of binding.members) {
+          const key = gateKey(member.provider, member.modelId);
+          if (cooldown.isCooling(key)) continue;
+          const limit = modelLimitOf(cfg, member.provider, member.modelId, sourceIdsOf?.(member.provider));
+          if (limit === null) continue; // 不限并发不可能满（pick 会选它），到不了这里
+          const result = gate.acquire(key, owner, limit);
+          if (result.granted) {
+            if (signal?.aborted === true || (await abortRequested(api, context))) {
+              gate.release(key, owner);
+              throw waitAbortedError(key, owner);
+            }
+            await lockMember(api, context, owner, member, binding);
+            return;
+          }
+          queuedKeys.push(key);
+        }
+        // 等待下一次决策：没排队（全员冷却）→ 睡到最早到期（至多 GROUP_WAIT_TICK_MS，保 abort 响应）。
+        if (queuedKeys.length === 0) {
+          const remaining = earliestCooldownRemaining(binding.members);
+          if (remaining !== null) {
+            await sleep(Math.max(0, Math.min(remaining, GROUP_WAIT_TICK_MS)), signal);
+            continue;
+          }
+        }
+        await sleep(pollMs, signal);
+      }
+    } catch (error) {
+      dropAllQueues();
+      throw error;
+    }
+  }
+
+  /**
+   * 轮结束后的预选（票 #667）：为下一轮先把会话模型写到当前最优成员上——
+   * durable 的每轮首个请求在 prepare 阶段就定死模型，hook 拦不住；预选让首个请求
+   * 也落在健康成员上，而不是上一轮留下的、可能已进冷却的模型。尽力而为：
+   * 没有可用成员就不写（下一轮 beforeRequest 会等），失败不影响轮结束。
+   */
+  async function preselectForNextRound(conversationId) {
+    try {
+      const binding = (await groupRuntime?.bindingOf?.(conversationId)) ?? null;
+      if (!binding) return;
+      const cfg = await readConfig().catch(() => null);
+      const picked = pickUsableMember(binding.members, cfg);
+      if (!picked) return;
+      const current = await groupRuntime?.readModel?.(conversationId) ?? null;
+      if (current && current.provider === picked.member.provider && current.modelId === picked.member.modelId) return;
+      await groupRuntime?.writeModel?.(conversationId, picked.member);
+    } catch {
+      // 判据：预选是尽力而为的优化，失败留给下一轮 beforeRequest 正常选模。
+    }
   }
 
   /**
@@ -422,23 +620,69 @@ export function createModelGateExtension(options = {}) {
         /**
          * 每次请求前取额度（AC-2：在 generation 的 beforeRequest 处取额度）。
          * 额度满 → FIFO 排队等；等到了自动继续（AC-3）。不改 messages：返回 undefined。
+         * 票 #667：绑定模型组的会话改走组内选模 + 轮内锁定 + 兜底等待（见 waitForGroupQuota）；
+         * 单模型会话（解析不到组绑定）路径不变（AC-8）。
          */
         beforeRequest: async (_request, api, context) => {
-          const conversationId = api.conversationId;
-          const ref = await modelRefOf(api, conversationId, context);
-          if (!ref) return undefined;
-          await waitForQuota({ api, context, provider: ref.provider, modelId: ref.modelId, signal: context.abortSignal });
+          const owner = ownerOf(api.conversationId);
+          const lock = groupLocks.get(owner);
+          if (lock) {
+            // 轮内锁定（AC-6）：该轮剩余请求继续用锁定的模型，不在轮内抖动。
+            if (!cooldown.isCooling(lock.key) && holding.get(owner) === lock.key) return undefined;
+            // 锁定模型在轮内进了冷却（撞了配额/计费/鉴权类错误）或额度被对账收走
+            // → 顺延下一个并重新锁定（AC-7）。
+            groupLocks.delete(owner);
+            if (holding.get(owner) === lock.key) releaseOwnerKey(owner, lock.key);
+          }
+          const binding = (await groupRuntime?.bindingOf?.(api.conversationId)) ?? null;
+          if (!binding) {
+            // 单模型会话：既有行为完全不变（AC-8）。
+            const ref = await modelRefOf(api, api.conversationId, context);
+            if (!ref) return undefined;
+            await waitForQuota({ api, context, provider: ref.provider, modelId: ref.modelId, signal: context.abortSignal });
+            return undefined;
+          }
+          await waitForGroupQuota({ api, context, binding });
+          return undefined;
+        },
+        /**
+         * 每个终止 provider 消息（票 #667 AC-3/AC-4）：只有组会话进冷却记账——
+         * 配额 / 计费 / 鉴权类错误 → 记不可用并进冷却（带报错文本）；
+         * 正常返回（stop / toolUse / length）→ 计数清零 + 刷新最后可用时间。
+         * 单模型会话不记账（AC-8：行为不变）。
+         */
+        afterResponse: async (message, api, _context) => {
+          const lock = groupLocks.get(ownerOf(api.conversationId));
+          if (!lock) return undefined;
+          const key = gateKey(message?.provider, message?.model);
+          if (!lock.members.some((member) => member.key === key)) return undefined;
+          if (message?.stopReason === "error") {
+            if (isUnavailableProviderError(message?.errorMessage)) {
+              cooldown.markUnavailable(key, message.errorMessage);
+            }
+          } else if (message?.stopReason === "stop" || message?.stopReason === "toolUse" || message?.stopReason === "length") {
+            cooldown.markAvailable(key);
+          }
           return undefined;
         },
         /**
          * 正常回答结束：还额度（AC-2 / AC-4 的 afterRun 这一条）。
          * 失败 / 中止 / 崩溃不走 afterRun → 由 reconcile 与租约过期兜底归还。
+         * 票 #667：组会话在这里解除轮内锁定，并预选下一轮模型。
          */
         afterRun: async (_run, api, context) => {
           const conversationId = api.conversationId;
+          const owner = ownerOf(conversationId);
+          const lock = groupLocks.get(owner);
+          if (lock) {
+            groupLocks.delete(owner); // 轮结束：解除锁定，下一轮重新从组首选（AC-6）
+            await gateRelease(conversationId, lock.modelRef.provider, lock.modelRef.modelId);
+            await preselectForNextRound(conversationId);
+            return undefined;
+          }
           const ref = await modelRefOf(api, conversationId, context);
           if (ref) await gateRelease(conversationId, ref.provider, ref.modelId);
-          else gate.releaseOwner(ownerOf(conversationId));
+          else gate.releaseOwner(owner);
           return undefined;
         },
       }),
@@ -472,6 +716,7 @@ export function createModelGateExtension(options = {}) {
     rebuildFromDurable,
     adoptActiveRuns,
     attachLiveRunProbe,
+    attachGroupRuntime,
     startHeartbeat,
     stopHeartbeat,
     close,
@@ -482,6 +727,25 @@ export function createModelGateExtension(options = {}) {
     queuedOwners: () => gate.queuedOwners(),
     /** 全部排队等待者的拍平快照（票 #211「模型运行」视图：位置 + 入队时刻 + 上限）。 */
     queuedSnapshot: () => gate.queuedSnapshot(),
+    /** 模型不可用冷却账本快照（票 #667 AC-9：全局一份，供 UI 标红与工具排障）。 */
+    cooldownSnapshot: () => cooldown.snapshot(),
+    /**
+     * 某会话的模型组状态（票 #667 AC-9）：当前锁定的组内模型 + 组内各成员的
+     * 不可用状态与冷却到期时刻。非组会话 / 未锁定 → null。
+     */
+    groupStateOf: (conversationId) => {
+      const lock = groupLocks.get(ownerOf(conversationId));
+      if (!lock) return null;
+      return {
+        groupId: lock.groupId,
+        current: { provider: lock.modelRef.provider, modelId: lock.modelRef.modelId, key: lock.key },
+        members: lock.members.map((member) => ({
+          ...member,
+          unavailable: cooldown.isCooling(member.key),
+          cooldownUntil: cooldown.cooldownUntilOf(member.key),
+        })),
+      };
+    },
   };
 }
 
