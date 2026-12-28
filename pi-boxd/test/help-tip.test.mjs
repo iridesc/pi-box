@@ -188,8 +188,8 @@ test("AC-4：说明文本改挂 helpTip（覆盖 3 个已知设置项），原�
   // ① 自动压缩「保留比例」说明：挂到字段标签，不再是平铺 .muted 段落。
   assert.match(settingsSrc, /field\("压缩保留比例（%）", initial\.keepRatio, "默认 30",\s*"保留比例 = /);
   assert.doesNotMatch(settingsSrc, /el\("div", "muted", "保留比例/);
-  // ② 模型「只支持 provider/modelId」说明（助理 + Agent 两处）：
-  assert.equal(settingsSrc.split('helpTip("只支持 provider/modelId 精确指定').length - 1, 2);
+  // ② 模型作用域说明（助理 + Agent 两处；票 #668 改为「具体模型 / 模型组」二选一）：
+  assert.equal(settingsSrc.split('helpTip("二选一：provider/modelId 精确指定').length - 1, 2);
   assert.doesNotMatch(settingsSrc, /el\("div", "muted", "只支持 provider\/modelId/);
   // ③ 孤儿会话清理说明：挂到 section 标题，不再是平铺 .muted。
   assert.match(settingsSrc, /helpTip\("孤儿会话：会话元数据中的项目名/);

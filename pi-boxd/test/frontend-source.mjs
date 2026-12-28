@@ -44,6 +44,8 @@ export const FRONTEND_SCRIPT_FILES = [
   "js/mcp-drawer.js",
   "js/mcp-picker.js",
   "js/mcp-tokens-drawer.js",
+  "js/model-cooldown.js",
+  "js/model-groups-drawer.js",
   "js/model-source-form.js",
   "js/new-project-modal.js",
   "js/notifications.js",

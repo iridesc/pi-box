@@ -155,6 +155,10 @@ function setup(state) {
     sliceFunction(frontend, "renderSourceTree"),
     sliceFunction(frontend, "fillModelCatalog"),
     sliceFunction(frontend, "addModel"),
+    // 票 #668：模型条目的不可用红标（本用例无冷却条目，只验空路径）。
+    sliceFunction(frontend, "cooldownEntries"),
+    sliceFunction(frontend, "isModelUnavailable"),
+    sliceFunction(frontend, "cooldownMark"),
   ].join("\n");
   const sandbox = {
     document: makeDocument(),
@@ -172,6 +176,8 @@ function setup(state) {
     cfgNewSource: null,
     cfgModelLimits: {},
     cfgModelThinkingLevels: {},
+    // 票 #668：红标只读运行时快照；默认空账本。
+    state: { modelCooldown: [] },
     ...state,
   };
   vm.createContext(sandbox);

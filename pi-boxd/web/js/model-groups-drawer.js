@@ -1,0 +1,223 @@
+// 票 #668（父 spec #664 / ADR 0037）：系统设置「模型组」Tab。
+//
+// 组列表的展示与编辑（新建 / 改名 / 删除 / 拖动调序 / 增删成员）全部以
+// 服务端配置为唯一事实源：每个操作立即 POST /api/settings { modelGroups }
+// 保存整份列表，成功后重绘（重绘时重新拉取，不维护本地草稿副本）。
+// 组内成员的不可用标红只读运行时快照（model-cooldown.js，AC-5）。
+
+import { cooldownMark } from "./model-cooldown.js";
+import { helpTip } from "./help-tip.js";
+import { selectField } from "./select-field.js";
+import { el } from "./snapshot.js";
+
+/** 当前已配置的模型键列表（`provider/modelId`，可跨提供商，AC-1）：
+ *  内置来源看 enabledModels，自建来源看 models[] 定义。 */
+export function configuredModelKeys(settings) {
+  const out = [];
+  for (const source of settings?.sources ?? []) {
+    const ids = source.builtin ? (source.enabledModels ?? []) : (source.models ?? []).map((m) => m.id);
+    for (const id of ids) out.push(`${source.id}/${id}`);
+  }
+  return out;
+}
+
+/** 成员调序纯函数（拖动落位用）：把 from 位置的成员挪到 to 位置，返回新数组。 */
+export function moveMember(models, from, to) {
+  const next = [...models];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+
+/** 组成员移除的纯数据函数：移除第 index 个成员；成员清空 → 该组从
+ *  整份列表消失（与后端 normalizeModelGroups「成员清空丢整组」同口径）。 */
+export function groupsWithoutMember(groups, groupId, index) {
+  return groups.flatMap((g) => {
+    if (g.id !== groupId) return [g];
+    const models = g.models.filter((_, i) => i !== index);
+    return models.length ? [{ ...g, models }] : [];
+  });
+}
+
+/** 组成员调序的纯数据函数：把某组的成员替换为新顺序后的整份组列表。 */
+export function groupsReplacingMembers(groups, groupId, models) {
+  return groups.map((g) => (g.id === groupId ? { ...g, models } : g));
+}
+
+/** 组成员新增的纯数据函数：向某组追加一个成员后的整份组列表。 */
+export function groupsAddingMember(groups, groupId, member) {
+  return groups.map((g) => (g.id === groupId ? { ...g, models: [...g.models, member] } : g));
+}
+
+/** 组成员改名的纯数据函数。 */
+export function groupsRenaming(groups, groupId, name) {
+  return groups.map((g) => (g.id === groupId ? { ...g, name } : g));
+}
+
+/** 保存整份组列表；失败抛错（调用方 alert，不静默吞掉）。 */
+async function saveModelGroups(modelGroups) {
+  const response = await fetch("/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ modelGroups }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "保存模型组失败");
+}
+
+/** 保存 + 整体重绘（重绘重新拉取服务端状态）；失败 alert。 */
+async function saveAndRerender(modelGroups, rerender) {
+  try {
+    await saveModelGroups(modelGroups);
+  } catch (error) {
+    alert(error.message);
+    return;
+  }
+  await rerender();
+}
+
+/** 组成员一行：拖动手柄 + 成员键 + 不可用红标（AC-3①）+ 移除按钮。
+ *  拖动（dragstart → drop）调序：顺序即优先级，落位即保存。 */
+function memberRow(group, member, index, groups, rerender) {
+  const row = el("div", "model-group-member");
+  row.draggable = true;
+  row.appendChild(el("span", "model-group-member-handle muted", "⠿"));
+  row.appendChild(el("span", "model-group-member-key", member));
+  const mark = cooldownMark(member);
+  if (mark) row.appendChild(mark);
+  const remove = el("button", "cfg-chip-remove model-group-member-remove", "×");
+  remove.type = "button";
+  remove.title = "从组里移除";
+  remove.onclick = () => saveAndRerender(groupsWithoutMember(groups, group.id, index), rerender);
+  row.appendChild(remove);
+  row.addEventListener("dragstart", (ev) => {
+    ev.dataTransfer?.setData("text/plain", String(index));
+  });
+  row.addEventListener("dragover", (ev) => { ev.preventDefault(); });
+  row.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    const from = Number(ev.dataTransfer?.getData("text/plain"));
+    if (!Number.isInteger(from) || from === index) return;
+    const models = moveMember(group.models, from, index);
+    saveAndRerender(groupsReplacingMembers(groups, group.id, models), rerender);
+  });
+  return row;
+}
+
+/** 单个组的卡片：名称 + id + 改名/删除按钮 + 有序成员列表 + 添加成员。 */
+function groupCard(group, settings, rerender) {
+  const groups = settings.modelGroups ?? [];
+  const card = el("section", "model-group-card");
+  const head = el("div", "model-group-card-head");
+  head.appendChild(el("span", "model-group-name", group.name || group.id));
+  head.appendChild(el("span", "muted model-group-id", group.id));
+  const rename = el("button", "btn-secondary model-group-rename", "改名");
+  rename.type = "button";
+  rename.onclick = () => {
+    const name = prompt("模型组名称：", group.name || "");
+    if (name === null) return;
+    saveAndRerender(groupsRenaming(groups, group.id, name.trim()), rerender);
+  };
+  const remove = el("button", "btn-secondary drawer-danger model-group-delete", "删除组");
+  remove.type = "button";
+  remove.onclick = () => {
+    if (!confirm(`删除模型组「${group.name || group.id}」？引用它的 Agent/助理将回落到全局默认模型。`)) return;
+    saveAndRerender(groups.filter((g) => g !== group), rerender);
+  };
+  head.appendChild(rename);
+  head.appendChild(remove);
+  card.appendChild(head);
+
+  if ((group.models ?? []).length === 0) {
+    card.appendChild(el("div", "muted", "（组内没有成员）"));
+  }
+  const list = el("div", "model-group-members");
+  group.models.forEach((member, index) => {
+    list.appendChild(memberRow(group, member, index, groups, rerender));
+  });
+  card.appendChild(list);
+
+  // 添加成员：从当前已配置模型里选（可跨提供商，AC-1）；已在组里的不再列出。
+  const candidates = configuredModelKeys(settings).filter((key) => !group.models.includes(key));
+  const addRow = el("div", "model-group-add-row");
+  if (candidates.length === 0) {
+    addRow.appendChild(el("span", "muted", "（没有可添加的已配置模型）"));
+  } else {
+    // 下拉一律走 select-field.js 封装（全站唯一 <select> 生成入口）。
+    const select = selectField({ options: candidates.map((key) => ({ value: key, text: key })) });
+    const add = el("button", "btn-secondary model-group-member-add", "添加成员");
+    add.type = "button";
+    add.onclick = () => {
+      const key = select.value;
+      if (!key) return;
+      saveAndRerender(groupsAddingMember(groups, group.id, key), rerender);
+    };
+    addRow.appendChild(select);
+    addRow.appendChild(add);
+  }
+  card.appendChild(addRow);
+  return card;
+}
+
+/** 渲染「模型组」Tab 主体（settings-tabs.js 在切换到该 Tab 时调用；
+ *  每次切换都重拉，红标与组列表都跟着服务端最新状态走）。 */
+export async function renderDrawerModelGroups(panel) {
+  panel.innerHTML = `<div class="drawer-loading">加载中…</div>`;
+  let settings;
+  try {
+    const response = await fetch("/api/settings");
+    settings = await response.json();
+    if (!response.ok) throw new Error(settings.error || "读取失败");
+  } catch (error) {
+    panel.innerHTML = "";
+    panel.appendChild(el("div", "drawer-section", `读取失败：${error.message}`));
+    return;
+  }
+  const rerender = () => renderDrawerModelGroups(panel);
+  panel.innerHTML = "";
+  const section = el("div", "drawer-section");
+  const title = el("h3", "", "👥 模型组");
+  title.appendChild(helpTip("模型组是一组有序模型：Agent / 助理可以整组引用，运行时按组内顺序选可用模型。拖动成员行调整顺序，顺序即优先级。"));
+  section.appendChild(title);
+
+  const groups = settings.modelGroups ?? [];
+  if (groups.length === 0) {
+    section.appendChild(el("div", "muted", "（还没有模型组；点击下方按钮新建）"));
+  }
+  for (const group of groups) {
+    section.appendChild(groupCard(group, settings, rerender));
+  }
+
+  const create = el("button", "btn-secondary model-group-create", "＋ 新建模型组");
+  create.type = "button";
+  create.onclick = async () => {
+    const id = (prompt("模型组 ID（供 group:<id> 引用；已存在则报错）：") ?? "").trim();
+    if (!id) return;
+    if (groups.some((g) => g.id === id)) {
+      alert(`模型组 ID 已存在：${id}`);
+      return;
+    }
+    const candidates = configuredModelKeys(settings);
+    if (candidates.length === 0) {
+      alert("还没有已配置的模型；请先在「模型」Tab 配置模型。");
+      return;
+    }
+    // 后端归一化会丢弃成员为空的组：新组必须带首个成员才有意义。
+    const first = (prompt(`首个成员（从已配置模型里选一个）：\n${candidates.join("\n")}`, candidates[0]) ?? "").trim();
+    if (!first) return;
+    if (!candidates.includes(first)) {
+      alert(`成员必须是已配置的模型：${first}`);
+      return;
+    }
+    const name = (prompt("模型组名称：", id) ?? "").trim();
+    try {
+      await saveModelGroups([...groups, { id, name, models: [first] }]);
+    } catch (error) {
+      alert(error.message);
+      return;
+    }
+    await rerender();
+  };
+  section.appendChild(create);
+  panel.appendChild(section);
+}

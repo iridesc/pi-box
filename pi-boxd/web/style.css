@@ -2023,3 +2023,32 @@ body.sessions-collapsed #panel-sessions .panel-collapse-strip { display: flex; }
    第二栏改为 260px 的元信息面板足够；保持原栏宽变量不变（layout-columns 守卫）。 */
 body.mode-files #session-list .item-meta-panel,
 body.mode-reports #session-list .item-meta-panel { min-height: 0; }
+
+/* ── 票 #668：模型组页 + 不可用模型标红 ───────────────────────────── */
+/* 红色标变体：仍是全站唯一的帮助提示载体（help-tip），只把「?」标成
+   不可用红（#f85149，与 .form-status.err 同色）；hover 提亮。 */
+.help-tip-unavailable .help-tip-btn { color: #f85149; }
+.help-tip-unavailable .help-tip-btn:hover { color: #ff7b72; }
+/* Agent / 助理模型下拉：不可用模型选项红字（仅在浏览器支持 option 着色的平台生效；
+   选项前缀不加符号，选中值文本保持与保存值一致的口径）。 */
+select option.model-option-unavailable { color: #f85149; }
+/* 编辑器模型行的不可用指示位（选中项里不可用成员的键 + 红标）。 */
+.model-unavailable-slot { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-left: 8px; }
+.model-unavailable-member { font-size: 12px; }
+/* 模型组卡片（系统设置「模型组」Tab）。 */
+.model-group-card {
+  border: 1px solid #30363d; border-radius: 6px;
+  padding: 10px 12px; margin: 8px 0;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.model-group-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.model-group-name { font-weight: 600; color: #e6edf3; }
+.model-group-members { display: flex; flex-direction: column; gap: 4px; }
+.model-group-member {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 6px; border: 1px solid #21262d; border-radius: 4px;
+  cursor: grab; font-size: 12px;
+}
+.model-group-member-key { flex: 1 1 auto; min-width: 0; word-break: break-all; }
+.model-group-member-handle { cursor: grab; user-select: none; }
+.model-group-add-row { display: flex; align-items: center; gap: 8px; }

@@ -4,6 +4,7 @@ import { openEditorWithSkeleton } from "./editor-skeleton.js";
 import { helpTip } from "./help-tip.js";
 import { fetchMcpConfig } from "./mcp-drawer.js";
 import { appendMcpPicker } from "./mcp-picker.js";
+import { appendModelUnavailableSlot } from "./model-cooldown.js";
 import { appendThinkingLevelSection } from "./model-source-form.js";
 import { toggleSwitch } from "./toggle-switch.js";
 import { refresh, render } from "./render-pipeline.js";
@@ -541,6 +542,8 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
         )));
         const modelRow = formRow("模型", modelSelect);
         modelRow.firstChild.appendChild(agentModelScopeTip());
+        // 票 #668 AC-3②/AC-4：选中项（具体模型或组）里不可用成员的红色标指示位。
+        appendModelUnavailableSlot(modelRow, modelSelect, modelSettings);
         container.appendChild(modelRow);
         // 票 #308 AC-4/AC-5：「模型」行下方的思考等级覆盖（未设置 = 跟随模型默认）。
         thinkingLevelForm = appendThinkingLevelSection(container, {
