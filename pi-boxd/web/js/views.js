@@ -1,5 +1,5 @@
 import { composerCache, conversationDisplayTitle, detailRefreshState, getComposer, selected } from "../app.js";
-import { renderContextBar } from "./context-usage.js";
+import { contextDetailRows, getContextSummary, loadContextSummary, renderContextBar } from "./context-usage.js";
 import { conversationBusy, renameConversation } from "./conversation-actions.js";
 import { conversationDetailCache, conversationRenderCache, loadConversationDetail, renderConversationBody, stickProcessLists, updateStreamingTokenRate } from "./conversation-body.js";
 import { renderProjectForm } from "./project-form.js";
@@ -95,6 +95,7 @@ function renderConversation(view) {
   const convIcon = actorIcon(conv.project, conv.actorType, conv.actorName);
   // 票 #710（AC-1）：头部只留「图标 + 会话名称」，不再拼「Agent · 」前缀与「（#id）」；
   // 项目 / 创建方式收进会话信息弹窗（点标题打开）。
+  // 票 #725（AC-3/AC-5）：✎ 重命名也已移入弹窗，头部不再挂重命名按钮。
   const title = `${convIcon} ${displayTitle}`;
   // 输入框若已挂在视图里，新内容插到它前面，避免 append 移动节点导致失焦。
   const cachedComposer = composerCache.get(String(conv.id));
@@ -110,15 +111,6 @@ function renderConversation(view) {
   const titleSpan = el("span", "view-title", title);
   titleSpan.title = "查看会话信息";
   titleSpan.onclick = () => openConversationInfoModal(conv);
-  const renameBtn = el("button", "view-rename", "✎");
-  renameBtn.type = "button";
-  renameBtn.title = "重命名会话";
-  // 票 #710：✎ 点击不再冒泡到 titleSpan 触发会话信息弹窗。
-  renameBtn.onclick = (event) => {
-    event.stopPropagation();
-    renameConversation(conv);
-  };
-  titleSpan.appendChild(renameBtn);
   head.appendChild(titleSpan);
   head.appendChild(renderContextBar(conv));
   head.appendChild(createPromptViewButton(conv));
@@ -187,10 +179,15 @@ function renderConversation(view) {
   syncSteerQueue(String(conv.id), view, composer.form).catch(() => {});
 }
 
-/** 票 #710（AC-2）：会话信息弹窗 —— 会话 ID（点击复制）/ 所属项目 / 创建方式。
- *  创建方式复用 sessionSourceLabel 同一份词表（AC-7），不另写口径。
- *  关闭方式对齐 prompt-modal.js：关闭按钮 / 点遮罩 / Esc；claim/release 幂等防重入。 */
-function openConversationInfoModal(conv) {
+/** 票 #710/#725：会话信息弹窗 —— 全站唯一的会话级弹窗（AC-1 合并）。
+ *  信息块：名称 / 会话 ID（点击复制）/ 所属项目 / 创建方式（复用 sessionSourceLabel 词表）；
+ *  上下文块：最大 / 当前大小 / 占比 / 图片 / 消息条数（contextDetailRows，measured 优先回落 estimated）。
+ *  上下文数据（AC-2）：缓存已有直接用（不新拉）；未缓存显示加载态并触发 loadContextSummary，
+ *  到达后重绘弹窗内容（不阻塞打开）。
+ *  重命名（AC-3）：走既有 renameConversation（prompt + /api/conversation/rename），
+ *  成功后 refresh() 刷新快照，再从快照重取会话重绘。
+ *  关闭（AC-4）：关闭按钮 / 点遮罩 / Esc；claim/release 幂等（原两个弹窗 key 合成这一个）。 */
+export function openConversationInfoModal(conv) {
   const key = `conv-info:${conv.id}`;
   if (!claimModal(key)) return;
   const overlay = el("div", "drawer-submodal-backdrop");
@@ -198,50 +195,96 @@ function openConversationInfoModal(conv) {
   modal.setAttribute("role", "dialog");
   modal.setAttribute("aria-modal", "true");
   modal.tabIndex = -1;
-  modal.appendChild(el("h3", "", `会话信息 · #${conv.id}`));
-
-  const idRow = el("div", "form-row");
-  idRow.appendChild(el("label", "", "会话 ID"));
-  const idBtn = el("button", "btn-secondary conv-info-id", `#${conv.id}`);
-  idBtn.type = "button";
-  idBtn.title = "点击复制会话 ID";
-  const copyStatus = el("span", "prompt-status conv-info-copy-status", "");
-  idBtn.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(String(conv.id));
-      copyStatus.textContent = "已复制 ✓";
-    } catch (error) {
-      copyStatus.textContent = `复制失败：${error.message}`;
-    }
-  };
-  idRow.append(idBtn, copyStatus);
-
-  const projectRow = el("div", "form-row");
-  projectRow.appendChild(el("label", "", "所属项目"));
-  projectRow.appendChild(el("span", "", String(conv.project)));
-
-  const sourceRow = el("div", "form-row");
-  sourceRow.appendChild(el("label", "", "创建方式"));
-  sourceRow.appendChild(el("span", "", sessionSourceLabel(conv)));
-
-  modal.append(idRow, projectRow, sourceRow);
-
-  const actions = el("div", "form-actions");
-  const closeBtn = el("button", "btn-primary", "关闭");
-  closeBtn.type = "button";
-  actions.appendChild(closeBtn);
-  modal.appendChild(actions);
+  let open = true;
 
   const onKeydown = (event) => {
     if (event.key !== "Escape") return;
     close();
   };
   const close = () => {
+    if (!open) return;
+    open = false;
     releaseModal(key);
     overlay.remove();
     document.removeEventListener("keydown", onKeydown);
   };
-  closeBtn.onclick = close;
+
+  // 内容整体重绘：上下文 summary 到达（AC-2）或重命名刷新快照（AC-3）后再次调用。
+  const render = () => {
+    if (!open) return;
+    // 重命名走 refresh() 已刷新快照；优先取快照里的最新会话，查不到则用原对象。
+    const convNow = findConversationById(conv.id) ?? conv;
+    for (const node of [...modal.childNodes]) node.remove();
+    modal.appendChild(el("h3", "", `会话信息 · #${convNow.id}`));
+
+    const nameRow = el("div", "form-row");
+    nameRow.appendChild(el("label", "", "会话名称"));
+    nameRow.appendChild(el("span", "", conversationDisplayTitle(convNow)));
+
+    const idRow = el("div", "form-row");
+    idRow.appendChild(el("label", "", "会话 ID"));
+    const idBtn = el("button", "btn-secondary conv-info-id", `#${convNow.id}`);
+    idBtn.type = "button";
+    idBtn.title = "点击复制会话 ID";
+    const copyStatus = el("span", "prompt-status conv-info-copy-status", "");
+    idBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(String(convNow.id));
+        copyStatus.textContent = "已复制 ✓";
+      } catch (error) {
+        copyStatus.textContent = `复制失败：${error.message}`;
+      }
+    };
+    idRow.append(idBtn, copyStatus);
+
+    const projectRow = el("div", "form-row");
+    projectRow.appendChild(el("label", "", "所属项目"));
+    projectRow.appendChild(el("span", "", String(convNow.project)));
+
+    const sourceRow = el("div", "form-row");
+    sourceRow.appendChild(el("label", "", "创建方式"));
+    sourceRow.appendChild(el("span", "", sessionSourceLabel(convNow)));
+
+    modal.append(nameRow, idRow, projectRow, sourceRow);
+
+    const summary = getContextSummary(convNow.id);
+    if (summary === undefined) {
+      const loadingRow = el("div", "form-row");
+      loadingRow.appendChild(el("label", "", "上下文"));
+      loadingRow.appendChild(el("span", "muted", "正在计算…"));
+      modal.appendChild(loadingRow);
+      // 未缓存才触发拉取（与上下文条在途请求去重）；失败保持加载文案，不循环重试。
+      loadContextSummary(String(convNow.id)).then((result) => {
+        if (result !== null) render();
+      });
+    } else {
+      for (const row of contextDetailRows(summary)) modal.appendChild(row);
+      // 票 #722（AC-2）：token 口径说明从上下文条帮助提示移入弹窗内。
+      modal.appendChild(
+        el(
+          "p",
+          "muted context-detail-note",
+          "token 取模型最近一次请求上报的实测值；图片按 base64 体积单列（token 估算看不见字节）",
+        ),
+      );
+    }
+
+    const actions = el("div", "form-actions");
+    // 票 #725（AC-3）：重命名入口从会话视图头移入弹窗，走既有重命名路径。
+    const renameBtn = el("button", "btn-secondary conv-info-rename", "重命名");
+    renameBtn.type = "button";
+    renameBtn.onclick = async () => {
+      await renameConversation(convNow);
+      render();
+    };
+    const closeBtn = el("button", "btn-primary", "关闭");
+    closeBtn.type = "button";
+    closeBtn.onclick = close;
+    actions.append(renameBtn, closeBtn);
+    modal.appendChild(actions);
+  };
+
+  render();
   overlay.onclick = (event) => { if (event.target === overlay) close(); };
   overlay.appendChild(modal);
   document.body.appendChild(overlay);

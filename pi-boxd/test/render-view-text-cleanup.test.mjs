@@ -156,7 +156,9 @@ function buildRuntime() {
     const conversationBusy = () => false;
     const renderContextBar = () => el("div", "ctx-bar");
     const createPromptViewButton = () => el("button", "prompt-view");
-    const renameConversation = () => {};
+    // 票 #725：记录弹窗入口被点击时的会话（只断言挂载语义，不弹真弹窗）。
+    let openedInfoModalConv = null;
+    const openConversationInfoModal = (conv) => { openedInfoModalConv = conv; };
     const loadConversationDetail = async () => {};
     const noteConversationDetailLoaded = () => {};
     const updateStreamingTokenRate = () => {};
@@ -194,6 +196,7 @@ function buildRuntime() {
       renderView, composerCache,
       setSelected: (v) => { selected = v; },
       getView: () => document.getElementById("view"),
+      getOpenedInfoModal: () => openedInfoModalConv,
     };
   })()
   `;
@@ -315,9 +318,10 @@ test("AC-3：同一会话刷新时 preserve 的 body 不摘下重挂、composer 
   assertNoTextNodeResidue(view, "同会话刷新后");
   assertConvStructure(view);
 });
-// ── 票 #710 AC-1：头部标题只有「图标 + 会话名称」，view-sub 整条移除 ────────
+// ── 票 #710 AC-1：头部标题只有「图标 + 会话名称」，view-sub 整条移除；
+//    票 #725（AC-3/AC-5）：✎ 重命名移入弹窗，头部不再有 view-rename。 ───
 
-test("#710 AC-1/AC-5：标题无「Agent · 」前缀、无「（#id）」后缀，view-sub 移除，✎ 保留，按钮文案「终止」", () => {
+test("#710 AC-1/#725 AC-3：标题无「Agent · 」前缀、无「（#id）」后缀，view-sub 移除，✎ 不在头部，按钮文案「终止」", () => {
   const { api, view } = buildRuntime();
   api.setSelected(CONV);
   api.renderView();
@@ -329,6 +333,17 @@ test("#710 AC-1/AC-5：标题无「Agent · 」前缀、无「（#id）」后缀
   assert.ok(!text.includes("Agent ·"), "标题不应再有「Agent · 」前缀");
   assert.ok(!text.includes("（#"), "标题不应再拼（#id）");
   assert.equal(head.querySelector(".view-sub"), null, "view-sub 行应整条移除");
-  assert.ok(title.querySelector(".view-rename"), "✎ 重命名按钮应保留");
+  assert.equal(title.querySelector(".view-rename"), null, "✎ 已移入会话信息弹窗，不在视图头（#725 AC-3）");
   assert.equal(view.querySelector(".view-stop").textContent, "终止", "终止按钮文案缩短（AC-5）");
+});
+
+test("#725 AC-2：点会话标题打开会话信息弹窗（携带当前会话）", () => {
+  const { api, view } = buildRuntime();
+  api.setSelected(CONV);
+  api.renderView();
+  const title = view.querySelector(".view-head").querySelector(".view-title");
+  title.onclick();
+  const conv = api.getOpenedInfoModal();
+  assert.ok(conv, "点标题应触发 openConversationInfoModal");
+  assert.equal(String(conv.id), "1", "应携带当前会话");
 });

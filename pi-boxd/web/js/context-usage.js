@@ -1,8 +1,7 @@
 import { selected } from "../app.js";
 import { el } from "./snapshot.js";
-import { claimModal, releaseModal } from "./modal-guard.js";
 import { refreshConversationDetail } from "./sse.js";
-import { renderView } from "./views.js";
+import { openConversationInfoModal, renderView } from "./views.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -24,7 +23,7 @@ function formatTokens(value) {
 }
 
 /** 票 #710（AC-3）：上下文条静态文本 —— 占比%[上限]，如 `5.7%[1M]`。
- *  已用量 / 图片 / 消息条数不再平铺，移入上下文详情弹窗（AC-4）。
+ *  已用量 / 图片 / 消息条数不再平铺，移入会话信息弹窗（AC-4；票 #725 合并）。
  *  占比/上限缺失时对应位置给 `?` 占位，不渲染出空文本。 */
 function contextBarPercentText(ratio, contextWindow) {
   const pct = ratio === null ? "?" : `${(ratio * 100).toFixed(ratio < 0.1 ? 1 : 0)}%`;
@@ -78,7 +77,7 @@ function contextUsageState(summary) {
 }
 
 /** 占用条：一行 占比%[上限] 文本 + 压缩按钮。数据没到就显示「正在计算」。
- *  票 #710（AC-3/AC-4）：点占比文本弹上下文详情弹窗；已用/图片/消息条数不再平铺。 */
+ *  票 #725（AC-2）：点占比文本与点会话标题打开同一个会话信息弹窗。 */
 export function renderContextBar(conv) {
   const key = String(conv.id);
   const wrap = el("div", "view-context");
@@ -98,8 +97,8 @@ export function renderContextBar(conv) {
   const parts = [contextBarPercentText(ratio, window)];
   if (busy) parts.push("压缩中…");
   const text = el("span", `view-context-text clickable${busy ? " busy" : ""}`, parts.join(" · "));
-  // 票 #710（AC-4）：点占比文本弹上下文详情弹窗（复用同一份 summary，不新拉接口）。
-  text.onclick = () => openContextDetailModal(summary);
+  // 票 #725（AC-2）：点占比文本与点会话标题打开同一个会话信息弹窗。
+  text.onclick = () => openConversationInfoModal(conv);
   if (summary.failure?.error) {
     text.classList.add("failed");
     text.textContent = `${parts.join(" · ")} · 上次压缩失败：${summary.failure.error}`;
@@ -183,24 +182,18 @@ function pollContextUntilIdle(id, attempt = 0) {
   setTimeout(tick, 800);
 }
 
-/** 票 #710（AC-4）：上下文详情弹窗 —— 上限 / 当前大小 / 占比 / 图片数量 / 消息条数。
- *  数据复用 renderContextBar 传入的同一份 summary（不新拉接口，全程无 fetch）；
- *  关闭方式对齐 prompt-modal.js：关闭按钮 / 点遮罩 / Esc；claim/release 幂等防重入。 */
-function openContextDetailModal(summary) {
-  const key = "context-detail-modal";
-  if (!claimModal(key)) return;
-  const overlay = el("div", "drawer-submodal-backdrop");
-  const modal = el("div", "drawer-submodal context-detail-modal");
-  modal.setAttribute("role", "dialog");
-  modal.setAttribute("aria-modal", "true");
-  modal.tabIndex = -1;
-  modal.appendChild(el("h3", "", "上下文详情"));
+/** 票 #725（AC-2）：同步读缓存里的上下文 summary（未加载过为 undefined），
+ *  供会话信息弹窗判断「直接用缓存还是先显示加载态」。 */
+export function getContextSummary(id) {
+  return contextSummaryCache.get(String(id));
+}
 
-  // 已用 token 口径同 contextUsageState：measured 优先，回落 estimated。
+/** 票 #725（AC-1）：会话信息弹窗的上下文块 —— 上限 / 当前大小 / 占比 / 图片数量 / 消息条数 五行。
+ *  已用 token 口径同 contextUsageState：measured 优先，回落 estimated。summary 须为缓存中的值。 */
+export function contextDetailRows(summary) {
   const tokens = summary.tokens ?? {};
   const used = Number.isFinite(tokens.measured) ? tokens.measured : tokens.estimated;
-  const state = contextUsageState(summary);
-  const ratio = state.ratio;
+  const ratio = contextUsageState(summary).ratio;
   const rows = [
     ["上下文最大大小", formatTokens(summary.contextWindow)],
     ["当前大小", `${formatTokens(used)} token`],
@@ -208,42 +201,12 @@ function openContextDetailModal(summary) {
     ["图片数量", String(summary.images.count)],
     ["消息条数", String(summary.messages)],
   ];
-  for (const [label, value] of rows) {
+  return rows.map(([label, value]) => {
     const row = el("div", "form-row");
     row.appendChild(el("label", "", label));
     row.appendChild(el("span", "", value));
-    modal.appendChild(row);
-  }
-
-  // 票 #722（AC-2）：token 口径说明从上下文条帮助提示移入弹窗，底部 muted 一行。
-  modal.appendChild(
-    el(
-      "p",
-      "muted context-detail-note",
-      "token 取模型最近一次请求上报的实测值；图片按 base64 体积单列（token 估算看不见字节）",
-    ),
-  );
-
-  const actions = el("div", "form-actions");
-  const closeBtn = el("button", "btn-primary", "关闭");
-  closeBtn.type = "button";
-  actions.appendChild(closeBtn);
-  modal.appendChild(actions);
-
-  const onKeydown = (event) => {
-    if (event.key !== "Escape") return;
-    close();
-  };
-  const close = () => {
-    releaseModal(key);
-    overlay.remove();
-    document.removeEventListener("keydown", onKeydown);
-  };
-  closeBtn.onclick = close;
-  overlay.onclick = (event) => { if (event.target === overlay) close(); };
-  overlay.appendChild(modal);
-  document.body.appendChild(overlay);
-  document.addEventListener("keydown", onKeydown);
+    return row;
+  });
 }
 
 export async function loadContextSummary(id, { force = false } = {}) {
