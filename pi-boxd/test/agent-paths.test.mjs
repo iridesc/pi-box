@@ -109,14 +109,16 @@ test("合法路径在读 / 写 / 派发查找上一致", async () => {
   const project = "same-rule-ok";
   await mkdir(join(root, "workspace", project), { recursive: true });
   // 票 #156：数据库形态下保存返回定义的规范路径（文件时代返回落盘路径）。
+  // 票 #708：角色查找要求上级存在（孤儿不可当角色），先建根层定义再建嵌套。
+  await saveAgentFile(project, "research", "project", { tools: ["read"], instructions: "上级" });
   const file = await saveAgentFile(project, "web", "project", { tools: ["read"], instructions: "抓取" }, "research/web");
   assert.equal(file, "research/web");
   const def = await loadAgentDef(project, "research/web");
   assert.equal(def.path, "research/web");
   assert.equal(def.name, "web");
-  // 派发查找（loadEnabledAgentDef 走同一套规范化）
-  const { loadEnabledAgentDef } = await import("../src/agents.mjs");
-  assert.equal(await loadEnabledAgentDef(project, "research/web"), null, "嵌套 Agent 不是助理的直属");
+  // 角色查找（loadRoleAgentDef 走同一套规范化；票 #708：嵌套 Agent 也能当角色）
+  const { loadRoleAgentDef } = await import("../src/agents.mjs");
+  assert.equal((await loadRoleAgentDef(project, "research/web"))?.path, "research/web", "嵌套 Agent 可作为会话角色");
   const tree = await listAgentTree(project);
   assert.ok(tree.find((node) => node.path === "research/web"));
 });

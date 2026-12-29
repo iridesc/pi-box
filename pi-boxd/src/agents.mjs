@@ -95,7 +95,7 @@ export {
   listDirectAgents,
   listAgents,
   listAgentCatalog,
-  loadEnabledAgentDef,
+  loadRoleAgentDef,
   loadActorAgentDef,
   loadDirectChildDef,
 } from "./agent-tree.mjs";

@@ -6,7 +6,7 @@ import {
   listAgents,
   loadAssistant,
   assistantDisplayName,
-  loadEnabledAgentDef,
+  loadRoleAgentDef,
   resolveAgentModelForCreate,
   resolveAgentTools,
   resolveAssistantTools,
@@ -276,7 +276,8 @@ export async function resolveScheduleRole(project, agentRef) {
     };
   }
   const name = String(agentRef).replace(/^agent:/, "");
-  const def = await loadEnabledAgentDef(project, name);
+  // 票 #708：嵌套 Agent 也能作为定时任务角色，与保存时校验同口径。
+  const def = await loadRoleAgentDef(project, name);
   if (!def) throw new Error(`定时任务指定的 Agent“${name}”不存在或未在当前项目中启用`);
   const agentPath = def.path ?? name;
   const agentModel = await resolveAgentModelForCreate(def.model, piBoxHarnessGetter());

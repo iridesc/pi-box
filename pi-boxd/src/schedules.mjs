@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Cron } from "croner";
 
-import { loadEnabledAgentDef } from "./agents.mjs";
+import { loadRoleAgentDef } from "./agents.mjs";
 import { loadMaintenanceConfig } from "./maintenance.mjs";
 import { ScheduleCommandTask } from "./extension.mjs";
 import { ConversationMeta } from "./conversation-meta.mjs";
@@ -313,9 +313,10 @@ export async function listSchedules(project) {
 export async function upsertSchedule(project, input) {
   const clean = validateScheduleInput(input);
   // LLM 段指定的角色必须在项目里可用（创建时就拒绝，别等执行时才失败）。
+  // 票 #708：嵌套 Agent 也能当定时任务角色，同一套 loadRoleAgentDef 口径。
   if (clean.llm?.agent && clean.llm.agent !== "assistant") {
     const agentName = String(clean.llm.agent).replace(/^agent:/, "");
-    const def = await loadEnabledAgentDef(project, agentName);
+    const def = await loadRoleAgentDef(project, agentName);
     if (!def) throw new Error(`Agent“${agentName}”不存在或未在当前项目启用`);
   }
   let schedule = null;

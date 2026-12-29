@@ -403,10 +403,13 @@ export function openScheduleEditor(project, existing = null) {
   fetch(`/api/agents?project=${encodeURIComponent(project)}`)
     .then((response) => (response.ok ? response.json() : { agents: [] }))
     .then((data) => {
-      // 定时任务只认助理的直属 Agent：嵌套 Agent 由它自己的上级去派（见 ADR-0001）。
+      // 票 #708：定时任务角色覆盖整棵 Agent 树（含嵌套 Agent）；
+      // 派发层级纪律（只能派直属）不影响角色可选。嵌套项用完整路径作值与展示。
       setSelectOptions(agentSelect, agentOptions().concat(
-        (data.agents ?? []).filter((a) => a.parentPath === null)
-          .map((agent) => ({ value: `agent:${agent.name}`, text: `${agent.name}（项目直属 Agent）` })),
+        (data.agents ?? []).map((agent) => ({
+          value: `agent:${agent.path}`,
+          text: agent.depth > 1 ? `${agent.path}（嵌套 Agent）` : `${agent.name}（项目直属 Agent）`,
+        })),
       ));
       agentSelect.value = agentValue();
     })

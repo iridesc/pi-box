@@ -32,7 +32,7 @@ import {
   listAgentTree,
   loadAssistant,
   assistantDisplayName,
-  loadEnabledAgentDef,
+  loadRoleAgentDef,
   assistantInstructions,
   resolveAgentModel,
   resolveAgentModelForCreate,
@@ -360,14 +360,9 @@ export async function createRoleConversation(harness, projectName, actorType, ac
     // 票 #179 AC-7：助理角色的 actorName 同样取定义里的当前名字。
     resolvedActorName = assistantDisplayName(projectName, assistant);
   } else if (actorType === "agent") {
-    const def = await loadEnabledAgentDef(projectName, actorName);
-    if (!def) {
-      // 区分两种失败：压根没这个 Agent，还是有但不在助理的直属层。
-      const nested = (await listAgentTree(projectName)).find((node) => node.path === actorName);
-      throw new Error(nested
-        ? `Agent“${actorName}”是嵌套 Agent，暂不能直接作为会话角色；请等它的上级派发`
-        : `Agent“${actorName || ""}”不存在或未在当前项目启用`);
-    }
+    // 票 #708：嵌套 Agent 也可以作为会话角色（派发层级纪律不变）。
+    const def = await loadRoleAgentDef(projectName, actorName);
+    if (!def) throw new Error(`Agent“${actorName || ""}”不存在或未在当前项目启用`);
     const agentModel = await resolveAgentModelForCreate(def.model, harness);
     const agentCompaction = compactionFor(def, agentModel);
     // 票 #307：同助理分支，解析后的思考等级写进会话。

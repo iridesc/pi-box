@@ -185,7 +185,7 @@ export function actorFromSelection() {
   };
 }
 
-/** 当前选中的是否是嵌套 Agent（深度 > 1）：只能由上级派发，不能直接建会话。 */
+/** 当前选中的是否是嵌套 Agent（深度 > 1）：仅用于身份标注，不再限制建会话（票 #708）。 */
 export function isNestedActor(actor) {
   if (!actor || actor.actorType !== "agent") return false;
   if (Number(actor.agentDepth ?? 0) > 1) return true;
@@ -195,17 +195,15 @@ export function isNestedActor(actor) {
 }
 
 /** 新建会话按钮禁用态与 title 的唯一入口（票 #567 返工 F-1/AC-4：禁用时必带解释原因的
- *  title；renderSessions / app-wiring / reports.js 共用，不再各自散写）。 */
+ *  title；renderSessions / app-wiring / reports.js 共用，不再各自散写）。
+ *  票 #708：嵌套 Agent 也可建会话，只剩「未选中角色」一种禁用态。 */
 export function syncNewConversationButton() {
   const createButton = document.getElementById("new-conversation");
   const actor = actorFromSelection();
-  const nestedActor = isNestedActor(actor);
-  createButton.disabled = !actor || nestedActor;
+  createButton.disabled = !actor;
   createButton.title = !actor
     ? "请先选择助理或 Agent"
-    : nestedActor
-      ? "嵌套 Agent 不能直接新建会话，必须由它的上级派发"
-      : `为${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : ` Agent ${actor.actorName}`}新建独立会话`;
+    : `为${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : ` Agent ${actor.actorName}`}新建独立会话`;
 }
 
  // conversationId -> /api/context 的响应
@@ -240,7 +238,7 @@ export function renderSessions() {
     // #568：说明性长句收进帮助提示，平铺只留身份标注。
     if (nestedActor) {
       contextBar.appendChild(el("span", "muted", "嵌套 Agent"));
-      contextBar.appendChild(helpTip("只能由上级派发，不能直接建会话"));
+      contextBar.appendChild(helpTip("派发时只能由直属上级派发；也可在这里手动新建独立会话"));
     }
   }
   const conversations = actorConversationList(actor);
