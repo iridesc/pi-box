@@ -28,6 +28,7 @@ import { renderView } from "./js/views.js";
 import { t } from "./js/i18n.js";
 import "./js/add-source-panel.js"; // provider 表单接线（副作用导入，#515：#482 拆分漏接线）
 import "./js/app-wiring.js"; // 模块级交互接线（副作用导入）
+import "./js/ui-dialog.js"; // 统一反馈弹窗封装（副作用导入；票 #748：替换调用点在 #750/#751/#752）
 export { refresh, render, renderStatus } from "./js/render-pipeline.js";
 
 // pi-boxd 前端：项目/角色 → 会话 → 对话
