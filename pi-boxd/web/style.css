@@ -1224,6 +1224,11 @@ header h1.sse-reconnecting {
 .delete-warning { margin-bottom: 14px; padding: 10px; color: #ffb4ad; background: rgba(248, 81, 73, .1); border: 1px solid rgba(248, 81, 73, .45); border-radius: 5px; }
 .confirm-name-input { width: 100%; margin-top: 8px; background: #0d1117; border: 1px solid #30363d; border-radius: 4px; color: #c9d1d9; padding: 7px 10px; font-family: inherit; }
 
+/* ── 票 #748：统一 UI 反馈弹窗（uiAlert / uiConfirm / uiPrompt） ── */
+.ui-dialog-modal { width: 440px; max-width: min(94vw, 440px); }
+/* message 按原文渲染：保留 \n 换行与项目符号层次（AC-7），不用 innerHTML。 */
+.ui-dialog-message { white-space: pre-line; margin: 0; }
+
 /* ── 主题与密度切换 ── */
 body.theme-light { background: #f6f8fa; color: #1f2328; }
 body.density-compact .tree-item { padding-top: 3px; padding-bottom: 3px; font-size: 12px; }
