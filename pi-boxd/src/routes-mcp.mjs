@@ -3,6 +3,7 @@
 import { syncAllConfig } from "./harness.mjs";
 import { loadMcpConfig, loadMcpConfigCached, readBody, saveMcpConfig } from "./io.mjs";
 import { validatePublicMcpConfig } from "./mcp-bridge.mjs";
+import { withSelfRemovalMark } from "./mcp-self-default.mjs";
 
 export function mcpRoutes({harness, mcpBridge}) {
   return {
@@ -25,8 +26,11 @@ export function mcpRoutes({harness, mcpBridge}) {
           if (!all.mcpServers[name]) {
             res.writeHead(404); return res.end(JSON.stringify({ error: `不存在 MCP server "${name}"` }));
           }
+          // 票 #703 AC-2：删除的是 pi-box 自身的同义记录（同名或同 url，
+          // 可能用了别的名字）时落显式移除标记，下次启动不再强行加回。
+          const removed = all.mcpServers[name];
           delete all.mcpServers[name];
-          await saveMcpConfig(all);
+          await saveMcpConfig(withSelfRemovalMark(all, name, removed));
           await mcpBridge.reload();
           await syncAllConfig(harness);
           return res.end(JSON.stringify({ ok: true, deleted: name }));
