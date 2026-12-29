@@ -4,8 +4,8 @@
 //
 // 防重入：每种弹窗一个稳定 key 走 modal-guard；弹窗已开时重复调用被忽略
 // （uiAlert 立即 resolve、uiConfirm resolve false、uiPrompt resolve null，
-// 调用方无需等待）。任何关闭路径（✕ 类按钮 / 点遮罩 / Esc / 调用方触发）
-// 都 releaseModal(key)，关闭后可再次打开。
+// 调用方无需等待）。所有关闭路径（按钮 / 点遮罩 / Esc）都 releaseModal(key)，
+// 关闭后可再次打开。
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { el } from "./snapshot.js";
 
@@ -28,7 +28,7 @@ function openDialogShell(key, title) {
 
 /** 卸载弹窗并释放稳定 key（所有关闭路径共用的收尾）。 */
 function closeDialogShell(overlay, key, onKeydown) {
-  document.removeEventListener("keydown", onKeydown);
+  document.removeEventListener("keydown", onKeydown, true);
   overlay.remove();
   releaseModal(key);
 }
@@ -51,9 +51,12 @@ export function uiAlert({ message, title, okText } = {}) {
   modal.appendChild(actions);
 
   return new Promise((resolve) => {
+    // AC-6：监听必须注册在捕获阶段。底层系统设置抽屉的 Esc 监听
+    // （settings-tabs.js）在 document 冒泡阶段且更早注册；冒泡阶段监听
+    // 全部会被执行，stopPropagation 拦不住先注册的同类监听。捕获阶段
+    // stopPropagation 才能阻止冒泡阶段的抽屉监听，不连带关闭抽屉。
     const onKeydown = (event) => {
       if (event.key !== "Escape") return;
-      // AC-6：弹窗内 Esc 不冒泡，避免连带关闭底层系统设置抽屉。
       event.stopPropagation();
       close();
     };
@@ -65,7 +68,7 @@ export function uiAlert({ message, title, okText } = {}) {
     overlay.onclick = (event) => { if (event.target === overlay) close(); };
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
-    document.addEventListener("keydown", onKeydown);
+    document.addEventListener("keydown", onKeydown, true);
     ok.focus();
   });
 }
@@ -104,7 +107,7 @@ export function uiConfirm({ title, message, danger = false, confirmText, cancelT
     overlay.onclick = (event) => { if (event.target === overlay) close(false); };
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
-    document.addEventListener("keydown", onKeydown);
+    document.addEventListener("keydown", onKeydown, true);
     cancel.focus(); // AC-4：默认焦点在取消键，danger 时也不落在危险按钮上。
   });
 }
@@ -166,7 +169,7 @@ export function uiPrompt({ title, label, initialValue = "", placeholder, validat
     overlay.onclick = (event) => { if (event.target === overlay) close(null); };
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
-    document.addEventListener("keydown", onKeydown);
+    document.addEventListener("keydown", onKeydown, true);
     input.focus();
   });
 }

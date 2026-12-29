@@ -72,6 +72,13 @@ function createFakeDom() {
       if (i >= 0) list.splice(i, 1);
     }
     focus() { document.activeElement = this; }
+    // 监听器记录 { fn, capture }，dispatch 时按捕获/冒泡分相执行（见 fireDocumentKeydown）。
+    addEventListener(type, fn, capture = false) { (this._listeners[type] ||= []).push({ fn, capture }); }
+    removeEventListener(type, fn, capture = false) {
+      const list = this._listeners[type] || [];
+      const i = list.findIndex((e) => e.fn === fn && e.capture === capture);
+      if (i >= 0) list.splice(i, 1);
+    }
   }
   const document = {
     activeElement: null,
@@ -83,10 +90,10 @@ function createFakeDom() {
     },
     createTextNode(text) { const n = new FakeNode("text"); n._text = String(text ?? ""); return n; },
     body: new FakeNode("element"),
-    addEventListener(type, fn) { (this._listeners[type] ||= []).push(fn); },
-    removeEventListener(type, fn) {
+    addEventListener(type, fn, capture = false) { (this._listeners[type] ||= []).push({ fn, capture }); },
+    removeEventListener(type, fn, capture = false) {
       const list = this._listeners[type] || [];
-      const i = list.indexOf(fn);
+      const i = list.findIndex((e) => e.fn === fn && e.capture === capture);
       if (i >= 0) list.splice(i, 1);
     },
   };
@@ -124,17 +131,21 @@ function makeEvent(key) {
   };
 }
 
-/** 触发 document 级 keydown（模拟 Esc 落到弹窗监听器）。 */
+/** 触发 document 级 keydown，按 DOM 规范分相 dispatch：先捕获阶段（按注册顺序
+ * 全部执行，同节点同相位 stopPropagation 不中断），被 stopPropagation 后跳过冒泡阶段。 */
 function fireDocumentKeydown(rt, key) {
   const event = makeEvent(key);
-  for (const fn of (rt.document._listeners.keydown || []).slice()) fn(event);
+  const list = (rt.document._listeners.keydown || []).slice();
+  for (const e of list) { if (e.capture) e.fn(event); }
+  if (event.propagationStopped) return event;
+  for (const e of list) { if (!e.capture) e.fn(event); }
   return event;
 }
 
 /** 触发元素级 keydown（模拟输入框回车）。 */
 function fireElementKeydown(node, key) {
   const event = makeEvent(key);
-  for (const fn of (node._listeners.keydown || []).slice()) fn(event);
+  for (const e of (node._listeners.keydown || []).slice()) e.fn(event);
   return event;
 }
 
@@ -368,6 +379,23 @@ test("AC-6：非 Esc 按键不关闭弹窗、不吞事件", () => {
   assert.equal(event.propagationStopped, false, "非 Esc 不应 stopPropagation");
   assert.equal(overlayCount(rt), 1, "非 Esc 不关闭");
   p.then(() => {});
+});
+
+test("AC-6：同 document 先注册的抽屉冒泡监听，Esc 时被弹窗捕获监听拦住不执行", async () => {
+  const rt = makeRuntime();
+  // 建模 settings-tabs.js:65：页面加载即在 document 冒泡阶段注册的抽屉 Esc 监听。
+  let drawerClosed = false;
+  rt.document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") drawerClosed = true;
+  });
+  const p = rt.uiConfirm({ title: "t" });
+  fireDocumentKeydown(rt, "Escape");
+  await p;
+  assert.equal(drawerClosed, false, "弹窗捕获阶段 stopPropagation 后，冒泡阶段的抽屉监听不得执行");
+  assert.equal(overlayCount(rt), 0, "弹窗自身正常关闭");
+  // 弹窗未开时 Esc 不被吞，仍能到达抽屉。
+  fireDocumentKeydown(rt, "Escape");
+  assert.equal(drawerClosed, true, "无弹窗时 Esc 应正常关闭抽屉");
 });
 
 // ── AC-7：uiAlert 多行 message 原文渲染 ────────────────────────────────────
