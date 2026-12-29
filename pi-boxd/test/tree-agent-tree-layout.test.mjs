@@ -42,6 +42,7 @@ function sliceConstBlock(name) {
 // 浏览器边界（弹窗 / 选中 / 刷新）用计数桩替换。
 // 票 #558：状态点改吃会话树同源索引 —— 树索引函数用真实实现，
 // ensureConversationTree 的 fetch 边界用返回 false 的计数桩（不重绘）。
+// 票 #737：左栏图标改纯展示 span，iconButton 已删除，不再注入。
 const runtimeSource = `
   ${sliceConst("DEFAULT_ICONS")}
   ${sliceConst("FILE_TREE_INDENT")}
@@ -52,13 +53,12 @@ const runtimeSource = `
   ${sliceFunction(source, "appendTreeGuides")}
   ${sliceFunction(source, "actorStatusDotNode")}
   ${sliceFunction(source, "iconOf")}
-  ${sliceFunction(source, "iconButton")}
   ${sliceFunction(source, "flattenConversationTrees")}
   ${sliceFunction(source, "actorStatusFromTree")}
   ${sliceFunction(source, "renderTree")}
   const ensureConversationTree = async () => false;
   const conversationTreeIndex = () => null;
-  return { DEFAULT_ICONS, el, actorStatusDotNode, iconOf, iconButton, renderTree };
+  return { DEFAULT_ICONS, el, actorStatusDotNode, iconOf, renderTree };
 `;
 
 /** 最小假 DOM：只覆盖 renderTree 用到的元素形状（className / style /
@@ -225,6 +225,26 @@ test("票 #500 AC-1：助理行项目分支竖段 └ 收口，子树末行各�
     "sub 后面还有 leaf：通高");
   assert.deepEqual(guidesOf(agents[2]).map((g) => g.style.bottom), ["50%", "50%", "50%"],
     "leaf 是子树末行：各列竖段都在横线处收口（└）");
+});
+
+test("票 #737 AC-1：左栏项目行 / 助理行图标是纯展示 span，不带点击动作与「点击修改图标」 title", () => {
+  const { rows } = renderTreeOnce();
+  const project = rows.find((n) => n.className.includes("tree-project"));
+  const assistant = rows.find((n) => n.className.includes("tree-assistant"));
+  const projIcon = project.children.find((c) => c.className.includes("entity-icon"));
+  const asstIcon = assistant.children.find((c) => c.className.includes("entity-icon"));
+  assert.ok(projIcon && asstIcon, "两行都应仍渲染图标（展示不回归）");
+  for (const [name, icon] of [["项目行", projIcon], ["助理行", asstIcon]]) {
+    assert.equal(icon.tagName, "span", `${name}图标是 span，不再是 button`);
+    assert.equal(icon.onclick, undefined, `${name}图标不挂点击动作`);
+    assert.notEqual(icon.title, "点击修改图标", `${name}图标不再提示点击修改图标`);
+  }
+});
+
+test("票 #737 AC-6：tree.js 已删除 iconButton，左栏不再有「点击修改图标」文案", async () => {
+  const treeSrc = await readFile(join(WEB_DIR, "js", "tree.js"), "utf8");
+  assert.doesNotMatch(treeSrc, /iconButton/, "iconButton 已删除");
+  assert.doesNotMatch(treeSrc, /点击修改图标/, "左栏不再有「点击修改图标」文案");
 });
 
 test("AC-4：空态提示仍留 divider 下面", () => {

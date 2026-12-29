@@ -1,10 +1,12 @@
 // 票 #704：左栏项目树元项目标签只显示项目名本身（去掉「（元项目）」后缀）。
+// 票 #737：左栏图标改纯展示 span 后，元项目「固定」语义对齐为
+//        entity-icon-fixed class + title「元项目图标固定」（不再是 button）。
 //
 // 覆盖 AC：
 // - AC-1：元项目行的 .tree-label 文本恰好等于项目名（无「（元项目）」后缀）；
 // - AC-2：业务项目行标签仍是项目名本身，无回归；
 // - AC-3：元项目区分线索保留 —— tree-project-meta class 与固定图标
-//        （entity-icon-fixed / title「元项目图标固定」）照旧渲染；
+//        （span.entity-icon-fixed / title「元项目图标固定」）照旧渲染；
 // - AC-4：仓库内不再残留 `${proj}（元项目）` 这类 label 拼接（静态断言）。
 //
 // 沿用既有前端单测 seam（同 tree-agent-tree-layout.test.mjs 口径）：
@@ -45,11 +47,10 @@ const runtimeSource = `
   ${sliceFunction(source, "flattenConversationTrees")}
   ${sliceFunction(source, "actorStatusFromTree")}
   ${sliceFunction(source, "iconOf")}
-  ${sliceFunction(source, "iconButton")}
   ${sliceFunction(source, "renderTree")}
   const ensureConversationTree = async () => false;
   const conversationTreeIndex = () => null;
-  return { DEFAULT_ICONS, el, iconOf, iconButton, renderTree };
+  return { DEFAULT_ICONS, el, iconOf, renderTree };
 `;
 
 /** 最小假 DOM：只覆盖 renderTree 用到的元素形状。 */
@@ -135,11 +136,13 @@ test("AC-2：业务项目行标签仍是项目名本身（无回归）", () => {
   assert.equal(labelOf(businessRow), "proj-b");
 });
 
-test("AC-3：元项目区分线索保留 —— tree-project-meta class 与固定图标照旧", () => {
+test("AC-3：元项目区分线索保留 —— tree-project-meta class 与固定图标照旧（票 #737 起为纯展示 span）", () => {
   const rows = renderTreeOnce({ metaProject: "meta" });
   const metaRow = projectRows(rows).find((n) => n.className.includes("tree-project-meta"));
   const fixedIcon = metaRow.children.find((c) => c.className.includes("entity-icon"));
   assert.ok(fixedIcon, "元项目行应仍渲染图标");
+  assert.equal(fixedIcon.tagName, "span", "图标是纯展示 span，不再是可点击 button");
+  assert.equal(fixedIcon.onclick, undefined, "图标不再挂点击动作");
   assert.ok(fixedIcon.className.split(/\s+/).includes("entity-icon-fixed"), "元项目图标应保留 entity-icon-fixed");
   assert.equal(fixedIcon.title, "元项目图标固定");
 });

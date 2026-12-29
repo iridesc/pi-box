@@ -20,7 +20,7 @@ import { actorConvCacheKey, actorConversationList, bucketSessions, convSnapshotI
 import { agentsCache, el, state } from "./js/snapshot.js";
 import { refreshConversationDetail, startEventStream } from "./js/sse.js";
 import { steerQueueCache, syncSteerQueue } from "./js/steer-queue.js";
-import { actorIcon } from "./js/tree.js";
+import { actorIcon, iconOf, openIconPicker, saveEntityIcon } from "./js/tree.js";
 import { unreadConversations } from "./js/unread.js";
 import { toggleSwitch, setToggleSwitchChecked } from "./js/toggle-switch.js";
 import { renderView } from "./js/views.js";
@@ -698,6 +698,28 @@ export function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
   const nameRow = formRow("项目名称", nameInput);
   nameRow.firstChild.appendChild(helpTip("保存后会同时重命名工作区目录，并更新该项目所有会话的工作目录。"));
   parent.appendChild(nameRow);
+
+  // 票 #737 AC-2：改项目图标入口从左栏项目行搬进本表单（与 Agent 编辑器同款交互）。
+  // 元项目图标固定，不提供修改入口。
+  if (oldName !== state.metaProject) {
+    const iconPreview = el("span", "entity-icon", iconOf("project", oldName));
+    const iconRowControl = el("div", "agent-icon-row", "");
+    iconRowControl.appendChild(iconPreview);
+    const changeIcon = el("button", "btn-secondary", "修改图标…");
+    changeIcon.type = "button";
+    changeIcon.onclick = () => {
+      openIconPicker({
+        title: `项目图标 · ${oldName}`,
+        current: state?.projectIcons?.[oldName] ?? null,
+        onPick: async (icon) => {
+          await saveEntityIcon({ kind: "project", project: oldName, icon });
+          iconPreview.textContent = iconOf("project", oldName);
+        },
+      });
+    };
+    iconRowControl.appendChild(changeIcon);
+    parent.appendChild(formRow("图标", iconRowControl));
+  }
 
   const status = el("div", "form-status", "");
   const save = el("button", "btn-primary", "保存项目名称");

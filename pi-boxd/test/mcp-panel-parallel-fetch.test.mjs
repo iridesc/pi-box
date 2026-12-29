@@ -271,6 +271,11 @@ function buildEditorRuntime() {
     openMcpForm: () => {},
     // #433：说明文本改挂帮助气泡；本票只验 MCP 拉取去重，气泡行为由 help-tip.test.mjs 覆盖。
     helpTip: () => dom.makeNode("span"),
+    // 票 #737：助理编辑器基本信息区新增图标行（iconOf 预览 + 选择器入口）；
+    // 本票只验 MCP 取数，图标行为由 agent-icon-entry.test.mjs 覆盖，这里给同名桩。
+    iconOf: () => "🤖",
+    openIconPicker: () => {},
+    saveEntityIcon: async () => {},
     fetch: async (url, options) => {
       calls.push([url, options?.method ?? "GET", options?.body]);
       return { ok: true, status: 200, json: async () => responses(url) };

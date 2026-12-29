@@ -57,14 +57,13 @@ export function renderTree() {
       render();
     };
     row.appendChild(arrow);
-    const projIcon = iconButton(iconOf("project", proj), isMeta ? "元项目图标固定" : "点击修改图标", () => {
-      if (isMeta) return;
-      openIconPicker({
-        title: `项目图标 · ${proj}`,
-        current: state?.projectIcons?.[proj] ?? null,
-        onPick: (icon) => saveEntityIcon({ kind: "project", project: proj, icon }),
-      });
-    }, isMeta ? "entity-icon-fixed" : "entity-icon-project");
+    // 票 #737：左栏图标纯展示；改图标入口搬进项目设置弹窗（app.js buildProjectNameForm）。
+    // 元项目「固定」语义仍由 entity-icon-fixed class + title 表达。
+    const projIcon = el("span", "entity-icon", iconOf("project", proj));
+    if (isMeta) {
+      projIcon.classList.add("entity-icon-fixed");
+      projIcon.title = "元项目图标固定";
+    }
     row.appendChild(projIcon);
     // 票 #704：元项目行的标签只显示项目名本身（元项目身份由
     // tree-project-meta class 与固定图标区分），不再拼接元项目后缀。
@@ -150,13 +149,8 @@ export function renderTree() {
     // 票 #500 AC-1：助理是项目分支列（12px）的末行（下方 Agent 树画在
     // 28px 列、不画 12px 列），竖段在横线处 └ 收口，不再向下穿出成「卜」。
     appendTreeGuides(aNode, 1, null, null);
-    const asstIcon = iconButton(iconOf("assistant", proj), "点击修改图标", () => {
-      openIconPicker({
-        title: `助理图标 · ${proj}`,
-        current: state?.assistantByProject?.[proj]?.icon ?? null,
-        onPick: (icon) => saveEntityIcon({ kind: "assistant", project: proj, icon }),
-      });
-    }, "entity-icon-assistant");
+    // 票 #737：左栏图标纯展示；改图标入口搬进助理编辑弹窗（assistant-editor.js）。
+    const asstIcon = el("span", "entity-icon", iconOf("assistant", proj));
     aNode.appendChild(asstIcon);
     aNode.appendChild(el("span", "tree-label", assistantDisplayNameFor(proj)));
     // 票 #329：状态用行尾圆点表达（与会话行同一套三色），⚙ 回归纯配置入口。
@@ -429,16 +423,4 @@ export function actorIcon(project, actorType, actorName) {
   const found = list.find((agent) => (agent.path ?? agent.name) === actorName)
     ?? list.find((agent) => agent.name === actorName);
   return found?.icon || DEFAULT_ICONS.agent;
-}
-
-/** 可点击的图标元素：hover 显示可编辑提示。 */
-export function iconButton(text, title, onClick, className = "") {
-  const btn = el("button", `entity-icon ${className}`.trim(), text);
-  btn.type = "button";
-  btn.title = title;
-  btn.onclick = (event) => {
-    event.stopPropagation();
-    onClick();
-  };
-  return btn;
 }
