@@ -253,8 +253,17 @@ test("#568 AC-3/AC-5：app.js 说明性长句改挂 helpTip，原文本不再平
   assert.match(projectFormSrc, /headerTitle\.appendChild\(helpTip\("任务分三类：/);
   assert.doesNotMatch(projectFormSrc, /muted schedule-intro/);
   assert.doesNotMatch(styleSrc, /schedule-intro/);
-  // ⑥ 超长 token 说明 title（context-usage.js）→ 帮助提示。
-  assert.match(contextUsageSrc, /wrap\.appendChild\(helpTip\("token 取模型最近一次请求上报的实测值/);
+  // ⑥ 超长 token 说明：先入帮助提示（#568），票 #722 移入上下文详情弹窗内 muted 说明行。
+  const detailModalFn = contextUsageSrc.slice(contextUsageSrc.indexOf("function openContextDetailModal"));
+  const contextBarFn = contextUsageSrc.slice(
+    contextUsageSrc.indexOf("export function renderContextBar"),
+    contextUsageSrc.indexOf("function openContextDetailModal"),
+  );
+  assert.match(
+    detailModalFn,
+    /el\(\s*"p",\s*"muted context-detail-note",\s*"token 取模型最近一次请求上报的实测值；图片按 base64 体积单列（token 估算看不见字节）"/,
+  );
+  assert.doesNotMatch(contextBarFn, /token 取模型/);
   assert.doesNotMatch(contextUsageSrc, /text\.title = "token 取模型/);
 });
 

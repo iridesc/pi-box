@@ -1,6 +1,5 @@
 import { selected } from "../app.js";
 import { el } from "./snapshot.js";
-import { helpTip } from "./help-tip.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { refreshConversationDetail } from "./sse.js";
 import { renderView } from "./views.js";
@@ -101,7 +100,6 @@ export function renderContextBar(conv) {
   const text = el("span", `view-context-text clickable${busy ? " busy" : ""}`, parts.join(" · "));
   // 票 #710（AC-4）：点占比文本弹上下文详情弹窗（复用同一份 summary，不新拉接口）。
   text.onclick = () => openContextDetailModal(summary);
-  // #568：token 口径说明是静态长解释，不再塞超长 title，改挂帮助提示。
   if (summary.failure?.error) {
     text.classList.add("failed");
     text.textContent = `${parts.join(" · ")} · 上次压缩失败：${summary.failure.error}`;
@@ -110,7 +108,6 @@ export function renderContextBar(conv) {
   if (state.level === "danger") wrap.classList.add("danger");
   else if (state.level === "warn") wrap.classList.add("warn");
   wrap.appendChild(text);
-  wrap.appendChild(helpTip("token 取模型最近一次请求上报的实测值；图片按 base64 体积单列（token 估算看不见字节）"));
 
   const nearLimit = state.suggest;
   const compactBtn = el(
@@ -217,6 +214,15 @@ function openContextDetailModal(summary) {
     row.appendChild(el("span", "", value));
     modal.appendChild(row);
   }
+
+  // 票 #722（AC-2）：token 口径说明从上下文条帮助提示移入弹窗，底部 muted 一行。
+  modal.appendChild(
+    el(
+      "p",
+      "muted context-detail-note",
+      "token 取模型最近一次请求上报的实测值；图片按 base64 体积单列（token 估算看不见字节）",
+    ),
+  );
 
   const actions = el("div", "form-actions");
   const closeBtn = el("button", "btn-primary", "关闭");

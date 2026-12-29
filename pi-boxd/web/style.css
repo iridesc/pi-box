@@ -1229,6 +1229,8 @@ header h1.sse-reconnecting {
   width: 100%; min-width: 0; resize: vertical; font-family: ui-monospace, monospace;
 }
 .drawer-submodal .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+/* 票 #722（AC-2）：上下文详情弹窗底部 token 口径 muted 说明行。 */
+.context-detail-note { margin: 0; line-height: 1.5; }
 /* 票 #512：Skill 上传 drop 区拖拽悬停时高亮，提示可放文件。 */
 .skill-upload-drop.dragover { outline: 2px dashed #58a6ff; outline-offset: 4px; border-radius: 4px; }
 .project-delete-modal { width: 480px; }
