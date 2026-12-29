@@ -235,7 +235,7 @@ function makeRuntime({ conversations = [], selected = null, unread = new Set() }
     "document", "state", "selected", "unreadConversations",
     "actorFromSelection", "isNestedActor", "actorIcon",
     "formatDateTime", "sessionSourceLabel", "conversationDisplayTitle",
-    "agentStatusLabel", "conversationBusy", "renameConversation", "deleteConversation",
+    "agentStatusLabel", "conversationBusy", "startTitleInlineEdit", "deleteConversation",
     "setMobilePanel", "render", "Date",
     `
     const sessionItemNodes = new Map();

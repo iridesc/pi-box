@@ -1,6 +1,7 @@
 // 票 #710 引入会话信息弹窗与上下文详情弹窗；票 #725（AC-1）把两者合并为
 // 唯一的会话信息弹窗 openConversationInfoModal：信息块（名称/ID/项目/创建方式）
-// + 上下文块（上限/当前/占比/图片/消息条数）+ ✎ 重命名入口（AC-3）。
+// + 上下文块（上限/当前/占比/图片/消息条数）+ 重命名入口（AC-3）。
+// 票 #749：重命名改为弹窗名称行的就地行内编辑（Enter 提交 / Esc・blur 取消）。
 //
 // 沿用既有 seam（同 prompt-modal.test.mjs）：从拼接前端源码按函数名
 // 切出真实实现，配最小 DOM 垫片与可注入的假剪贴板/缓存/重命名；弹窗防重入
@@ -60,6 +61,18 @@ function createFakeDom() {
       return node;
     }
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    // 票 #749：行内编辑用 replaceWith 原位换入/换出输入框；
+    // focus/select 供 focusInlineRenameInput 的自动聚焦全选（no-op 即可）。
+    replaceWith(node) {
+      if (!this.parentNode) return;
+      const parent = this.parentNode;
+      const i = parent.childNodes.indexOf(this);
+      parent.childNodes[i] = node;
+      this.parentNode = null;
+      node.parentNode = parent;
+    }
+    focus() {}
+    select() {}
     setAttribute() {}
     addEventListener(type, fn) {
       if (!this._listeners.has(type)) this._listeners.set(type, []);
@@ -122,21 +135,22 @@ const SUMMARY = {
   compaction: null,
 };
 
-/** 搭弹窗运行时：缓存/拉取/重命名/快照查找全部可注入。
+/** 搭弹窗运行时：缓存/拉取/重命名提交/快照查找全部可注入。
  *  - summaries：初始 contextSummaryCache 内容（key 为会话 id 字符串）；
  *  - loadImpl：loadContextSummary 注入实现（默认解析为 null=失败，不触发重绘）；
- *  - snapshot：模拟 refresh() 刷新后的快照（findConversationById 查这里）。 */
-function makeRuntime({ summaries = new Map(), loadImpl, snapshot = new Map(), renameImpl } = {}) {
+ *  - snapshot：模拟 refresh() 刷新后的快照（findConversationById 查这里）；
+ *  - submitImpl：submitConversationRename 注入实现（票 #749 行内编辑提交路径）。 */
+function makeRuntime({ summaries = new Map(), loadImpl, snapshot = new Map(), submitImpl } = {}) {
   const { document } = createFakeDom();
   const clipboardWrites = [];
   const navigator = { clipboard: { writeText: async (text) => { clipboardWrites.push(String(text)); } } };
   const cache = new Map(summaries);
   const loadCalls = [];
-  const renameCalls = [];
-  const defaultRename = async (conv) => { renameCalls.push(conv.id); };
+  const submitCalls = [];
+  const defaultSubmit = async (conv, value) => { submitCalls.push([conv.id, value]); return { ok: true }; };
   const api = new Function(
     "document", "navigator", "claimModal", "releaseModal", "t",
-    "getContextSummary", "loadContextSummary", "renameConversation", "findConversationById",
+    "getContextSummary", "loadContextSummary", "submitConversationRename", "findConversationById",
     `
     ${sliceFunction(source, "el")}
     ${sliceFunction(source, "sessionSourceLabel")}
@@ -145,6 +159,8 @@ function makeRuntime({ summaries = new Map(), loadImpl, snapshot = new Map(), re
     ${sliceFunction(source, "formatTokens")}
     ${sliceFunction(source, "contextUsageState")}
     ${sliceFunction(source, "contextDetailRows")}
+    ${sliceFunction(source, "makeInlineRenameInput")}
+    ${sliceFunction(source, "focusInlineRenameInput")}
     ${sliceFunction(source, "openConversationInfoModal")}
     const conversationDisplayTitle = (conv) => conv.title ?? ("会话 #" + conv.id);
     return { openConversationInfoModal };
@@ -153,10 +169,10 @@ function makeRuntime({ summaries = new Map(), loadImpl, snapshot = new Map(), re
     document, navigator, claimModal, releaseModal, t,
     (id) => cache.get(String(id)),
     loadImpl ?? ((id) => { loadCalls.push(String(id)); return Promise.resolve(null); }),
-    renameImpl ?? defaultRename,
+    submitImpl ?? defaultSubmit,
     (id) => snapshot.get(String(id)) ?? null,
   );
-  return { ...api, document, clipboardWrites, cache, loadCalls, renameCalls };
+  return { ...api, document, clipboardWrites, cache, loadCalls, submitCalls };
 }
 
 test("#725 AC-1：单弹窗同时含会话信息块与上下文块（缓存命中直接用）", async () => {
@@ -225,15 +241,16 @@ test("#725 AC-2：拉取失败保持加载态，不循环重试", async () => {
   rt.document.body.childNodes[0].findByClass("btn-primary").onclick();
 });
 
-test("#725 AC-3：重命名入口在弹窗内，成功后从快照重取并重绘新名字", async () => {
+test("#749 AC-1/AC-2：弹窗重命名就地行内编辑，Enter 提交 trim 后的名字，成功后从快照重取并重绘", async () => {
   const conv = { id: 7, project: "p", source: "manual", title: "旧名字" };
   const snapshot = new Map(); // 初始无快照条目 → 首绘用传入的 conv
   const rt = makeRuntime({
     snapshot,
-    // 模拟真实 renameConversation：成功后 refresh() 已把新名字写进快照。
-    renameImpl: async (c) => {
-      rt.renameCalls.push(c.id);
-      snapshot.set("7", { id: 7, project: "p", source: "manual", title: "新名字" });
+    // 模拟真实提交：成功后 refresh() 已把新名字写进快照。
+    submitImpl: async (c, value) => {
+      rt.submitCalls.push([c.id, value]);
+      snapshot.set("7", { id: 7, project: "p", source: "manual", title: value });
+      return { ok: true };
     },
   });
   rt.openConversationInfoModal(conv);
@@ -241,12 +258,74 @@ test("#725 AC-3：重命名入口在弹窗内，成功后从快照重取并重�
   assert.ok(overlay.textContent.includes("旧名字"), "打开时展示原名字");
   const renameBtn = overlay.findByClass("conv-info-rename");
   assert.ok(renameBtn, "弹窗内应有重命名按钮");
-  await renameBtn.onclick();
-  assert.deepEqual(rt.renameCalls, [7], "应走既有 renameConversation");
+  renameBtn.onclick();
+  const input = overlay.findByClass("inline-rename-input");
+  assert.ok(input, "点重命名后名称应就地变为输入框");
+  assert.equal(input.value, "旧名字", "输入框预填当前名字");
+  input.value = "  新名字  ";
+  input.onkeydown({ key: "Enter", stopPropagation() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(rt.submitCalls, [[7, "新名字"]], "Enter 应提交 trim 后的名字");
   const text = overlay.textContent;
   assert.ok(text.includes("新名字"), "重命名后弹窗内容应反映新名字（按 refresh() 后的快照）");
   assert.ok(!text.includes("旧名字"), "旧名字不应残留");
   overlay.findByClass("btn-primary").onclick();
+});
+
+test("#749 AC-3/AC-4：弹窗行内编辑 Esc・blur 取消不发请求；空名就地提示；名称未变不发请求", async () => {
+  // Esc 取消
+  {
+    const rt = makeRuntime();
+    rt.openConversationInfoModal({ id: 1, project: "p", source: "manual", title: "原名" });
+    const overlay = rt.document.body.childNodes[0];
+    overlay.findByClass("conv-info-rename").onclick();
+    const input = overlay.findByClass("inline-rename-input");
+    input.value = "改成这个";
+    input.onkeydown({ key: "Escape", stopPropagation() {} });
+    assert.deepEqual(rt.submitCalls, [], "Esc 取消不应发请求");
+    assert.equal(overlay.findByClass("inline-rename-input"), null, "Esc 后应恢复名字文本");
+    assert.ok(overlay.textContent.includes("原名"), "应恢复原标题文本");
+    assert.ok(overlay.parentNode, "弹窗不应被 Esc 连带关闭");
+    overlay.findByClass("btn-primary").onclick();
+  }
+  // blur 取消
+  {
+    const rt = makeRuntime();
+    rt.openConversationInfoModal({ id: 2, project: "p", source: "manual", title: "原名" });
+    const overlay = rt.document.body.childNodes[0];
+    overlay.findByClass("conv-info-rename").onclick();
+    const input = overlay.findByClass("inline-rename-input");
+    input.onblur();
+    assert.deepEqual(rt.submitCalls, [], "blur 取消不应发请求");
+    assert.equal(overlay.findByClass("inline-rename-input"), null, "blur 后应恢复名字文本");
+    overlay.findByClass("btn-primary").onclick();
+  }
+  // 空名：就地提示、不发请求、输入框保持可编辑
+  {
+    const rt = makeRuntime();
+    rt.openConversationInfoModal({ id: 3, project: "p", source: "manual", title: "原名" });
+    const overlay = rt.document.body.childNodes[0];
+    overlay.findByClass("conv-info-rename").onclick();
+    const input = overlay.findByClass("inline-rename-input");
+    input.value = "   ";
+    input.onkeydown({ key: "Enter", stopPropagation() {} });
+    assert.deepEqual(rt.submitCalls, [], "空名不应发请求");
+    assert.ok(overlay.textContent.includes("名称不能为空"), "空名应就地提示");
+    assert.ok(overlay.findByClass("inline-rename-input"), "输入框应保持可编辑");
+    overlay.findByClass("btn-primary").onclick();
+  }
+  // 名称未变：不发请求
+  {
+    const rt = makeRuntime();
+    rt.openConversationInfoModal({ id: 4, project: "p", source: "manual", title: "原名" });
+    const overlay = rt.document.body.childNodes[0];
+    overlay.findByClass("conv-info-rename").onclick();
+    const input = overlay.findByClass("inline-rename-input");
+    input.onkeydown({ key: "Enter", stopPropagation() {} });
+    assert.deepEqual(rt.submitCalls, [], "名称未变不应发请求");
+    assert.equal(overlay.findByClass("inline-rename-input"), null, "未变提交应退出编辑");
+    overlay.findByClass("btn-primary").onclick();
+  }
 });
 
 test("#725 AC-7（沿 #710）：创建方式复用 sessionSourceLabel —— subagent 文案原样", () => {

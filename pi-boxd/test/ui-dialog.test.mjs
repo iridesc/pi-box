@@ -7,6 +7,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
 import { claimModal, releaseModal, isModalActive } from "../web/js/modal-guard.js";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，统一切到 zh locale。
+setLocale("zh");
 
 const source = await loadFrontendSource();
 
@@ -104,7 +108,7 @@ function createFakeDom() {
 function makeRuntime() {
   const { document } = createFakeDom();
   const runtime = new Function(
-    "document", "claimModal", "releaseModal",
+    "document", "claimModal", "releaseModal", "t",
     `
     ${sliceConst("UI_ALERT_KEY")}
     ${sliceConst("UI_CONFIRM_KEY")}
@@ -117,7 +121,7 @@ function makeRuntime() {
     ${sliceFn("uiPrompt")}
     return { uiAlert, uiConfirm, uiPrompt };
     `,
-  )(document, claimModal, releaseModal);
+  )(document, claimModal, releaseModal, t);
   return { ...runtime, document };
 }
 

@@ -221,7 +221,8 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
       return confirmResult;
     },
     alert: (msg) => calls.alert.push(msg),
-    renameConversation: () => {},
+    // 票 #749：✎ 改为行内编辑入口（本测试只关心 🗑，行内编辑用 no-op 桩）。
+    startTitleInlineEdit: () => {},
     setMobilePanel: (p) => calls.setMobilePanel.push(p),
     render: () => {},
     refresh: async () => { calls.refresh += 1; },

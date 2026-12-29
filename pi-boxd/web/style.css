@@ -1428,6 +1428,10 @@ body.mode-files #new-conversation { display: none; }
   border: 1px solid #58a6ff; border-radius: 3px; background: #0d1117; color: #e6edf3;
   font: inherit; font-size: 12px; outline: none;
 }
+/* 票 #749：行内重命名（会话 / MCP token）—— 外观复用 .file-inline-input，
+   变体类只补两处确有差异的尺寸；就地错误提示位（空文本不占视觉）。 */
+.form-row .inline-rename-input { height: auto; padding: 6px 10px; font-size: 13px; }
+.inline-rename-error { color: #f85149; font-size: 11px; white-space: nowrap; }
 .file-row-mkdir .file-name { flex: 1; }
 .file-row-root .file-icon { color: #6e7681; }
 

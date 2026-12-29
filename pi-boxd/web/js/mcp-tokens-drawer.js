@@ -1,4 +1,5 @@
 import { claimModal, releaseModal } from "./modal-guard.js";
+import { focusInlineRenameInput, makeInlineRenameInput } from "./inline-rename.js";
 import { el } from "./snapshot.js";
 import { t } from "./i18n.js";
 
@@ -41,12 +42,18 @@ export async function renderDrawerMcpTokens(panel) {
       const row = el("div", "drawer-row");
       const main = el("div", "drawer-row-main");
       const title = el("div", "drawer-row-title");
-      title.textContent = token.name;
+      // 票 #749：名称单独成 span，重命名时就地换成行内输入框。
+      const nameSpan = el("span", "drawer-row-name");
+      nameSpan.textContent = token.name;
+      title.appendChild(nameSpan);
       title.appendChild(el("span", token.enabled ? "tag tag-ok" : "tag tag-warn", token.enabled ? t("mcptokens.enabled") : t("common.disabled")));
       main.appendChild(title);
       const desc = el("div", "muted drawer-row-desc");
       desc.textContent = t("mcptokens.createdCreatedatLastUsedLastusedat", { createdAt: formatTime(token.createdAt), lastUsedAt: formatTime(token.lastUsedAt) });
       main.appendChild(desc);
+      // 票 #749（AC-6）：行内重命名的就地错误提示位（常驻，空文本不占视觉）。
+      const rowError = el("span", "inline-rename-error", "");
+      main.appendChild(rowError);
       row.appendChild(main);
       const acts = el("div", "drawer-row-actions");
       const toggle = el("button", "btn-secondary", token.enabled ? t("mcptokens.disable") : t("mcptokens.enable"));
@@ -61,14 +68,11 @@ export async function renderDrawerMcpTokens(panel) {
       acts.appendChild(toggle);
       const rename = el("button", "tree-settings", "✎");
       rename.title = t("mcptokens.renameNameOnlyTheTokenItself");
-      rename.onclick = async () => {
-        const name = prompt(t("mcptokens.newName"), token.name);
-        if (name === null) return;
-        await fetch("/api/mcp-tokens", {
-          method: "PATCH", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: token.id, name }),
-        });
-        await render();
+      let renaming = false;
+      rename.onclick = () => {
+        if (renaming) return;
+        renaming = true;
+        startTokenRename(token, nameSpan, rowError, () => { renaming = false; }, render);
       };
       acts.appendChild(rename);
       const del = el("button", "tree-settings drawer-danger", "🗑");
@@ -84,6 +88,46 @@ export async function renderDrawerMcpTokens(panel) {
     }
   };
   await render();
+}
+
+/** 票 #749（AC-6）：token 名称就地行内编辑 —— 名称 span 原地换成输入框，
+ *  Enter 提交 PATCH /api/mcp-tokens（body { id, name } 不变）；Esc・blur 取消；
+ *  空名就地提示不发请求；名称未变不发请求；失败就地提示服务端文案。 */
+function startTokenRename(token, nameSpan, errorSlot, onSettled, onRenamed) {
+  const current = token.name;
+  const input = makeInlineRenameInput({
+    value: current,
+    placeholder: t("mcptokens.newName"),
+    onEmpty: () => {
+      errorSlot.textContent = t("common.nameCannotBeEmpty");
+      input.focus();
+    },
+    onCancel: () => finish(""),
+    onCommit: async (name) => {
+      // 名称未变不发请求。
+      if (name === current) { finish(""); return; }
+      try {
+        const response = await fetch("/api/mcp-tokens", {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: token.id, name }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) { finish(data.error || t("common.renameFailed")); return; }
+        finish("");
+        await onRenamed();
+      } catch (error) {
+        // 网络异常也归一为就地提示，不留未处理 rejection。
+        finish(error?.message ?? String(error));
+      }
+    },
+  });
+  const finish = (errorMessage) => {
+    input.replaceWith(nameSpan);
+    errorSlot.textContent = errorMessage;
+    onSettled();
+  };
+  nameSpan.replaceWith(input);
+  focusInlineRenameInput(input);
 }
 
 /** 创建弹窗（AC-3）：输入名称 → POST → 明文只展示一次（带复制按钮），关闭即不可再见。 */

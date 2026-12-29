@@ -1,7 +1,8 @@
 import { composerCache, conversationDisplayTitle, detailRefreshState, getComposer, selected } from "../app.js";
 import { contextDetailRows, getContextSummary, loadContextSummary, renderContextBar } from "./context-usage.js";
-import { conversationBusy, renameConversation } from "./conversation-actions.js";
+import { conversationBusy, submitConversationRename } from "./conversation-actions.js";
 import { conversationDetailCache, conversationRenderCache, loadConversationDetail, renderConversationBody, stickProcessLists, updateStreamingTokenRate } from "./conversation-body.js";
+import { focusInlineRenameInput, makeInlineRenameInput } from "./inline-rename.js";
 import { renderProjectForm } from "./project-form.js";
 import { createPromptViewButton } from "./prompt-modal.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
@@ -186,8 +187,8 @@ function renderConversation(view) {
  *  上下文块：最大 / 当前大小 / 占比 / 图片 / 消息条数（contextDetailRows，measured 优先回落 estimated）。
  *  上下文数据（AC-2）：缓存已有直接用（不新拉）；未缓存显示加载态并触发 loadContextSummary，
  *  到达后重绘弹窗内容（不阻塞打开）。
- *  重命名（AC-3）：走既有 renameConversation（prompt + /api/conversation/rename），
- *  成功后 refresh() 刷新快照，再从快照重取会话重绘。
+ *  重命名（AC-3）：票 #749 就地行内编辑 —— 弹窗「重命名」把名称行的值原地换成
+ *  输入框（Enter 提交 / Esc・blur 取消），成功后 refresh() 刷新快照，再从快照重取会话重绘。
  *  关闭（AC-4）：关闭按钮 / 点遮罩 / Esc；claim/release 幂等（原两个弹窗 key 合成这一个）。 */
 export function openConversationInfoModal(conv) {
   const key = `conv-info:${conv.id}`;
@@ -198,6 +199,8 @@ export function openConversationInfoModal(conv) {
   modal.setAttribute("aria-modal", "true");
   modal.tabIndex = -1;
   let open = true;
+  // 票 #749：名称行就地编辑中（防重入：编辑期间再点「重命名」忽略）。
+  let nameEditing = false;
 
   const onKeydown = (event) => {
     if (event.key !== "Escape") return;
@@ -221,7 +224,11 @@ export function openConversationInfoModal(conv) {
 
     const nameRow = el("div", "form-row");
     nameRow.appendChild(el("label", "", t("views.conversationName")));
-    nameRow.appendChild(el("span", "", conversationDisplayTitle(convNow)));
+    const nameValue = el("span", "conv-info-name", conversationDisplayTitle(convNow));
+    nameRow.appendChild(nameValue);
+    // 票 #749（AC-4/AC-5）：就地错误提示位（常驻，空文本不占视觉）。
+    const nameError = el("span", "inline-rename-error", "");
+    nameRow.appendChild(nameError);
 
     const idRow = el("div", "form-row");
     idRow.appendChild(el("label", "", t("views.conversationId")));
@@ -272,12 +279,38 @@ export function openConversationInfoModal(conv) {
     }
 
     const actions = el("div", "form-actions");
-    // 票 #725（AC-3）：重命名入口从会话视图头移入弹窗，走既有重命名路径。
+    // 票 #725（AC-3）：重命名入口从会话视图头移入弹窗；票 #749：改为名称行就地行内编辑。
     const renameBtn = el("button", "btn-secondary conv-info-rename", t("views.rename"));
     renameBtn.type = "button";
-    renameBtn.onclick = async () => {
-      await renameConversation(convNow);
-      render();
+    renameBtn.onclick = () => {
+      if (nameEditing || !open) return;
+      nameEditing = true;
+      const current = conversationDisplayTitle(convNow);
+      const input = makeInlineRenameInput({
+        value: current,
+        placeholder: t("views.conversationName"),
+        onEmpty: () => {
+          nameError.textContent = t("common.nameCannotBeEmpty");
+          input.focus();
+        },
+        onCancel: () => finishEdit(""),
+        onCommit: (value) => {
+          // 名称未变不发请求（AC-2）。
+          if (value === current) { finishEdit(""); return; }
+          submitConversationRename(convNow, value).then((result) => {
+            if (result.ok) { nameEditing = false; render(); return; }
+            finishEdit(result.error);
+          });
+        },
+      });
+      const finishEdit = (errorMessage) => {
+        if (!nameEditing) return;
+        nameEditing = false;
+        input.replaceWith(nameValue);
+        nameError.textContent = errorMessage;
+      };
+      nameValue.replaceWith(input);
+      focusInlineRenameInput(input);
     };
     const closeBtn = el("button", "btn-primary", t("common.close"));
     closeBtn.type = "button";

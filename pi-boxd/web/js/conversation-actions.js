@@ -14,30 +14,25 @@ export function conversationBusy(conversation) {
   return ["running", "waiting-tool", "queued", "stuck"].includes(conversation?.status);
 }
 
-/** 重命名会话：只改显示名。 */
-export async function renameConversation(conversation) {
-  const current = conversationDisplayTitle(conversation);
-  const title = prompt(t("conv.conversationName"), current);
-  if (title === null) return;
-  const value = title.trim();
-  if (!value) {
-    alert(t("common.nameCannotBeEmpty"));
-    return;
+/** 提交会话重命名（票 #749：prompt 已退役，由行内编辑入口调用）。
+ *  契约：value 已 trim() 且非空；调用方保证 value !== 当前显示名（相同不发请求）。
+ *  返回 { ok: true }（成功，快照已刷新）或 { ok: false, error }（供就地提示，不弹窗）。 */
+export async function submitConversationRename(conversation, value) {
+  try {
+    const response = await fetch("/api/conversation/rename", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: conversation.id, title: value }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) return { ok: false, error: data.error || t("common.renameFailedHttpStatus", { status: response.status }) };
+    // 票 #167：重命名后的会话可能落在快照瘦身窗口之外，历史缓存里是旧标题，作废重拉。
+    convHistoryCache.clear();
+    await refresh();
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error?.message ?? String(error) };
   }
-  if (value === current) return;
-  const response = await fetch("/api/conversation/rename", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversationId: conversation.id, title: value }),
-  });
-  const data = await response.json();
-  if (!response.ok) {
-    alert(data.error || t("common.renameFailed"));
-    return;
-  }
-  // 票 #167：重命名后的会话可能落在快照瘦身窗口之外，历史缓存里是旧标题，作废重拉。
-  convHistoryCache.clear();
-  await refresh();
 }
 
 // 正在删除中的会话 id（请求在途期间禁用 🗑，避免重复点击，票 #123 AC-3）。

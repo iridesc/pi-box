@@ -1,6 +1,7 @@
 import { conversationDisplayTitle, selectConversation, selected } from "../app.js";
-import { conversationBusy, deleteConversation, deletingConversations, renameConversation } from "./conversation-actions.js";
+import { conversationBusy, deleteConversation, deletingConversations, submitConversationRename } from "./conversation-actions.js";
 import { conversationTreeIndex, treeConversationStatus } from "./conversation-tree.js";
+import { focusInlineRenameInput, makeInlineRenameInput } from "./inline-rename.js";
 import { el, isActiveConversationStatus, state } from "./snapshot.js";
 import { conversationStatusDotPresentation, unreadConversations } from "./unread.js";
 import { formatDateTime } from "./views.js";
@@ -247,16 +248,19 @@ function createSessionItemNode(conversation) {
   const deleteBtn = el("button", "session-delete", "🗑");
   deleteBtn.type = "button";
   deleteBtn.title = t("sessions.deleteConversation");
+  // 票 #749：行内重命名的就地错误提示位（常驻行内，空文本不占视觉）。
+  const titleError = el("span", "inline-rename-error", "");
   titleDiv.appendChild(titleText);
   titleDiv.appendChild(renameBtn);
   titleDiv.appendChild(deleteBtn);
+  titleDiv.appendChild(titleError);
   item.appendChild(titleDiv);
   const meta = el("div", "session-meta");
   item.appendChild(meta);
-  const entry = { node: item, dot: null, titleDiv, titleText, meta, conv: conversation, deleteBtn };
+  const entry = { node: item, dot: null, titleDiv, titleText, titleError, meta, conv: conversation, deleteBtn };
   renameBtn.onclick = (ev) => {
     ev.stopPropagation();
-    renameConversation(entry.conv);
+    startTitleInlineEdit(entry);
   };
   deleteBtn.onclick = (ev) => {
     ev.stopPropagation();
@@ -267,6 +271,42 @@ function createSessionItemNode(conversation) {
     selectConversation(entry.conv.project, entry.conv);
   };
   return entry;
+}
+
+/** 票 #749：✎ 就地行内编辑 —— `.session-title-text` 原地换成输入框，
+ *  Enter 提交 / Esc・blur 取消；空名与失败都就地提示（错误 span 常驻行内，
+ *  空文本时不占视觉），成功后 refresh() 重绘新标题。 */
+function startTitleInlineEdit(entry) {
+  if (entry.editing) return;
+  entry.editing = true;
+  const current = conversationDisplayTitle(entry.conv);
+  const error = entry.titleError;
+  error.textContent = ""; // 清掉上一次失败的遗留提示
+  const input = makeInlineRenameInput({
+    value: current,
+    placeholder: t("views.conversationName"),
+    onEmpty: () => {
+      error.textContent = t("common.nameCannotBeEmpty");
+      input.focus();
+    },
+    onCancel: () => finishEdit(""),
+    onCommit: (value) => {
+      // 名称未变不发请求（AC-2）。
+      if (value === current) { finishEdit(""); return; }
+      submitConversationRename(entry.conv, value).then((result) => {
+        finishEdit(result.ok ? "" : result.error);
+      });
+    },
+  });
+  function finishEdit(errorMessage) {
+    if (!entry.editing) return;
+    entry.editing = false;
+    // titleText 文本由 patchSessionItemNode 随快照保持同步，这里只换回节点。
+    input.replaceWith(entry.titleText);
+    error.textContent = errorMessage;
+  }
+  entry.titleText.replaceWith(input);
+  focusInlineRenameInput(input);
 }
 
 /** 只更新变化的字段：状态点形态、标题、meta 文本、选中态。

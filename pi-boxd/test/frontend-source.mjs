@@ -27,6 +27,7 @@ export const FRONTEND_SCRIPT_FILES = [
   "js/i18n.js",
   "js/strings.en.js",
   "js/strings.zh.js",
+  "js/inline-rename.js",
   "js/settings.js",
   "js/sse.js",
   "js/active-sessions.js",
