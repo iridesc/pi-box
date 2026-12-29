@@ -4,6 +4,7 @@ import { refresh } from "./render-pipeline.js";
 import { reloadModelSettings, sourceFormPayload } from "./settings.js";
 import { selectField } from "./select-field.js";
 import { el } from "./snapshot.js";
+import { uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
@@ -178,7 +179,7 @@ document.getElementById("source-delete").onclick = async () => {
   const id = cfgCurrentSource;
   if (!id) return;
   const source = sourceById(id);
-  if (!confirm(t("addsource.deleteProviderNameAgentsReferencingIt", { name: sourceDisplayName(source) }))) return;
+  if (!(await uiConfirm({ message: t("addsource.deleteProviderNameAgentsReferencingIt", { name: sourceDisplayName(source) }), danger: true }))) return;
   const r = await fetch("/api/settings/delete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

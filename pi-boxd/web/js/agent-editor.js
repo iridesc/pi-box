@@ -7,6 +7,7 @@ import { appendMcpPicker } from "./mcp-picker.js";
 import { appendModelUnavailableSlot } from "./model-cooldown.js";
 import { appendThinkingLevelSection } from "./model-source-form.js";
 import { toggleSwitch } from "./toggle-switch.js";
+import { uiConfirm } from "./ui-dialog.js";
 import { refresh, render } from "./render-pipeline.js";
 import { selectField } from "./select-field.js";
 import { openSectionedModal } from "./sectioned-modal.js";
@@ -216,8 +217,9 @@ export async function deleteAgentWithSubtreeConfirm({ project, name, path = null
   if (!first.response.ok) return { error: first.data.error || t("common.deleteFailed") };
   if (first.data.needsConfirm) {
     const affected = first.data.affected ?? [];
+    // 票 #750 AC-5：受影响 Agent 清单逐行展示（pre-line 保留 \n 换行）。
     const lines = affected.map((item) => `- ${item.path}`).join("\n");
-    if (!confirm(t("agent.deletingNameAlsoDeletesTheseCount", { name: path ?? name, count: affected.length, lines: lines }))) {
+    if (!(await uiConfirm({ message: t("agent.deletingNameAlsoDeletesTheseCount", { name: path ?? name, count: affected.length, lines: lines }), danger: true }))) {
       return { cancelled: true };
     }
     const second = await post(true);

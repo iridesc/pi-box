@@ -3,6 +3,7 @@ import { t } from "./i18n.js";
 import { el } from "./snapshot.js";
 import { refreshConversationDetail } from "./sse.js";
 import { openConversationInfoModal, renderView } from "./views.js";
+import { uiConfirm } from "./ui-dialog.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -128,7 +129,8 @@ export function renderContextBar(conv) {
     : compactHint;
   compactBtn.onclick = async () => {
     // 票 #733 AC-4：整段确认文案是单个字典条目（插值），不用拼接拼句子。
-    const ok = confirm(t("context.compactConfirm"));
+    // 票 #750：压缩非删除类操作（原始记录保留），不用 danger。
+    const ok = await uiConfirm({ message: t("context.compactConfirm") });
     if (!ok) return;
     compactBtn.disabled = true;
     compactBtn.textContent = t("context.submitted");

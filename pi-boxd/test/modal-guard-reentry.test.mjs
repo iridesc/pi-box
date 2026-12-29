@@ -160,7 +160,7 @@ function makeReportsRuntime({ respond, confirmOk = true }) {
   const { document } = createFakeDom();
   const calls = { render: 0, invalidate: 0, alerts: [] };
   const runtime = new Function(
-    "document", "fetch", "confirm", "alert", "render",
+    "document", "fetch", "uiConfirm", "alert", "render",
     "invalidateReportCaches", "expandedReportGroups", "claimModal", "releaseModal",
     `
     ${sliceFn("el")}
@@ -168,7 +168,7 @@ function makeReportsRuntime({ respond, confirmOk = true }) {
     return { openReportGroupEditor };
     `,
   )(
-    document, respond, () => confirmOk, (message) => calls.alerts.push(String(message)),
+    document, respond, async () => confirmOk, (message) => calls.alerts.push(String(message)),
     () => { calls.render += 1; }, () => { calls.invalidate += 1; }, new Set(),
     claimModal, releaseModal,
   );
@@ -352,6 +352,8 @@ test("AC-3：删除报告组按钮在途 disable + 文案变化；成功关窗�
   const removeBtn = findByText(rt.document.body, "删除报告组")[0];
   assert.ok(removeBtn, "编辑态应有「删除报告组」按钮");
   const pending = removeBtn.onclick();
+  // 票 #750：删除前先过 uiConfirm 异步弹窗，确认后的 disable/fetch 落在微任务之后。
+  await new Promise((r) => setImmediate(r));
   assert.equal(removeBtn.disabled, true, "在途期间按钮 disable");
   assert.equal(removeBtn.textContent, "删除中…", "在途期间文案变化");
   resolveDel();

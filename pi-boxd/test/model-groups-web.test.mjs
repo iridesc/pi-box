@@ -212,7 +212,8 @@ function setupDrawer({ settings = SETTINGS, state = { modelCooldown: [] }, promp
     document: dom,
     console,
     alert: (message) => alerts.push(String(message)),
-    confirm: () => confirmOk,
+    // 票 #750 AC-7：自建确认弹窗替换原生 confirm，注入 uiConfirm 异步 stub。
+    uiConfirm: async () => confirmOk,
     prompt: () => (promptQueue.length ? promptQueue.shift() : null),
     active: null,
     popSeq: 0,
@@ -322,6 +323,8 @@ test("AC-1：改名 / 删除组 / 添加成员都走整份 modelGroups 保存", 
     const panel = context.document.getElementById("tab-model-groups");
     await context.renderDrawerModelGroups(panel);
     findByClass(allByClass(panel, "model-group-card")[1], "model-group-delete").click();
+    // 票 #750：删除前先过 uiConfirm 异步弹窗，放行一轮再断言。
+    await new Promise((r) => setImmediate(r));
     assert.deepEqual(posts[0].modelGroups.map((g) => g.id), ["main"], "删除组提交");
   }
   {

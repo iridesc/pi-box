@@ -5,6 +5,7 @@ import { el, schedulesCache, state } from "./snapshot.js";
 import { selectField, setSelectOptions } from "./select-field.js";
 import { helpTip } from "./help-tip.js";
 import { toggleSwitch, setToggleSwitchChecked, setToggleSwitchLabel, toggleSwitchChecked } from "./toggle-switch.js";
+import { uiConfirm } from "./ui-dialog.js";
 import { formatDateTime } from "./views.js";
 import { t } from "./i18n.js";
 
@@ -498,7 +499,7 @@ export function openScheduleEditor(project, existing = null) {
   if (existing) {
     const remove = el("button", "btn-danger", t("common.delete"));
     remove.onclick = async () => {
-      if (!confirm(t("sched.deleteScheduleName", { name: existing.name }))) return;
+      if (!(await uiConfirm({ message: t("sched.deleteScheduleName", { name: existing.name }), danger: true }))) return;
       const response = await fetch("/api/schedules/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project, id: existing.id }) });
       if (!response.ok) return status.textContent = `❌ ${(await response.json()).error}`;
       dismiss();

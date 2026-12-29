@@ -5,6 +5,7 @@ import { refresh } from "./render-pipeline.js";
 import { convHistoryCache, dropConversationFromHistoryCaches } from "./session-list.js";
 import { steerQueueCache, steerRendered } from "./steer-queue.js";
 import { previousConvStatus, saveUnread, unreadConversations } from "./unread.js";
+import { uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
@@ -50,7 +51,8 @@ export async function deleteConversation(conversation, button) {
   const id = String(conversation.id);
   if (deletingConversations.has(id)) return;
   // 票 #733 AC-4：整段确认文案是单个字典条目（插值），不用拼接拼句子。
-  const ok = confirm(t("conv.deleteConfirm", { title: conversationDisplayTitle(conversation) }));
+  // 票 #750：自建确认弹窗替换原生二次确认（删除类 → danger）。
+  const ok = await uiConfirm({ message: t("conv.deleteConfirm", { title: conversationDisplayTitle(conversation) }), danger: true });
   if (!ok) return;
   deletingConversations.add(id);
   if (button) button.disabled = true;

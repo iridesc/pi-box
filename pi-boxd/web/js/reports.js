@@ -5,6 +5,7 @@ import { markdownBlock } from "./conversation-body.js";
 import { appendTreeGuides, treeRowPadding } from "./files.js";
 import { el, state } from "./snapshot.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
+import { uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 // 展开左栏内联树时的互斥回调（票 #444 返工 F-5）：与 files.js 同形，注册方在 tree.js。
@@ -607,7 +608,8 @@ export function bootReportView(route) {
         ? report.items.map((item) => t("reports.kindCountEGSample", { kind: item.kind, count: item.count, sample: item.sample })).join("\n")
         : t("reports.noInternalIpsCredentialsOrPrivate");
       // 票 #733 AC-4：整段确认文案是单个字典条目（插值），不用拼接拼句子。
-      const ok = confirm(t("reports.makeGroupPublicConfirm", { name: group.name, lines: lines }));
+      // 票 #750 AC-5：扫描结果逐行展示（pre-line），转公开属危险操作（danger）。
+      const ok = await uiConfirm({ message: t("reports.makeGroupPublicConfirm", { name: group.name, lines: lines }), danger: true });
       if (!ok) return;
     }
     try {
@@ -826,7 +828,8 @@ function openReportGroupEditor({ project, group = null }) {
           ? scan.items.map((item) => t("reports.kindCountEGSample", { kind: item.kind, count: item.count, sample: item.sample })).join("\n")
           : t("reports.noInternalIpsCredentialsOrPrivate");
         // 票 #733 AC-4：整段确认文案是单个字典条目（插值），不用拼接拼句子。
-        const ok = confirm(t("reports.makePublicConfirm", { name: group.name, lines: lines }));
+        // 票 #750 AC-5：扫描结果逐行展示（pre-line），转公开属危险操作（danger）。
+        const ok = await uiConfirm({ message: t("reports.makePublicConfirm", { name: group.name, lines: lines }), danger: true });
         if (!ok) {
           status.textContent = "";
           return;
@@ -930,7 +933,7 @@ function openReportGroupEditor({ project, group = null }) {
     const remove = el("button", "btn-secondary report-danger", t("reports.deleteReportGroup"));
     remove.type = "button";
     remove.onclick = async () => {
-      const ok = confirm(t("reports.deleteReportGroupNameAndAll", { name: group.name, count: group.reportCount }));
+      const ok = await uiConfirm({ message: t("reports.deleteReportGroupNameAndAll", { name: group.name, count: group.reportCount }), danger: true });
       if (!ok) return;
       // 票 #473（AC-3）：删除请求在途期间 disable + 文案变化。
       remove.disabled = true;
