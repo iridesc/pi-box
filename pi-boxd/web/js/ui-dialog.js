@@ -8,6 +8,7 @@
 // 关闭后可再次打开。
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 /** 每种弹窗的稳定 key（同一时刻同种弹窗最多一个）。 */
 const UI_ALERT_KEY = "ui-dialog:alert";
@@ -45,7 +46,7 @@ export function uiAlert({ message, title, okText } = {}) {
 
   modal.appendChild(el("div", "ui-dialog-message", String(message ?? "")));
   const actions = el("div", "form-actions");
-  const ok = el("button", "btn-primary", okText || "知道了");
+  const ok = el("button", "btn-primary", okText || t("common.understood"));
   ok.type = "button";
   actions.appendChild(ok);
   modal.appendChild(actions);
@@ -85,8 +86,8 @@ export function uiConfirm({ title, message, danger = false, confirmText, cancelT
 
   modal.appendChild(el("div", "ui-dialog-message", String(message ?? "")));
   const actions = el("div", "form-actions");
-  const cancel = el("button", "btn-secondary", cancelText || "取消");
-  const confirm = el("button", danger ? "btn-danger" : "btn-primary", confirmText || "确认");
+  const cancel = el("button", "btn-secondary", cancelText || t("common.cancel"));
+  const confirm = el("button", danger ? "btn-danger" : "btn-primary", confirmText || t("common.confirm"));
   cancel.type = "button";
   confirm.type = "button";
   actions.append(cancel, confirm);
@@ -132,8 +133,8 @@ export function uiPrompt({ title, label, initialValue = "", placeholder, validat
 
   const status = el("div", "form-status", "");
   const actions = el("div", "form-actions");
-  const cancel = el("button", "btn-secondary", "取消");
-  const ok = el("button", "btn-primary", "确定");
+  const cancel = el("button", "btn-secondary", t("common.cancel"));
+  const ok = el("button", "btn-primary", t("common.ok"));
   cancel.type = "button";
   ok.type = "button";
   actions.append(cancel, ok);
