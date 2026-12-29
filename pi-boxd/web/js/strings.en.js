@@ -171,6 +171,17 @@ export const STRINGS_EN = {
   "backup.verify": "Verify",
   "backup.verifyingName": "Verifying {name}…",
   "backup.withSystemMaintenanceTimeReadOnly": "With system maintenance ({time}; read-only)",
+  // ── blobs（票 #765：Blob 审计页签）──
+  "blobs.colCreated": "Created at",
+  "blobs.colKind": "Kind",
+  "blobs.colName": "Name",
+  "blobs.colOwner": "Owner",
+  "blobs.colSize": "Size",
+  "blobs.empty": "The blob library is empty.",
+  "blobs.readFailedMessage": "Failed to load the blob list: {message}",
+  "blobs.title": "🗄 Blob audit",
+  "blobs.truncatedNotice": "Truncated — showing only the first {count} entries.",
+  "blobs.unattributed": "—",
   // ── body ──
   "body.agentReply": "Agent reply",
   "body.agentReply2": "Agent reply",

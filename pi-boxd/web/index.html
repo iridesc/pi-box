@@ -89,6 +89,8 @@
           <button class="drawer-nav-item" data-tab="mcp-tokens" type="button">🔑 MCP Token</button>
           <button class="drawer-nav-item" data-tab="maintenance" type="button">🧰 系统维护</button>
           <button class="drawer-nav-item" data-tab="system" type="button">⚙ 系统</button>
+          <!-- 票 #765 AC-1：Blob 审计页与既有 7 个页签平级。 -->
+          <button class="drawer-nav-item" data-tab="blobs" type="button">🗄️ Blob 审计</button>
           <!-- 票 #445：退出登录是整弹窗级操作，常驻导航底部（在 6 个 tab 之后）。
                刻意不带 drawer-nav-item class，避免被 tab 切换逻辑当成 tab 处理。 -->
           <button id="logout-btn" type="button" title="退出登录（清除会话并回到登录页）">退出登录</button>
@@ -173,6 +175,7 @@
           <div id="tab-mcp-tokens" class="drawer-tab hidden"></div>
           <div id="tab-maintenance" class="drawer-tab hidden"></div>
           <div id="tab-system" class="drawer-tab hidden"></div>
+          <div id="tab-blobs" class="drawer-tab hidden"></div>
         </section>
       </div>
     </div>

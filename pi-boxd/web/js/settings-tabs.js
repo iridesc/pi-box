@@ -2,6 +2,7 @@ import { renderDrawerMcpTokens } from "./mcp-tokens-drawer.js";
 import { closeActiveSessionsModal } from "./active-sessions.js";
 import { renderDrawerMcp } from "./mcp-drawer.js";
 import { renderDrawerModelGroups } from "./model-groups-drawer.js";
+import { renderDrawerBlobs } from "./blobs-drawer.js";
 import { reloadModelSettings, renderDrawerMaintenance } from "./settings.js";
 import { renderDrawerSkills } from "./skills-drawer.js";
 import { renderDrawerSystem } from "./system-drawer.js";
@@ -25,7 +26,7 @@ export async function switchSettingsTab(tab) {
   for (const btn of document.querySelectorAll(".drawer-nav-item")) {
     btn.classList.toggle("active", btn.dataset.tab === tab);
   }
-  for (const id of ["tab-models", "tab-model-groups", "tab-skills", "tab-mcp", "tab-mcp-tokens", "tab-maintenance", "tab-system"]) {
+  for (const id of ["tab-models", "tab-model-groups", "tab-skills", "tab-mcp", "tab-mcp-tokens", "tab-maintenance", "tab-system", "tab-blobs"]) {
     document.getElementById(id).classList.toggle("hidden", id !== `tab-${tab}`);
   }
   if (tab === "models") return;
@@ -34,6 +35,12 @@ export async function switchSettingsTab(tab) {
   // 都跟着服务端最新状态走），不进 settingsLoadedTabs 的一次性缓存。
   if (tab === "model-groups") {
     await renderDrawerModelGroups(panel);
+    return;
+  }
+  // 票 #765 AC-2：Blob 审计 Tab 每次切入都重拉 GET /api/blobs
+  // （与模型组同口径），不进 settingsLoadedTabs 的一次性缓存。
+  if (tab === "blobs") {
+    await renderDrawerBlobs(panel);
     return;
   }
   if (!settingsLoadedTabs.has(tab)) {
