@@ -1,4 +1,6 @@
 // 票 #330：agent 头像改图标入口从左栏搬进 agent 设置弹窗（openAgentEditor）。
+// 票 #713：头像的作用域圆圈（agent-avatar-project/global）与活跃 Agent 圆形底移除，
+// 头像只带中性 class `agent-avatar`，样式只留布局。
 //
 // 沿用既有前端单测 seam：从拼接后的前端源码里切出真实实现做静态断言。
 // 环境无浏览器，弹窗交互的动态验证由 tester 在隔离实例上做（AC-6）。
@@ -18,6 +20,13 @@ import { WEB_DIR, loadFrontendSource, sliceFunction } from "./frontend-source.mj
 
 const source = await loadFrontendSource();
 const treeSrc = await readFile(join(WEB_DIR, "js", "tree.js"), "utf8");
+const styleCss = await readFile(join(WEB_DIR, "style.css"), "utf8");
+
+/** 取 style.css 里某个选择器的规则块（选择器必须在行首，避免误抓 .active-agent-avatar-badge 等）。 */
+function cssRule(selector) {
+  const m = styleCss.match(new RegExp(`(^|\\n)\\s*${selector.replace(/\./g, "\\.")}\\s*\\{[^}]*\\}`));
+  return m ? m[0] : null;
+}
 
 // 票 #473：编辑器主体拆到 buildAgentEditor（openAgentEditor 是防重入薄入口），静态断言改切主体。
 const editorSrc = sliceFunction(source, "buildAgentEditor");
@@ -42,15 +51,46 @@ test("AC-1：openAgentEditor 基本信息区提供图标编辑入口（选择器
   assert.match(editorSrc, /iconPreview\.textContent = icon \|\| DEFAULT_ICONS\.agent/, "保存后弹窗内预览立即反映新图标");
 });
 
+test("票 #713 AC-2：agent-editor 图标预览只带中性 agent-avatar class", () => {
+  assert.match(editorSrc, /el\("span", "agent-avatar", existing\.icon \|\| DEFAULT_ICONS\.agent\)/, "弹窗图标预览不再拼作用域 class");
+  assert.doesNotMatch(editorSrc, /agent-avatar-/, "弹窗内不再出现 agent-avatar-<scope>");
+});
+
 test("AC-2：renderAgentNode 的头像不再以 openIconPicker 为点击动作，title 不写「点击修改图标」", () => {
   assert.doesNotMatch(agentNodeSrc, /openIconPicker/, "头像行内不得再打开 emoji 选择器");
   assert.doesNotMatch(agentNodeSrc, /点击修改图标/, "头像 title 不再提示点击修改图标");
   assert.doesNotMatch(agentNodeSrc, /iconButton/, "头像不再是可点击的 iconButton");
-  assert.match(agentNodeSrc, /el\("span", `agent-avatar agent-avatar-\$\{a\.scope\}`, avatarText\)/, "头像改为纯展示 span");
-  assert.match(agentNodeSrc, /avatar\.title = scopeLabel/, "title 只写 scope 名称");
+  // 票 #713：不再拼作用域 class，只带中性 agent-avatar。
+  assert.match(agentNodeSrc, /el\("span", "agent-avatar", avatarText\)/, "头像是纯展示 span，只带中性 agent-avatar class");
+  assert.doesNotMatch(agentNodeSrc, /agent-avatar-/, "不再拼 agent-avatar-<scope> 作用域 class");
   // 左栏项目 / 助理的图标入口不在本票范围内，保持不变。
   assert.match(treeSrc, /openIconPicker\(\{[\s\S]*?title: `项目图标/, "项目图标入口保留在左栏");
   assert.match(treeSrc, /openIconPicker\(\{[\s\S]*?title: `助理图标/, "助理图标入口保留在左栏");
+});
+
+test("票 #713 AC-3：头像不再写 scope title（pathHint 属于 label，保留）", () => {
+  assert.doesNotMatch(agentNodeSrc, /avatar\.title/, "agent-avatar 上不再有 title");
+  assert.doesNotMatch(agentNodeSrc, /scopeLabel/, "scope 名称展示已删除");
+  assert.match(agentNodeSrc, /label\.title = `\$\{a\.path\}（\$\{pathHint\}）`/, "label 的 pathHint title 保留");
+});
+
+test("票 #713 AC-1/AC-4/AC-6：头像圆圈装饰从 style.css 移除", () => {
+  const avatarRule = cssRule(".agent-avatar");
+  assert.ok(avatarRule, ".agent-avatar 布局规则保留");
+  assert.doesNotMatch(avatarRule, /background|box-shadow|border\s*:/, ".agent-avatar 只保留布局，不设背景/描边");
+  assert.match(avatarRule, /border-radius/, "border-radius 可留以容纳字符");
+
+  assert.doesNotMatch(styleCss, /\.agent-avatar-project\s*\{[^}]*(background|box-shadow)/, ".agent-avatar-project 无背景/描边样式");
+  assert.doesNotMatch(styleCss, /agent-avatar-global/, ".agent-avatar-global 死样式整条删除");
+
+  const activeAvatarRule = cssRule(".active-agent-avatar");
+  assert.ok(activeAvatarRule, ".active-agent-avatar 布局规则保留（尺寸/对齐不回归）");
+  assert.doesNotMatch(activeAvatarRule, /background|border/, ".active-agent-avatar 无 background/border/border-radius");
+  assert.match(activeAvatarRule, /width: 24px/, "尺寸保留");
+  assert.doesNotMatch(styleCss, /\.active-agent-avatar:hover\s*\{[^}]*background/, "hover 不再改背景");
+
+  // AC-5：.active-agent-more 胶囊样式不动。
+  assert.match(styleCss, /\.active-agent-more\s*\{[^}]*background: #21262d/, ".active-agent-more 胶囊样式保留");
 });
 
 test("AC-3：元项目 Agent 的图标入口在本弹窗（票 #451 起「🌐 Agents」tab 已删除）", () => {
