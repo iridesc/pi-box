@@ -49,13 +49,13 @@ test("AC-1：header 为定位锚点，strip 绝对定位整行居中；h1 在左
   assert.match(strip.body, /transform: translate\(-50%, -50%\)/, "strip 应以 translate(-50%,-50%) 回移实现居中");
   assert.ok(!insideNarrowMedia(strip.start), "strip 主规则应是全局规则（桌面与窄屏共用同一居中定位）");
 
-  // h1 在左、右侧两按钮（票 #659：「人类信箱」+ ⚙ 设置）：定位方案不得动 h1 规则；
-  // 靠右推手已从 #open-settings 移到 #awaiting-inbox-entry（票 #659 AC-2，
-  // 两个 auto 会把信箱推到半路，必须只剩一个推手）。
-  assert.match(css, /#awaiting-inbox-entry \{[^}]*margin-left: auto/, "右侧靠右推手在 #awaiting-inbox-entry（票 #659）");
-  const settingsRule = css.match(/#open-settings \{[^}]*\}/);
-  assert.ok(settingsRule && !/margin-left/.test(settingsRule[0]),
-    "#open-settings 不再自带 margin-left（推手只在信箱入口一处）");
+  // h1 在左、⚙ 设置在右：定位方案不得动 h1 规则；
+  // 票 #705 AC-1：信箱入口回居中（绝对定位，脱离文档流），唯一的靠右推手
+  // 回到 #open-settings（只能有一个推手，两个 auto 会把元素顶到半路）。
+  assert.match(css, /#open-settings \{[^}]*margin-left: auto/, "右侧靠右推手在 #open-settings（票 #705）");
+  const entryRule = css.match(/#awaiting-inbox-entry \{[^}]*\}/);
+  assert.ok(entryRule && !/margin-left/.test(entryRule[0]),
+    "信箱入口不再带 margin-left 推手（票 #705 回居中）");
   assert.match(indexHtml, /<h1 class="sse-ok"/, "h1 仍在 header 首位（SSE 变色语义保留）");
 });
 

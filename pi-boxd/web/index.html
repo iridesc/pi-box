@@ -15,13 +15,16 @@
          票 #542：tabindex=0 让标题可键盘聚焦，Enter 打开「关于」弹窗（AC-1）。 -->
     <h1 class="sse-ok" title="SSE 已连接（15 秒一次心跳）" tabindex="0">pi-box</h1>
     <div id="active-agent-strip" class="active-agent-strip hidden" role="group" aria-label="活跃 Agent" title="活跃 Agent"></div>
-    <!-- 票 #611：顶栏代理路由区（活跃 Agent 条右侧，竖线分隔）。
+    <!-- 票 #611：顶栏代理路由区（活跃组合右侧，竖线分隔）。
          没有活跃路由时整区 hidden（不占位，AC-3）；内容由 JS 按签名构建。
-         位置由 renderProxyRoutesStrip 按活跃 Agent 条实测宽度摆放（绝对定位，
-         不挤压 h1 / 设置按钮，与头像条同一套居中口径）。 -->
+         位置由 renderProxyRoutesStrip 按活跃组合（票 #705：头像条 | 竖线 |
+         信箱）实测右缘摆放（绝对定位，不挤压 h1 / 设置按钮）。 -->
     <div id="proxy-routes-strip" class="proxy-routes-strip hidden" role="group" aria-label="代理路由"></div>
-    <!-- 票 #651 AC-1 / 票 #659：「人类信箱」（原「待人工」）入口，紧邻 ⚙ 设置左侧；
-         未读数为 0 时角标 hidden（JS 按快照驱动），>0 时红色闪烁（CSS 动画）。 -->
+    <!-- 票 #705 AC-1/AC-2：「人类信箱」入口默认整行居中（CSS 兜底）；有活跃 Agent 条时
+         由 JS（layoutAwaitingInboxEntry）与头像条拼成「头像条 | 竖线 | 信箱」居中整体，
+         竖线初始 hidden（无活跃 Agent 不显示）。未读数为 0 时角标 hidden（JS 按快照驱动），
+         >0 时红色闪烁（CSS 动画）；红点「消息在就亮」，不看已阅（票 #705 AC-4）。 -->
+    <div id="awaiting-inbox-divider" class="awaiting-inbox-divider hidden"></div>
     <button id="awaiting-inbox-entry" type="button" title="人类信箱">🙋 人类信箱<span id="awaiting-inbox-badge" class="awaiting-inbox-badge hidden">0</span></button>
     <button id="open-settings" title="系统设置（模型 / Skills / MCP / MCP Token / 系统）">⚙ 设置</button>
   </header>

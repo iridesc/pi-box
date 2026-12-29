@@ -4,45 +4,22 @@
 // 三者是同一份 durable 事实——本模块只从快照 conversations 里筛
 // statusDetail === "waiting-human"（AC-2，不新起全量扫描）；摘要 / 选项来自
 // 随快照下发的 awaiting 字段（同一槽位 details，AC-3）。
-// 条目出现 / 消失完全由快照驱动（AC-6）：点选项 → 槽 done → 下一帧快照里条目自然消失；
-// 「已阅」是纯本地显示状态（localStorage 按 requestId 记，AC-5），没有服务端第二份真相。
+// 条目出现 / 消失完全由快照驱动（AC-6）：点选项 → 槽 done → 下一帧快照里条目自然消失。
+// 票 #705 AC-4/AC-5：无已阅概念——未读数 = 条目数（消息在就亮），
+// 只有条目真的被处理掉（槽 done）才熄灭；本地已阅账本已删除，不留死状态。
 
 import { conversationDisplayTitle, expandedProjects, selectConversation } from "../app.js";
 import { el, state } from "./snapshot.js";
 // 票 #662 AC-3：正文 MD 渲染复用会话正文的既有管线（markdownBlock），不自写解析。
 import { markdownBlock } from "./conversation-body.js";
 
-/** 已阅账本键（localStorage，按 requestId 记）。与 ADR 0023 的待读口径一致：
- *  换浏览器 / 清缓存会丢，沿用现状（AC-5，与 unread.js 的未读集合同口径）。 */
-const AWAITING_READ_STORAGE_KEY = "pi-box.awaiting-read.v1";
-
-function loadAwaitingRead() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(AWAITING_READ_STORAGE_KEY) || "[]");
-    return new Set(Array.isArray(saved) ? saved.map(String) : []);
-  } catch {
-    return new Set();
-  }
-}
-
-export let awaitingReadRequestIds = loadAwaitingRead();
-
-export function saveAwaitingRead() {
-  try {
-    localStorage.setItem(AWAITING_READ_STORAGE_KEY, JSON.stringify([...awaitingReadRequestIds].slice(-500)));
-  } catch {
-    /* 隐私模式下 localStorage 可能不可写，忽略 */
-  }
-}
-
 /** 纯函数（AC-2/AC-3）：快照 → 信箱条目。
  *  筛选判据唯一：statusDetail === "waiting-human"（核心不变量，无第二份存储）；
  *  摘要 / 选项来自该会话随快照下发的 awaiting 字段（= parked 槽 details）。
- *  输出按会话 id 升序（确定性）；read 只在 requestId 非空且已记入已阅账本时成立
- *  （requestId 缺失的异常条目恒为未读，不会被误标）。 */
-export function deriveAwaitingInbox(snapshot, readRequestIds) {
+ *  输出按会话 id 升序（确定性）。
+ *  票 #705 AC-5：不再接收已阅账本，条目不带 read 字段（无已阅概念）。 */
+export function deriveAwaitingInbox(snapshot) {
   const conversations = Array.isArray(snapshot?.conversations) ? snapshot.conversations : [];
-  const read = readRequestIds ?? new Set();
   const items = [];
   for (const conv of conversations) {
     if (conv?.statusDetail !== "waiting-human") continue;
@@ -59,15 +36,15 @@ export function deriveAwaitingInbox(snapshot, readRequestIds) {
       // 缺失 / 非字符串 → null（详情区不显示该块）。截断只在服务端做一次（SSOT）。
       context: typeof awaiting.context === "string" ? awaiting.context : null,
       requestId,
-      read: requestId !== null && read.has(requestId),
     });
   }
   return items.sort((a, b) => Number(a.conversationId) - Number(b.conversationId));
 }
 
-/** 未读数（AC-1 角标）：信箱条目里未已阅的条数。 */
+/** 未读数（AC-1 角标，票 #705 AC-4）：= 信箱条目数（消息在就亮，不看已阅）。
+ *  只在条目消失（槽 done → 快照里没有 waiting-human）时减小。 */
 export function awaitingUnreadCount(items) {
-  return items.reduce((sum, item) => sum + (item.read ? 0 : 1), 0);
+  return items.length;
 }
 
 /** 顶栏入口徽标 + 弹窗（开着时）的同步重绘。签名未变不动 DOM
@@ -75,7 +52,7 @@ export function awaitingUnreadCount(items) {
 export function renderAwaitingInbox() {
   const entry = document.getElementById("awaiting-inbox-entry");
   if (!entry) return;
-  const items = deriveAwaitingInbox(state, awaitingReadRequestIds);
+  const items = deriveAwaitingInbox(state);
   const unread = awaitingUnreadCount(items);
   const signature = JSON.stringify(items);
   const badge = document.getElementById("awaiting-inbox-badge");
@@ -97,7 +74,7 @@ export function renderAwaitingInbox() {
 let selectedAwaitingConversationId = null;
 
 /** 弹窗两栏重绘（票 #662 AC-2/AC-3）：左列消息列表（一行一条：question + 哪个 Agent，
- *  选中高亮，未读加粗加圆点，已阅沿用 .awaiting-inbox-item-read 降级）；
+ *  选中高亮；票 #705 AC-6：无已阅降级，条目一律同一样式）；
  *  右列选中条目的正文（question + context，MD 渲染）+ 选项按钮 + 打开会话。
  *  签名未变不动 DOM（同既有口径，SSE 高频推送下避免反复重建）。 */
 function renderAwaitingInboxModal(items) {
@@ -124,16 +101,16 @@ function renderAwaitingInboxModal(items) {
 }
 
 /** 左列单条（AC-2）：一行一条 —— question（过长由 CSS 截断）+ 哪个 Agent / 项目。
- *  选中项加 .active（复用 .drawer-nav-item.active 高亮）；已阅降级显示。 */
+ *  选中项加 .active（复用 .drawer-nav-item.active 高亮）；红点 / 加粗对所有
+ *  条目生效（票 #705 AC-6：无已阅概念，条目一律同一样式）。 */
 function buildAwaitingNavItem(item) {
   const classes = ["drawer-nav-item", "awaiting-inbox-nav-item"];
-  if (item.read) classes.push("awaiting-inbox-item-read");
   if (item.conversationId === selectedAwaitingConversationId) classes.push("active");
   const btn = el("button", classes.join(" "));
   btn.type = "button";
   const title = el("span", "awaiting-inbox-nav-title");
-  // 未读圆点钉在标题最前（question 过长时省略号截尾，圆点不被裁）。
-  if (!item.read) title.appendChild(el("span", "awaiting-inbox-nav-dot"));
+  // 红点钉在标题最前（question 过长时省略号截尾，红点不被裁）。
+  title.appendChild(el("span", "awaiting-inbox-nav-dot"));
   title.appendChild(document.createTextNode(item.question || "（无摘要）"));
   btn.appendChild(title);
   btn.appendChild(el("span", "awaiting-inbox-nav-meta",
@@ -207,16 +184,12 @@ async function answerAwaiting(requestId, choice, btn) {
   }
 }
 
-/** 点「打开会话」（AC-5）：跳转走既有 selectConversation 路径 + 本地记已阅。
- *  不发任何服务端请求、不改服务端状态；通知仍留在箱里，只是角标不再计它。 */
+/** 点「打开会话」（票 #705 AC-7）：只跳转（走既有 selectConversation 路径）。
+ *  不改任何计数、不记已阅（无已阅概念）；不发任何服务端请求。
+ *  角标只在条目消失（槽 done）时变化，由下一帧快照驱动。 */
 function openAwaitingConversation(item) {
-  if (item.requestId !== null) {
-    awaitingReadRequestIds.add(item.requestId);
-    saveAwaitingRead();
-  }
-  renderAwaitingInbox(); // 角标与条目的已阅显示立即更新（不等下一帧快照）。
   const conv = (state?.conversations ?? []).find((c) => String(c.id) === item.conversationId);
-  if (!conv) return; // 会话已不在快照里：只记已阅，不跳转（条目下一帧快照自然消失）。
+  if (!conv) return; // 会话已不在快照里：无处可跳（条目下一帧快照自然消失）。
   expandedProjects.add(conv.project ?? item.project);
   closeAwaitingInboxModal();
   selectConversation(conv.project ?? item.project, conv);

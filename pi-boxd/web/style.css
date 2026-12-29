@@ -47,21 +47,22 @@ header {
   border-bottom: 1px solid #21262d;
   background: #161b22;
   /* 票 #518：strip 绝对定位的锚点；两侧预留量供 strip 的 max-width 自适应。
-     票 #659：右侧变成「人类信箱 + ⚙ 设置」两按钮后，写死的兜底值不再可靠，
-     实际预留由 active-sessions.js 的 syncActiveStripSideReserve 按实测宽度覆写；
-     下面两处（桌面 200px / 窄屏 150px）只是 JS 跑起来前的兜底。 */
+     票 #705：信箱入口也改为绝对定位（默认居中），右侧流内只剩 ⚙ 设置；
+     写死的兜底值不再可靠，实际预留由 active-sessions.js 的
+     syncActiveStripSideReserve 按实测宽度覆写；下面两处（桌面 200px /
+     窄屏 150px）只是 JS 跑起来前的兜底。 */
   position: relative;
   --active-strip-side-reserve: 200px;
 }
+
 header h1 { font-size: 15px; margin: 0; color: #58a6ff; }
 .mobile-nav { display: none; }
+/* 票 #705 AC-1：信箱入口回居中（脱离文档流），唯一的靠右推手回到 #open-settings。 */
 #open-settings {
+  margin-left: auto;
   background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
   border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer;
 }
-/* 票 #659：靠右推手（margin-left:auto）只在 #awaiting-inbox-entry 一处，
-   「人类信箱」与 ⚙ 设置相邻贴右缘（信箱在设置左侧）。
-   退出登录已移到设置弹窗左侧导航底部（票 #445），不再与 #open-settings 共用规则。 */
 #open-settings:hover { background: #30363d; }
 
 main {
@@ -1793,15 +1794,25 @@ body.mode-reports #file-upload-btn { display: none; }
 .proxy-route-meta { color: #8b949e; font-size: 11px; }
 .active-sessions-placeholder { color: #8b949e; font-size: 13px; margin: 0; }
 
-/* ─── 顶栏「人类信箱」入口（票 #651 AC-1 / 票 #659）：紧邻 ⚙ 设置左侧 ─── */
-/* margin-left:auto 把入口 + 设置一起推到右边（唯一的靠右推手，
-   两按钮相邻、信箱在设置左侧，不居中）。配色/圆角与 #open-settings 同口径。 */
+/* ─── 顶栏「人类信箱」入口（票 #651 / #659；票 #705 回居中） ─── */
+/* 票 #705 AC-1/AC-2：绝对定位脱离 flex 流（同 .proxy-routes-strip / 头像条口径），
+   CSS 兜底 = 整行居中（left:50% + translate(-50%,-50%)）；有活跃 Agent 条时
+   由 layoutAwaitingInboxEntry 改摆到「头像条 | 竖线」右侧。配色/圆角与 #open-settings 同口径。 */
 #awaiting-inbox-entry {
-  position: relative; margin-left: auto;
+  position: absolute; top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
   background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
   border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer;
 }
 #awaiting-inbox-entry:hover { background: #30363d; }
+/* 票 #705 AC-2：头像条与信箱入口之间的分隔竖线（照 .proxy-routes-divider 成例：
+   1px × 16px、#30363d）；无活跃 Agent 时 JS 加 hidden（不显示）。 */
+.awaiting-inbox-divider {
+  position: absolute; top: 50%;
+  transform: translateY(-50%);
+  width: 1px; height: 16px;
+  background: #30363d;
+}
 /* 未读角标（票 #659 AC-3）：红色闪烁点，数字保留在点里；
    danger 红 #f85149 与 .agent-dot-error / .session-status-dot-error 同色板；
    闪烁复用既有 sse-blink 透明度 keyframes，不新增动画依赖。
@@ -1815,8 +1826,8 @@ body.mode-reports #file-upload-btn { display: none; }
 }
 /* 未读数为 0 时 JS 给角标加全局 .hidden（AC-1），不另写隐藏规则。
    提交中的禁用态走全站唯一 :disabled 规则（票 #567 token 化），不另写规则。 */
-/* 信箱条目（弹窗内）：归属行 / 选项 + 打开会话（两栏改造后正文与选项在右列详情）。 */
-.awaiting-inbox-item-read { opacity: 0.6; }
+/* 票 #705 AC-5/AC-6：已阅概念（本地账本与条目降级样式）已整体删除
+   （红点「消息在就亮」，条目一律同一样式）。 */
 .awaiting-inbox-item-head { color: #8b949e; font-size: 11px; }
 .awaiting-inbox-item-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .awaiting-inbox-choice, .awaiting-inbox-open {
@@ -1838,8 +1849,8 @@ body.mode-reports #file-upload-btn { display: none; }
   display: inline-block; width: 6px; height: 6px; border-radius: 50%;
   background: #f85149; margin-right: 6px; vertical-align: middle;
 }
-/* 未读加粗（AC-2 未读区别）；已阅降级显示沿用 .awaiting-inbox-item-read。 */
-.awaiting-inbox-nav-item:not(.awaiting-inbox-item-read) .awaiting-inbox-nav-title { font-weight: 700; }
+/* 票 #705 AC-4/AC-6：无已阅概念后条目一律同一样式——红点与加粗对所有条目生效。 */
+.awaiting-inbox-nav-title { font-weight: 700; }
 .awaiting-inbox-nav-meta {
   display: block; color: #8b949e; font-size: 11px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

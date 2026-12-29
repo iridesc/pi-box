@@ -16,9 +16,14 @@ const ACTIVE_STRIP_MOBILE_MEDIA = "(max-width: 760px)";
 // 移动端（既有 760px 断点）最多展示前 N 个头像，其余收进「＋N」入口（AC-6）。
 const ACTIVE_STRIP_MOBILE_MAX_VISIBLE = 3;
 
-// 票 #659：头像条与 header 两侧内容（h1 / 「人类信箱」+ ⚙ 设置按钮）的最小间距，
+// 票 #659：头像条与 header 两侧内容（h1 / ⚙ 设置按钮）的最小间距，
 // 参与两侧预留量计算（deriveActiveStripSideReserve）。
 const ACTIVE_STRIP_SIDE_SLACK_PX = 8;
+
+// 票 #705：「头像条 | 竖线 | 信箱」组合的间距与竖线宽度（间距与
+// layoutProxyRoutesStrip 的贴条间距同值；竖线 1px 见 .awaiting-inbox-divider）。
+const AWAITING_STRIP_GAP_PX = 10;
+const AWAITING_STRIP_DIVIDER_PX = 1;
 
 /** 纯函数（AC-2/AC-3/AC-4/AC-8）：SSE 快照形状 → 头像条项与计数。
  * 输入 { conversations, agentsByProject }；输出：
@@ -255,8 +260,15 @@ function activeAgentStripOptions() {
 }
 
 /** 重绘顶栏活跃 Agent 条：无活跃 Agent 时容器不占位（AC-1）；
- * 内容没变（签名一致）时不动 DOM，避免 SSE 高频推送下反复重建。 */
+ * 内容没变（签名一致）时不动 DOM，避免 SSE 高频推送下反复重建。
+ * 票 #705：头像条变化后重摆「头像条 | 竖线 | 信箱」组合（须在代理路由区
+ * 摆放之前，其贴条定位依赖组合右缘实测）。 */
 export function renderActiveAgentStrip() {
+  renderActiveAgentStripDom();
+  layoutAwaitingInboxEntry();
+}
+
+function renderActiveAgentStripDom() {
   const strip = document.getElementById("active-agent-strip");
   if (!strip) return;
   const derived = deriveActiveAgentStrip(state, activeAgentStripOptions());
@@ -302,18 +314,66 @@ export function renderActiveAgentStrip() {
   }
 }
 
+// ─── 顶栏「头像条 | 竖线 | 信箱」组合（票 #705 AC-1/AC-2） ────────────────
+// 信箱入口默认整行居中（CSS 兜底）；有活跃 Agent 条时三者拼成一个居中整体：
+// 组合额外宽 = 双间距 + 竖线 + 入口实测宽，头像条左移其一半即整体居中，
+// 竖线与信箱按头像条实测右缘绝对定位（同 layoutProxyRoutesStrip 口径）。
+
+/** 纯函数（票 #705 AC-2）：由入口实测宽派生组合布局参数。
+ *  attachPx = 组合相对头像条多占的宽度；shiftPx = 头像条需左移的量
+ *  （= attachPx / 2，整体才居中）。头像条隐藏时信箱单独居中（AC-1），
+ *  竖线不显示（attachPx/shiftPx 归零）。 */
+export function deriveAwaitingInboxLayout(stripVisible, entryWidthPx) {
+  if (!stripVisible) return { attached: false, attachPx: 0, shiftPx: 0 };
+  const attachPx = AWAITING_STRIP_GAP_PX * 2 + AWAITING_STRIP_DIVIDER_PX + entryWidthPx;
+  return { attached: true, attachPx, shiftPx: attachPx / 2 };
+}
+
+/** 信箱入口与竖线的摆放（票 #705 AC-1/AC-2）：有活跃 Agent 条时
+ *  头像条左移半个组合额外宽（整体居中），竖线与信箱贴其右缘；
+ *  无活跃 Agent 条时复位：信箱回整行居中（CSS 兜底口径），竖线 hidden。
+ *  已知边界（非本票范围）：头像条隐藏但仍有活跃代理路由时，路由区与
+ *  信箱各自回退整行居中可能短暂重叠（至租约到期，与 #611 兜底同口径）。 */
+function layoutAwaitingInboxEntry() {
+  const entry = document.getElementById("awaiting-inbox-entry");
+  const divider = document.getElementById("awaiting-inbox-divider");
+  const strip = document.getElementById("active-agent-strip");
+  const header = entry?.parentElement; // header 是 position:relative 的定位锚点
+  if (!entry || !divider || !strip || !header) return;
+  const stripVisible = !strip.classList.contains("hidden");
+  const layout = deriveAwaitingInboxLayout(stripVisible, entry.getBoundingClientRect().width);
+  if (!layout.attached) {
+    divider.classList.add("hidden");
+    strip.style.left = ""; // 复位到 CSS 的整行居中（left:50%，票 #518 口径）
+    entry.style.left = "50%";
+    entry.style.transform = "translate(-50%, -50%)";
+    return;
+  }
+  strip.style.left = `calc(50% - ${layout.shiftPx}px)`;
+  // 先移位再实测（getBoundingClientRect 强制同步布局，读到的是移位后的右缘）。
+  const stripRightPx = strip.getBoundingClientRect().right - header.getBoundingClientRect().left;
+  const dividerLeftPx = stripRightPx + AWAITING_STRIP_GAP_PX;
+  divider.classList.remove("hidden");
+  divider.style.left = `${dividerLeftPx}px`;
+  entry.style.left = `${dividerLeftPx + AWAITING_STRIP_DIVIDER_PX + AWAITING_STRIP_GAP_PX}px`;
+  entry.style.transform = "translateY(-50%)";
+}
+
 // ─── 顶栏代理路由区（票 #611）：活跃 Agent 条右侧，竖线分隔 ──────────────
 // 数据走 ensureProxyRoutes 的 TTL 拉取（AC-6，不新增高频轮询）；
 // 没有活跃路由时整区与竖线都不渲染（AC-3）；入口计数 = 当前活跃路由数（AC-4），
 // 点击打开与活跃会话同一个弹窗（只展示路由列表）。
 
-/** 代理路由区的摆放（AC-3）：有活跃 Agent 条时贴其右缘（竖线分隔），
- *  没有时回退整行居中。绝对定位不挤压 header 流内元素。 */
+/** 代理路由区的摆放（AC-3；票 #705 改锚点）：有活跃 Agent 条时贴
+ *  活跃组合（头像条 | 竖线 | 信箱）的右缘——信箱已占住头像条右缘
+ *  第一个间距位，路由区继续排在其后；没有时回退整行居中。
+ *  绝对定位不挤压 header 流内元素。 */
 function layoutProxyRoutesStrip(zone, placeRightOfStrip) {
   const strip = document.getElementById("active-agent-strip");
+  const entry = document.getElementById("awaiting-inbox-entry");
   const header = zone.parentElement; // header 是 position:relative 的定位锚点
-  if (placeRightOfStrip && strip && header) {
-    zone.style.left = `${strip.getBoundingClientRect().right - header.getBoundingClientRect().left + 10}px`;
+  if (placeRightOfStrip && strip && entry && header) {
+    zone.style.left = `${entry.getBoundingClientRect().right - header.getBoundingClientRect().left + 10}px`;
     zone.style.transform = "translateY(-50%)";
   } else {
     zone.style.left = "50%";
@@ -324,24 +384,28 @@ function layoutProxyRoutesStrip(zone, placeRightOfStrip) {
 /** 纯函数（票 #659 AC-7/AC-8）：头像条两侧预留量 = 2 × (max(左侧占用, 右侧占用) + 余量)。
  *  头像条整行居中（left:50%）、限宽 calc(100% − reserve)：半宽 ≤ (100% − reserve)/2，
  *  故头像条任一侧到 header 边缘的距离 ≥ reserve/2 = max(占用) + 余量，
- *  左右都不会盖住 h1 或右侧两按钮；右侧占用从「人类信箱」按钮左缘起算，
- *  两按钮及间距都包含在内。不依赖写死的像素值。 */
+ *  左右都不会盖住 h1 或设置按钮；不依赖写死的像素值。
+ *  票 #705：右侧占用从 ⚙ 设置按钮左缘起算（信箱已脱离文档流），
+ *  组合额外宽另由 syncActiveStripSideReserve 加进预留量。 */
 function deriveActiveStripSideReserve(leftUsedPx, rightUsedPx, slackPx) {
   return 2 * (Math.max(leftUsedPx, rightUsedPx) + slackPx);
 }
 
-/** 实测写入 header 的 --active-strip-side-reserve（票 #659 AC-7）：
- *  CSS 里的 200px/150px 只是 JS 跑起来前的兜底；右侧现在是两个按钮，
- *  实际占用由这里按 DOM 实测覆盖，断点/宽度变化随 resize 重算。 */
+/** 实测写入 header 的 --active-strip-side-reserve（票 #659 AC-7；票 #705 改口径）：
+ *  CSS 里的 200px/150px 只是 JS 跑起来前的兜底；右侧占用按 ⚙ 设置按钮实测，
+ *  另加「头像条 | 竖线 | 信箱」的组合额外宽（竖线 + 双间距 + 信箱实测宽），
+ *  否则头像条限宽到上限时组合会挤到 h1 / 设置；断点/宽度变化随 resize 重算。 */
 function syncActiveStripSideReserve() {
   const header = document.querySelector("header");
   const h1 = header?.querySelector("h1");
+  const settings = document.getElementById("open-settings");
   const entry = document.getElementById("awaiting-inbox-entry");
-  if (!header || !h1 || !entry) return;
+  if (!header || !h1 || !settings || !entry) return;
   const headerRect = header.getBoundingClientRect();
   const leftUsedPx = h1.getBoundingClientRect().right - headerRect.left;
-  const rightUsedPx = headerRect.right - entry.getBoundingClientRect().left;
-  const reservePx = deriveActiveStripSideReserve(leftUsedPx, rightUsedPx, ACTIVE_STRIP_SIDE_SLACK_PX);
+  const rightUsedPx = headerRect.right - settings.getBoundingClientRect().left;
+  const attachPx = deriveAwaitingInboxLayout(true, entry.getBoundingClientRect().width).attachPx;
+  const reservePx = deriveActiveStripSideReserve(leftUsedPx, rightUsedPx, ACTIVE_STRIP_SIDE_SLACK_PX) + attachPx;
   header.style.setProperty("--active-strip-side-reserve", `${reservePx}px`);
 }
 
