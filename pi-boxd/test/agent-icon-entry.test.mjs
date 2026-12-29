@@ -74,10 +74,13 @@ test("票 #713 AC-3：头像不再写 scope title（pathHint 属于 label，保�
   assert.match(agentNodeSrc, /label\.title = `\$\{a\.path\}（\$\{pathHint\}）`/, "label 的 pathHint title 保留");
 });
 
-test("票 #713 AC-1/AC-4/AC-6：头像圆圈装饰从 style.css 移除", () => {
+test("票 #713 AC-1/AC-4/AC-6：头像圆圈装饰从 style.css 移除（#727：允许显式透明底）", () => {
   const avatarRule = cssRule(".agent-avatar");
   assert.ok(avatarRule, ".agent-avatar 布局规则保留");
-  assert.doesNotMatch(avatarRule, /background|box-shadow|border\s*:/, ".agent-avatar 只保留布局，不设背景/描边");
+  assert.doesNotMatch(avatarRule, /box-shadow|border\s*:/, ".agent-avatar 只保留布局，不设描边");
+  // 票 #727 AC-2：防御性显式透明底（唯一允许的 background 取值）。
+  assert.match(avatarRule, /background:\s*transparent;/, ".agent-avatar 背景只允许 transparent");
+  assert.doesNotMatch(avatarRule.replace(/background:\s*transparent;/g, ""), /background/, ".agent-avatar 背景只允许 transparent");
   assert.match(avatarRule, /border-radius/, "border-radius 可留以容纳字符");
 
   assert.doesNotMatch(styleCss, /\.agent-avatar-project\s*\{[^}]*(background|box-shadow)/, ".agent-avatar-project 无背景/描边样式");
@@ -85,7 +88,10 @@ test("票 #713 AC-1/AC-4/AC-6：头像圆圈装饰从 style.css 移除", () => {
 
   const activeAvatarRule = cssRule(".active-agent-avatar");
   assert.ok(activeAvatarRule, ".active-agent-avatar 布局规则保留（尺寸/对齐不回归）");
-  assert.doesNotMatch(activeAvatarRule, /background|border/, ".active-agent-avatar 无 background/border/border-radius");
+  // 票 #727 AC-1：显式透明底 + 无边框（不再回落到 UA 默认按钮底色）。
+  assert.match(activeAvatarRule, /background:\s*transparent;/, ".active-agent-avatar 显式透明底");
+  assert.match(activeAvatarRule, /border:\s*none;/, ".active-agent-avatar 显式无边框");
+  assert.doesNotMatch(activeAvatarRule, /box-shadow|border-radius/, ".active-agent-avatar 无圆圈装饰残留");
   assert.match(activeAvatarRule, /width: 24px/, "尺寸保留");
   assert.doesNotMatch(styleCss, /\.active-agent-avatar:hover\s*\{[^}]*background/, "hover 不再改背景");
 
