@@ -61,7 +61,10 @@ test("#705 AC-2：分隔竖线照 .proxy-routes-divider 成例（1px×16px、#30
     "头像条应左移 shiftPx 实现组合整体居中");
 });
 
-test("#705 AC-2：deriveAwaitingInboxLayout 纯函数——attach/shift 派生正确", () => {
+test("#705 AC-2：deriveAwaitingInboxLayout 纯函数——attach/shift 派生正确",
+// 票 #721 AC-2 起签名为 (stripVisible, entryVisible, entryWidthPx)：
+// 竖线只在「有活跃 Agent 且有信箱」时出现。
+() => {
   // eslint-disable-next-line no-new-func
   const { deriveAwaitingInboxLayout } = new Function(`
     const AWAITING_STRIP_GAP_PX = 10;
@@ -69,10 +72,12 @@ test("#705 AC-2：deriveAwaitingInboxLayout 纯函数——attach/shift 派生�
     ${sliceFunction(source, "deriveAwaitingInboxLayout")}
     return { deriveAwaitingInboxLayout };
   `)();
-  // 有活跃 Agent 条：attachPx = 双间距(20) + 竖线(1) + 入口宽；shiftPx = attach/2。
-  assert.deepEqual(deriveAwaitingInboxLayout(true, 100), { attached: true, attachPx: 121, shiftPx: 60.5 });
+  // 有活跃 Agent 条且信箱可见：attachPx = 双间距(20) + 竖线(1) + 入口宽；shiftPx = attach/2。
+  assert.deepEqual(deriveAwaitingInboxLayout(true, true, 100), { attached: true, attachPx: 121, shiftPx: 60.5 });
   // 无活跃 Agent 条：信箱单独居中，竖线不显示，attach/shift 归零。
-  assert.deepEqual(deriveAwaitingInboxLayout(false, 100), { attached: false, attachPx: 0, shiftPx: 0 });
+  assert.deepEqual(deriveAwaitingInboxLayout(false, true, 100), { attached: false, attachPx: 0, shiftPx: 0 });
+  // 票 #721 AC-2：信箱入口隐藏时组合同样不成形（竖线不显示，归零）。
+  assert.deepEqual(deriveAwaitingInboxLayout(true, false, 100), { attached: false, attachPx: 0, shiftPx: 0 });
 });
 
 test("#705 AC-3：不回归——两侧预留量按实测（含组合额外宽），右侧占用从 ⚙ 设置起算", () => {
@@ -102,14 +107,80 @@ test("#705 AC-3：不回归——两侧预留量按实测（含组合额外宽�
     "resize 时代理路由区应在信箱组合摆放之后重摆");
 });
 
-test("#705 AC-3：不回归——代理路由区贴活跃组合右缘（锚点顺延到信箱入口）", () => {
-  // 信箱已占住头像条右缘第一个间距位，代理路由区继续排在组合之后
-  // （绝对定位、贴右缘、无头像条时整行居中的口径不变）。
+test("#705 AC-3：不回归——代理路由区贴活跃组合右缘（锚点顺延到组合右缘最后一个元素）", () => {
+  // 信箱可见时占住头像条右缘第一个间距位，代理路由区贴信箱入口右缘；
+  // 票 #721 AC-3：信箱隐藏时锚点正确回落到头像条（不再误以为信箱占位）；
+  // 绝对定位、无头像条时整行居中的口径不变。
   assert.match(source,
-    /zone\.style\.left = `\$\{entry\.getBoundingClientRect\(\)\.right - header\.getBoundingClientRect\(\)\.left \+ 10\}px`;/,
-    "layoutProxyRoutesStrip 应贴活跃组合（信箱入口）右缘");
+    /zone\.style\.left = `\$\{anchor\.getBoundingClientRect\(\)\.right - header\.getBoundingClientRect\(\)\.left \+ AWAITING_STRIP_GAP_PX\}px`;/,
+    "layoutProxyRoutesStrip 应贴活跃组合右缘锚点（信箱可见 = 信箱入口）");
+  assert.match(source, /const anchor = entryVisible \? entry : strip;/,
+    "票 #721 AC-3：信箱隐藏时锚点回落到头像条");
   assert.match(source, /zone\.style\.left = "50%";\s*\n\s*zone\.style\.transform = "translate\(-50%, -50%\)";/,
     "无活跃 Agent 条时代理路由区回退整行居中（#611 口径不变）");
+});
+
+// ─── 票 #721：没有消息时整个入口不显示（含布局回落与竖线） ───
+
+test("#721 AC-1：条目数 === 0 时整个入口隐藏（与角标同一判据）；>0 时显示", () => {
+  // 入口整体显隐由 unread === 0 驱动（全局 .hidden display:none，不占位）。
+  assert.match(source, /const hidden = unread === 0;/,
+    "入口显隐判据 = 条目数为零（= unread === 0）");
+  assert.match(source, /entry\.classList\.toggle\("hidden", hidden\)/,
+    "renderAwaitingInbox 应切换入口 hidden");
+  // 全局 .hidden 规则 display:none（绝对定位下同样不占位，无需另写 CSS）。
+  assert.match(css, /^\.hidden \{ display: none; \}$/m, "全局 .hidden 规则应为 display:none");
+  // 角标显隐判据不变（票 #705 AC-4/AC-5 不回归）。
+  assert.match(source, /badge\.classList\.toggle\("hidden", unread === 0\)/,
+    "角标显隐判据不变");
+});
+
+test("#721 AC-2：隐藏时竖线也 hidden；隐藏态两侧预留不虚增", () => {
+  // 布局按入口显隐取 entryVisible（hidden 判定同头像条/路由区口径）。
+  assert.match(source, /const entryVisible = !entry\.classList\.contains\("hidden"\);[\s\S]*?deriveAwaitingInboxLayout\(stripVisible, entryVisible,/, 
+    "layoutAwaitingInboxEntry 应把入口显隐传入布局派生");
+  assert.match(source, /const entryVisible = !entry\.classList\.contains\("hidden"\);\s*\n\s*const attachPx = deriveAwaitingInboxLayout\(true, entryVisible,/,
+    "syncActiveStripSideReserve：入口隐藏时组合额外宽归零");
+  // 竖线显隐仍由布局唯一驱动（no-attached 分支 add hidden，票 #705 既有口径）。
+  assert.match(source, /divider\.classList\.add\("hidden"\)/, "竖线在组合不成形时 hidden");
+  // ⚙ 设置仍在 flex 流内（靠右推手），入口绝对定位不挤压它（#705 既有口径不回归）。
+  assert.match(css, /#open-settings \{[^}]*margin-left: auto/, "⚙ 设置位置不受入口隐藏影响");
+});
+
+test("#721 AC-3：显隐翻转后重摆顶栏组合（预留 → 组合 → 路由区，同 resize 顺序）", () => {
+  // 重摆入口存在且顺序与 resize 监听一致。
+  const relayout = sliceFunction(source, "relayoutHeaderAfterInboxVisibilityChange");
+  const order = ["syncActiveStripSideReserve()", "layoutAwaitingInboxEntry()", "renderProxyRoutesStrip()"]
+    .map((needle) => relayout.indexOf(needle));
+  assert.ok(order.every((i) => i >= 0), "重摆函数应依次调用预留/组合/路由区");
+  assert.ok(order[0] < order[1] && order[1] < order[2], "重摆顺序须与 resize 监听一致");
+  // 仅在显隐真正翻转后重摆（未翻转不做多余实测，SSE 高频推送下不抖动）。
+  assert.match(source, /const wasHidden = entry\.classList\.contains\("hidden"\);/,
+    "应记录翻转前显隐");
+  assert.match(source, /if \(wasHidden !== hidden\) relayoutHeaderAfterInboxVisibilityChange\(\);/,
+    "仅在翻转后重摆顶栏组合");
+  // 无活跃 Agent 条且信箱隐藏：没有任何东西占用居中位置
+  // （strip/entry/divider 都 hidden，路由区无路由时也 hidden——均为既有口径）。
+  assert.match(source, /strip\.style\.left = "";\s*\/\/ 复位到 CSS 的整行居中/,
+    "组合不成形时头像条复位整行居中（no-attached 分支）");
+});
+
+test("#721 AC-4：弹窗开着且条目归零时保持既有空态（确定、不崩）", () => {
+  assert.match(source, /if \(items\.length === 0\) \{\s*\n\s*\/\/ 空态（沿用既有占位样式与文案口径）：/,
+    "弹窗空态分支保留");
+  assert.match(source, /detail\.appendChild\(el\("div", "active-sessions-placeholder", "人类信箱：当前没有待处理事项"\)\)/,
+    "空态占位文案不变");
+});
+
+test("#721 AC-5：纯显示层改动——筛选/两栏/回答路由/红点判据不变", () => {
+  // 数据来源仍是 statusDetail === "waiting-human" 唯一筛选。
+  assert.match(source, /conv\?\.statusDetail !== "waiting-human"/);
+  // 回答路由不变（不改 signal/send）。
+  assert.match(source, /fetch\("\/api\/awaiting\/answer"/);
+  // 未读数仍 = 条目数（#705 红点「消息在就亮」判据不变）。
+  assert.match(source, /export function awaitingUnreadCount\(items\) \{\s*\n\s*return items\.length;/);
+  // 弹窗仍由快照驱动（弹窗开着时随 renderAwaitingInbox 同步重绘）。
+  assert.match(source, /if \(modal && !modal\.classList\.contains\("hidden"\)\) renderAwaitingInboxModal\(items\);/);
 });
 
 test("#705 AC-4/AC-5：未读 = 条目数；已阅账本彻底删除（不留死状态）", () => {
