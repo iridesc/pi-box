@@ -15,7 +15,9 @@ export const CONVERSATION_TREE_TTL_MS = 10_000;
  *  ACTOR_STATUS_RANK 同一张表；#558 只把数据源从 agentsStatus/assistantStatus
  *  换成会话树，聚合口径不变——票面 out of scope：不改 deriveAgentStatus 口径）。
  *  票 #741 AC-4：删 pending（会话状态已无该档；槽状态的 pending 不在本表）；
- *  queued 不再压过 running/waiting-tool，error 只在无活跃会话时才露红。 */
+ *  queued 不再压过 running/waiting-tool，error 只在无活跃会话时才露红。
+ *  票 #742：左栏 actor 行改多点并列（收集状态集合）后前端不再消费本表；
+ *  表保留作与后端聚合口径的同表参照（表值归 #741 管，本票不动）。 */
 const ACTOR_STATUS_RANK = { stuck: 6, running: 5, "waiting-tool": 4, queued: 3, error: 2, idle: 1 };
 
 /** 把森林摊平成 id → { node, ancestors, depth } 索引（纯函数）。
@@ -32,14 +34,16 @@ export function flattenConversationTrees(trees) {
   return index;
 }
 
-/** 从树索引聚合 actor（助理 / Agent）行状态（纯函数）。
+/** 从树索引聚合 actor（助理 / Agent）行的状态集合（纯函数；票 #742 集合版）。
  *  匹配口径与后端 aggregateActorStatus 一致：agent 按 (agentPath ?? actorName)
- *  对 actor 路径，助理按 actorType==="assistant"；多会话取最活跃（同一张
- *  排序表）；降级节点（status=null 未知）不参与排序、但保留 id 供未读判定。
- *  无任何匹配节点 → null（不渲染状态点，与旧 agentsStatus 缺条目同形态）。 */
+ *  对 actor 路径，助理按 actorType==="assistant"；多会话收集全部状态成集合
+ *  （去重），不再「取最活跃」——左栏由消费方按红→绿→黄→蓝多点并列渲染；
+ *  降级节点（status=null 未知）不参与状态收集、但保留 id 供未读判定。
+ *  无任何匹配节点（或全部降级）→ null（不渲染状态点，与旧 agentsStatus
+ *  缺条目同形态）。 */
 export function actorStatusFromTree(index, project, actorType, agentPath = null) {
   if (!index) return null;
-  let status = null;
+  const statuses = new Set();
   const conversationIds = [];
   for (const { node } of index.values()) {
     if (node.project !== project) continue;
@@ -50,13 +54,11 @@ export function actorStatusFromTree(index, project, actorType, agentPath = null)
       if ((node.agentPath ?? node.actorName) !== agentPath) continue;
     }
     conversationIds.push(node.id);
-    if (node.status == null) continue; // 降级 / 未知：不参与排序。
-    if (status == null || (ACTOR_STATUS_RANK[node.status] ?? 0) > (ACTOR_STATUS_RANK[status] ?? 0)) {
-      status = node.status;
-    }
+    if (node.status == null) continue; // 降级 / 未知：不参与状态集合。
+    statuses.add(node.status);
   }
-  if (status == null) return null;
-  return { status, conversationIds };
+  if (statuses.size === 0) return null;
+  return { statuses: [...statuses], conversationIds };
 }
 
 /** 单个会话的状态（会话列表行状态点用，纯函数）：

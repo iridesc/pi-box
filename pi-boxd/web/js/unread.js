@@ -35,13 +35,14 @@ function isHumanFacingConversation(conversation) {
 /** 状态 → 会话行状态点形态映射（票 #150 AC-2/AC-3，纯函数；票 #741 统一色板）。
  *  返回 { kind, label }：kind ∈ "running"（绿闪）/ "queued"（黄静）/
  *  "error"（红静）/ "unread"（蓝静）；返回 null 表示不渲染状态点元素
- *  （idle / 未知 / 降级）。waiting-tool 与 running 同色合并（绿闪）。 */
+ *  （idle / 未知 / 降级）。waiting-tool 与 running 同色合并（绿闪）。
+ *  票 #742 集合版 actorStatusDotPresentation 复用本词表产出多点。 */
 export function conversationStatusDotPresentation(conversation, { unread = false } = {}) {
   const status = conversation?.status ?? "idle";
   if (status === "running" || status === "waiting-tool") {
     return { kind: "running", label: t("common.running") };
   }
-  // 票 #741 AC-2：排队中等并发额度 → 黄静点。
+  // 票 #741 AC-2：排队中等并发额度 → 黄静点（票 #742 集合版继续复用该档）。
   if (status === "queued") {
     return { kind: "queued", label: t("common.queuedWaitingForConcurrency") };
   }
@@ -59,18 +60,38 @@ export function conversationStatusDotPresentation(conversation, { unread = false
   return null;
 }
 
-/** actor 行（助理 / agent）状态 → 会话行状态点形态（票 #329，纯函数）。
- *  复用票 #150 的三色映射；unreadIds 是未读会话 id 集合，trackUnreadConversations
- *  已把集合收窄到「面向人类」的会话，所以这里命中即满足 AC 的「面向人类且未读」。
- *  返回 { kind, label } 或 null（null 表示不渲染圆点元素）。 */
+/** actor 行（助理 / agent）名下状态集合 → 行尾状态点形态数组（票 #742 集合版，纯函数）。
+ *  入参是 actorStatusFromTree 的 { statuses, conversationIds }；产出 0–4 个
+ *  { kind, label }，固定顺序红→绿→黄→蓝（AC-2）：
+ *  红 = stuck / error 同色合并只 1 个（title 优先「工具卡死」，AC-3）；
+ *  绿 = running / waiting-tool 合并只 1 个；黄 = queued；
+ *  蓝 = 未读（口径不变：unreadIds 已被 trackUnreadConversations 收窄到
+ *  「面向人类」的会话，命中即成立；与其它点并存，AC-6）。
+ *  label 一律复用 conversationStatusDotPresentation 的词表（AC-5），不新造。
+ *  空数组 = 无任何状态（不渲染 .tree-actor-dots 容器）。 */
 export function actorStatusDotPresentation(actorState, unreadIds) {
-  if (!actorState) return null;
-  const convIds = (actorState.conversationIds ?? (actorState.conversationId ? [actorState.conversationId] : [])).map(String);
-  const unread = convIds.some((id) => unreadIds.has(id));
-  // 有待读时构造一个面向人类的会话实体（humanIntervened=true，票 #152 唯一判据），
-  // 让映射走蓝静分支；在动 / 出错分支不看该标记。
-  const conversation = unread ? { status: actorState.status, humanIntervened: true } : { status: actorState.status };
-  return conversationStatusDotPresentation(conversation, { unread });
+  if (!actorState) return [];
+  // actorState 恒来自 actorStatusFromTree：statuses / conversationIds 两字段必在。
+  const statuses = new Set(actorState.statuses);
+  const dots = [];
+  // 红：stuck 与 error 同色合并，只 1 个红点（AC-3）。
+  if (statuses.has("stuck") || statuses.has("error")) {
+    dots.push(conversationStatusDotPresentation({ status: statuses.has("stuck") ? "stuck" : "error" }));
+  }
+  // 绿：running / waiting-tool 合并，只 1 个绿点。
+  if (statuses.has("running") || statuses.has("waiting-tool")) {
+    dots.push(conversationStatusDotPresentation({ status: "running" }));
+  }
+  // 黄：queued。
+  if (statuses.has("queued")) {
+    dots.push(conversationStatusDotPresentation({ status: "queued" }));
+  }
+  // 蓝：未读与其它点并存（AC-6）；走映射的 unread 分支拿蓝点词表。
+  const convIds = actorState.conversationIds.map(String);
+  if (convIds.some((id) => unreadIds.has(id))) {
+    dots.push(conversationStatusDotPresentation({ status: "idle", humanIntervened: true }, { unread: true }));
+  }
+  return dots;
 }
 
 export function saveUnread() {

@@ -145,6 +145,7 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .session-item.selected { background: rgba(31, 111, 235, .16); border-color: #1f6feb; }
 /* 票 #150：会话行状态点（票 #741 统一色板：绿闪＝running/waiting-tool、
    黄静＝queued、红静＝stuck/error、蓝静＝待读；idle/未知无点，不渲染元素）。
+   票 #742：左栏 actor 行以 .tree-actor-dots 容器并列多点，点样式沿用本表。 */
    位置在标题行末尾的操作按钮位，常驻可见（不参与 ✎/🗑 的悬停显隐）。 */
 .session-status-dot {
   flex-shrink: 0; align-self: center;
@@ -214,10 +215,15 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .tree-project:hover .tree-settings:not(:disabled), .tree-project.selected .tree-settings:not(:disabled) { opacity: 1; }
 .tree-settings:hover:not(:disabled) { background: #30363d; color: #58a6ff; }
 .tree-item.selected .tree-settings:not(:disabled), .tree-project.selected .tree-settings:not(:disabled) { color: #fff; }
-/* 票 #329：actor 行状态圆点在行尾（label 之后、⚙ 之前）：
-   圆点用 auto 边距推到行尾，⚙ 跟随圆点时取消自己的推动，两者不互相覆盖。 */
-.tree-item .session-status-dot { margin-left: auto; }
-.tree-item .session-status-dot + .tree-settings { margin-left: 0; }
+/* 票 #329 → 票 #742：actor 行状态点组在行尾（label 之后、⚙ 之前）。
+   多点并列（最多 4 个）：由 .tree-actor-dots 容器承载 margin-left:auto
+   （承接旧单点 auto 布局，AC-4）；点组不缩不换行（AC-9，行可压缩省略
+   的是 .tree-label）；⚙ 跟随容器时取消自己的推动，两者不互相覆盖。 */
+.tree-actor-dots {
+  display: inline-flex; align-items: center; gap: 3px;
+  margin-left: auto; flex-shrink: 0;
+}
+.tree-item .tree-actor-dots + .tree-settings { margin-left: 0; }
 .tree-tag { color: #8b949e; font-size: 10px; margin-left: 6px; }
 .tree-item.selected .tree-tag { color: #c9d1d9; }
 /* 上级定义文件丢失时给一个显眼但不能被当成项目根的标记。 */

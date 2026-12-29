@@ -1,6 +1,6 @@
 // 票 #741 AC-5：会话状态变化不重绘左栏——applySnapshotDiff 在
 // diff.conversations.size > 0 且未整树重建时，调用 patchTreeStatusDots
-// 只 patch 左栏 actor 行的 .session-status-dot 元素。
+// 只 patch 左栏 actor 行的状态点（票 #742 后为 .tree-actor-dots 多点容器）。
 //
 // seam 沿用既有模式：映射 / 点构造 / patch 从拼接源码切真实实现；
 // actorStatusFromTree 直接 import 零依赖的 conversation-tree.js；
@@ -56,8 +56,8 @@ class FakeEl {
   }
 
   querySelector(selector) {
-    if (selector === ":scope > .session-status-dot") {
-      return this.children.find((c) => c.className.split(" ").includes("session-status-dot")) ?? null;
+    if (selector === ":scope > .tree-actor-dots") {
+      return this.children.find((c) => c.className.split(" ").includes("tree-actor-dots")) ?? null;
     }
     if (selector === ":scope > .tree-settings") {
       return this.children.find((c) => c.className.split(" ").includes("tree-settings")) ?? null;
@@ -90,6 +90,7 @@ const runtimeSource = `
   ${sliceFunction(source, "isHumanFacingConversation")}
   ${sliceFunction(source, "conversationStatusDotPresentation")}
   ${sliceFunction(source, "actorStatusDotPresentation")}
+  ${sliceFunction(source, "makeStatusDot")}
   ${sliceFunction(source, "actorStatusDotNode")}
   ${sliceFunction(source, "patchTreeStatusDots")}
   return { el, patchTreeStatusDots };
@@ -123,7 +124,7 @@ const { patchTreeStatusDots } = makeRuntime();
 
 // ─── 行为断言 ─────────────────────────────────────────────────
 
-test("#741 AC-5：状态变化只改点（类名 / label 原位更新），不动行结构", () => {
+test("#741 AC-5：状态变化只改点容器（子点原位重建），不动行结构", () => {
   index = flattenConversationTrees([node({ status: "running" })]);
   const row = actorRow("agent", "proj-a", "w");
   const label = new FakeEl("span");
@@ -134,25 +135,46 @@ test("#741 AC-5：状态变化只改点（类名 / label 原位更新），不�
   row.appendChild(gear);
 
   patchTreeStatusDots();
-  let dot = row.querySelector(":scope > .session-status-dot");
-  assert.ok(dot, "running 应补出绿闪点");
-  assert.ok(row.children.indexOf(dot) < row.children.indexOf(gear),
-    "点应在 ⚙ 之前（行尾区顺序 [点][⚙]）");
+  let dots = row.querySelector(":scope > .tree-actor-dots");
+  assert.ok(dots, "running 应补出点容器");
+  assert.ok(row.children.indexOf(dots) < row.children.indexOf(gear),
+    "点容器应在 ⚙ 之前（行尾区顺序 [容器][⚙]）");
+  assert.equal(dots.children.length, 1);
+  assert.ok(dots.children[0].className.includes("session-status-dot-running"), "绿闪点类");
 
   index = flattenConversationTrees([node({ status: "queued" })]);
   patchTreeStatusDots();
-  assert.equal(row.children.length, 3, "行结构不变（label / 点 / ⚙）");
-  dot = row.querySelector(":scope > .session-status-dot");
-  assert.ok(dot.className.includes("session-status-dot-queued"), "queued → 黄静点类");
-  assert.equal(dot.getAttribute("aria-label"), "排队中（等待并发）");
-  assert.equal(dot.title, "排队中（等待并发）");
+  assert.equal(row.children.length, 3, "行结构不变（label / 点容器 / ⚙）");
+  dots = row.querySelector(":scope > .tree-actor-dots");
+  assert.ok(dots.children[0].className.includes("session-status-dot-queued"), "queued → 黄静点类");
+  assert.equal(dots.children[0].getAttribute("aria-label"), "排队中（等待并发）");
+  assert.equal(dots.children[0].title, "排队中（等待并发）");
 
   index = flattenConversationTrees([node({ status: "idle" })]);
   unreadIds.clear();
   patchTreeStatusDots();
-  assert.equal(row.querySelector(":scope > .session-status-dot"), null,
-    "idle 且无未读 → 点元素移除");
+  assert.equal(row.querySelector(":scope > .tree-actor-dots"), null,
+    "idle 且无未读 → 点容器移除");
   assert.equal(row.children.length, 2, "只剩 label / ⚙");
+  root.children.length = 0;
+});
+
+test("#741 AC-5：多状态集合 → 容器内多点并列（红→绿→黄→蓝），容器仍只 1 个", () => {
+  index = flattenConversationTrees([
+    node({ id: "1", status: "running" }),
+    node({ id: "2", status: "stuck" }),
+    node({ id: "3", status: "queued" }),
+  ]);
+  unreadIds.add("1");
+  const row = actorRow("agent", "proj-a", "w");
+  root.appendChild(row);
+  patchTreeStatusDots();
+  const dots = row.querySelector(":scope > .tree-actor-dots");
+  assert.equal(dots.children.length, 4, "红+绿+黄+蓝 4 点");
+  assert.deepEqual(dots.children.map((d) => d.className.split(" ")[1]), [
+    "session-status-dot-error", "session-status-dot-running",
+    "session-status-dot-queued", "session-status-dot-unread",
+  ], "顺序固定红→绿→黄→蓝");
   root.children.length = 0;
 });
 
@@ -165,9 +187,9 @@ test("#741 AC-5：助理行按 assistant 聚合 patch；未读命中 → 蓝静�
   row.appendChild(new FakeEl("span"));
   unreadIds.add("5");
   patchTreeStatusDots();
-  const dot = row.querySelector(":scope > .session-status-dot");
-  assert.ok(dot, "有未读应补出蓝静点");
-  assert.ok(dot.className.includes("session-status-dot-unread"));
+  const dots = row.querySelector(":scope > .tree-actor-dots");
+  assert.ok(dots, "有未读应补出点容器");
+  assert.ok(dots.children[0].className.includes("session-status-dot-unread"));
   unreadIds.clear();
   root.children.length = 0;
 });
@@ -181,10 +203,10 @@ test("#741 AC-5：applySnapshotDiff 在 diff.conversations 变化时调 patchTre
     "仅在未整树重建（renderTree 未走）且 diff.conversations 变化时 patch");
 });
 
-test("#741 AC-5：patch 只动 .session-status-dot，不整树重建（无 innerHTML 清空）", () => {
+test("#741 AC-5：patch 只动 .tree-actor-dots 容器，不整树重建（无 innerHTML 清空）", () => {
   const patchSrc = sliceFunction(source, "patchTreeStatusDots");
   assert.ok(!patchSrc.includes("innerHTML"), "patch 不应整树重建（避免丢滚动 / 折叠态）");
-  assert.ok(patchSrc.includes("session-status-dot"), "patch 只操作状态点元素");
+  assert.ok(patchSrc.includes("tree-actor-dots"), "patch 只操作点容器元素（票 #742 多点）");
   const treeSrc = sliceFunction(source, "renderTree");
   assert.ok(treeSrc.includes("dataset.dotActor"), "renderTree 应登记 actor 身份供 patch 定位");
 });
