@@ -10,6 +10,14 @@
 - `docs/CODE-STYLE.md` — 代码风格判据（语言无关、可判定；dev/verifier 共同基线，引用格式 `CODE-STYLE:<条款>`）
 - `workspace/`、`agent-home/` — 容器内运行时目录
 
+## i18n 约定（父 spec #731）
+
+长期约定，新代码同规则：
+
+1. **后端错误消息一律英文**：所有 `throw new Error(...)`、HTTP 错误 JSON `{ error: "..." }`、校验消息都写死英文；不做消息码、不按语言切换，前端原样展示、不翻译（切到中文时后端错误依旧英文）。
+2. **前端界面静态文案一律走字典 `t(key)`**，不硬编码中文；字典是中英各一份的大扁平对象（点分 key 命名空间），zh/en 的 key 集合必须相等（有测试断言）。
+3. 术语口径见 `GLOSSARY.md` 「i18n（界面语言）」词条与「中英对照」表；模型/Agent 提示词语言、用户数据、第三方文案不在翻译范围。
+
 ## codemode 硬规则
 
 codemode 沙箱是 QuickJS worker：**没有 `setTimeout`/`setInterval` 或任何 timer，也没有网络与文件 I/O**。这是有意设计（见 spec #379），不是遗漏，不要试图在沙箱里补。因此：

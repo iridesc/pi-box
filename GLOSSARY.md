@@ -446,6 +446,24 @@ _Avoid_: 挂载点、可配置路由前缀（前缀固定；主站认证与 API 
 平台级的持久文件对象：**内容**落 `DATA_DIR/blobs/<uuid>`，**元信息**（id、name、size、sha256、mime、kind、project、agentPath、createdAt）进 durable 文档、**按 conversationId 索引**。用 `blob://<uuid>` 引用（文本引用，**不做存在性校验**）。**无大小上限、不去重、不清理、不按项目隔离**（任何项目/会话凭 id 可取）。工具面三个：`blob_put`（把当前 cwd 的文件存进库）、`blob_cp`（把 blob 拷到当前 cwd，默认不覆盖，`overwrite:true` 才覆盖）、`blob_list`（列本会话产出）；**没有 `blob_get`**——读取 = `blob_cp` 拷出来再用 `read`/`bash`。**模型使用约定**（工具说明里写，不是强制）：用户会看到的、要给上游上报的、要给下游传递的东西才放 blob，否则放项目目录即可。决策过程见 `docs/adr/0036-blob-store.md`。
 _Avoid_: 附件（那是用户上传的另一概念）、缓存、临时文件、对象存储（本项目不引入 S3）
 
+### i18n（界面语言）
+
+**界面语言（UI Language / Locale）**:
+前端界面的显示语言，落在偏好 `prefs.uiLanguage`，取值只有 `"en" | "zh"`，无偏好时默认 `"en"`（不跟随浏览器语言），经 `/api/prefs` 跨端同步，渲染时写入 `<html lang>`。The UI language preference (`prefs.uiLanguage`): `"en" | "zh"`, defaulting to `"en"` without following the browser language, synchronized across devices via `/api/prefs`.
+_Avoid_: 浏览器语言（从不检测 `navigator.language`）、语言包（没有该机制）、后端错误的按语言翻译（后端错误一律英文、原样展示，见 `AGENTS.md`）
+
+**词典（Strings Dictionary）**:
+中英各一份的大扁平对象（`pi-boxd/web/js/strings.zh.js` / `strings.en.js`），点分 key 命名空间，**不分模块拆文件**，且两份的 key 集合必须完全相等（有测试断言）。The two flat zh/en string dictionaries; their key sets must be identical (test-asserted), and strings are never split into per-module files.
+_Avoid_: 按模块拆分的字典文件（明确不分）、消息码表（不做消息码）、第三方翻译平台数据（不引入）
+
+**插值（Interpolation）**:
+词典值里的 `{name}` 占位符机制：`t(key, vars)` 用变量值替换占位；缺变量时保留 `{name}` 占位并 console.warn，未知 key 时返回 key 本身并 console.warn——都不渲染空白或 undefined。`{name}` placeholders in dictionary values filled by `t(key, vars)`; missing variables and unknown keys degrade to the placeholder / the key itself with a console.warn.
+_Avoid_: 位置参数格式化（只按名字替换）、模板引擎（手写正则替换，不引第三方库）、后端错误进字典翻译（后端错误不在翻译范围）
+
+**消息 key（Key）**:
+词典中寻址一条文案的点分小写命名空间 + camelCase 词段（如 `view.compact`、`session.sourceSubagentPath`、`settings.language`）；前端界面静态文案一律以 `t(key)` 取用，不硬编码中文（规则见 `AGENTS.md`）。A dotted lowercase-namespace key (camelCase segments) addressing one string in the dictionaries; all frontend static text goes through `t(key)`.
+_Avoid_: 硬编码中文文案、数字/枚举消息码（明确不做）、后端错误消息的 key（后端错误一律英文，不进词典）
+
 ## 中英对照（Chinese–English Term Index）
 
 > 本节是英文 README 与英文文档的译名基线：一个中文术语只有一个英文写法（与上面各词条标题里的英文括注一致）。新增术语时先在这里加一行，再在正文词条里使用。
@@ -504,5 +522,9 @@ _Avoid_: 附件（那是用户上传的另一概念）、缓存、临时文件�
 | 技能（Skill） † | Skill |
 | MCP † | MCP |
 | Durable † | Durable |
+| 界面语言 | UI Language |
+| 词典 | Strings Dictionary |
+| 插值 | Interpolation |
+| 消息 key | Key |
 
 † 标注行的英文由本票补定：既有词条无英文括注（直属 Agent、后代 Agent、项目 Agent、活跃 Agent），或该术语尚无独立词条（其余行）。后续如调整，以词条标题括注为准并同步本表。
