@@ -155,11 +155,11 @@ async function flush() {
 
 const okResponse = (data) => ({ ok: true, status: 200, json: async () => data });
 
-test("AC-1：createPromptViewButton 生成「查看提示词」小按钮，带 hover 提示且可点击", () => {
+test("AC-1：createPromptViewButton 生成「提示词」小按钮（票 #710 文案缩短），带 hover 提示且可点击", () => {
   const rt = makeRuntime({ respond: () => okResponse({ prompt: "", tools: [], instructions: null }) });
   const btn = rt.createPromptViewButton({ id: 7 });
   assert.equal(btn.tagName, "button");
-  assert.equal(btn.textContent, "查看提示词");
+  assert.equal(btn.textContent, "提示词");
   assert.equal(btn.title, "查看该会话当前生效的提示词");
   assert.equal(typeof btn.onclick, "function");
 });

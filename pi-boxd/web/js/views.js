@@ -4,6 +4,7 @@ import { conversationBusy, renameConversation } from "./conversation-actions.js"
 import { conversationDetailCache, conversationRenderCache, loadConversationDetail, renderConversationBody, stickProcessLists, updateStreamingTokenRate } from "./conversation-body.js";
 import { renderProjectForm } from "./project-form.js";
 import { createPromptViewButton } from "./prompt-modal.js";
+import { claimModal, releaseModal } from "./modal-guard.js";
 import { findConversationById, sessionSourceLabel } from "./session-list.js";
 import { el, state } from "./snapshot.js";
 import { noteConversationDetailLoaded } from "./sse.js";
@@ -90,13 +91,11 @@ function renderConversation(view) {
     view.textContent = "（会话已不存在）";
     return;
   }
-  const isAgentView = conv.actorType === "agent";
   const displayTitle = conversationDisplayTitle(conv);
   const convIcon = actorIcon(conv.project, conv.actorType, conv.actorName);
-  const title = isAgentView
-    ? `${convIcon} Agent · ${displayTitle}（#${conv.id}）`
-    : `${convIcon} ${displayTitle}（#${conv.id}）`;
-  const sub = `${conv.project} · ${sessionSourceLabel(conv)}`;
+  // 票 #710（AC-1）：头部只留「图标 + 会话名称」，不再拼「Agent · 」前缀与「（#id）」；
+  // 项目 / 创建方式收进会话信息弹窗（点标题打开）。
+  const title = `${convIcon} ${displayTitle}`;
   // 输入框若已挂在视图里，新内容插到它前面，避免 append 移动节点导致失焦。
   const cachedComposer = composerCache.get(String(conv.id));
   const anchor = cachedComposer && cachedComposer.form.parentElement === view ? cachedComposer.form : null;
@@ -109,16 +108,21 @@ function renderConversation(view) {
   };
   const head = el("div", "view-head");
   const titleSpan = el("span", "view-title", title);
+  titleSpan.title = "查看会话信息";
+  titleSpan.onclick = () => openConversationInfoModal(conv);
   const renameBtn = el("button", "view-rename", "✎");
   renameBtn.type = "button";
   renameBtn.title = "重命名会话";
-  renameBtn.onclick = () => renameConversation(conv);
+  // 票 #710：✎ 点击不再冒泡到 titleSpan 触发会话信息弹窗。
+  renameBtn.onclick = (event) => {
+    event.stopPropagation();
+    renameConversation(conv);
+  };
   titleSpan.appendChild(renameBtn);
   head.appendChild(titleSpan);
-  head.appendChild(el("span", "view-sub", sub));
   head.appendChild(renderContextBar(conv));
   head.appendChild(createPromptViewButton(conv));
-  const stopBtn = el("button", "btn-danger view-stop", "终止会话");
+  const stopBtn = el("button", "btn-danger view-stop", "终止");
   stopBtn.type = "button";
   stopBtn.title = "终止当前会话正在进行的任务";
   stopBtn.disabled = !conversationBusy(conv);
@@ -181,4 +185,65 @@ function renderConversation(view) {
   if (composer.form.parentElement !== view) view.appendChild(composer.form);
   // 票 #314：悬浮引导队列贴着输入区上沿（插在 composer 表单之前，不遮住输入区）。
   syncSteerQueue(String(conv.id), view, composer.form).catch(() => {});
+}
+
+/** 票 #710（AC-2）：会话信息弹窗 —— 会话 ID（点击复制）/ 所属项目 / 创建方式。
+ *  创建方式复用 sessionSourceLabel 同一份词表（AC-7），不另写口径。
+ *  关闭方式对齐 prompt-modal.js：关闭按钮 / 点遮罩 / Esc；claim/release 幂等防重入。 */
+function openConversationInfoModal(conv) {
+  const key = `conv-info:${conv.id}`;
+  if (!claimModal(key)) return;
+  const overlay = el("div", "drawer-submodal-backdrop");
+  const modal = el("div", "drawer-submodal conv-info-modal");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.tabIndex = -1;
+  modal.appendChild(el("h3", "", `会话信息 · #${conv.id}`));
+
+  const idRow = el("div", "form-row");
+  idRow.appendChild(el("label", "", "会话 ID"));
+  const idBtn = el("button", "btn-secondary conv-info-id", `#${conv.id}`);
+  idBtn.type = "button";
+  idBtn.title = "点击复制会话 ID";
+  const copyStatus = el("span", "prompt-status conv-info-copy-status", "");
+  idBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(String(conv.id));
+      copyStatus.textContent = "已复制 ✓";
+    } catch (error) {
+      copyStatus.textContent = `复制失败：${error.message}`;
+    }
+  };
+  idRow.append(idBtn, copyStatus);
+
+  const projectRow = el("div", "form-row");
+  projectRow.appendChild(el("label", "", "所属项目"));
+  projectRow.appendChild(el("span", "", String(conv.project)));
+
+  const sourceRow = el("div", "form-row");
+  sourceRow.appendChild(el("label", "", "创建方式"));
+  sourceRow.appendChild(el("span", "", sessionSourceLabel(conv)));
+
+  modal.append(idRow, projectRow, sourceRow);
+
+  const actions = el("div", "form-actions");
+  const closeBtn = el("button", "btn-primary", "关闭");
+  closeBtn.type = "button";
+  actions.appendChild(closeBtn);
+  modal.appendChild(actions);
+
+  const onKeydown = (event) => {
+    if (event.key !== "Escape") return;
+    close();
+  };
+  const close = () => {
+    releaseModal(key);
+    overlay.remove();
+    document.removeEventListener("keydown", onKeydown);
+  };
+  closeBtn.onclick = close;
+  overlay.onclick = (event) => { if (event.target === overlay) close(); };
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+  document.addEventListener("keydown", onKeydown);
 }

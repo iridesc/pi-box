@@ -3,10 +3,11 @@ import { el } from "./snapshot.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
-/** 票 #176：标题栏「查看提示词」小按钮——所有会话（助理主会话 / 定时任务 / 派生子 Agent / 手动）
- *  都显示，点击打开只读提示词弹窗（全程只读，不触发生成）。 */
+/** 票 #176：标题栏提示词小按钮——所有会话（助理主会话 / 定时任务 / 派生子 Agent / 手动）
+ *  都显示，点击打开只读提示词弹窗（全程只读，不触发生成）。
+ *  票 #710（AC-5）：按钮文案缩短为「提示词」，title 说明保留。 */
 export function createPromptViewButton(conv) {
-  const btn = el("button", "view-context-compact view-prompt-btn", "查看提示词");
+  const btn = el("button", "view-context-compact view-prompt-btn", "提示词");
   btn.type = "button";
   btn.title = "查看该会话当前生效的提示词";
   btn.onclick = () => openPromptModal(conv);
