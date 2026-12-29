@@ -6,6 +6,7 @@ import { markdownBlock } from "./conversation-body.js";
 import { formatBytes } from "./format-bytes.js";
 import { formatDateTime } from "./views.js";
 import { el } from "./snapshot.js";
+import { uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 // ─── 项目文件浏览（第二栏：文件树 / 第四栏：预览） ─────────────────────────
@@ -865,7 +866,7 @@ async function submitRename(fb, item, name) {
 async function deleteFileEntry(fb, item) {
   const isDir = item.type === "dir";
   const hint = isDir ? t("files.deleteDirectoryNameAndEverythingInside", { name: item.name }) : t("files.deleteFileName", { name: item.name });
-  if (!confirm(hint)) return;
+  if (!(await uiConfirm({ message: hint, danger: true }))) return;
   try {
     const response = await fetch("/api/files/delete", {
       method: "POST",
@@ -1236,7 +1237,7 @@ export async function uploadFiles(files, dirOverride = null) {
     if (response.status === 409) {
       fb.uploading = null;
       renderFilePanels();
-      if (!confirm(t("files.nameAlreadyExistsOverwrite", { name: file.name }))) {
+      if (!(await uiConfirm({ message: t("files.nameAlreadyExistsOverwrite", { name: file.name }), danger: true }))) {
         failures.push(t("files.nameSkipped", { name: file.name }));
         continue;
       }

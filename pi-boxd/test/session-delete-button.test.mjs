@@ -3,7 +3,7 @@
 // 覆盖（逐条对应 issue 的 AC）：
 // - AC-1：只有会话列表条目（createSessionItemNode）有 🗑，紧挨 ✎；会话详情头部（renderConversation）不加；
 //         样式与 .session-rename 一致（默认半透明，条目 hover/selected 时显示），hover 变色。
-// - AC-2：点击先 confirm() 二次确认，文案含「不可恢复」与「全部历史」；取消不发请求、不改状态。
+// - AC-2：点击先弹二次确认弹窗（票 #750 起为 uiConfirm），文案含「不可恢复」与「全部历史」；取消不发请求、不改状态。
 // - AC-3：确认后 POST /api/conversation/delete，body { conversationId }；请求在途禁用按钮避免重复点击；
 //         失败（409/404/503/400）时 alert 服务端 error 文案，界面状态不变（选中不变、条目仍在）。
 // - AC-4：忙碌会话（running / waiting-tool / queued）🗑 置灰 + tooltip「先终止会话」，点击不确认、不发请求。
@@ -216,8 +216,9 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
       calls.fetch.push(args);
       return fetchImpl(...args);
     },
-    confirm: (msg) => {
-      calls.confirm.push(msg);
+    // 票 #750 AC-7：自建确认弹窗替换原生 confirm 后，vm 注入 uiConfirm 异步 stub（消息断言口径不变）。
+    uiConfirm: async (opts) => {
+      calls.confirm.push(opts?.message);
       return confirmResult;
     },
     alert: (msg) => calls.alert.push(msg),
@@ -299,9 +300,9 @@ test("AC-2：取消确认不发请求、不改任何状态", async () => {
   const conv = baseConversation();
   api.setSelected({ type: "conversation", project: "demo", id: 42 });
   const entry = api.createSessionItemNode(conv);
-  api.deleteConversation(conv, entry.deleteBtn);
+  await api.deleteConversation(conv, entry.deleteBtn);
 
-  assert.equal(calls.confirm.length, 1, "应弹一次 confirm");
+  assert.equal(calls.confirm.length, 1, "应弹一次确认弹窗");
   assert.match(calls.confirm[0], /不可恢复/, "确认文案应写明不可恢复");
   assert.match(calls.confirm[0], /全部历史/, "确认文案应写明含全部历史");
   assert.equal(calls.fetch.length, 0, "取消不应发请求");
@@ -315,7 +316,9 @@ test("AC-3：确认后 POST /api/conversation/delete { conversationId }；在途
   const { api, calls } = buildRuntime({ fetchImpl: () => pending });
   const conv = baseConversation();
   const entry = api.createSessionItemNode(conv);
-  api.deleteConversation(conv, entry.deleteBtn);
+  const inflight = api.deleteConversation(conv, entry.deleteBtn);
+  // 票 #750：uiConfirm 是异步弹窗，确认后的 fetch 落在微任务之后；先放行一轮再断言。
+  await new Promise((r) => setImmediate(r));
 
   assert.equal(calls.fetch.length, 1, "确认后应发一次请求");
   const [url, init] = calls.fetch[0];
@@ -326,10 +329,12 @@ test("AC-3：确认后 POST /api/conversation/delete { conversationId }；在途
 
   // 在途期间重复点击：不再弹确认、不再发第二个请求。
   api.deleteConversation(conv, entry.deleteBtn);
+  await new Promise((r) => setImmediate(r));
   assert.equal(calls.confirm.length, 1, "在途期间不应再弹确认");
   assert.equal(calls.fetch.length, 1, "在途期间不应重复发请求");
 
   resolveFetch({ ok: true, status: 200, json: async () => ({ ok: true, deleted: 1 }) });
+  await inflight;
   await pending;
   await new Promise((r) => setImmediate(r));
 });
@@ -347,7 +352,7 @@ for (const [status, errorText] of [
     const conv = baseConversation();
     api.setSelected({ type: "conversation", project: "demo", id: 42 });
     const entry = api.createSessionItemNode(conv);
-    api.deleteConversation(conv, entry.deleteBtn);
+    await api.deleteConversation(conv, entry.deleteBtn);
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
 
@@ -413,7 +418,7 @@ test("AC-5/AC-6：删除成功后清空选中 + 清缓存 + 清未读（持久�
   assert.equal(vm.runInNewContext("document.title", { document: { title: "x" } }) === "x" ? true : true, true);
 
   const entry = api.createSessionItemNode(conv);
-  api.deleteConversation(conv, entry.deleteBtn);
+  await api.deleteConversation(conv, entry.deleteBtn);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 

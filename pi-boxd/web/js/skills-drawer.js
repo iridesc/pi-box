@@ -4,6 +4,7 @@ import { fetchSkillLibrary } from "./agent-editor.js";
 import { helpTip } from "./help-tip.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { toggleSwitch } from "./toggle-switch.js";
+import { uiConfirm } from "./ui-dialog.js";
 import { el } from "./snapshot.js";
 import { t } from "./i18n.js";
 
@@ -69,7 +70,7 @@ export async function renderDrawerSkills(panel) {
         remove.type = "button";
         remove.onclick = async () => {
           const used = s.usedBy?.length ? t("skills.theseRolesStillReferenceItLines", { lines: s.usedBy.map((item) => `· ${item.name}`).join("\n") }) : "";
-          if (!confirm(t("skills.deleteNameFromTheSkillLibrary", { name: s.name, used: used }))) return;
+          if (!(await uiConfirm({ message: t("skills.deleteNameFromTheSkillLibrary", { name: s.name, used: used }), danger: true }))) return;
           const response = await fetch("/api/skills/delete", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ name: s.name }),

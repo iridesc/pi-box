@@ -245,7 +245,7 @@ function makeFileRuntime({ fbOverrides = {}, collapsedInit = true } = {}) {
     "document", "fileBrowser", "formatDateTime", "formatBytes",
     "render", "setMobilePanel", "openFilePreview", "refreshFilePanel",
     "pickFilesFor", "startMkdir", "startRename", "submitRename", "submitMkdir",
-    "deleteFileEntry", "loadFileDir", "ensureFileBrowser", "confirm", "toggleFileBrowserDir",
+    "deleteFileEntry", "loadFileDir", "ensureFileBrowser", "uiConfirm", "toggleFileBrowserDir",
     "markdownBlock", "el", "state", "recordSetSelected",
     `
     let fileTreeCollapsed = state.collapsed;

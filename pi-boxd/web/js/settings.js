@@ -11,6 +11,7 @@ import { appPrefs, requestNotifyPermission, setAppPrefs, updateTitleBadge } from
 
 import { el } from "./snapshot.js";
 import { formatDateTime } from "./views.js";
+import { uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 // #327 拆分：系统设置弹窗（各 Tab）与两栏弹窗骨架、助理/Agent 编辑弹窗（含自动压缩表单）。
@@ -345,7 +346,8 @@ export async function renderDrawerMaintenance(panel, flash) {
   const compactBtn = el("button", "btn-primary", t("settings.cleanUpCompactNow"));
   const dbResult = el("div", "form-status");
   compactBtn.onclick = async () => {
-    if (!confirm(t("settings.backgroundTasksAreBrieflyStoppedDuring"))) return;
+    // 压缩非删除类操作（原始记录保留），不用 danger。
+    if (!(await uiConfirm({ message: t("settings.backgroundTasksAreBrieflyStoppedDuring") }))) return;
     compactBtn.disabled = true;
     dbResult.className = "form-status";
     dbResult.textContent = t("settings.cleaningUpStopSchedulingAbortTasks");
@@ -430,8 +432,8 @@ export async function renderDrawerMaintenance(panel, flash) {
         orphanResult.textContent = t("settings.checkAtLeastOneOrphanedConversation");
         return;
       }
-      // 二次确认（AC-2）：未确认不删除任何数据。
-      if (!confirm(t("settings.physicallyDeleteCountOrphanedConversationsIr", { count: selected.length }))) return;
+      // 二次确认（AC-2）：未确认不删除任何数据。票 #750：物理删除属危险操作（danger）。
+      if (!(await uiConfirm({ message: t("settings.physicallyDeleteCountOrphanedConversationsIr", { count: selected.length }), danger: true }))) return;
       orphanBtn.disabled = true;
       orphanResult.textContent = t("settings.cleaningUpStopSchedulingAbortTasks2");
       try {

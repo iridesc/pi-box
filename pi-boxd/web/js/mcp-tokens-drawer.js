@@ -1,6 +1,7 @@
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { focusInlineRenameInput, makeInlineRenameInput } from "./inline-rename.js";
 import { el } from "./snapshot.js";
+import { uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 // 票 #505：系统设置「MCP Token」管理区（独立 tab，与 pi-box 作为 MCP 客户端的
@@ -78,7 +79,7 @@ export async function renderDrawerMcpTokens(panel) {
       const del = el("button", "tree-settings drawer-danger", "🗑");
       del.title = t("mcptokens.onceDeletedThisTokenGetsAn");
       del.onclick = async () => {
-        if (!confirm(t("mcptokens.deleteTokenNameClientsHoldingIt", { name: token.name }))) return;
+        if (!(await uiConfirm({ message: t("mcptokens.deleteTokenNameClientsHoldingIt", { name: token.name }), danger: true }))) return;
         await fetch(`/api/mcp-tokens?id=${encodeURIComponent(token.id)}`, { method: "DELETE" });
         await render();
       };

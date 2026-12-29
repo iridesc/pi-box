@@ -56,7 +56,7 @@ test("AC-5: 启停走 PATCH { id, enabled }", () => {
 test("AC-6: 删除走 DELETE /api/mcp-tokens?id=<id> 且有确认", () => {
   assert.match(mcpTokensDrawer, /method: "DELETE"/, "删除应走 DELETE");
   assert.match(mcpTokensDrawer, /\/api\/mcp-tokens\?id=/, "删除应带 id query");
-  assert.match(mcpTokensDrawer, /confirm\(/, "删除应有确认步骤");
+  assert.match(mcpTokensDrawer, /uiConfirm\(/, "删除应有自建确认弹窗步骤（票 #750）");
 });
 
 test("所有请求都打到 /api/mcp-tokens（不误碰 tab-mcp 的 /api/mcp）", () => {

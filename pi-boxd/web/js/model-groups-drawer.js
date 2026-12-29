@@ -9,6 +9,7 @@ import { cooldownMark } from "./model-cooldown.js";
 import { helpTip } from "./help-tip.js";
 import { selectField } from "./select-field.js";
 import { el } from "./snapshot.js";
+import { uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 /** 当前已配置的模型键列表（`provider/modelId`，可跨提供商，AC-1）：
@@ -121,8 +122,9 @@ function groupCard(group, settings, rerender) {
   };
   const remove = el("button", "btn-secondary drawer-danger model-group-delete", t("groups.deleteGroup"));
   remove.type = "button";
-  remove.onclick = () => {
-    if (!confirm(t("groups.deleteModelGroupNameAgentsAssistants", { name: group.name || group.id }))) return;
+  remove.onclick = async () => {
+    // 票 #750：AC-1 要求全部 js/*.js 不再有裸 confirm 调用，本处一并迁移（删除类 → danger）。
+    if (!(await uiConfirm({ message: t("groups.deleteModelGroupNameAgentsAssistants", { name: group.name || group.id }), danger: true }))) return;
     saveAndRerender(groups.filter((g) => g !== group), rerender);
   };
   head.appendChild(rename);

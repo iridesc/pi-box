@@ -3,6 +3,7 @@ import { claimModal, releaseModal } from "./modal-guard.js";
 import { settingsLoadedTabs } from "./settings-tabs.js";
 import { el, state } from "./snapshot.js";
 import { toggleSwitch } from "./toggle-switch.js";
+import { uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
@@ -121,7 +122,7 @@ export async function renderDrawerMcp(panel) {
       const del = el("button", "tree-settings drawer-danger", "🗑");
       del.title = t("common.delete");
       del.onclick = async () => {
-        if (!confirm(t("mcp.deleteMcpServerName", { name: name }))) return;
+        if (!(await uiConfirm({ message: t("mcp.deleteMcpServerName", { name: name }), danger: true }))) return;
         await fetch("/api/mcp", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name, delete: true }),

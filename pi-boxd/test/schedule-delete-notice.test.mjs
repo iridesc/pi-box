@@ -51,7 +51,8 @@ function buildDeleteConversation(response, alerts) {
     json: async () => response,
   });
   const body = `
-    const confirm = () => true;
+    // 票 #750 AC-7：自建确认弹窗替换原生 confirm，注入 uiConfirm 异步 stub。
+    const uiConfirm = async () => true;
     const conversationBusy = () => false;
     const deletingConversations = new Set();
     const conversationDisplayTitle = (c) => c.title ?? String(c.id);
