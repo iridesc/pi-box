@@ -216,7 +216,7 @@ test("AC-2：spawn 缺 session → 报错含「spawn 必须声明 session」，�
 
   const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "干活" }, api, {});
   const text = result.output[0].text;
-  assert.match(text, /spawn 必须声明 session/);
+  assert.match(text, /spawn must declare session/);
   assert.equal(result.details, undefined, "报错路径不返回会话 details");
   assert.deepEqual(captured.tasks, [], "不创建任何任务");
   assert.deepEqual(captured.childIds, [], "不创建任何会话");
@@ -340,8 +340,8 @@ test("AC-4（spawn+reuse 的 conversation 寻址）：显式指名复用非当�
     const before = JSON.stringify(state);
     const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 750 });
     const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "幽灵会话", session: "reuse", conversation: 999 }, api, {});
-    assert.match(result.output[0].text, /没有会话 #999/);
-    assert.match(result.output[0].text, /现有：#150、#151/);
+    assert.match(result.output[0].text, /No conversation #999/);
+    assert.match(result.output[0].text, /existing: #150、#151/);
     assert.deepEqual(captured.childIds, []);
     assert.equal(JSON.stringify(state), before, "不改任何状态");
   }

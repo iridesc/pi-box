@@ -173,7 +173,7 @@ test("AC-3 退出码 7 + onCommandFailure=skip：仍记 failed，失败路径不
   assert.equal(record.noop, undefined, "非空跳不应带 noop 标记");
   const task = await harness.getTask(Number(run.taskId), context);
   assert.equal(task.state.outcome.status, "failed");
-  assert.match(task.state.outcome.error.message, /退出码 7/);
+  assert.match(task.state.outcome.error.message, /exit code 7/);
   assert.ok(!(await lockExists(project, schedule.id)), "失败出口锁应已释放");
 });
 

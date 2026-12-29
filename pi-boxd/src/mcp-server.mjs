@@ -407,7 +407,7 @@ export const PI_BOX_MCP_TOOL_DEFINITIONS = [
   },
   {
     name: "rename_conversation",
-    description: "给会话改标题（最多 120 字符，与页面同口径）。非法 id / 空标题 / 会话不存在 → 报错。",
+    description: "给会话改标题（最多 120 字符，与页面同口径）。非法 id / 空标题 / Conversation not found → 报错。",
     inputSchema: {
       type: "object",
       properties: {
@@ -453,14 +453,14 @@ const TOOL_BY_NAME = new Map(PI_BOX_MCP_TOOL_DEFINITIONS.map((tool) => [tool.nam
 function requireString(args, key) {
   const value = args?.[key];
   if (typeof value !== "string" || value.trim() === "") {
-    throw new Error(`缺少必填参数 ${key}（string）`);
+    throw new Error(`Missing required parameter ${key} (string)`);
   }
   return value.trim();
 }
 
 function requireId(args) {
   const id = Number(args?.conversationId);
-  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("conversationId 无效");
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Invalid conversationId");
   return id;
 }
 
@@ -476,7 +476,7 @@ function optionalAgentPath(args) {
 function requireFieldsObject(args) {
   const fields = args?.fields;
   if (fields === null || typeof fields !== "object" || Array.isArray(fields)) {
-    throw new Error("fields 必须是对象（定义字段）");
+    throw new Error("fields must be an object (definition fields)");
   }
   return fields;
 }
@@ -499,7 +499,7 @@ export function createPiBoxToolCallers({ harness, context }) {
       // actorType 只认既定枚举，其它值入口拒绝（不隐式当「不过滤」）。
       const actorType = typeof args.actorType === "string" && args.actorType !== "" ? args.actorType : null;
       if (actorType !== null && actorType !== "assistant" && actorType !== "agent") {
-        throw new Error(`actorType 只支持 assistant / agent：${actorType}`);
+        throw new Error(`actorType only supports assistant / agent: ${actorType}`);
       }
       const agentPath = typeof args.agentPath === "string" && args.agentPath !== "" ? args.agentPath : null;
       const limit = args.limit !== undefined ? Number(args.limit) : undefined;
@@ -515,15 +515,15 @@ export function createPiBoxToolCallers({ harness, context }) {
         before: optionalCursor(args.before),
         after: optionalCursor(args.after),
       });
-      if (detail === undefined) throw new Error("会话不存在");
+      if (detail === undefined) throw new Error("Conversation not found");
       return detail;
     },
     async send_message(args) {
       const id = requireId(args);
       const text = String(args.content ?? "");
-      if (!text.trim()) throw new Error("内容为空");
+      if (!text.trim()) throw new Error("Content is empty");
       const conversation = await harness.conversation(String(id), context);
-      if (!conversation) throw new Error("会话不存在");
+      if (!conversation) throw new Error("Conversation not found");
       // 与 /api/send 同口径：提交 + 引导队列等待失败不改变提交结果。
       const submission = await conversation.submit(
         {
@@ -552,9 +552,9 @@ export function createPiBoxToolCallers({ harness, context }) {
       const project = requireString(args, "project");
       const fields = args.fields;
       if (fields === null || typeof fields !== "object" || Array.isArray(fields)) {
-        throw new Error("fields 必须是对象（任务字段）");
+        throw new Error("fields must be an object (task fields)");
       }
-      if (!(await listProjects()).includes(project)) throw new Error(`项目不存在：${project}`);
+      if (!(await listProjects()).includes(project)) throw new Error(`Project not found: ${project}`);
       const input = { ...fields };
       if (typeof args.id === "string" && args.id !== "") input.id = args.id;
       const schedule = await upsertSchedule(project, input);
@@ -566,7 +566,7 @@ export function createPiBoxToolCallers({ harness, context }) {
       const id = requireString(args, "id");
       // enabled 非布尔由 setScheduleEnabled 既有校验拒绝（「enabled 必须是布尔值」）；
       // 任务不存在同样由其抛出可读消息，不假装成功。
-      if (!(await listProjects()).includes(project)) throw new Error(`项目不存在：${project}`);
+      if (!(await listProjects()).includes(project)) throw new Error(`Project not found: ${project}`);
       const schedule = await setScheduleEnabled(project, id, args.enabled);
       invalidateStaticCache();
       return { ok: true, schedule };
@@ -591,7 +591,7 @@ export function createPiBoxToolCallers({ harness, context }) {
     async show_conversation_tree(args) {
       const id = requireId(args);
       const tree = await buildConversationSubtree(harness, id);
-      if (tree === null) throw new Error(`会话不存在：${id}`);
+      if (tree === null) throw new Error(`Conversation not found: ${id}`);
       return { tree };
     },
     // ── 文件领域（票 #589）：全部走 files.mjs 既有实现，越界 / 受保护目录 /
@@ -652,7 +652,7 @@ export function createPiBoxToolCallers({ harness, context }) {
         return { project, path: null, agent: { ...assistant, path: null, scope: project === META_PROJECT ? "meta" : "project" } };
       }
       const def = await loadAgentDef(project, path);
-      if (def === null) throw new Error(`Agent 不存在：${path}`);
+      if (def === null) throw new Error(`Agent not found: ${path}`);
       return { project, path: def.path, agent: def };
     },
     async save_agent(args) {
@@ -683,7 +683,7 @@ export function createPiBoxToolCallers({ harness, context }) {
       const oldPath = canonicalAgentPath(requireString(args, "path"));
       const name = requireString(args, "name");
       if (!AGENT_SEGMENT_RE.test(name)) {
-        throw new Error("Agent 名只能含中文或其他语言的字母、数字、-、_");
+        throw new Error("Agent name may only contain letters (any language), digits, '-', '_'");
       }
       // 新路径 = 原上级 + 新名；迁移与引用同步复用 saveAgentWithRollback。
       const parent = oldPath.includes("/") ? oldPath.slice(0, oldPath.lastIndexOf("/")) : null;
@@ -715,7 +715,7 @@ export function createPiBoxToolCallers({ harness, context }) {
     async save_heredity(args) {
       const entries = args.entries;
       if (entries !== null && !Array.isArray(entries)) {
-        throw new Error("entries 必须是字符串数组，或 null 清空");
+        throw new Error("entries must be an array of strings, or null to clear");
       }
       const project = typeof args.project === "string" && args.project !== "" ? args.project : null;
       if (project === null) {
@@ -744,10 +744,10 @@ export function createPiBoxToolCallers({ harness, context }) {
       const thinkingLevel = normalizeThinkingLevel(fields.thinkingLevel);
       const { skills: resolvedSkills, missing, invalid } = await resolveSkills(fields.skills, project);
       if (missing.length > 0) {
-        throw new Error(`未知 Skill：${missing.join(", ")}（请先在系统设置 → Skills 中上传）`);
+        throw new Error(`Unknown skill: ${missing.join(", ")} (upload it in Settings → Skills first)`);
       }
       if (invalid.length > 0) {
-        throw new Error(`Skill 定义非法：${invalid.map((item) => `${item.name}（${item.error}）`).join("; ")}`);
+        throw new Error(`Invalid skill definition: ${invalid.map((item) => `${item.name} (${item.error})`).join("; ")}`);
       }
       ensureSkillReadTool(resolveAssistantTools(fields.tools, fields.mcps, fields.mcpTools), resolvedSkills.length);
       let resolvedReports = null;
@@ -755,7 +755,7 @@ export function createPiBoxToolCallers({ harness, context }) {
         const known = new Set((await listGroups(project)).map((group) => group.slug));
         const unknown = fields.reports.filter((slug) => !known.has(slug));
         if (unknown.length > 0) {
-          throw new Error(`报告组不存在：${unknown.join(", ")}（请先在左栏「报告」里创建）`);
+          throw new Error(`Report group not found: ${unknown.join(", ")} (create it under "Reports" in the sidebar first)`);
         }
         resolvedReports = fields.reports;
       }
@@ -804,7 +804,7 @@ export function createPiBoxToolCallers({ harness, context }) {
       // 实时语义（spec #555）：fresh 强制重建子树、不读不写缓存，
       // 免得漏掉刚 spawn、还没进缓存的子会话。
       const tree = await buildConversationSubtree(harness, id, { fresh: true });
-      if (tree === null) throw new Error(`会话不存在：${id}`);
+      if (tree === null) throw new Error(`Conversation not found: ${id}`);
       const aborted = [];
       const failed = [];
       /** 后序递归（叶→根）：先终止全部子孙，再终止自己；无子节点时即中止自己。 */
@@ -817,7 +817,7 @@ export function createPiBoxToolCallers({ harness, context }) {
         }
         try {
           const conversation = await harness.conversation(node.id, context);
-          if (!conversation) throw new Error("会话不存在");
+          if (!conversation) throw new Error("Conversation not found");
           await conversation.abort(context, { background: true });
           aborted.push(node.id);
         } catch (error) {
@@ -873,7 +873,7 @@ async function readBody(req) {
   for await (const chunk of req) {
     size += chunk.length;
     if (size > MAX_BODY_BYTES) {
-      throw Object.assign(new Error("请求体超过上限"), { status: 413 });
+      throw Object.assign(new Error("Request body exceeds the limit"), { status: 413 });
     }
     chunks.push(chunk);
   }
@@ -908,7 +908,7 @@ export function mcpEndpointRoutes({ harness, context } = {}) {
     const name = params?.name;
     const startedAt = Date.now();
     if (!TOOL_BY_NAME.has(name)) {
-      const response = rpcError(message.id, -32602, `未知工具：${String(name)}`);
+      const response = rpcError(message.id, -32602, `Unknown tool: ${String(name)}`);
       await logMcpCall({ caller, tool: String(name), ok: false, durationMs: Date.now() - startedAt, error: response.error.message });
       return response;
     }
@@ -945,7 +945,7 @@ export function mcpEndpointRoutes({ harness, context } = {}) {
       case "tools/call":
         return handleToolCall(message, caller);
       default:
-        return rpcError(message.id, -32601, `方法不存在：${message.method}`);
+        return rpcError(message.id, -32601, `Method not found: ${message.method}`);
     }
   }
 

@@ -98,9 +98,9 @@ test("F-1：send 携带 session=new → 明确报错（指向 spawn），不发�
 
   const result = await tool.execute({ action: "send", name: "web", message: "跟进", session: "new" }, api, {});
   const text = result.output[0].text;
-  assert.match(text, /session 仅在 spawn 时有意义/, "错误正文说明 session 只在 spawn 有意义");
+  assert.match(text, /session is only meaningful for spawn/, "错误正文说明 session 只在 spawn 有意义");
   assert.match(text, /session=new/, "错误正文回显本次携带的值");
-  assert.match(text, /改用 spawn/, "错误正文给出出路（改用 spawn）");
+  assert.match(text, /use spawn/, "错误正文给出出路（改用 spawn）");
   assert.equal(result.details, undefined, "报错路径不返回会话 details");
   assert.deepEqual(captured.tasks, [], "不创建任何任务（消息没有被发送）");
   assert.deepEqual(captured.childIds, [], "不创建任何会话");
@@ -111,7 +111,7 @@ test("F-1：send 携带 session=reuse 同样明确报错（不是只有 new 才�
   const state = twoSessionState();
   const { api, captured } = fakeApi({ state });
   const result = await tool.execute({ action: "send", name: "web", message: "跟进", session: "reuse" }, api, {});
-  assert.match(result.output[0].text, /session 仅在 spawn 时有意义/);
+  assert.match(result.output[0].text, /session is only meaningful for spawn/);
   assert.deepEqual(captured.tasks, []);
 });
 

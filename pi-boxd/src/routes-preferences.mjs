@@ -69,7 +69,7 @@ export function preferencesRoutes() {
           const appIcon = await saveBrandingIcon(body.dataUrl);
           return sendJson(res, 200, { appIcon });
         } catch (error) {
-          if (error?.code === "PAYLOAD_TOO_LARGE") return sendJson(res, 413, { error: "图标不能超过 512KB" });
+          if (error?.code === "PAYLOAD_TOO_LARGE") return sendJson(res, 413, { error: "Icon must not exceed 512KB" });
           return sendJson(res, error?.status ?? 400, { error: String(error?.message ?? error) });
         }
       },

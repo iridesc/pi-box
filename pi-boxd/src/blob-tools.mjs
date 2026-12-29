@@ -37,9 +37,9 @@ const textWithDetails = (value, details) => ({
  */
 function resolveFromCwd(api, raw, argName) {
   const cwd = api.env?.cwd;
-  if (!cwd) throw new Error(`无法确定当前会话的 cwd，${argName} 不可用`);
+  if (!cwd) throw new Error(`Cannot determine the current conversation cwd; ${argName} is unavailable`);
   const rel = normalizeRelPath(raw);
-  if (!rel) throw new Error(`${argName} 必须指向项目内一个文件路径`);
+  if (!rel) throw new Error(`${argName} must point to a file path inside the project`);
   return { rel, abs: join(cwd, rel) };
 }
 
@@ -61,8 +61,8 @@ const BlobPutTool = defineTool({
     try {
       content = await readFile(abs);
     } catch (error) {
-      if (error.code === "ENOENT") throw new Error(`文件不存在：${rel}`);
-      throw new Error(`读取文件失败：${rel}（${error instanceof Error ? error.message : String(error)}）`);
+      if (error.code === "ENOENT") throw new Error(`File not found: ${rel}`);
+      throw new Error(`Failed to read file: ${rel} (${error instanceof Error ? error.message : String(error)})`);
     }
     const info = await putBlob({
       conversationId: api.conversationId,
@@ -98,7 +98,7 @@ const BlobCopyTool = defineTool({
     if (!args.overwrite) {
       const existing = await stat(abs).catch(() => null);
       if (existing) {
-        throw new Error(`目标已存在：${rel}。要覆盖请传 overwrite: true。`);
+        throw new Error(`Target already exists: ${rel}. Pass overwrite: true to overwrite.`);
       }
     }
     await mkdir(dirname(abs), { recursive: true });

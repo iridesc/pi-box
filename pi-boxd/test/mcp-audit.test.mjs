@@ -127,7 +127,7 @@ test("AC-3: 外部 tools/call 失败（工具报错 / 未知工具）→ ok=fals
   assert.match(failed.error, /conversationId/);
   const unknown = lines.find((item) => item.tool === "no_such_tool");
   assert.equal(unknown.ok, false);
-  assert.match(unknown.error, /未知工具/);
+  assert.match(unknown.error, /Unknown tool/);
 
   // AC-3 截断：error 不超过 200 字符。
   await logMcpCall(

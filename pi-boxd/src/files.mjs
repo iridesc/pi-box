@@ -26,31 +26,31 @@ export function fileError(status, message) {
 
 /** 项目名 → 项目根目录（绝对路径，未 realpath）。 */
 export async function projectRoot(project) {
-  if (typeof project !== "string" || !project.trim()) throw fileError(400, "缺少 project 参数");
+  if (typeof project !== "string" || !project.trim()) throw fileError(400, "Missing project parameter");
   if (project === META_PROJECT) {
     const info = await stat(META_DIR).catch(() => null);
-    if (!info?.isDirectory()) throw fileError(404, "元项目目录不存在");
+    if (!info?.isDirectory()) throw fileError(404, "Meta-project directory does not exist");
     return resolve(META_DIR);
   }
   if (project.includes("/") || project.includes("\\") || project === "." || project === "..") {
-    throw fileError(400, "非法项目名");
+    throw fileError(400, "Invalid project name");
   }
   const abs = resolve(PROJECTS_DIR, project);
   // 必须正好是 PROJECTS_DIR 的一级子目录（resolve 已消掉 .. / 多余分隔符）。
-  if (dirname(abs) !== resolve(PROJECTS_DIR)) throw fileError(400, "非法项目名");
+  if (dirname(abs) !== resolve(PROJECTS_DIR)) throw fileError(400, "Invalid project name");
   const info = await stat(abs).catch(() => null);
-  if (!info?.isDirectory()) throw fileError(404, `项目不存在：${project}`);
+  if (!info?.isDirectory()) throw fileError(404, `Project not found: ${project}`);
   return abs;
 }
 
 /** 规范化项目内相对路径：拒绝绝对路径与 ..，其余空段直接忽略。 */
 export function normalizeRelPath(value) {
   const raw = String(value ?? "").replace(/\\/g, "/");
-  if (raw.startsWith("/")) throw fileError(400, "只支持项目内相对路径");
+  if (raw.startsWith("/")) throw fileError(400, "Only project-relative paths are supported");
   const parts = [];
   for (const part of raw.split("/")) {
     if (!part || part === ".") continue;
-    if (part === "..") throw fileError(400, "路径不能包含 ..");
+    if (part === "..") throw fileError(400, "Path must not contain ..");
     parts.push(part);
   }
   return parts.join("/");
@@ -77,11 +77,11 @@ export async function resolveProjectPath(project, relInput) {
   try {
     real = await realpath(abs);
   } catch (error) {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") throw fileError(404, `路径不存在：${rel || "."}`);
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") throw fileError(404, `Path not found: ${rel || "."}`);
     throw error;
   }
   if (real !== rootReal && !real.startsWith(rootReal + sep)) {
-    throw fileError(400, "路径越界：符号链接指向项目外部");
+    throw fileError(400, "Path escapes the project: symlink points outside");
   }
   return { project, root: rootReal, rel, abs: real, info: await stat(real) };
 }
@@ -95,9 +95,9 @@ export async function resolveProjectPath(project, relInput) {
 const PROTECTED_HEADS = new Set([".git", ".pi", ".pi-box"]);
 
 function assertMutable(rel) {
-  if (!rel) throw fileError(400, "不能操作项目根目录");
+  if (!rel) throw fileError(400, "The project root directory cannot be operated on");
   const head = rel.split("/")[0];
-  if (PROTECTED_HEADS.has(head)) throw fileError(403, `${head} 是受保护目录，不允许修改`);
+  if (PROTECTED_HEADS.has(head)) throw fileError(403, `"${head}" is a protected directory and cannot be modified`);
 }
 
 export async function deleteProjectPath(project, relInput) {
@@ -107,7 +107,7 @@ export async function deleteProjectPath(project, relInput) {
   const abs = join(root, ...rel.split("/"));
   // 用 lstat：符号链接只删链接本身，不能顺着 realpath 把目标删掉。
   const info = await lstat(abs).catch(() => null);
-  if (!info) throw fileError(404, `路径不存在：${rel}`);
+  if (!info) throw fileError(404, `Path not found: ${rel}`);
   if (info.isSymbolicLink()) await unlink(abs);
   else await rm(abs, { recursive: info.isDirectory(), force: false });
   return { project, path: rel };
@@ -116,13 +116,13 @@ export async function deleteProjectPath(project, relInput) {
 export async function createProjectDir(project, relInput) {
   const root = await projectRoot(project);
   const rel = normalizeRelPath(relInput);
-  if (!rel) throw fileError(400, "目录名不能为空");
+  if (!rel) throw fileError(400, "Directory name must not be empty");
   assertMutable(rel);
   const abs = join(root, ...rel.split("/"));
   const parentInfo = await stat(dirname(abs)).catch(() => null);
-  if (!parentInfo?.isDirectory()) throw fileError(404, "上级目录不存在");
+  if (!parentInfo?.isDirectory()) throw fileError(404, "Parent directory does not exist");
   const existing = await lstat(abs).catch(() => null);
-  if (existing) throw fileError(409, `已存在同名文件或目录：${rel.split("/").pop()}`);
+  if (existing) throw fileError(409, `A file or directory with the same name already exists: ${rel.split("/").pop()}`);
   await mkdir(abs);
   return { project, path: rel };
 }
@@ -135,12 +135,12 @@ export async function renameProjectPath(project, relInput, newName) {
   const name = sanitizeFileName(newName);
   const abs = join(root, ...rel.split("/"));
   const info = await lstat(abs).catch(() => null);
-  if (!info) throw fileError(404, `路径不存在：${rel}`);
+  if (!info) throw fileError(404, `Path not found: ${rel}`);
   const parentRel = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
   const dest = parentRel ? join(root, ...parentRel.split("/"), name) : join(root, name);
   if (dest === abs) return { project, path: rel, changed: false };
   const existing = await lstat(dest).catch(() => null);
-  if (existing) throw fileError(409, `已存在同名文件或目录：${name}`);
+  if (existing) throw fileError(409, `A file or directory with the same name already exists: ${name}`);
   await rename(abs, dest);
   return { project, path: parentRel ? `${parentRel}/${name}` : name, changed: true };
 }
@@ -162,12 +162,12 @@ function parentOf(rel) {
 
 export async function listDirectory(project, relInput) {
   const target = await resolveProjectPath(project, relInput);
-  if (!target.info.isDirectory()) throw fileError(400, "目标不是目录");
+  if (!target.info.isDirectory()) throw fileError(400, "Target is not a directory");
   let dirents;
   try {
     dirents = await readdir(target.abs, { withFileTypes: true });
   } catch (error) {
-    if (error.code === "EACCES") throw fileError(403, "没有读取该目录的权限");
+    if (error.code === "EACCES") throw fileError(403, "No permission to read this directory");
     throw error;
   }
   dirents.sort(compareEntries);
@@ -369,7 +369,7 @@ export function looksBinary(buffer) {
 
 export async function readFilePreview(project, relInput) {
   const target = await resolveProjectPath(project, relInput);
-  if (target.info.isDirectory()) throw fileError(400, "目标是目录，无法预览");
+  if (target.info.isDirectory()) throw fileError(400, "Target is a directory and cannot be previewed");
   const mime = mimeFor(target.rel);
   const base = {
     project,
@@ -424,7 +424,7 @@ export async function readFilePreview(project, relInput) {
  * - 图片 / 音频 / 视频 / PDF：inline，并支持单段 Range（便于视频拖动）
  */
 export async function sendProjectFile(req, res, target, { download = false } = {}) {
-  if (target.info.isDirectory()) throw fileError(400, "目标是目录，无法下载");
+  if (target.info.isDirectory()) throw fileError(400, "Target is a directory and cannot be downloaded");
   let mime = mimeFor(target.rel);
   let mediaKind = mediaKindOf(mime);
   const size = target.info.size;
@@ -499,8 +499,8 @@ export function sanitizeFileName(name) {
   const raw = String(name ?? "").replace(/\\/g, "/");
   const base = raw.split("/").pop() ?? "";
   const clean = base.replace(/[\u0000-\u001f\u007f]/g, "").trim();
-  if (!clean || clean === "." || clean === "..") throw fileError(400, "文件名不合法");
-  if (clean.length > 200) throw fileError(400, "文件名过长（最多 200 字符）");
+  if (!clean || clean === "." || clean === "..") throw fileError(400, "Invalid file name");
+  if (clean.length > 200) throw fileError(400, "File name too long (max 200 characters)");
   return clean;
 }
 
@@ -510,18 +510,18 @@ export function sanitizeFileName(name) {
  */
 export async function uploadProjectFile(req, { project, dir, name, overwrite = false }) {
   const targetDir = dir ? await resolveProjectPath(project, dir) : await resolveProjectPath(project, "");
-  if (!targetDir.info.isDirectory()) throw fileError(400, "上传目标不是目录");
+  if (!targetDir.info.isDirectory()) throw fileError(400, "Upload target is not a directory");
   const fileName = sanitizeFileName(name);
   const abs = join(targetDir.abs, fileName);
   const rel = targetDir.rel ? `${targetDir.rel}/${fileName}` : fileName;
 
   const existing = await stat(abs).catch(() => null);
-  if (existing?.isDirectory()) throw fileError(409, `同名目录已存在：${fileName}`);
-  if (existing && !overwrite) throw fileError(409, `文件已存在：${fileName}`);
+  if (existing?.isDirectory()) throw fileError(409, `A directory with the same name already exists: ${fileName}`);
+  if (existing && !overwrite) throw fileError(409, `File already exists: ${fileName}`);
 
   const declared = Number(req.headers["content-length"] ?? 0);
   if (declared > UPLOAD_MAX_BYTES) {
-    throw fileError(413, `超过单文件上传上限 ${Math.round(UPLOAD_MAX_BYTES / 1024 / 1024)}MB`);
+    throw fileError(413, `Upload exceeds the ${Math.round(UPLOAD_MAX_BYTES / 1024 / 1024)}MB per-file limit`);
   }
 
   const temp = join(targetDir.abs, `.${fileName}.upload-${randomUUID()}`);
@@ -534,7 +534,7 @@ export async function uploadProjectFile(req, { project, dir, name, overwrite = f
         for await (const chunk of source) {
           size += chunk.length;
           if (size > UPLOAD_MAX_BYTES) {
-            throw fileError(413, `超过单文件上传上限 ${Math.round(UPLOAD_MAX_BYTES / 1024 / 1024)}MB`);
+            throw fileError(413, `Upload exceeds the ${Math.round(UPLOAD_MAX_BYTES / 1024 / 1024)}MB per-file limit`);
           }
           yield chunk;
         }

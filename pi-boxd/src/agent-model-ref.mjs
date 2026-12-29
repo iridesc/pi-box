@@ -16,13 +16,13 @@ export function validateModelRef(ref) {
   if (!raw) return null;
   if (raw.startsWith(MODEL_GROUP_PREFIX)) {
     if (!raw.slice(MODEL_GROUP_PREFIX.length).trim()) {
-      throw new Error(`模型组引用必须写成 group:<组 id>：${raw}`);
+      throw new Error(`Model group reference must be written as group:<group id>: ${raw}`);
     }
     return raw;
   }
   const slash = raw.indexOf("/");
   if (slash <= 0 || slash === raw.length - 1) {
-    throw new Error(`模型必须写成 provider/modelId（不支持简写）：${raw}`);
+    throw new Error(`Model must be written as provider/modelId (shorthand not supported): ${raw}`);
   }
   return raw;
 }

@@ -54,24 +54,24 @@ export function projectsRoutes({harness, context}) {
           if (kind === "project") {
             if (!project || !(await listProjects()).includes(project)) {
               res.writeHead(404, { "Content-Type": "application/json" });
-              return res.end(JSON.stringify({ error: `项目 "${project}" 不存在` }));
+              return res.end(JSON.stringify({ error: `Project "${project}" not found` }));
             }
             saved = await saveProjectIcon(project, icon ?? null);
           } else if (kind === "assistant") {
             if (!project) {
               res.writeHead(400, { "Content-Type": "application/json" });
-              return res.end(JSON.stringify({ error: "缺少 project 参数" }));
+              return res.end(JSON.stringify({ error: "Missing project parameter" }));
             }
             saved = await setAssistantIcon(project, icon ?? null);
           } else if (kind === "agent") {
             if (!name) {
               res.writeHead(400, { "Content-Type": "application/json" });
-              return res.end(JSON.stringify({ error: "缺少 name 参数" }));
+              return res.end(JSON.stringify({ error: "Missing name parameter" }));
             }
             saved = await setAgentIcon(project, name, scope, icon ?? null);
           } else {
             res.writeHead(400, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ error: "kind 只能是 project / assistant / agent" }));
+            return res.end(JSON.stringify({ error: "kind must be project / assistant / agent" }));
           }
           invalidateStaticCache();
           res.writeHead(200, { "Content-Type": "application/json" });
@@ -90,7 +90,7 @@ export function projectsRoutes({harness, context}) {
           const project = queryOf(req).get("project");
           if (!project) {
             res.writeHead(400, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ error: "缺少 project 参数" }));
+            return res.end(JSON.stringify({ error: "Missing project parameter" }));
           }
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ project, icon: await loadProjectIcon(project) }));
@@ -99,11 +99,11 @@ export function projectsRoutes({harness, context}) {
         const { project, icon } = await readBody(req);
         if (!project) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "缺少 project 参数" }));
+          return res.end(JSON.stringify({ error: "Missing project parameter" }));
         }
         if (!(await listProjects()).includes(project)) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: `项目 "${project}" 不存在` }));
+          return res.end(JSON.stringify({ error: `Project "${project}" not found` }));
         }
         try {
           const saved = await saveProjectIcon(project, icon ?? null);
@@ -124,7 +124,7 @@ export function projectsRoutes({harness, context}) {
           const project = queryOf(req).get("project");
           if (!project) {
             res.writeHead(400, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ error: "缺少 project 参数" }));
+            return res.end(JSON.stringify({ error: "Missing project parameter" }));
           }
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ project, reportsEnabled: await loadProjectReportsEnabled(project) }));
@@ -133,15 +133,15 @@ export function projectsRoutes({harness, context}) {
         const { project, reportsEnabled } = await readBody(req);
         if (!project) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "缺少 project 参数" }));
+          return res.end(JSON.stringify({ error: "Missing project parameter" }));
         }
         if (typeof reportsEnabled !== "boolean") {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "reportsEnabled 必须是布尔值" }));
+          return res.end(JSON.stringify({ error: "reportsEnabled must be a boolean" }));
         }
         if (!(await listProjects()).includes(project)) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: `项目 "${project}" 不存在` }));
+          return res.end(JSON.stringify({ error: `Project "${project}" not found` }));
         }
         try {
           const saved = await saveProjectReportsEnabled(project, reportsEnabled);
@@ -162,19 +162,19 @@ export function projectsRoutes({harness, context}) {
         const { project, files } = await readBody(req);
         if (!project || !NAME_RE.test(project)) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "项目名只能含字母、数字、-、_" }));
+          return res.end(JSON.stringify({ error: "Project name may only contain letters, digits, '-', '_'" }));
         }
         if (project === META_PROJECT) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: `项目 "${META_PROJECT}" 是系统元项目，不支持导出` }));
+          return res.end(JSON.stringify({ error: `Project "${META_PROJECT}" is the system meta-project and cannot be exported` }));
         }
         if (!(await listProjects()).includes(project)) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: `项目 "${project}" 不存在` }));
+          return res.end(JSON.stringify({ error: `Project "${project}" not found` }));
         }
         if (!Array.isArray(files) || files.some((item) => typeof item !== "string")) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "files 必须是项目内相对路径数组" }));
+          return res.end(JSON.stringify({ error: "files must be an array of project-relative paths" }));
         }
         try {
           const { zip } = await buildProjectExport(project, files);
@@ -217,11 +217,11 @@ export function projectsRoutes({harness, context}) {
         const name = queryOf(req).get("name");
         if (!name || !NAME_RE.test(name)) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "项目名只能含字母、数字、-、_" }));
+          return res.end(JSON.stringify({ error: "Project name may only contain letters, digits, '-', '_'" }));
         }
         if (name === META_PROJECT) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: `项目名 "${META_PROJECT}" 是保留字（系统元项目）` }));
+          return res.end(JSON.stringify({ error: `Project name "${META_PROJECT}" is reserved (system meta-project)` }));
         }
         try {
           const buffer = await readUploadBuffer(req);
@@ -262,7 +262,7 @@ export function projectsRoutes({harness, context}) {
         const { name, confirmation } = await readBody(req);
         if (!name || confirmation !== name || !(await listProjects()).includes(name)) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "项目不存在或确认名称不匹配" }));
+          return res.end(JSON.stringify({ error: "Project not found or confirmation name does not match" }));
         }
         const cwd = projectCwd(name);
         const conversationIds = await collectProjectConversationIds(harness, context, name);
@@ -281,14 +281,14 @@ export function projectsRoutes({harness, context}) {
         ]);
         if (!settled) {
           res.writeHead(409, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "项目内仍有未结束的任务，已拒绝删除；请稍后重试或先停止任务" }));
+          return res.end(JSON.stringify({ error: "Project still has running tasks; deletion refused; retry later or stop tasks first" }));
         }
         // 不变式：先记账、后删目录。记账写失败时目录保持完整，项目可用。
         try {
           await markProjectDestroyed({ project: name, conversationIds });
         } catch (error) {
           res.writeHead(500, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: `待销毁记录写入失败，项目未删除：${error instanceof Error ? error.message : String(error)}` }));
+          return res.end(JSON.stringify({ error: `Failed to write the pending-destroy record; project not deleted: ${error instanceof Error ? error.message : String(error)}` }));
         }
         await rm(cwd, { recursive: true, force: true });
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -302,7 +302,7 @@ export function projectsRoutes({harness, context}) {
         const project = queryOf(req).get("project");
         if (!project || !(await listProjects()).includes(project)) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "项目不存在" }));
+          return res.end(JSON.stringify({ error: "Project not found" }));
         }
         const conversationIds = await collectProjectConversationIds(harness, context, project);
         let entries = 0;

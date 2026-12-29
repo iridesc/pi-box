@@ -76,8 +76,8 @@ test("连续两次注入不同目录：解析结果各自对应，无残留", ()
   catalog.setMcpToolsByServer([["srv-b", [tool("mcp__srv-b__do_b")]]]);
   catalog.setAssistantRequiredTools([tool("required_b")]);
 
-  assert.throws(() => catalog.resolveAgentTools(["report_publish"]), /未知工具/);
-  assert.throws(() => catalog.resolveAgentTools(["subagent"]), /未知工具/);
+  assert.throws(() => catalog.resolveAgentTools(["report_publish"]), /Unknown tool/);
+  assert.throws(() => catalog.resolveAgentTools(["subagent"]), /Unknown tool/);
   // srv-a 已不在目录里：运行时宽松，跳过并报错信息不阻断（不抛异常）。
   assert.deepEqual(catalog.resolveAgentTools([], ["srv-a"]), []);
   assert.deepEqual(
@@ -139,13 +139,13 @@ test("MCP 目录与暴露方式：mcpCatalog 按 server 分组，支持工具按
 test("ensureSkillReadTool 与 validateAgentConfig 行为保持", () => {
   assert.throws(
     () => catalog.ensureSkillReadTool([tool("write")], 1),
-    /启用 Skill 必须同时启用 read 工具/);
+    /requires also enabling the read tool/);
   catalog.ensureSkillReadTool([tool("read")], 1);   // 不抛
   catalog.ensureSkillReadTool(undefined, 1);        // 防御分支不抛
 
   catalog.setMcpToolsByServer([["srv", [tool("mcp__srv__go")]]], []);
   assert.throws(
     () => agents.validateAgentConfig({ mcps: ["offline"] }),
-    /MCP 未连接或不存在/);
+    /MCP not connected or not found/);
   agents.validateAgentConfig({ mcps: ["srv"], mcpTools: ["mcp__srv__go"], tools: [] });
 });

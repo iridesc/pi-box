@@ -34,7 +34,7 @@ export class MaintenanceError extends Error {
 }
 
 function target() {
-  if (!current) throw new MaintenanceError("服务尚未就绪");
+  if (!current) throw new MaintenanceError("Service is not ready yet");
   return current;
 }
 
@@ -129,7 +129,7 @@ export async function bootRuntime() {
  * 任何一步失败都保证服务被重新拉起（finally 里补齐 boot）。
  */
 export async function restartRuntime({ reason = "manual", retentionDays, vacuum, orphanConversationIds, skipClean = false, onStep = () => {} } = {}) {
-  if (maintenance) throw new MaintenanceError("已有维护任务在进行中");
+  if (maintenance) throw new MaintenanceError("A maintenance task is already in progress");
   const startedAt = new Date();
   maintenance = { startedAt: startedAt.toISOString(), reason, step: "stopping-scheduler" };
   const step = (name) => {
@@ -233,7 +233,7 @@ export async function restartRuntime({ reason = "manual", retentionDays, vacuum,
       try {
         await savePendingDestroy(destroyed.failedRecords);
       } catch (error) {
-        destroyed.error = `清理完成但摘账失败：${error instanceof Error ? error.message : String(error)}`;
+        destroyed.error = `Cleanup completed but failed to remove the ledger entry: ${error instanceof Error ? error.message : String(error)}`;
       }
     }
     if (cleaned) {

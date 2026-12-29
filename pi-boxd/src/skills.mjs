@@ -65,16 +65,16 @@ export function parseSkillFrontmatter(md) {
 
 /** 校验 skill 名（Agent Skills 规范）：小写字母/数字/连字符，≤64 字符，无首尾或连续连字符。 */
 export function validateSkillName(name) {
-  if (typeof name !== "string" || name.length === 0) return "Skill 名不能为空";
-  if (name.length > MAX_NAME_LENGTH) return `Skill 名超过 ${MAX_NAME_LENGTH} 字符`;
-  if (!NAME_RE.test(name)) return "Skill 名只能含小写字母、数字、连字符，且不能以连字符开头/结尾或出现连续连字符";
+  if (typeof name !== "string" || name.length === 0) return "Skill name must not be empty";
+  if (name.length > MAX_NAME_LENGTH) return `Skill name exceeds ${MAX_NAME_LENGTH} characters`;
+  if (!NAME_RE.test(name)) return "Skill names may only contain lowercase letters, digits and hyphens, must not start or end with a hyphen and must not contain consecutive hyphens";
   return null;
 }
 
 /** 校验 description：必填，≤1024 字符。 */
 export function validateSkillDescription(description) {
-  if (typeof description !== "string" || description.trim() === "") return "Skill 必须提供 description（模型靠它判断何时加载）";
-  if (description.length > MAX_DESCRIPTION_LENGTH) return `description 超过 ${MAX_DESCRIPTION_LENGTH} 字符`;
+  if (typeof description !== "string" || description.trim() === "") return "Skill must provide a description (the model uses it to decide when to load)";
+  if (description.length > MAX_DESCRIPTION_LENGTH) return `description exceeds ${MAX_DESCRIPTION_LENGTH} characters`;
   return null;
 }
 
@@ -129,7 +129,7 @@ async function readSkillEntry({ dir, source }) {
   try {
     raw = await readFile(file, "utf-8");
   } catch (error) {
-    entry.error = error?.code === "ENOENT" ? "缺少 SKILL.md" : `无法读取 SKILL.md：${error.message}`;
+    entry.error = error?.code === "ENOENT" ? "Missing SKILL.md" : `Failed to read SKILL.md: ${error.message}`;
     return entry;
   }
   entry.bytes = Buffer.byteLength(raw);
@@ -188,7 +188,7 @@ export async function scanSkills({ project = null, fresh = false } = {}) {
       const entry = await readSkillEntry(item);
       // 只有带 SKILL.md 的目录才算技能定义；纯标记目录（只有 .disabled）不覆盖已有定义。
       const previous = byName.get(entry.name);
-      if (previous && entry.error === "缺少 SKILL.md") continue;
+      if (previous && entry.error === "Missing SKILL.md") continue;
       byName.set(entry.name, entry);
     }
   }
@@ -296,14 +296,14 @@ export async function setSkillEnabled(name, enabled) {
 /** 上传时的相对路径校验：禁止绝对路径、`..`、空段和可疑字符。 */
 export function normalizeSkillRelativePath(path) {
   const normalized = String(path ?? "").replace(/\\/g, "/").trim();
-  if (!normalized) throw new Error("附加文件路径不能为空");
-  if (normalized.startsWith("/")) throw new Error(`附加文件路径不能是绝对路径：${normalized}`);
-  if (!RELATIVE_PATH_RE.test(normalized)) throw new Error(`附加文件路径含非法字符：${normalized}`);
+  if (!normalized) throw new Error("Attachment file path must not be empty");
+  if (normalized.startsWith("/")) throw new Error(`Attachment file path must not be absolute: ${normalized}`);
+  if (!RELATIVE_PATH_RE.test(normalized)) throw new Error(`Attachment file path contains invalid characters: ${normalized}`);
   const segments = normalized.split("/");
   if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-    throw new Error(`附加文件路径不能包含 . 或 ..：${normalized}`);
+    throw new Error(`Attachment file path must not contain . or ..: ${normalized}`);
   }
-  if (segments[0] === "SKILL.md") throw new Error("SKILL.md 请用 content 字段提交，不要放进 files");
+  if (segments[0] === "SKILL.md") throw new Error("Submit SKILL.md via the content field, not via files");
   return segments.join("/");
 }
 
@@ -313,42 +313,42 @@ export function normalizeSkillRelativePath(path) {
  * 返回落盘后的 skill 条目。
  */
 export async function installSkill({ name, content, files = [], overwrite = false } = {}) {
-  if (typeof content !== "string" || content.trim() === "") throw new Error("SKILL.md 内容不能为空");
-  if (Buffer.byteLength(content) > MAX_SKILL_BYTES) throw new Error(`SKILL.md 超过 ${MAX_SKILL_BYTES / 1024}KB`);
+  if (typeof content !== "string" || content.trim() === "") throw new Error("SKILL.md content must not be empty");
+  if (Buffer.byteLength(content) > MAX_SKILL_BYTES) throw new Error(`SKILL.md exceeds ${MAX_SKILL_BYTES / 1024}KB`);
 
   const meta = parseSkillFrontmatter(content);
   const skillName = (name || meta.name || "").trim();
   const nameError = validateSkillName(skillName);
   if (nameError) throw new Error(nameError);
   if (meta.name && meta.name !== skillName) {
-    throw new Error(`frontmatter 的 name（${meta.name}）与目录名（${skillName}）不一致，请统一后再上传`);
+    throw new Error(`Frontmatter name (${meta.name}) does not match the directory name (${skillName}); align them before uploading`);
   }
   const descError = validateSkillDescription(meta.description);
   if (descError) throw new Error(descError);
 
-  if (!Array.isArray(files)) throw new Error("files 必须是数组");
-  if (files.length > MAX_FILES) throw new Error(`附加文件最多 ${MAX_FILES} 个`);
+  if (!Array.isArray(files)) throw new Error("files must be an array");
+  if (files.length > MAX_FILES) throw new Error(`At most ${MAX_FILES} attachment files allowed`);
   const normalizedFiles = files.map((file) => ({
     path: normalizeSkillRelativePath(file?.path),
     content: String(file?.content ?? ""),
   }));
   const totalBytes = Buffer.byteLength(content) + normalizedFiles.reduce((sum, file) => sum + Buffer.byteLength(file.content), 0);
-  if (totalBytes > MAX_TOTAL_BYTES) throw new Error(`整个 skill 超过 ${MAX_TOTAL_BYTES / 1024}KB`);
+  if (totalBytes > MAX_TOTAL_BYTES) throw new Error(`The whole skill exceeds ${MAX_TOTAL_BYTES / 1024}KB`);
   for (const file of normalizedFiles) {
-    if (Buffer.byteLength(file.content) > MAX_SKILL_BYTES) throw new Error(`${file.path} 超过 ${MAX_SKILL_BYTES / 1024}KB`);
+    if (Buffer.byteLength(file.content) > MAX_SKILL_BYTES) throw new Error(`${file.path} exceeds ${MAX_SKILL_BYTES / 1024}KB`);
   }
 
   const targetDir = join(USER_SKILLS_DIR, skillName);
   const existing = await loadSkill(skillName, null);
-  if (existing && !overwrite) throw new Error(`Skill "${skillName}" 已存在（来源 ${existing.source}），如需替换请勾选覆盖`);
+  if (existing && !overwrite) throw new Error(`Skill "${skillName}" already exists (source ${existing.source}); enable overwrite to replace it`);
   if (existing && existing.source !== "user") {
-    throw new Error(`Skill "${skillName}" 来自 ${existing.source}（只读），不能用同名用户 skill 覆盖；请换一个名字`);
+    throw new Error(`Skill "${skillName}" comes from ${existing.source} (read-only) and cannot be overridden by a user skill with the same name; choose another name`);
   }
 
   await mkdir(targetDir, { recursive: true });
   for (const file of normalizedFiles) {
     const target = join(targetDir, ...file.path.split("/"));
-    if (!resolve(target).startsWith(resolve(targetDir) + sep)) throw new Error(`附加文件路径越界：${file.path}`);
+    if (!resolve(target).startsWith(resolve(targetDir) + sep)) throw new Error(`Attachment file path escapes the skill directory: ${file.path}`);
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, file.content, "utf-8");
   }
@@ -358,7 +358,7 @@ export async function installSkill({ name, content, files = [], overwrite = fals
   invalidateSkillsCache();
 
   const installed = await loadSkill(skillName, null);
-  if (!installed) throw new Error("写入失败：重新扫描后找不到该 skill");
+  if (!installed) throw new Error("Write failed: skill not found after rescan");
   return installed;
 }
 
@@ -377,17 +377,17 @@ function decodeSkillText(buffer, what) {
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
   } catch {
-    throw new Error(`skill 只支持文本文件：${what} 不是合法 UTF-8`);
+    throw new Error(`Skills only support text files: ${what} is not valid UTF-8`);
   }
   if (text.includes("\u0000") || text.includes("\uFFFD")) {
-    throw new Error(`skill 只支持文本文件：${what} 含二进制内容`);
+    throw new Error(`Skills only support text files: ${what} contains binary content`);
   }
   return text;
 }
 
 /** 旧 JSON 形态一律拒绝（AC-2）：Content-Type 是 JSON，或 body 能解析成对象。 */
 function assertNotLegacyJson(req, buffer) {
-  const message = "接口已改为直接上传文件：请 POST 文件原始字节（skill 包 zip / SKILL.md），参数走 query（overwrite=1）";
+  const message = "The API now accepts raw file uploads: POST the file bytes (skill zip / SKILL.md) with query parameters (overwrite=1)";
   const contentType = String(req.headers?.["content-type"] ?? "");
   if (contentType.toLowerCase().includes("application/json")) throw new Error(message);
   let value;
@@ -412,11 +412,11 @@ function isZipBytes(buffer) {
 function parseSkillZip(buffer) {
   const entries = readZip(buffer);
   const skillEntries = entries.filter((entry) => basename(entry.path) === "SKILL.md");
-  if (skillEntries.length === 0) throw new Error("zip 包里找不到 SKILL.md");
-  if (skillEntries.length > 1) throw new Error(`zip 包里有 ${skillEntries.length} 个 SKILL.md，一个包只允许一个`);
+  if (skillEntries.length === 0) throw new Error("SKILL.md not found in the zip package");
+  if (skillEntries.length > 1) throw new Error(`The zip package contains ${skillEntries.length} SKILL.md files; only one is allowed per package`);
   const skillPath = skillEntries[0].path;
   const segments = skillPath.split("/");
-  if (segments.length > 2) throw new Error("SKILL.md 在 zip 包里嵌套过深：包装目录最多一层");
+  if (segments.length > 2) throw new Error("SKILL.md is nested too deep in the zip; the wrapper directory may have at most one level");
   const prefix = segments.length === 2 ? `${segments[0]}/` : "";
   const files = [];
   let content;
@@ -426,7 +426,7 @@ function parseSkillZip(buffer) {
       continue;
     }
     if (prefix && !entry.path.startsWith(prefix)) {
-      throw new Error(`zip 条目 ${entry.path} 不在包装目录 ${segments[0]} 内：SKILL.md 只能包一层`);
+      throw new Error(`zip entry ${entry.path} is outside the wrapper directory ${segments[0]}; SKILL.md may be wrapped one level at most`);
     }
     const path = prefix ? entry.path.slice(prefix.length) : entry.path;
     files.push({ path, content: decodeSkillText(entry.data, entry.path) });
@@ -450,7 +450,7 @@ export async function importSkillStream(req, { overwrite = false } = {}) {
         for await (const chunk of source) {
           size += chunk.length;
           if (size > MAX_RAW_UPLOAD_BYTES) {
-            throw new Error(`上传内容超过 ${MAX_RAW_UPLOAD_BYTES / 1024}KB 上限`);
+            throw new Error(`Uploaded content exceeds the ${MAX_RAW_UPLOAD_BYTES / 1024}KB limit`);
           }
           yield chunk;
         }
@@ -474,10 +474,10 @@ export async function removeSkill(name) {
   const nameError = validateSkillName(name);
   if (nameError) throw new Error(nameError);
   const entry = await loadSkill(name, null);
-  if (!entry) throw new Error(`Skill "${name}" 不存在`);
-  if (entry.source !== "user") throw new Error(`Skill "${name}" 来自 ${entry.source}，不能通过界面删除`);
+  if (!entry) throw new Error(`Skill "${name}" not found`);
+  if (entry.source !== "user") throw new Error(`Skill "${name}" comes from ${entry.source} and cannot be deleted from the UI`);
   const targetDir = join(USER_SKILLS_DIR, name);
-  if (!resolve(targetDir).startsWith(resolve(USER_SKILLS_DIR) + sep)) throw new Error("拒绝删除用户库之外的目录");
+  if (!resolve(targetDir).startsWith(resolve(USER_SKILLS_DIR) + sep)) throw new Error("Refusing to delete directories outside the user skill library");
   await rm(targetDir, { recursive: true, force: true });
   invalidateSkillsCache();
 }

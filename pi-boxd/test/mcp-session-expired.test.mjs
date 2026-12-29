@@ -282,7 +282,7 @@ test("AC-4：重建失败 → 状态回落 connected:false + 可读 error，pend
 
   await assert.rejects(
     () => tool.execute({ text: "boom" }, { output() {} }),
-    /会话重建失败/,
+    /session rebuild failed/,
     "重建失败应把原因给调用方",
   );
 
@@ -318,7 +318,7 @@ test("AC-4：会话过期且配置已删除/停用时，重建不动连接（不
 
   await writeMcpConfig({});   // 配置被删
   transports[0].expireSession();
-  await assert.rejects(() => tool.execute({ text: "x" }, { output() {} }), /会话重建失败/);
+  await assert.rejects(() => tool.execute({ text: "x" }, { output() {} }), /session rebuild failed/);
   assert.equal(bridge.snapshot().demo.connected, false);
   assert.equal(transports.length, 1, "配置删了就不应再新建连接");
   await bridge.close();

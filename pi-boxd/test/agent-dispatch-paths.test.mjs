@@ -57,7 +57,7 @@ test("派发跨层路径被拒绝，并说明只能派发给直属 Agent", async
     fakeApi(cwd),
     {},
   );
-  assert.match(result.output[0].text, /跨层/);
+  assert.match(result.output[0].text, /cross-level/);
 });
 
 test("派发含 .. 的路径被拒绝（路径逃逸）", async () => {
@@ -71,7 +71,7 @@ test("派发含 .. 的路径被拒绝（路径逃逸）", async () => {
     fakeApi(cwd),
     {},
   );
-  assert.match(result.output[0].text, /路径逃逸/);
+  assert.match(result.output[0].text, /escape the root/);
 });
 
 test("派发绝对路径被拒绝", async () => {
@@ -85,7 +85,7 @@ test("派发绝对路径被拒绝", async () => {
     fakeApi(cwd),
     {},
   );
-  assert.match(result.output[0].text, /相对路径/);
+  assert.match(result.output[0].text, /must be relative/);
 });
 
 test("派发直属 Agent 仍然可用（未被路径规则误伤）", async () => {

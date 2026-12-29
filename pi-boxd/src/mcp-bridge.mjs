@@ -27,18 +27,18 @@ export const DEFAULT_MCP_TIMEOUT_SECONDS = 120;
  */
 export function validateOutputLimits(value, what) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error(`MCP ${what} 的 outputLimits 必须是对象：${JSON.stringify(value)}`);
+    throw new Error(`outputLimits of MCP ${what} must be an object: ${JSON.stringify(value)}`);
   }
   const out = {};
   for (const [key, v] of Object.entries(value)) {
     if (key === "maxBytes" || key === "maxLines") {
-      if (!Number.isInteger(v) || v <= 0) throw new Error(`MCP ${what} 的 outputLimits.${key} 必须是正整数：${v}`);
+      if (!Number.isInteger(v) || v <= 0) throw new Error(`outputLimits.${key} of MCP ${what} must be a positive integer: ${v}`);
       out[key] = v;
     } else if (key === "retain") {
-      if (!RETAINS.has(v)) throw new Error(`MCP ${what} 的 outputLimits.retain 只支持 head/tail：${v}`);
+      if (!RETAINS.has(v)) throw new Error(`outputLimits.retain of MCP ${what} only supports head/tail: ${v}`);
       out.retain = v;
     } else {
-      throw new Error(`MCP ${what} 的 outputLimits 含未知字段：${key}`);
+      throw new Error(`outputLimits of MCP ${what} has unknown field: ${key}`);
     }
   }
   return out;
@@ -88,7 +88,7 @@ function internalPiBoxClient(getPiBoxRuntime) {
     async callTool(name, args, opts) {
       if (callers === null) {
         runtime = getPiBoxRuntime?.();
-        if (!runtime) throw new Error("内部 MCP server 无法解析 pi-box 运行时（bridge 未注入 getPiBoxRuntime）");
+        if (!runtime) throw new Error("Internal MCP server cannot resolve the pi-box runtime (bridge did not inject getPiBoxRuntime)");
         callers = createPiBoxToolCallers(runtime);
       }
       // 内部路径审计埋点（票 #507）：每次调用结束追加一行审计；
@@ -110,15 +110,15 @@ function internalPiBoxClient(getPiBoxRuntime) {
 }
 
 export function validatePublicMcpConfig(name, config) {
-  if (!NAME_RE.test(name)) throw new Error(`MCP 名称只能含字母、数字、-、_：${name}`);
-  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`MCP "${name}" 配置无效`);
+  if (!NAME_RE.test(name)) throw new Error(`MCP name may only contain letters, digits, '-', '_': ${name}`);
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`MCP "${name}" has invalid configuration`);
   const hasUrl = typeof config.url === "string" && config.url.length > 0;
   const hasCommand = typeof config.command === "string" && config.command.length > 0;
-  if (hasUrl === hasCommand) throw new Error(`MCP "${name}" 必须且只能配置 url 或 command`);
+  if (hasUrl === hasCommand) throw new Error(`MCP "${name}" must configure exactly one of url or command`);
   const exposure = config.exposure ?? "codemode";
-  if (!EXPOSURES.has(exposure)) throw new Error(`MCP "${name}" 的 exposure 无效：${exposure}`);
+  if (!EXPOSURES.has(exposure)) throw new Error(`MCP "${name}" has invalid exposure: ${exposure}`);
   for (const [pattern, toolExposure] of Object.entries(config.toolExposure ?? {})) {
-    if (!EXPOSURES.has(toolExposure)) throw new Error(`MCP "${name}" 的工具规则 ${pattern} exposure 无效：${toolExposure}`);
+    if (!EXPOSURES.has(toolExposure)) throw new Error(`MCP "${name}" tool rule ${pattern} has invalid exposure: ${toolExposure}`);
   }
   // outputLimits（server 级）与 toolOutputLimits（per-tool 级，形状与 toolExposure 对齐：工具名或 * 模式 → limits）。
   const outputLimits = config.outputLimits === undefined
@@ -126,7 +126,7 @@ export function validatePublicMcpConfig(name, config) {
     : validateOutputLimits(config.outputLimits, `"${name}"`);
   const toolOutputLimits = {};
   for (const [pattern, limits] of Object.entries(config.toolOutputLimits ?? {})) {
-    toolOutputLimits[pattern] = validateOutputLimits(limits, `"${name}" 的工具 ${pattern}`);
+    toolOutputLimits[pattern] = validateOutputLimits(limits, `"${name}" tool ${pattern}`);
   }
   return {
     ...config,
@@ -182,7 +182,7 @@ export function translateMcpTimeoutError(error) {
   if (!isMcpTimeoutError(error)) return error;
   // 退化输入兜底：name 匹配但没有 timeoutMs 字段时，避免文案里出现 undefinedms。
   const timeoutMs = Number.isFinite(error.timeoutMs) ? error.timeoutMs : DEFAULT_MCP_TIMEOUT_SECONDS * 1000;
-  return new Error(`MCP request timed out after ${timeoutMs}ms（pi-box 客户端超时，可在该 server 配置的 timeout 调大，单位秒，默认 ${DEFAULT_MCP_TIMEOUT_SECONDS}）`);
+  return new Error(`MCP request timed out after ${timeoutMs}ms (pi-box client-side timeout; raise the timeout field in that server config, unit: seconds, default ${DEFAULT_MCP_TIMEOUT_SECONDS})`);
 }
 
 /** 把底层错误翻译成一句人能直接看懂的话（前端原样展示，不再只说「连接失败」）。 */
@@ -505,7 +505,7 @@ export class McpDurableBridge {
       if (rawConfig.enabled === false) continue;
       const normalizedServer = normalizePart(name);
       if (normalizedServers.has(normalizedServer)) {
-        const message = `MCP 名称与另一服务规范化后冲突：${name}`;
+        const message = `MCP name conflicts with another server after normalization: ${name}`;
         // permanent：名字永远冲突，不该出现在 pending namespace 里让模型白等。
         this.status.set(name, { connected: false, tools: [], error: message, attempts: 1, permanent: true, at: new Date().toISOString() });
         console.error(`[mcp] ${message}`);
@@ -565,11 +565,11 @@ export class McpDurableBridge {
           ...state,
           connected: false,
           sessionExpired: false,
-          error: state.error ?? `MCP server "${name}" 已停用或配置已删除`,
+          error: state.error ?? `MCP server "${name}" is disabled or its configuration was removed`,
           at: new Date().toISOString(),
         });
         this.refreshPendingNamespaces();
-        return { ok: false, error: `MCP server "${name}" 不可用` };
+        return { ok: false, error: `MCP server "${name}" is unavailable` };
       }
       // 工具名全局唯一：重建时要避开其它已连接 server 已占用的名字。
       const used = new Set();
@@ -608,7 +608,7 @@ export class McpDurableBridge {
       const rebuilt = await this.rebuildServer(serverName);
       if (!rebuilt.ok) {
         // 重建失败：状态已回落为 connected: false + 可读 error（AC-4），把重建失败原因给调用方。
-        throw new Error(`MCP server "${serverName}" 会话重建失败：${rebuilt.error}`);
+        throw new Error(`MCP server "${serverName}" session rebuild failed: ${rebuilt.error}`);
       }
       // 重试用重建后的新连接（clientRefs 在 connectServer 里已经换成新 client）。
       return await call();
@@ -677,7 +677,7 @@ export class McpDurableBridge {
         server: name,
         enabled,
         connected,
-        error: enabled ? (state?.error ?? null) : "已停用",
+        error: enabled ? (state?.error ?? null) : "disabled",
         attempts: state?.attempts ?? 0,
         at: state?.at ?? null,
         sessionExpired: enabled && state?.sessionExpired === true,
@@ -694,7 +694,7 @@ export class McpDurableBridge {
   async test(name) {
     const { mcpServers = {} } = await loadMcpConfig();
     const rawConfig = mcpServers[name];
-    if (!rawConfig) throw new Error(`不存在 MCP server "${name}"`);
+    if (!rawConfig) throw new Error(`MCP server "${name}" not found`);
     const config = validatePublicMcpConfig(name, rawConfig);
     if (isInternalPiBoxServer(config)) {
       // 内部 server 没有可拨号的连接（票 #506）：直接回共享工具清单。

@@ -115,7 +115,7 @@ test("AC-2/3: 默认形态生成 ≥32 字符随机 token，返回 url/path/expi
 test("AC-2: 端口非法即拒绝（边界值判定）", async () => {
   for (const port of [0, 70000, 1.5, "8080"]) {
     const result = await tool(ProxyExtension, "proxy_route").execute({ port }, apiFor("conv-a"), {});
-    assert.match(textOf(result), /代理操作失败.*port 无效/s, `port=${port} 应被拒绝`);
+    assert.match(textOf(result), /Proxy operation failed.*Invalid port/s, `port=${port} 应被拒绝`);
   }
   assert.ok(isValidProxyPort(1) && isValidProxyPort(65535));
 });
@@ -140,16 +140,16 @@ const STRONG_PASSWORD = "Abcdef12!ghi"; // 12 位，四类全含
 test("AC-4: path 必须是 [A-Za-z0-9_-]{3,32} 单段短名，且必须同时传 user 与 password", async () => {
   const bad = await tool(ProxyExtension, "proxy_route").execute(
     { port: 8080, path: "a/b", user: "u", password: STRONG_PASSWORD }, apiFor("conv-a"), {});
-  assert.match(textOf(bad), /path 必须匹配/);
+  assert.match(textOf(bad), /path must match/);
 
   const noCred = await tool(ProxyExtension, "proxy_route").execute(
     { port: 8080, path: "myapp" }, apiFor("conv-a"), {});
-  assert.match(textOf(noCred), /必须同时提供 Basic Auth 凭据/);
-  assert.match(textOf(noCred), /user 与 password/);
+  assert.match(textOf(noCred), /must provide Basic Auth credentials/);
+  assert.match(textOf(noCred), /user and password/);
 
   const noUser = await tool(ProxyExtension, "proxy_route").execute(
     { port: 8080, path: "myapp", password: STRONG_PASSWORD }, apiFor("conv-a"), {});
-  assert.match(textOf(noUser), /缺少 user/);
+  assert.match(textOf(noUser), /missing user/);
 });
 
 test("AC-4: 与已有路由（含随机 token 路由）重名即报错", async () => {
@@ -158,23 +158,23 @@ test("AC-4: 与已有路由（含随机 token 路由）重名即报错", async (
   assert.equal(first.details.mode, "custom-path");
   const again = await tool(ProxyExtension, "proxy_route").execute(
     { port: 8080, path: "dup-name", user: "u", password: STRONG_PASSWORD }, apiFor("conv-a"), {});
-  assert.match(textOf(again), /重名/);
+  assert.match(textOf(again), /already taken/);
 
   // 随机 token 也是「已有路由」：拿活着的随机 token 当自定义路径同样被拒。
   const random = await tool(ProxyExtension, "proxy_route").execute({ port: 8081 }, apiFor("conv-a"), {});
   const clash = await tool(ProxyExtension, "proxy_route").execute(
     { port: 8082, path: random.details.token, user: "u", password: STRONG_PASSWORD }, apiFor("conv-a"), {});
-  assert.match(textOf(clash), /重名/);
+  assert.match(textOf(clash), /already taken/);
 });
 
 test("AC-5: 强口令校验——长度 ≥12 且四类至少三类，不满足即拒绝", async () => {
   const weak = await tool(ProxyExtension, "proxy_route").execute(
     { port: 8080, path: "weak-pass", user: "u", password: "Ab1!fg" }, apiFor("conv-a"), {});
-  assert.match(textOf(weak), /长度至少 12/);
+  assert.match(textOf(weak), /at least 12 characters/);
 
   const twoClasses = await tool(ProxyExtension, "proxy_route").execute(
     { port: 8080, path: "two-classes", user: "u", password: "abcdefghijkl12" }, apiFor("conv-a"), {});
-  assert.match(textOf(twoClasses), /至少含三类/);
+  assert.match(textOf(twoClasses), /at least three/);
 
   // 边界：恰好 12 位、恰好三类（上/小写/数字）→ 放行。
   const ok = await tool(ProxyExtension, "proxy_route").execute(
@@ -198,12 +198,12 @@ test("AC-6: 默认 300 秒；可显式传；超形态上限报错并回显上限
 
   const overRandom = await tool(ProxyExtension, "proxy_route").execute(
     { port: 8080, ttl_seconds: RANDOM_ROUTE_MAX_TTL_SECONDS + 1 }, apiFor("conv-a"), {});
-  assert.match(textOf(overRandom), new RegExp(`上限 ${RANDOM_ROUTE_MAX_TTL_SECONDS}`));
+  assert.match(textOf(overRandom), new RegExp(`lease limit of ${RANDOM_ROUTE_MAX_TTL_SECONDS}`));
 
   const overCustom = await tool(ProxyExtension, "proxy_route").execute(
     { port: 8080, path: "long-ttl", user: "u", password: STRONG_PASSWORD, ttl_seconds: CUSTOM_PATH_MAX_TTL_SECONDS + 1 },
     apiFor("conv-a"), {});
-  assert.match(textOf(overCustom), new RegExp(`上限 ${CUSTOM_PATH_MAX_TTL_SECONDS}`));
+  assert.match(textOf(overCustom), new RegExp(`lease limit of ${CUSTOM_PATH_MAX_TTL_SECONDS}`));
 
   // 边界：恰好等于上限 → 放行。
   const atCap = await tool(ProxyExtension, "proxy_route").execute(
@@ -212,7 +212,7 @@ test("AC-6: 默认 300 秒；可显式传；超形态上限报错并回显上限
 
   const badTtl = await tool(ProxyExtension, "proxy_route").execute(
     { port: 8080, ttl_seconds: 0 }, apiFor("conv-a"), {});
-  assert.match(textOf(badTtl), /正整数/);
+  assert.match(textOf(badTtl), /positive integer/);
 });
 
 // ── AC-7/8：释放与列表（可控时钟） ─────────────────────────────────────
@@ -229,7 +229,7 @@ test("AC-7: proxy_release 释放本会话自己的路由；释放后查表 404�
 
   // 重复释放 → 不存在。
   const again = await tool(extension, "proxy_release").execute({ token }, apiFor("conv-a"), {});
-  assert.match(textOf(again), /不存在/);
+  assert.match(textOf(again), /not found/);
 });
 
 test("AC-7: 释放别人的路由被拒绝并说明", async () => {
@@ -237,7 +237,7 @@ test("AC-7: 释放别人的路由被拒绝并说明", async () => {
   const created = await tool(extension, "proxy_route").execute({ port: 8080 }, apiFor("conv-a"), {});
   const stolen = await tool(extension, "proxy_release").execute(
     { token: created.details.token }, apiFor("conv-b"), {});
-  assert.match(textOf(stolen), /其它会话申请的/);
+  assert.match(textOf(stolen), /belongs to another conversation/);
   // 没被释放。
   const listed = await tool(extension, "proxy_list").execute({}, apiFor("conv-a"), {});
   assert.match(textOf(listed), /1 条有效代理路由/);

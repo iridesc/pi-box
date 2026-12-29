@@ -36,12 +36,12 @@ export function normalizeAssistantName(raw) {
   if (raw === null || raw === undefined || raw === "") return null;
   const value = String(raw);
   if (/[\u0000-\u001F\u007F]/.test(value)) {
-    throw new Error("助理名字不能包含控制字符");
+    throw new Error("Assistant name must not contain control characters");
   }
   const trimmed = value.trim();
-  if (!trimmed) throw new Error("助理名字不能是纯空白");
+  if (!trimmed) throw new Error("Assistant name must not be blank");
   if (Array.from(trimmed).length > ASSISTANT_NAME_MAX_LENGTH) {
-    throw new Error(`助理名字不能超过 ${ASSISTANT_NAME_MAX_LENGTH} 字符`);
+    throw new Error(`Assistant name must not exceed ${ASSISTANT_NAME_MAX_LENGTH} characters`);
   }
   return trimmed;
 }
@@ -55,7 +55,7 @@ export async function assertAssistantNameUnique(projectName, name) {
   const tree = await listAgentTree(projectName);
   const clash = tree.find((node) => node.name === name || node.path.split("/").pop() === name);
   if (clash) {
-    throw new Error(`助理名字与项目 Agent「${clash.path}」重名，请换一个名字`);
+    throw new Error(`Assistant name clashes with project agent "${clash.path}"; choose another name`);
   }
 }
 
@@ -72,7 +72,7 @@ export async function renameAssistant(projectName, rawName) {
     // 从未配置过的助理：名字本来就是默认值。清空 = 无事发生；
     // 要起名先保存一次助理配置（避免创建出只有名字、工具为 null 的半定义）。
     if (name === null) return assistantDefaultName(projectName);
-    throw new Error("助理定义尚不存在；请先保存一次助理配置再改名");
+    throw new Error("Assistant definition does not exist yet; save the assistant settings once before renaming");
   }
   await updateAgentDef(projectName, null, { name });
   return name ?? assistantDefaultName(projectName);

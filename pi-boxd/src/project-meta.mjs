@@ -29,7 +29,7 @@ async function readProjectMeta(projectName) {
  *  各读路径对空对象与无文档的回落一致）。 */
 export async function saveProjectIcon(projectName, icon) {
   if (projectName === META_PROJECT) {
-    throw new Error("元项目图标固定，不可修改");
+    throw new Error("Meta-project icon is fixed and cannot be changed");
   }
   const normalized = normalizeIcon(icon);
   const meta = await readProjectMeta(projectName);
@@ -55,7 +55,7 @@ export async function loadProjectReportsEnabled(projectName) {
 /** 保存项目「是否启用报告功能」；只改 reportsEnabled 字段，其余字段（icon 等）保留。 */
 export async function saveProjectReportsEnabled(projectName, enabled) {
   if (projectName === META_PROJECT) {
-    throw new Error("元项目不提供报告开关");
+    throw new Error("Meta-project does not provide a reports toggle");
   }
   const meta = await readProjectMeta(projectName);
   meta.reportsEnabled = Boolean(enabled);

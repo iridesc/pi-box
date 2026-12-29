@@ -25,7 +25,7 @@ export const LOCK_FILE_NAME = "data-dir.lock";
 export class DataDirOccupiedError extends Error {
   constructor(lockPath, owner) {
     const who = describeOwner(owner);
-    super(`数据目录已被占用：${lockPath}（占用者 ${who}）。同一个数据目录不能同时被两个 pi-boxd 进程打开——请先停掉占用它的进程。`);
+    super(`Data directory is already locked: ${lockPath} (occupied by ${who}). The same data directory cannot be opened by two pi-boxd processes at once — stop the occupying process first.`);
     this.name = "DataDirOccupiedError";
     this.code = "DATA_DIR_OCCUPIED";
     this.lockPath = lockPath;
@@ -37,9 +37,9 @@ export class DataDirOccupiedError extends Error {
 export function describeOwner(owner) {
   const parts = [];
   if (owner?.pid !== undefined) parts.push(`pid=${owner.pid}`);
-  if (owner?.hostname) parts.push(`主机=${owner.hostname}`);
-  if (owner?.startedAt) parts.push(`起始=${owner.startedAt}`);
-  return parts.length > 0 ? parts.join(" ") : "未知占用者";
+  if (owner?.hostname) parts.push(`host=${owner.hostname}`);
+  if (owner?.startedAt) parts.push(`started=${owner.startedAt}`);
+  return parts.length > 0 ? parts.join(" ") : "unknown occupier";
 }
 
 /** 本进程已经持有的锁：lockPath -> owner。同进程重复获取直接命中这里。 */

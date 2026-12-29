@@ -18,7 +18,7 @@ export function schedulesRoutes({harness, context}) {
         const input = req.method === "GET" ? { project: url.searchParams.get("project") } : await readBody(req);
         if (!input.project || !(await listProjects()).includes(input.project)) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "项目不存在" }));
+          return res.end(JSON.stringify({ error: "Project not found" }));
         }
         try {
           const result = req.method === "GET"
@@ -56,11 +56,11 @@ export function schedulesRoutes({harness, context}) {
         const { project, id, enabled } = await readBody(req);
         if (!project || !(await listProjects()).includes(project)) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "项目不存在" }));
+          return res.end(JSON.stringify({ error: "Project not found" }));
         }
         if (typeof enabled !== "boolean") {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "enabled 必须是布尔值" }));
+          return res.end(JSON.stringify({ error: "enabled must be a boolean" }));
         }
         try {
           const schedule = await setScheduleEnabled(project, id, enabled);
@@ -69,7 +69,7 @@ export function schedulesRoutes({harness, context}) {
           res.end(JSON.stringify({ ok: true, schedule }));
         } catch (error) {
           // 任务不存在 → 404；落盘等其它失败 → 500（不假装成“不存在”）。
-          const notFound = error?.message === "定时任务不存在";
+          const notFound = error?.message === "Schedule not found";
           res.writeHead(notFound ? 404 : 500, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: error.message }));
         }
@@ -86,11 +86,11 @@ export function schedulesRoutes({harness, context}) {
         const lines = Math.min(2000, Math.max(20, Number(url.searchParams.get("tail") ?? 300)));
         if (!project || !scheduleId) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "缺少 project 或 scheduleId" }));
+          return res.end(JSON.stringify({ error: "Missing project or scheduleId" }));
         }
         if (!(await listProjects()).includes(project)) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "项目不存在" }));
+          return res.end(JSON.stringify({ error: "Project not found" }));
         }
         try {
           // 只允许读该项目 schedule-logs 目录下的文件（runId → runs.logPath 也要做归属校验）。
@@ -110,7 +110,7 @@ export function schedulesRoutes({harness, context}) {
             const dir = scheduleLogDir(project, scheduleId);
             if (!inside(dir)) {
               res.writeHead(400, { "Content-Type": "application/json" });
-              return res.end(JSON.stringify({ error: "scheduleId 不合法" }));
+              return res.end(JSON.stringify({ error: "Invalid scheduleId" }));
             }
             target = join(dir, "latest.log");
           }
@@ -120,7 +120,7 @@ export function schedulesRoutes({harness, context}) {
         } catch (error) {
           const missing = error?.code === "ENOENT";
           res.writeHead(missing ? 404 : 500, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: missing ? "还没有运行日志" : error.message }));
+          res.end(JSON.stringify({ error: missing ? "No run logs yet" : error.message }));
         }
       },
     },
@@ -131,7 +131,7 @@ export function schedulesRoutes({harness, context}) {
         const schedule = (await loadScheduleStore(project)).schedules.find((item) => item.id === id);
         if (!schedule) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "定时任务不存在" }));
+          return res.end(JSON.stringify({ error: "Schedule not found" }));
         }
         try {
           const run = await triggerSchedule(harness, context, project, schedule, {

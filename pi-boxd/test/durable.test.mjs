@@ -76,7 +76,7 @@ test("agent tool names resolve to registered tool definitions", () => {
   assert.deepEqual(resolveAgentTools(["read", "bash"]).map((tool) => tool.name), ["read", "bash"]);
   // 显式模型（4a5dd65）：tools 缺失/空 = 没有工具，不再「继承全部」。
   assert.deepEqual(resolveAgentTools(null), []);
-  assert.throws(() => resolveAgentTools(["missing"]), /未知工具/);
+  assert.throws(() => resolveAgentTools(["missing"]), /Unknown tool/);
 });
 
 test("selected MCP servers add their durable tools and official support tools", () => {
@@ -91,7 +91,7 @@ test("selected MCP servers add their durable tools and official support tools", 
   );
   // MCP 临时掉线时 resolve 降级跳过（c36e72e），不能阻止启动；保存前的校验才 fail fast。
   assert.deepEqual(resolveAgentTools(["read"], ["missing"]).map((tool) => tool.name), ["read"]);
-  assert.throws(() => validateAgentConfig({ tools: ["read"], mcps: ["missing"] }), /MCP 未连接或不存在/);
+  assert.throws(() => validateAgentConfig({ tools: ["read"], mcps: ["missing"] }), /MCP not connected or not found/);
   setMcpToolsByServer(new Map(), []);
 });
 
@@ -315,7 +315,7 @@ test("human schedule rules compile, describe and preserve legacy schedules", asy
   assert.deepEqual(compileScheduleRule({ type: "weekly", weekdays: [5, 1, 3], time: "08:00" }), {
     rule: { type: "weekly", weekdays: [1, 3, 5], time: "08:00" }, cron: "0 8 * * 1,3,5",
   });
-  assert.throws(() => compileScheduleRule({ type: "interval", every: 1, unit: "minute" }), /5 到 59/);
+  assert.throws(() => compileScheduleRule({ type: "interval", every: 1, unit: "minute" }), /between 5 and 59/);
   const interval = { enabled: true, createdAt: "2026-01-01T00:00:00.000Z", rule: { type: "interval", every: 3, unit: "day" } };
   assert.equal(nextScheduleRun(interval, new Date("2026-01-31T12:00:00.000Z")), "2026-02-03T00:00:00.000Z");
   assert.equal(scheduleDescription({ rule: { type: "monthly", day: 8, time: "10:15" } }), "每月 8 日 10:15");
@@ -495,14 +495,14 @@ test("agent frontmatter round-trips the skills whitelist", () => {
 
 test("skill names and relative paths are validated per the Agent Skills spec", () => {
   assert.equal(validateSkillName("pdf-tools"), null);
-  assert.match(validateSkillName("PDF-Tools"), /小写字母/);
-  assert.match(validateSkillName("-pdf"), /小写字母/);
-  assert.match(validateSkillName("pdf--tools"), /小写字母/);
+  assert.match(validateSkillName("PDF-Tools"), /lowercase letters/);
+  assert.match(validateSkillName("-pdf"), /lowercase letters/);
+  assert.match(validateSkillName("pdf--tools"), /lowercase letters/);
   assert.match(validateSkillName("a".repeat(65)), /64/);
   assert.equal(normalizeSkillRelativePath("scripts/a.sh"), "scripts/a.sh");
   assert.throws(() => normalizeSkillRelativePath("../etc/passwd"), /\.\./);
-  assert.throws(() => normalizeSkillRelativePath("/etc/passwd"), /绝对路径/);
-  assert.throws(() => normalizeSkillRelativePath("SKILL.md"), /content 字段/);
+  assert.throws(() => normalizeSkillRelativePath("/etc/passwd"), /must not be absolute/);
+  assert.throws(() => normalizeSkillRelativePath("SKILL.md"), /content field/);
 });
 
 test("uploaded skills are scanned, resolved and rendered for the prompt", async () => {
@@ -533,7 +533,7 @@ test("uploaded skills are scanned, resolved and rendered for the prompt", async 
 });
 
 test("upload rejects traversal, duplicate names and missing description", async () => {
-  await assert.rejects(() => installSkill({ name: "demo-skill", content: SKILL_MD }), /已存在/);
+  await assert.rejects(() => installSkill({ name: "demo-skill", content: SKILL_MD }), /already exists/);
   await assert.rejects(
     () => installSkill({
       name: "bad-skill",
@@ -542,9 +542,9 @@ test("upload rejects traversal, duplicate names and missing description", async 
     }),
     /\.\./,
   );
-  await assert.rejects(() => installSkill({ name: "Bad_Name", content: SKILL_MD }), /小写字母/);
+  await assert.rejects(() => installSkill({ name: "Bad_Name", content: SKILL_MD }), /lowercase letters/);
   // frontmatter 的 name 必须与目录名一致（可移植性）；不一致时显式拒绝
-  await assert.rejects(() => installSkill({ name: "other-name", content: SKILL_MD }), /不一致/);
+  await assert.rejects(() => installSkill({ name: "other-name", content: SKILL_MD }), /does not match/);
   await assert.rejects(
     () => installSkill({ name: "no-desc", content: "---\nname: no-desc\n---\n\nbody\n" }),
     /description/,
@@ -576,11 +576,11 @@ test("invalid skill definitions are reported instead of silently advertised", as
 test("enabling a skill requires the read tool", () => {
   assert.equal(ensureSkillReadTool(resolveAgentTools(["read", "bash"]), 1), undefined);
   // 显式模型（4a5dd65）：tools 未配置 = 没有工具，不天然含 read，同样报错。
-  assert.throws(() => ensureSkillReadTool(resolveAgentTools(null), 1), /必须同时启用 read/);
+  assert.throws(() => ensureSkillReadTool(resolveAgentTools(null), 1), /requires also enabling the read/);
   assert.equal(ensureSkillReadTool(resolveAgentTools(["bash"]), 0), undefined);
-  assert.throws(() => ensureSkillReadTool(resolveAgentTools(["bash"]), 1), /必须同时启用 read/);
+  assert.throws(() => ensureSkillReadTool(resolveAgentTools(["bash"]), 1), /requires also enabling the read/);
   // 助理侧同样适用：subagent 是系统强制工具，但不替代 read
-  assert.throws(() => ensureSkillReadTool(resolveAssistantTools(["bash"], []), 1), /必须同时启用 read/);
+  assert.throws(() => ensureSkillReadTool(resolveAssistantTools(["bash"], []), 1), /requires also enabling the read/);
 });
 
 test("skills section renders per role from conversation meta", async () => {
@@ -639,6 +639,6 @@ test("project-private skills shadow user skills of the same name", async () => {
 });
 
 test("removeSkill refuses unknown and unsafe names", async () => {
-  await assert.rejects(() => removeSkill("does-not-exist"), /不存在/);
-  await assert.rejects(() => removeSkill("../escape"), /小写字母/);
+  await assert.rejects(() => removeSkill("does-not-exist"), /not found/);
+  await assert.rejects(() => removeSkill("../escape"), /lowercase letters/);
 });

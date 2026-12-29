@@ -60,7 +60,7 @@ export function skillsRoutes() {
         const { name, enabled } = await readBody(req);
         if (!name) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "缺少 name" }));
+          return res.end(JSON.stringify({ error: "Missing name" }));
         }
         try {
           await setSkillEnabled(name, !!enabled);

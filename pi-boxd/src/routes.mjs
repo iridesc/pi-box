@@ -105,7 +105,7 @@ function guardMaintenance(routes) {
     route.handler = async (req, res) => {
       if (isMaintenance()) {
         res.writeHead(503, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ error: "服务维护中（系统维护中），请稍后重试", maintenance: getMaintenance() }));
+        return res.end(JSON.stringify({ error: "Service is under maintenance; please retry later", maintenance: getMaintenance() }));
       }
       return original(req, res);
     };

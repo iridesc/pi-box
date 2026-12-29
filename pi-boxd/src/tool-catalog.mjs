@@ -140,7 +140,7 @@ function resolveMcpTools(mcpNames, mcpToolNames) {
  */
 export function resolveAgentTools(toolNames, mcpNames = [], mcpToolNames = null, { role = "agent" } = {}) {
   if (toolNames !== null && toolNames !== undefined && !Array.isArray(toolNames)) {
-    throw new Error("tools 必须是工具名数组");
+    throw new Error("tools must be an array of tool names");
   }
   const picked = Array.isArray(toolNames) ? [...new Set(toolNames.map(String))] : [];
   const resolved = [];
@@ -161,7 +161,7 @@ export function resolveAgentTools(toolNames, mcpNames = [], mcpToolNames = null,
       staleMcpNames.push(name);
       continue;
     }
-    throw new Error(`未知工具：${name}；可用工具：${availableToolNames().join("、")}`);
+    throw new Error(`Unknown tool: ${name}; available tools: ${availableToolNames().join(", ")}`);
   }
 
   const mcpTools = resolveMcpTools(mcpNames, mcpToolNames);
@@ -244,5 +244,5 @@ export function ensureSkillReadTool(resolvedTools, skillCount) {
   if (!skillCount) return;
   if (resolvedTools === undefined) return;
   if (resolvedTools.some((tool) => tool.name === "read")) return;
-  throw new Error("启用 Skill 必须同时启用 read 工具：Skill 正文由模型用 read 读取 SKILL.md。");
+  throw new Error("Enabling a skill requires also enabling the read tool: the model reads SKILL.md via read.");
 }

@@ -37,7 +37,7 @@ export function bindBlobStore({ harness, context }) {
 
 function requireStore() {
   if (!bound) {
-    throw new Error("blob 存储未初始化：先调用 bindBlobStore({ harness, context })");
+    throw new Error("blob store not initialized: call bindBlobStore({ harness, context }) first");
   }
   return bound;
 }
@@ -52,7 +52,7 @@ export function resolveBlobRef(ref) {
   const raw = String(ref ?? "").trim();
   const candidate = raw.startsWith(BLOB_REF_PREFIX) ? raw.slice(BLOB_REF_PREFIX.length) : raw;
   if (!UUID_RE.test(candidate)) {
-    throw fileError(400, `非法的 blob 引用（应为 blob://<uuid> 或裸 uuid）：${raw}`);
+    throw fileError(400, `Invalid blob reference (expected blob://<uuid> or a bare uuid): ${raw}`);
   }
   return candidate.toLowerCase();
 }
@@ -111,17 +111,17 @@ function conversationKey(conversationId) {
 /** buffer / stream 二选一收成 Buffer；类型不符直接抛（入口严格校验）。 */
 async function toContentBuffer(buffer, stream) {
   if (buffer !== undefined && stream !== undefined) {
-    throw fileError(400, "putBlob 只接受 buffer 或 stream 之一");
+    throw fileError(400, "putBlob accepts either buffer or stream, not both");
   }
   if (buffer !== undefined) {
-    if (!Buffer.isBuffer(buffer)) throw fileError(400, "buffer 必须是 Buffer");
+    if (!Buffer.isBuffer(buffer)) throw fileError(400, "buffer must be a Buffer");
     return buffer;
   }
   if (stream !== undefined) {
-    if (!(stream instanceof Readable)) throw fileError(400, "stream 必须是 Readable");
+    if (!(stream instanceof Readable)) throw fileError(400, "stream must be a Readable");
     return readStream(stream);
   }
-  throw fileError(400, "putBlob 缺少内容：需要提供 buffer 或 stream");
+  throw fileError(400, "putBlob is missing content: provide either buffer or stream");
 }
 
 /**
@@ -131,8 +131,8 @@ async function toContentBuffer(buffer, stream) {
  */
 export async function putBlob({ conversationId, project, agentPath, name, buffer, stream } = {}) {
   const conversation = conversationKey(conversationId);
-  if (!conversation) throw fileError(400, "putBlob 缺少 conversationId");
-  if (typeof name !== "string" || !name.trim()) throw fileError(400, "putBlob 缺少 name");
+  if (!conversation) throw fileError(400, "putBlob is missing conversationId");
+  if (typeof name !== "string" || !name.trim()) throw fileError(400, "putBlob is missing name");
   const content = await toContentBuffer(buffer, stream);
 
   const id = randomUUID();
@@ -166,7 +166,7 @@ export async function readBlob(ref) {
   try {
     return await readFile(join(BLOBS_DIR, id));
   } catch (error) {
-    if (error.code === "ENOENT") throw fileError(404, `找不到该 blob：${id}`);
+    if (error.code === "ENOENT") throw fileError(404, `Blob not found: ${id}`);
     throw error;
   }
 }
@@ -223,14 +223,14 @@ const INLINE_BLOB_KINDS = new Set(["image", "audio", "video", "pdf", "text"]);
 export async function sendBlob(req, res, ref) {
   const id = resolveBlobRef(ref);
   const meta = await getBlobMeta(id);
-  if (!meta) throw fileError(404, `找不到该 blob：${id}`);
+  if (!meta) throw fileError(404, `Blob not found: ${id}`);
   const abs = join(BLOBS_DIR, id);
   // 元信息与内容文件都要在（内容文件丢了同样是 404，不让 500 漏出去）。
   let size;
   try {
     ({ size } = await stat(abs));
   } catch (error) {
-    if (error.code === "ENOENT") throw fileError(404, `找不到该 blob：${id}`);
+    if (error.code === "ENOENT") throw fileError(404, `Blob not found: ${id}`);
     throw error;
   }
   const inline = INLINE_BLOB_KINDS.has(meta.kind);

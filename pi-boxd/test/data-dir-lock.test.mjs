@@ -98,9 +98,9 @@ test("AC-1：另一个进程持锁时，本进程获取锁立即失败，错误�
       (error) => {
         assert.equal(error.code, "DATA_DIR_OCCUPIED");
         assert.equal(error instanceof DataDirOccupiedError, true);
-        assert.match(error.message, /数据目录已被占用/);
+        assert.match(error.message, /Data directory is already locked/);
         assert.match(error.message, new RegExp(`pid=${child.pid}`), "错误信息要带占用者标识（pid）");
-        assert.match(error.message, /主机=/);
+        assert.match(error.message, /host=/);
         return true;
       },
     );
@@ -264,7 +264,7 @@ test("AC-4：数据目录被占用时启动失败（exit 非 0 + 可读原因）
       started.once("exit", (exitCode) => { clearTimeout(timer); resolve(exitCode); });
     });
     assert.notEqual(code, 0, "占用时应启动失败（非 0 退出）");
-    assert.match(out, /数据目录已被占用/, "输出可读原因");
+    assert.match(out, /Data directory is already locked/, "输出可读原因");
     assert.match(out, new RegExp(`pid=${owner.pid}`), "原因里带占用者标识");
     assert.doesNotMatch(out, /pi-boxd 已启动/, "不得进入半可用状态（没有起服务）");
   } finally {

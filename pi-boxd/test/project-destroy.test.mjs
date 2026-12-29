@@ -122,7 +122,7 @@ test("AC-2 待销毁记录写入失败时目录不被删除，项目保持完整
       body: { name: FAIL_PROJECT, confirmation: FAIL_PROJECT },
     });
     assert.equal(res.status, 500);
-    assert.match(JSON.parse(res.body).error, /待销毁记录写入失败|注入的账本写入失败/);
+    assert.match(JSON.parse(res.body).error, /Failed to write the pending-destroy record|注入的账本写入失败/);
 
     // 目录仍在，会话仍在快照里，账本没有记录。
     const info = await stat(join(WORKSPACE, FAIL_PROJECT));
@@ -237,7 +237,7 @@ test("AC-5 存在不响应中止的未结束任务时删除被拒（409），目
       body: { name: BUSY_PROJECT, confirmation: BUSY_PROJECT },
     });
     assert.equal(res.status, 409);
-    assert.match(JSON.parse(res.body).error, /未结束的任务/);
+    assert.match(JSON.parse(res.body).error, /running tasks/);
   } finally {
     delete process.env.PI_BOX_PROJECT_DELETE_IDLE_MS;
   }
@@ -299,7 +299,7 @@ test("AC-8 配置同步不刷新旧会话；对旧主会话的派发被拒绝", 
   assert.equal(settled.status, "done", `submission 应完成：${JSON.stringify(settled)}`);
   const page = await oldHandle.entries({ order: "ascending" }, 200, undefined, context);
   const text = JSON.stringify(page.items);
-  assert.match(text, /已删除或不存在/, "派发应被守卫拒绝并留痕");
+  assert.match(text, /deleted or does not exist/, "派发应被守卫拒绝并留痕");
 });
 
 // ── AC-4/9：离线物理清理清零行数，且可重复执行 ───────────────────────────

@@ -458,7 +458,7 @@ export async function cleanDatabase({ retentionDays, vacuum = true, config: prel
   if (doVacuum && result.sizeBefore > 0) {
     const free = await diskFreeBytes();
     if (free !== null && free < result.sizeBefore * 1.2) {
-      result.error = `磁盘余量不足，跳过压缩（需要约 ${Math.ceil((result.sizeBefore * 1.2) / 1024 / 1024)} MB，可用 ${Math.floor(free / 1024 / 1024)} MB）`;
+      result.error = `Not enough disk space, compression skipped (needs about ${Math.ceil((result.sizeBefore * 1.2) / 1024 / 1024)} MB, available ${Math.floor(free / 1024 / 1024)} MB)`;
     } else {
       try {
         const vdb = new DatabaseSync(dbPath);
@@ -466,7 +466,7 @@ export async function cleanDatabase({ retentionDays, vacuum = true, config: prel
         vdb.close();
         result.vacuum = true;
       } catch (error) {
-        result.error = `压缩失败：${error instanceof Error ? error.message : String(error)}`;
+        result.error = `Compression failed: ${error instanceof Error ? error.message : String(error)}`;
       }
     }
   }

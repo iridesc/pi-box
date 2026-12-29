@@ -96,9 +96,9 @@ export async function getSettingsSummary({ harness = null } = {}) {
  *  由 executePiBoxTool 转成 isError（消息文案与端点 400 的 error 同源）。 */
 export async function saveSettingsSource(harness, context, { id, fields }) {
   const cleanId = String(id ?? "").trim();
-  if (!cleanId) throw new Error("id 必填");
+  if (!cleanId) throw new Error("id is required");
   if (fields === null || typeof fields !== "object" || Array.isArray(fields)) {
-    throw new Error("fields 必填（对象）");
+    throw new Error("fields is required (object)");
   }
   const old = await loadConfig();
   const existing = old.providers?.[cleanId] ?? null;
@@ -113,7 +113,7 @@ export async function saveSettingsSource(harness, context, { id, fields }) {
   let retryInput;
   if (fields.retry !== undefined && fields.retry !== null) {
     if (typeof fields.retry !== "object" || Array.isArray(fields.retry)) {
-      throw new Error(`providers.${cleanId}.retry 非法：期望对象，收到 ${typeof fields.retry}`);
+      throw new Error(`providers.${cleanId}.retry is invalid: expected an object, got ${typeof fields.retry}`);
     }
     retryInput = { ...fields.retry };
     if (retryInput.maxRetries !== undefined) {

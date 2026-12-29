@@ -34,10 +34,10 @@ const READ_CLAMP = 20_000;
 export async function actorOf(api, ctx) {
   const meta = await api.snapshot(ConversationMeta, api.conversationId, ctx);
   const project = meta?.project ?? projectFromCwd(api.env?.cwd);
-  if (!project) throw new Error("无法确定当前项目，报告功能不可用");
+  if (!project) throw new Error("Cannot determine the current project; reports are unavailable");
   // 票 #452：工具仍照常注册，调用时在这里统一检查项目开关（未启用则拒绝）。
   if (!(await loadProjectReportsEnabled(project))) {
-    throw new Error(`项目「${project}」未启用报告功能，请在项目设置里开启`);
+    throw new Error(`Project "${project}" does not have reports enabled; enable it in project settings`);
   }
   const actorType = meta?.actorType ?? null;
   const actorName = meta?.actorName ?? null;
@@ -59,20 +59,20 @@ function pickGroup(actor, requested) {
   const allowed = actor.reports ?? [];
   if (allowed.length === 0) {
     throw new Error(
-      `当前角色「${actor.actor}」还没有绑定报告组，不能发布报告。` +
-        "请让人在 pi-box 界面上给这个 agent 勾选报告组（对应 agent 文件的 reports 字段）。",
+      `Role "${actor.actor}" is not bound to a report group and cannot publish reports.` +
+        "Ask a human to enable a report group for this agent in the pi-box UI (the reports field of the agent file).",
     );
   }
   const trimmed = typeof requested === "string" ? requested.trim() : "";
   if (trimmed) {
     const slug = normalizeGroupSlug(trimmed);
     if (!allowed.includes(slug)) {
-      throw new Error(`报告组「${slug}」不在当前角色的白名单里。可用：${allowed.join(", ")}`);
+      throw new Error(`Report group "${slug}" is not in the allowlist of the current role. Allowed: ${allowed.join(", ")}`);
     }
     return slug;
   }
   if (allowed.length === 1) return allowed[0];
-  throw new Error(`当前角色绑定了多个报告组（${allowed.join(", ")}），调用时请用 group 参数指定`);
+  throw new Error(`The current role is bound to multiple report groups (${allowed.join(", ")}); specify the group parameter when calling`);
 }
 
 const text = (value) => ({ output: [{ type: "text", text: value }] });
@@ -142,24 +142,24 @@ async function resolveContent(project, raw, explicitFormat) {
   const real = await realpath(resolve(candidate)).catch(() => null);
   if (!real) {
     throw new Error(
-      `content 看起来是文件路径，但文件不存在或不可读：${candidate}\n` +
-        "若要发布正文，请直接传正文内容。",
+      `content looks like a file path, but the file does not exist or is not readable: ${candidate}\n` +
+        "To publish raw content, pass the content directly.",
     );
   }
   const info = await stat(real);
-  if (!info.isFile()) throw new Error(`不是一个普通文件：${candidate}`);
+  if (!info.isFile()) throw new Error(`Not a regular file: ${candidate}`);
   const rel = relative(root, real);
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
-    throw new Error(`只能发布项目「${project}」内的文件（${root} 之下），拒绝：${candidate}`);
+    throw new Error(`Only files inside project "${project}" (under ${root}) can be published; rejected: ${candidate}`);
   }
   if (info.size > MAX_REPORT_BYTES) {
     throw new Error(
-      `文件 ${(info.size / 1024 / 1024).toFixed(1)}MB 超过报告上限 ` +
+      `File ${(info.size / 1024 / 1024).toFixed(1)}MB exceeds the report limit ` +
         `${Math.round(MAX_REPORT_BYTES / 1024 / 1024)}MB`,
     );
   }
   const content = await readFile(real, "utf-8");
-  if (!content.trim()) throw new Error(`文件内容为空：${candidate}`);
+  if (!content.trim()) throw new Error(`File content is empty: ${candidate}`);
 
   // 扩展名是事实：路径模式下一律按扩展名定格式（调用方给的 format 若与之不符，只提示不改判）。
   const ext = real.slice(real.lastIndexOf(".")).toLowerCase();
@@ -191,7 +191,7 @@ function guarded(handler) {
     try {
       return await handler(args, api, ctx);
     } catch (error) {
-      return text(`报告操作失败：${error instanceof Error ? error.message : String(error)}`);
+      return text(`Report operation failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 }

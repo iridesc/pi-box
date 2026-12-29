@@ -106,7 +106,7 @@ test("AC-1：reportsEnabled 与 icon 互不覆盖；恢复默认图标不删开�
 });
 
 test("AC-7：元项目不提供报告开关", async () => {
-  await assert.rejects(saveProjectReportsEnabled("meta", true), /元项目/);
+  await assert.rejects(saveProjectReportsEnabled("meta", true), /Meta-project/);
   assert.equal(await loadProjectReportsEnabled("meta"), false);
 });
 
@@ -159,7 +159,7 @@ test("AC-3：关闭时 /api/reports/* 一律 403（数据不删），开启后�
   for (const probe of probes) {
     const res = await call(all[probe.route], { method: "GET", url: probe.url, headers: { host: "x" } });
     assert.equal(res.status, 403, `${probe.route} 关闭时应 403`);
-    assert.match(res.body, /未启用报告功能/, `${probe.route} 应给出中文提示`);
+    assert.match(res.body, /does not have reports enabled/, `${probe.route} 应给出中文提示`);
   }
   // 开启后行为恢复（groups 正常返回 200）。
   await saveProjectReportsEnabled("demo", true);
@@ -237,7 +237,7 @@ test("AC-3：关闭时公开链接 /r/<slug> 也被拒（404），开启时照�
     await saveProjectReportsEnabled("demo", false);
     const denied = await fetch(url);
     assert.equal(denied.status, 404, "关闭时公开链接被拒");
-    assert.match(await denied.text(), /未启用报告功能/);
+    assert.match(await denied.text(), /does not have reports enabled/);
   } finally {
     server.close();
   }

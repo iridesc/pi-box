@@ -79,8 +79,8 @@ test("AC-1 key 形态：<项目>/<agentPath>、meta/<agentPath>、保留 key @as
   assert.equal(agentDefKey("proj", null), "proj/@assistant");
   assert.equal(agentDefKey("meta"), `meta/${ASSISTANT_RESERVED_NAME}`);
   // `@` 不是合法 Agent 名字符：用户无法创建与保留 key 冲突的定义
-  assert.throws(() => agentDefKey("proj", "@assistant"), /非法/);
-  assert.throws(() => agentDefKey("proj", "../escape"), /逃逸|非法/);
+  assert.throws(() => agentDefKey("proj", "@assistant"), /Invalid/);
+  assert.throws(() => agentDefKey("proj", "../escape"), /Invalid|escape/);
   // 往返一致
   assert.deepEqual(splitAgentDefKey("proj/research/web"), { projectName: "proj", agentPath: "research/web" });
   assert.deepEqual(splitAgentDefKey("meta/@assistant"), { projectName: "meta", agentPath: null });
@@ -118,7 +118,7 @@ test("AC-2 创建与读取：定义入库、字段完整、助理保留 key 可�
   // 已存在时创建报错（不覆盖）
   await assert.rejects(
     () => createAgentDef("crud", "research/web", { instructions: "覆盖" }),
-    /已存在/,
+    /already exists/,
   );
   assert.equal((await getAgentDef("crud", "research/web")).instructions, "第一版提示词");
 });
@@ -154,10 +154,10 @@ test("AC-2 更新留 revision：部分更新保留未传字段，snapshotAsOf �
 });
 
 test("AC-2 更新/删除的存在性与保留 key 约束", async () => {
-  await assert.rejects(() => updateAgentDef("hist", "missing", { instructions: "x" }), /不存在/);
+  await assert.rejects(() => updateAgentDef("hist", "missing", { instructions: "x" }), /not found/);
   // 助理保留 key 不可删除
   await createAgentDef("hist", null, { instructions: "助理" }, { at: 10 });
-  await assert.rejects(() => deleteAgentDef("hist", null), /保留 key/);
+  await assert.rejects(() => deleteAgentDef("hist", null), /reserved key/);
   // 删除不存在的定义 = 成功（与文件时代「不存在也算成功」一致）
   assert.deepEqual(await deleteAgentDef("hist", "nope"), []);
 });
@@ -364,9 +364,9 @@ test("AC-5 改名的拒绝语义：目标已存在 / 移到自己后代之下 / 
   await createAgentDef("rj", "one", { instructions: "1" }, { at: 10 });
   await createAgentDef("rj", "two", { instructions: "2" }, { at: 20 });
 
-  await assert.rejects(() => renameAgentSubtree("rj", "one", "two"), /目标位置已存在/);
-  await assert.rejects(() => renameAgentSubtree("rj", "one", "one/child"), /自己或自己的后代/);
-  await assert.rejects(() => renameAgentSubtree("rj", "ghost", "x"), /不存在/);
+  await assert.rejects(() => renameAgentSubtree("rj", "one", "two"), /already exists at the target location/);
+  await assert.rejects(() => renameAgentSubtree("rj", "one", "one/child"), /under itself or its own descendant/);
+  await assert.rejects(() => renameAgentSubtree("rj", "ghost", "x"), /not found/);
   // 同名改名 = 无操作
   assert.equal(await renameAgentSubtree("rj", "one", "one"), "one");
 });
@@ -377,7 +377,7 @@ test("AC-5 删除：子树内有 locked 定义则整次拒绝；无 locked 时�
   await createAgentDef("dl", "root-a/mid/leaf", { instructions: "L", locked: true }, { at: 30 });
   await createAgentDef("dl", "other", { instructions: "O" }, { at: 40 });
 
-  await assert.rejects(() => deleteAgentDef("dl", "root-a"), /被锁定的 Agent/);
+  await assert.rejects(() => deleteAgentDef("dl", "root-a"), /locked agents/);
   // 拒绝后什么都没删
   assert.equal((await getAgentDef("dl", "root-a")).instructions, "A");
   assert.equal((await getAgentDef("dl", "root-a/mid/leaf")).instructions, "L");

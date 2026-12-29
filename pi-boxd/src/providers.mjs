@@ -75,7 +75,7 @@ function positiveInt(value, def) {
 /** 模型定义归一化（字段名对齐 pi 官方 models.json）。 */
 function normalizeModelDef(raw) {
   const id = String(raw?.id ?? "").trim();
-  if (!id) throw new Error("模型缺少 ID");
+  if (!id) throw new Error("Model is missing an ID");
   const input = Array.isArray(raw?.input)
     ? [...new Set(raw.input.filter((x) => x === "text" || x === "image"))]
     : ["text"];
@@ -111,10 +111,10 @@ function normalizeModelDef(raw) {
 export function validateSourceEntry(id, input, { existing = null } = {}) {
   const cleanId = String(id ?? "").trim();
   if (!isValidProviderId(cleanId)) {
-    throw new Error("ID 需以小写字母开头，仅含小写字母/数字/_/-，最长 32 字符");
+    throw new Error("ID must start with a lowercase letter and contain only lowercase letters/digits/_/-, max 32 characters");
   }
   if (existing && existing.id && existing.id !== cleanId) {
-    throw new Error("ID 不允许修改（它被已有会话与 Agent 引用），只能改显示名称");
+    throw new Error("ID cannot be changed (it is referenced by existing conversations and agents); only the display name can be changed");
   }
   const base = existing ?? {};
   const { id: _ignoredId, ...baseRest } = base;
@@ -140,8 +140,8 @@ export function validateSourceEntry(id, input, { existing = null } = {}) {
 
   // 自建来源：必须自带 baseUrl 与协议；模型允许为空（票 #440：
   // 空壳提供商可以先保存，之后再添加模型）。
-  if (!/^https?:\/\/.+/i.test(baseUrl)) throw new Error("Base URL 必须以 http:// 或 https:// 开头");
-  if (!CUSTOM_API_LOADERS[api]) throw new Error(`未知协议：${api}（支持：${CUSTOM_API_LIST.join("、")}）`);
+  if (!/^https?:\/\/.+/i.test(baseUrl)) throw new Error("Base URL must start with http:// or https://");
+  if (!CUSTOM_API_LOADERS[api]) throw new Error(`Unknown protocol: ${api} (supported: ${CUSTOM_API_LIST.join(", ")})`);
   const rawModels = Array.isArray(raw.models)
     ? raw.models
     : (base.models ? base.models.map((m) => ({ id: m })) : []);

@@ -196,11 +196,11 @@ test("参数校验：非法 conversationId → 400；库中不存在 → 404；�
   for (const body of badBodies) {
     const res = await call("/api/conversation/delete", { method: "POST", body });
     assert.equal(res.status, 400, `入参 ${JSON.stringify(body)} 应被拒绝`);
-    assert.match(JSON.parse(res.body).error, /正整数/);
+    assert.match(JSON.parse(res.body).error, /positive integer/);
   }
   const missing = await call("/api/conversation/delete", { method: "POST", body: { conversationId: 999999 } });
   assert.equal(missing.status, 404);
-  assert.match(JSON.parse(missing.body).error, /不存在/);
+  assert.match(JSON.parse(missing.body).error, /not found/);
 
   assert.equal(countRows([mainId, roleAId, roleBId], "conversations"), 3, "被拒绝的请求不应删除任何数据");
   assert.deepEqual(await loadPendingDestroy(), [], "被拒绝的请求不应记账");
@@ -214,8 +214,8 @@ test("AC-7 目标会话自身有未结束任务 → 409，不自动 abort、不�
   const res = await call("/api/conversation/delete", { method: "POST", body: { conversationId: mainId } });
   assert.equal(res.status, 409);
   const data = JSON.parse(res.body);
-  assert.match(data.error, /仍有未结束的任务/);
-  assert.deepEqual(data.rejected, [{ conversationId: mainId, reason: "仍有未结束的任务" }]);
+  assert.match(data.error, /still has unfinished tasks/);
+  assert.deepEqual(data.rejected, [{ conversationId: mainId, reason: "Still has unfinished tasks" }]);
 
   assert.equal(conversationExists(mainId), true, "409 拒绝不应删除会话");
   assert.equal(countRows([mainId], "entries", "conversation_id"), entriesBefore, "历史一条不少");
@@ -283,7 +283,7 @@ test("AC-3 删除成功后：快照立刻不含 A；详情接口 404；重命名
   // 详情接口对它返回「会话不存在」。
   const detail = await call(`/api/conversation?id=${roleAId}`);
   assert.equal(detail.status, 404);
-  assert.match(JSON.parse(detail.body).error, /会话不存在/);
+  assert.match(JSON.parse(detail.body).error, /Conversation not found/);
   const detailB = await call(`/api/conversation?id=${roleBId}`);
   assert.equal(detailB.status, 200, "B 的详情应正常");
 
@@ -338,7 +338,7 @@ test("AC-5 记账幂等：重复 markConversationDestroyed 只保留一条记录
   assert.ok(Date.parse(second.recordedAt) >= Date.parse(first.recordedAt));
   const records = (await loadPendingDestroy()).filter((r) => r.kind === "conversation" && r.conversationId === roleAId);
   assert.equal(records.length, 1, "同一会话的待销毁记录应幂等（只一条）");
-  await assert.rejects(() => markConversationDestroyed({ conversationId: -1 }), /正整数/);
+  await assert.rejects(() => markConversationDestroyed({ conversationId: -1 }), /positive integer/);
 });
 
 // ── AC-6：零连带物理销毁——空闲窗口执行，只删 A 自身数据，兄弟 B 完好，摘账 ──

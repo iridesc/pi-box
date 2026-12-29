@@ -49,20 +49,20 @@ test("相对路径规范化：忽略空段与 .，拒绝绝对路径与 ..", () 
   assert.equal(normalizeRelPath(""), "");
   assert.equal(normalizeRelPath("./src//app.js"), "src/app.js");
   assert.equal(normalizeRelPath("src\\app.js"), "src/app.js");
-  assert.throws(() => normalizeRelPath("/etc/passwd"), /只支持项目内相对路径/);
-  assert.throws(() => normalizeRelPath("src/../../etc/passwd"), /不能包含 \.\./);
+  assert.throws(() => normalizeRelPath("/etc/passwd"), /Only project-relative paths/);
+  assert.throws(() => normalizeRelPath("src/../../etc/passwd"), /must not contain \.\./);
 });
 
 test("项目名不能越出 PROJECTS_DIR", async () => {
-  await assert.rejects(() => projectRoot("../outside"), /非法项目名/);
-  await assert.rejects(() => projectRoot("demo/../demo"), /非法项目名/);
-  await assert.rejects(() => projectRoot("nope"), /项目不存在/);
+  await assert.rejects(() => projectRoot("../outside"), /Invalid project name/);
+  await assert.rejects(() => projectRoot("demo/../demo"), /Invalid project name/);
+  await assert.rejects(() => projectRoot("nope"), /Project not found/);
   assert.equal(await projectRoot("demo"), join(root, "workspace", "demo"));
   assert.equal(await projectRoot("meta"), join(root, "meta"));
 });
 
 test("符号链接指向项目外时拒绝访问", async () => {
-  await assert.rejects(() => resolveProjectPath("demo", "escape/secret.txt"), /路径越界/);
+  await assert.rejects(() => resolveProjectPath("demo", "escape/secret.txt"), /escapes the project/);
 });
 
 // ── 目录列表 ────────────────────────────────────────────────────────────
@@ -92,7 +92,7 @@ test("子目录的 parent 指回上级", async () => {
 });
 
 test("文件当目录用时报错", async () => {
-  await assert.rejects(() => listDirectory("demo", "README.md"), /不是目录/);
+  await assert.rejects(() => listDirectory("demo", "README.md"), /not a directory/);
 });
 
 // ── 预览 ────────────────────────────────────────────────────────────────
@@ -170,14 +170,14 @@ test("上传写入裸流，冲突时 409，overwrite 覆盖", async () => {
 test("上传文件名净化：去掉目录部分，拒绝非法名", async () => {
   assert.equal(sanitizeFileName("../../evil.sh"), "evil.sh");
   assert.equal(sanitizeFileName("a/b/c.txt"), "c.txt");
-  assert.throws(() => sanitizeFileName(".."), /文件名不合法/);
-  assert.throws(() => sanitizeFileName(""), /文件名不合法/);
+  assert.throws(() => sanitizeFileName(".."), /Invalid file name/);
+  assert.throws(() => sanitizeFileName(""), /Invalid file name/);
 });
 
 test("上传到符号链接目录被拒绝", async () => {
   await assert.rejects(
     () => uploadProjectFile(fakeRequest("x"), { project: "demo", dir: "escape", name: "x.txt" }),
-    /路径越界/,
+    /escapes the project/,
   );
 });
 
@@ -289,10 +289,10 @@ test("删除文件与目录（递归），路径不存在报 404", async () => {
   await writeFile(join(root, "workspace", "demo", "del-dir", "inner", "a.txt"), "a");
 
   assert.deepEqual(await deleteProjectPath("demo", "del-me.txt"), { project: "demo", path: "del-me.txt" });
-  await assert.rejects(() => readFilePreview("demo", "del-me.txt"), /路径不存在/);
+  await assert.rejects(() => readFilePreview("demo", "del-me.txt"), /Path not found/);
 
   await deleteProjectPath("demo", "del-dir");
-  await assert.rejects(() => readFilePreview("demo", "del-dir/inner/a.txt"), /路径不存在/);
+  await assert.rejects(() => readFilePreview("demo", "del-dir/inner/a.txt"), /Path not found/);
 
   await assert.rejects(() => deleteProjectPath("demo", "nope.txt"), (e) => e.status === 404);
 });
@@ -302,7 +302,7 @@ test("受保护目录拒绝删除与改名", async () => {
   for (const target of [".git", ".git/config", ".pi", ".pi-box"]) {
     await assert.rejects(
       () => deleteProjectPath("demo", target),
-      (e) => e.status === 403 && /受保护/.test(e.message),
+      (e) => e.status === 403 && /protected directory/.test(e.message),
       `${target} 应被拒绝`,
     );
   }

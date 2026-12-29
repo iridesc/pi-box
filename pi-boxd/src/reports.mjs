@@ -54,7 +54,7 @@ function clampRetentionDays(value) {
 export function normalizeGroupSlug(value) {
   const raw = String(value ?? "").trim().toLowerCase();
   if (!GROUP_SLUG_RE.test(raw)) {
-    throw reportError(400, "报告组名只能用 2~41 个小写字母、数字或短横线（不能以短横线开头）");
+    throw reportError(400, "Report group names may only use 2-41 lowercase letters, digits or hyphens (must not start with a hyphen)");
   }
   return raw;
 }
@@ -62,7 +62,7 @@ export function normalizeGroupSlug(value) {
 /** 报告 ID（时间戳，到秒；同秒重复发布时追加 -2 / -3 序号）。 */
 export function normalizeReportStamp(value) {
   const raw = String(value ?? "").trim();
-  if (!REPORT_STAMP_RE.test(raw)) throw reportError(400, "报告 ID 非法");
+  if (!REPORT_STAMP_RE.test(raw)) throw reportError(400, "Invalid report ID");
   return raw;
 }
 
@@ -132,7 +132,7 @@ const SENSITIVE_RULES = [
  */
 export async function scanSensitive(project, slug) {
   const meta = await loadGroupMeta(project, slug);
-  if (!meta) throw reportError(404, `报告组不存在：${slug}`);
+  if (!meta) throw reportError(404, `Report group not found: ${slug}`);
   const items = [];
   let total = 0;
   await Promise.all(
@@ -177,7 +177,7 @@ export async function reportsRoot(project) {
   const root = await projectRoot(project);
   const dir = join(root, ".pi", "reports");
   // projectRoot 已经保证 root 合法；这里再兜一层，防止 slug 之外的意外穿越。
-  if (dir !== join(root, ".pi", "reports")) throw reportError(400, "非法报告路径");
+  if (dir !== join(root, ".pi", "reports")) throw reportError(400, "Invalid report path");
   return dir;
 }
 
@@ -185,7 +185,7 @@ async function groupDir(project, slug) {
   const safe = normalizeGroupSlug(slug);
   const root = await reportsRoot(project);
   const dir = join(root, safe);
-  if (dirname(dir) !== root || !dir.startsWith(root + sep)) throw reportError(400, "非法报告路径");
+  if (dirname(dir) !== root || !dir.startsWith(root + sep)) throw reportError(400, "Invalid report path");
   return dir;
 }
 
@@ -385,13 +385,13 @@ export async function createGroup(project, { name, slug, retentionDays, createdB
   const root = await reportsRoot(project);
   const existing = await listGroups(project).catch(() => []);
   if (existing.length >= MAX_GROUPS_PER_PROJECT) {
-    throw reportError(400, `单个项目最多 ${MAX_GROUPS_PER_PROJECT} 个报告组`);
+    throw reportError(400, `At most ${MAX_GROUPS_PER_PROJECT} report groups per project`);
   }
   // slug 缺省时从名称推导（中文名推导不出合法 slug 时会抛错，要求显式填）。
   const safeSlug = normalizeGroupSlug(slug ?? deriveSlug(name));
   const dir = await groupDir(project, safeSlug);
   const info = await stat(dir).catch(() => null);
-  if (info) throw reportError(409, `报告组已存在：${safeSlug}`);
+  if (info) throw reportError(409, `Report group already exists: ${safeSlug}`);
   const meta = normalizeGroupMeta(
     {
       name: name ?? safeSlug,
@@ -419,7 +419,7 @@ export async function importGroupMeta(project, group) {
   const slug = normalizeGroupSlug(group.slug);
   const dir = await groupDir(project, slug);
   const info = await stat(dir).catch(() => null);
-  if (info) throw reportError(409, `报告组已存在：${slug}`);
+  if (info) throw reportError(409, `Report group already exists: ${slug}`);
   const meta = normalizeGroupMeta(
     {
       name: group.name,
@@ -445,22 +445,22 @@ function deriveSlug(name) {
   const raw = String(name ?? "").trim().toLowerCase();
   const ascii = raw.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   if (ascii) return ascii.slice(0, 41);
-  throw reportError(400, "请为报告组指定一个英文 slug（字母/数字/短横线）");
+  throw reportError(400, "Specify an English slug for the report group (letters/digits/hyphens)");
 }
 
 /** 改名称或保留期。slug 不可改（它是目录名和 URL 段）。 */
 export async function updateGroup(project, slug, patch = {}) {
   return withGroupLock(`${project}/${slug}`, async () => {
     const meta = await loadGroupMeta(project, slug);
-    if (!meta) throw reportError(404, `报告组不存在：${slug}`);
+    if (!meta) throw reportError(404, `Report group not found: ${slug}`);
     if (patch.name !== undefined) {
       const name = String(patch.name).trim().slice(0, 120);
-      if (!name) throw reportError(400, "报告组名称不能为空");
+      if (!name) throw reportError(400, "Report group name must not be empty");
       meta.name = name;
     }
     if (patch.retentionDays !== undefined) {
       const days = clampRetentionDays(patch.retentionDays);
-      if (days > MAX_RETENTION_DAYS) throw reportError(400, `保留期最多 ${MAX_RETENTION_DAYS} 天`);
+      if (days > MAX_RETENTION_DAYS) throw reportError(400, `Retention is at most ${MAX_RETENTION_DAYS} days`);
       meta.retentionDays = days;
     }
     await saveGroupMeta(project, slug, meta);
@@ -472,7 +472,7 @@ export async function updateGroup(project, slug, patch = {}) {
 export async function deleteGroup(project, slug) {
   return withGroupLock(`${project}/${slug}`, async () => {
     const meta = await loadGroupMeta(project, slug);
-    if (!meta) throw reportError(404, `报告组不存在：${slug}`);
+    if (!meta) throw reportError(404, `Report group not found: ${slug}`);
     const dir = await groupDir(project, slug);
     await rm(dir, { recursive: true, force: true });
     await removePublicEntry(meta.publicSlug);
@@ -488,11 +488,11 @@ export async function deleteGroup(project, slug) {
 export async function setGroupVisibility(project, slug, visibility) {
   const target = visibility === "public" ? "public" : "private";
   if (target === "public" && !publicAllowed()) {
-    throw reportError(403, "当前部署已禁用报告公开（PI_BOX_REPORT_ALLOW_PUBLIC=0）");
+    throw reportError(403, "This deployment disables public reports (PI_BOX_REPORT_ALLOW_PUBLIC=0)");
   }
   return withGroupLock(`${project}/${slug}`, async () => {
     const meta = await loadGroupMeta(project, slug);
-    if (!meta) throw reportError(404, `报告组不存在：${slug}`);
+    if (!meta) throw reportError(404, `Report group not found: ${slug}`);
     if (target === "private") {
       await removePublicEntry(meta.publicSlug);
       meta.visibility = "private";
@@ -520,17 +520,17 @@ export async function setGroupVisibility(project, slug, visibility) {
 export async function publishReport(project, slug, { agent, title, format = "md", content } = {}) {
   const safeSlug = normalizeGroupSlug(slug);
   const body = String(content ?? "");
-  if (!body.trim()) throw reportError(400, "报告内容不能为空");
+  if (!body.trim()) throw reportError(400, "Report content must not be empty");
   const safeFormat = String(format).toLowerCase();
-  if (!FORMATS.has(safeFormat)) throw reportError(400, "报告格式只支持 md 或 html");
+  if (!FORMATS.has(safeFormat)) throw reportError(400, "Report format only supports md or html");
   const bytes = Buffer.byteLength(body, "utf-8");
   if (bytes > MAX_REPORT_BYTES) {
-    throw reportError(413, `报告超过 ${Math.round(MAX_REPORT_BYTES / 1024 / 1024)}MB 上限，请拆分成多份`);
+    throw reportError(413, `Report exceeds the ${Math.round(MAX_REPORT_BYTES / 1024 / 1024)}MB limit; split it into multiple reports`);
   }
   if (safeFormat === "html") {
     const external = findExternalResources(body);
     if (external.length > 0) {
-      throw reportError(400, `html 报告必须单文件自包含（js/css/图片都要内嵌）。发现外部引用：${external.join(" ; ")}`);
+      throw reportError(400, `html reports must be a single self-contained file (embed js/css/images). External references found: ${external.join(" ; ")}`);
     }
   }
 
@@ -538,10 +538,10 @@ export async function publishReport(project, slug, { agent, title, format = "md"
     const meta = await loadGroupMeta(project, safeSlug);
     if (!meta) {
       // 故意不自动建组：拼错 slug 时要报错，而不是留下一堆空组。
-      throw reportError(404, `报告组不存在：${safeSlug}（请先在界面上创建报告组）`);
+      throw reportError(404, `Report group not found: ${safeSlug} (create the report group in the UI first)`);
     }
     if (meta.reports.length >= MAX_REPORTS_PER_GROUP) {
-      throw reportError(400, `该报告组已有 ${MAX_REPORTS_PER_GROUP} 份报告，已超过上限，请先清理旧报告`);
+      throw reportError(400, `This report group already has ${MAX_REPORTS_PER_GROUP} reports and is over the limit; clean up old reports first`);
     }
     const stamp = await uniqueStamp(project, safeSlug, meta);
     const dir = await groupDir(project, safeSlug);
@@ -581,13 +581,13 @@ async function uniqueStamp(project, slug, meta) {
     const candidate = `${base}-${index}`;
     if (!used.has(candidate)) return candidate;
   }
-  throw reportError(409, "同一秒内发布次数过多，请稍后重试");
+  throw reportError(409, "Too many publishes within the same second; retry later");
 }
 
 /** 报告索引（不含正文）。 */
 export async function listReports(project, slug) {
   const meta = await loadGroupMeta(project, slug);
-  if (!meta) throw reportError(404, `报告组不存在：${slug}`);
+  if (!meta) throw reportError(404, `Report group not found: ${slug}`);
   return { group: groupSummary(meta), reports: meta.reports };
 }
 
@@ -619,13 +619,13 @@ async function readReportContent(project, slug, report) {
 export async function readReport(project, slug, stamp) {
   const safeStamp = normalizeReportStamp(stamp);
   const meta = await loadGroupMeta(project, slug);
-  if (!meta) throw reportError(404, `报告组不存在：${slug}`);
+  if (!meta) throw reportError(404, `Report group not found: ${slug}`);
   const index = meta.reports.findIndex((item) => item.stamp === safeStamp);
-  if (index < 0) throw reportError(404, `报告不存在：${safeStamp}`);
+  if (index < 0) throw reportError(404, `Report not found: ${safeStamp}`);
   const entry = meta.reports[index];
   const content = await readReportContent(project, slug, entry);
   if (content === null) {
-    throw reportError(404, `报告内容文件缺失：${safeStamp}（可能被手工删除）`);
+    throw reportError(404, `Report content file is missing: ${safeStamp} (possibly deleted manually)`);
   }
   const older = meta.reports[index + 1];
   const newer = meta.reports[index - 1];
@@ -647,12 +647,12 @@ export async function deleteReport(project, slug, stamp, { agent } = {}) {
   const safeStamp = normalizeReportStamp(stamp);
   return withGroupLock(`${project}/${slug}`, async () => {
     const meta = await loadGroupMeta(project, slug);
-    if (!meta) throw reportError(404, `报告组不存在：${slug}`);
+    if (!meta) throw reportError(404, `Report group not found: ${slug}`);
     const index = meta.reports.findIndex((item) => item.stamp === safeStamp);
-    if (index < 0) throw reportError(404, `报告不存在：${safeStamp}`);
+    if (index < 0) throw reportError(404, `Report not found: ${safeStamp}`);
     const entry = meta.reports[index];
     if (agent && entry.agent && entry.agent !== agent) {
-      throw reportError(403, `这份报告由 ${entry.agent} 发布，不能由其她 agent 删除`);
+      throw reportError(403, `This report was published by ${entry.agent} and cannot be deleted by another agent`);
     }
     const file = await contentPath(project, slug, entry);
     await unlink(file).catch((error) => {

@@ -22,7 +22,7 @@ export function agentsRoutes({harness, mcpBridge}) {
           const project = url.searchParams.get("project");
           if (!project) {
             res.writeHead(400);
-            res.end(JSON.stringify({ error: "缺少 project 参数" }));
+            res.end(JSON.stringify({ error: "Missing project parameter" }));
             return;
           }
           res.writeHead(200, { "Content-Type": "application/json" });
@@ -79,7 +79,7 @@ export function agentsRoutes({harness, mcpBridge}) {
         const agentPath = url.searchParams.get("path");
         if (!project) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "缺少 project 参数" }));
+          return res.end(JSON.stringify({ error: "Missing project parameter" }));
         }
         if (agentPath) {
           try {
@@ -104,7 +104,7 @@ export function agentsRoutes({harness, mcpBridge}) {
         const project = url.searchParams.get("project");
         if (!project) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "缺少 project 参数" }));
+          return res.end(JSON.stringify({ error: "Missing project parameter" }));
         }
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify(await listAgentCatalog(project)));
@@ -151,7 +151,7 @@ export function agentsRoutes({harness, mcpBridge}) {
         const project = scope === "meta" ? META_PROJECT : rawProject;
         if (!name) {
           res.writeHead(400);
-          res.end(JSON.stringify({ error: "缺少 name" }));
+          res.end(JSON.stringify({ error: "Missing name" }));
           return;
         }
         // 路径合法性统一走 agent-paths.mjs（与读/写/派发同一处实现）。
@@ -172,7 +172,7 @@ export function agentsRoutes({harness, mcpBridge}) {
           if (plan.locked.length > 0) {
             res.writeHead(400, { "Content-Type": "application/json" });
             return res.end(JSON.stringify({
-              error: `删除被拒绝：子树中存在被锁定的 Agent（locked=true）：${plan.locked.join("、")}。可通过 tools:[] 软停用。`,
+              error: `Deletion refused: subtree contains locked agents (locked=true): ${plan.locked.join(", ")}. Use tools:[] to soft-disable instead.`,
               locked: plan.locked,
             }));
           }
@@ -229,7 +229,7 @@ export function agentsRoutes({harness, mcpBridge}) {
           const project = url.searchParams.get("project");
           if (!project) {
             res.writeHead(400);
-            res.end(JSON.stringify({ error: "缺少 project 参数" }));
+            res.end(JSON.stringify({ error: "Missing project parameter" }));
             return;
           }
           const assistant = await loadAssistant(project);
@@ -247,7 +247,7 @@ export function agentsRoutes({harness, mcpBridge}) {
         // 票 #284：spawnSession 已从助理定义删除；残留的 spawnSession / sessionMode 入参静默忽略。
         if (!project) {
           res.writeHead(400);
-          res.end(JSON.stringify({ error: "缺少 project" }));
+          res.end(JSON.stringify({ error: "Missing project" }));
           return;
         }
         // 票 #156：元项目「API 禁写」特例已废除；agents 引用不再有全局名过滤。
@@ -264,10 +264,10 @@ export function agentsRoutes({harness, mcpBridge}) {
           normalizeThinkingLevel(rawThinkingLevel);
           const { skills: resolvedSkills, missing, invalid } = await resolveSkills(skills, project);
           if (missing.length > 0) {
-            throw new Error(`未知 Skill：${missing.join(", ")}（请先在系统设置 → Skills 中上传）`);
+            throw new Error(`Unknown skill: ${missing.join(", ")} (upload it in Settings → Skills first)`);
           }
           if (invalid.length > 0) {
-            throw new Error(`Skill 定义非法：${invalid.map((item) => `${item.name}（${item.error}）`).join("; ")}`);
+            throw new Error(`Invalid skill definition: ${invalid.map((item) => `${item.name} (${item.error})`).join("; ")}`);
           }
           ensureSkillReadTool(resolveAssistantTools(tools, mcps, mcpTools), resolvedSkills.length);
           // 报告组绑定：助理也能写报告；必须是已存在的组。
@@ -276,7 +276,7 @@ export function agentsRoutes({harness, mcpBridge}) {
             const known = new Set((await listReportGroups(project)).map((group) => group.slug));
             const unknown = reports.filter((slug) => !known.has(slug));
             if (unknown.length > 0) {
-              throw new Error(`报告组不存在：${unknown.join(", ")}（请先在左栏「报告」里创建）`);
+              throw new Error(`Report group not found: ${unknown.join(", ")} (create it under "Reports" in the sidebar first)`);
             }
             resolvedReports = reports;
           }
@@ -317,7 +317,7 @@ export function agentsRoutes({harness, mcpBridge}) {
           const { project, name } = await readBody(req);
           if (!project) {
             res.writeHead(400);
-            res.end(JSON.stringify({ error: "缺少 project" }));
+            res.end(JSON.stringify({ error: "Missing project" }));
             return;
           }
           const renamed = await renameAssistant(project, name ?? "");

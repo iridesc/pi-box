@@ -72,7 +72,7 @@ async function sendPublicPage(res, webDir, method) {
     body = await readFile(join(webDir, "public.html"));
   } catch {
     res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end("public.html 缺失");
+    res.end("public.html is missing");
     return;
   }
   res.writeHead(200, {
@@ -127,7 +127,7 @@ async function handlePublic(req, res, pathname, webDir) {
   // 用 404（而不是 403）：公开入口不泄露「这个链接曾经存在过」。
   if (!(await loadProjectReportsEnabled(project))) {
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
-    res.end("该项目未启用报告功能，报告已停用");
+    res.end("This project does not have reports enabled; reports are disabled");
     return;
   }
 
@@ -145,7 +145,7 @@ async function handlePublic(req, res, pathname, webDir) {
   // 未指定 stamp 时取最新一份
   const target = stamp ?? meta.reports[0]?.stamp;
   if (!target) {
-    const message = "这个报告组还没有任何报告。";
+    const message = "This report group has no reports yet.";
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
     return res.end(message);
   }
@@ -194,7 +194,7 @@ export function installReportPages(server, { webDir }) {
     }
     if (req.method !== "GET" && req.method !== "HEAD") {
       res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8", Allow: "GET, HEAD" });
-      res.end("报告接口只支持 GET");
+      res.end("The report endpoint only supports GET");
       return;
     }
     try {
@@ -202,7 +202,7 @@ export function installReportPages(server, { webDir }) {
     } catch (error) {
       console.error("[reports] 页面路由失败:", error?.message ?? error);
       res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
-      res.end("报告读取失败");
+      res.end("Failed to read the report");
     }
   });
   return { installed: true };

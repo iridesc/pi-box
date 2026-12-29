@@ -255,7 +255,7 @@ export async function createHarness() {
       console.log(`[agents] 已把 ${result.imported.length} 个旧 .md 定义导入数据库并清理旧文件`);
     }
   } catch (error) {
-    throw new Error(`Agent 定义文件层导入迁移失败（旧文件仍在磁盘上，可修复后重启）：${error.message}`, { cause: error });
+    throw new Error(`Agent definition file-layer import migration failed (old files remain on disk; fix and restart): ${error.message}`, { cause: error });
   }
 
   // 票 #703 AC-3：元项目助理默认接上 pi-box 自身 MCP（幂等；用户在 UI 上
@@ -302,7 +302,7 @@ export async function reconcileOnBoot(harness) {
       // 打 failed，后续读取都会失败 —— 抛一个带 code 的错误，让 runtime.boot() 重建 harness 后重试。
       const record = await markDegraded(rec.id, error);
       console.error(`[snapshot] 启动对账时会话 #${rec.id} 已降级：${record.error}`);
-      const failure = new Error(`会话 #${rec.id} 的文档损坏，已标记为降级会话`);
+      const failure = new Error(`Conversation #${rec.id} document is corrupted; marked as degraded`);
       failure.code = "CONVERSATION_DEGRADED";
       failure.conversationId = String(rec.id);
       failure.cause = error;
@@ -362,7 +362,7 @@ export async function createRoleConversation(harness, projectName, actorType, ac
   } else if (actorType === "agent") {
     // 票 #708：嵌套 Agent 也可以作为会话角色（派发层级纪律不变）。
     const def = await loadRoleAgentDef(projectName, actorName);
-    if (!def) throw new Error(`Agent“${actorName || ""}”不存在或未在当前项目启用`);
+    if (!def) throw new Error(`Agent "${actorName || ""}" does not exist or is not enabled in the current project`);
     const agentModel = await resolveAgentModelForCreate(def.model, harness);
     const agentCompaction = compactionFor(def, agentModel);
     // 票 #307：同助理分支，解析后的思考等级写进会话。
@@ -379,7 +379,7 @@ export async function createRoleConversation(harness, projectName, actorType, ac
     agentPath = def.path ?? def.name;
     agentDepth = agentPath.split("/").length;
   } else {
-    throw new Error("会话角色必须是 assistant 或 agent");
+    throw new Error("Conversation role must be assistant or agent");
   }
 
   // Anchor 与 owned conversation 必须在同一个 transaction 内创建，避免 terminal owner 竞态。
@@ -568,7 +568,7 @@ export async function syncSubagentInstances(harness, projectName, agentName, { r
     );
     if (resetContext) {
       const conversation = await harness.conversation(conversationId, context);
-      if (!conversation) throw new Error(`找不到Agent ${agentName} 的会话 #${conversationId}`);
+      if (!conversation) throw new Error(`Conversation #${conversationId} of agent ${agentName} not found`);
       // Durable reset 只切换活跃模型上下文；历史条目仍保留供页面查看。
       // 如果会话正在执行，reset 会在当前运行边界安全落位，下一项任务使用新配置。
       await conversation.reset(undefined, context);
@@ -653,7 +653,7 @@ export async function syncAfterConfigChange(harness, { scope, projectName, agent
     try {
       await restoreConversationConfigs(harness, snapshots);
     } catch (rollbackError) {
-      throw new Error(`配置同步失败且回滚会话配置未完成：${error.message}（回滚错误：${rollbackError.message}）`, { cause: error });
+      throw new Error(`Config sync failed and rollback of conversation config did not complete: ${error.message} (rollback error: ${rollbackError.message})`, { cause: error });
     }
     throw error;
   }
@@ -705,7 +705,7 @@ export async function renameAgentReferences(harness, { scope, projectName, oldPa
         const nextPath = remap(path);
         const nextKey = nextPath.split("/").pop();
         if (nextKey !== key && Object.hasOwn(agents, nextKey)) {
-          throw new Error(`已存在运行中的 Agent “${nextKey}”`);
+          throw new Error(`A running agent "${nextKey}" already exists`);
         }
         if (nextKey !== key) delete agents[key];
         agents[nextKey] = { ...entry, path: nextPath };

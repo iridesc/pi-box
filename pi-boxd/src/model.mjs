@@ -158,9 +158,9 @@ export async function initProvider() {
 /** 用未保存或已保存的单个内置来源配置发起最小真实请求。 */
 export async function testProviderConnection({ provider, modelId, apiKey, baseUrl }) {
   const def = PROVIDERS[provider];
-  if (!def) throw new Error(`未知来源：${provider}`);
+  if (!def) throw new Error(`Unknown provider: ${provider}`);
   const key = resolveApiKey(apiKey);
-  if (!key) throw new Error("请先填写或保存 API Key");
+  if (!key) throw new Error("Fill in or save the API key first");
   const testModels = createModels({
     authContext: {
       async env(name) {
@@ -179,12 +179,12 @@ export async function testProviderConnection({ provider, modelId, apiKey, baseUr
   const available = (await p.getModels()).map((m) => m.id);
   const selected = modelId || available[0] || def.defaultModel;
   const candidate = testModels.getModel(p.id, selected);
-  if (!candidate) throw new Error(`模型不存在：${selected}`);
+  if (!candidate) throw new Error(`Model not found: ${selected}`);
   const started = Date.now();
   const reply = await testModels.completeSimple(candidate, {
     messages: [{ role: "user", content: "Reply with OK only.", timestamp: Date.now() }],
   });
-  if (reply.stopReason === "error") throw new Error(reply.errorMessage || "模型请求失败");
+  if (reply.stopReason === "error") throw new Error(reply.errorMessage || "Model request failed");
   return { ok: true, provider: p.id, modelId: selected, latencyMs: Date.now() - started };
 }
 
@@ -205,20 +205,20 @@ export async function testCustomProviderConnection(input) {
       ? input.models
       : (saved.models ?? []),
   };
-  if (!entry.baseUrl) throw new Error("请先填写 Base URL");
+  if (!entry.baseUrl) throw new Error("Fill in the Base URL first");
   const modelsList = entry.models.length ? entry.models : (input.modelId ? [{ id: String(input.modelId) }] : []);
-  if (modelsList.length === 0) throw new Error("请先填写模型 ID");
+  if (modelsList.length === 0) throw new Error("Fill in the model ID first");
   const p = await buildCustomProvider(id, { ...entry, models: modelsList });
   const testModels = createModels({ authContext: makeAuthContext() });
   testModels.setProvider(p);
   const selected = input.modelId || modelsList[0].id;
   const candidate = testModels.getModel(id, selected);
-  if (!candidate) throw new Error(`模型不存在：${selected}`);
+  if (!candidate) throw new Error(`Model not found: ${selected}`);
   const started = Date.now();
   const reply = await testModels.completeSimple(candidate, {
     messages: [{ role: "user", content: "Reply with OK only.", timestamp: Date.now() }],
   });
-  if (reply.stopReason === "error") throw new Error(reply.errorMessage || "模型请求失败");
+  if (reply.stopReason === "error") throw new Error(reply.errorMessage || "Model request failed");
   return { ok: true, provider: id, modelId: selected, latencyMs: Date.now() - started };
 }
 

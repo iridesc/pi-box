@@ -159,7 +159,7 @@ test("AC-4: 绝对路径 / .. 逃逸 → isError 可读错误", async () => {
 
 test("AC-4: 符号链接逃逸 → isError（符号链接指向项目外部）", async () => {
   const message = await expectError("read_file", { project: PROJECT, path: "escape-link" });
-  assert.match(message, /越界/);
+  assert.match(message, /escapes/);
 });
 
 test("AC-4: 写入受保护目录（.git/.pi/.pi-box）→ isError", async () => {
@@ -170,9 +170,9 @@ test("AC-4: 写入受保护目录（.git/.pi/.pi-box）→ isError", async () =>
 
 test("AC-4: 项目不存在 / 路径不存在 → isError 可读错误", async () => {
   const missingProject = await expectError("list_files", { project: "no-such-project", path: "" });
-  assert.match(missingProject, /项目不存在/);
+  assert.match(missingProject, /Project not found/);
   const missingPath = await expectError("read_file", { project: PROJECT, path: "nope.txt" });
-  assert.match(missingPath, /路径不存在/);
+  assert.match(missingPath, /Path not found/);
   await expectError("rename_file", { project: PROJECT, path: "nope.txt", name: "x" });
 });
 

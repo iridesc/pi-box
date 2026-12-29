@@ -219,7 +219,7 @@ export function isConfigDocsBound() {
 
 function requireStore() {
   if (!bound) {
-    throw new Error("config-docs 未初始化：先调用 bindConfigDocs({ harness, context })");
+    throw new Error("config-docs not initialized: call bindConfigDocs({ harness, context }) first");
   }
   return bound;
 }

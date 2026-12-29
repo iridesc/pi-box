@@ -19,7 +19,7 @@ export function degradedRoutes({harness, context}) {
           const record = getDegraded(id);
           if (!record) {
             res.writeHead(404, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ error: `会话 #${id} 不是降级会话` }));
+            return res.end(JSON.stringify({ error: `Conversation #${id} is not degraded` }));
           }
           res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
           return res.end(JSON.stringify({ degraded: record, repair: repairGuidance({ conversationId: id }) }));
@@ -40,7 +40,7 @@ export function degradedRoutes({harness, context}) {
         const id = input?.id;
         if (id === undefined || id === null || String(id).trim() === "") {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "缺少要隔离的会话 id" }));
+          return res.end(JSON.stringify({ error: "Missing conversation id to isolate" }));
         }
         const record = await markDegraded(String(id), input?.reason ?? "人工隔离", { isolated: true });
         res.writeHead(200, { "Content-Type": "application/json" });

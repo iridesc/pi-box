@@ -107,8 +107,8 @@ test("目标位置已存在导致迁移未发生时，返回原始拒绝错误�
       fields: { model: null, tools: ["read"], instructions: "不应写入" },
     }),
     (error) => {
-      assert.match(error.message, /目标位置已存在 Agent/);
-      assert.doesNotMatch(error.message, /回滚未完成/);
+      assert.match(error.message, /already exists at the target location/);
+      assert.doesNotMatch(error.message, /rollback did not complete/);
       return true;
     },
   );
@@ -135,7 +135,7 @@ test("引用迁移中途失败时，定义与子树逆向搬回、会话引用�
     }),
     (error) => {
       assert.match(error.message, /模拟引用迁移失败/);
-      assert.doesNotMatch(error.message, /回滚未完成/, "回滚成功时不应误报回滚失败");
+      assert.doesNotMatch(error.message, /rollback did not complete/, "回滚成功时不应误报回滚失败");
       return true;
     },
   );
@@ -160,8 +160,8 @@ test("回滚本身失败时抛出同时包含原始错误与回滚错误的可�
         fields: { model: null, tools: ["read"], instructions: "改名后的第一层" },
       }),
       (error) => {
-        assert.match(error.message, /保存失败且回滚未完成/);
-        assert.match(error.message, /回滚错误/);
+        assert.match(error.message, /Save failed and rollback did not complete/);
+        assert.match(error.message, /rollback error/);
         return true;
       },
     );

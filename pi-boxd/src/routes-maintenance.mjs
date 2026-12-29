@@ -108,14 +108,14 @@ export function maintenanceRoutes({harness, context}) {
         const rawIds = Array.isArray(input?.conversationIds) ? input.conversationIds : [];
         const ids = [...new Set(rawIds.map((id) => Number(id)))];
         if (ids.length === 0 || ids.some((id) => !Number.isInteger(id) || id <= 0)) {
-          return sendJson(res, 400, { error: "必须携带要清理的具体会话标识（至少勾选一个孤儿会话），不支持无条件清空" });
+          return sendJson(res, 400, { error: "Provide the specific conversation ids to clean (select at least one orphan conversation); unconditional wipe is not supported" });
         }
         try {
           const orphans = await collectOrphanConversations(harness, context);
           const orphanSet = new Set(orphans.map((item) => item.conversationId));
           const unknown = ids.filter((id) => !orphanSet.has(id));
           if (unknown.length > 0) {
-            return sendJson(res, 400, { error: `以下会话不是孤儿会话，拒绝清理：${unknown.join(", ")}` });
+            return sendJson(res, 400, { error: `The following conversations are not orphans; cleanup refused: ${unknown.join(", ")}` });
           }
           // 票 #186 AC-4：清理类动作不再连带中止——平台有未结束任务时不执行清理
           //（旧路径 restartRuntime 会 abort 所有运行中任务），改为拒绝并提示空闲后重试。
@@ -126,15 +126,15 @@ export function maintenanceRoutes({harness, context}) {
           );
           if (liveTasks.length > 0 || busySubmissions.length > 0) {
             return sendJson(res, 409, {
-              error: "平台仍有未结束的任务，孤儿清理不执行；请等空闲后稍后再试",
-              rejected: ids.map((conversationId) => ({ conversationId, reason: "平台有任务正在运行，等空闲后重试" })),
+              error: "The platform still has running tasks; orphan cleanup skipped; retry when idle",
+              rejected: ids.map((conversationId) => ({ conversationId, reason: "Platform has running tasks; retry when idle" })),
             });
           }
           const busy = await findBusyConversationIds(harness, context, ids);
           const deletable = ids.filter((id) => !busy.includes(id));
-          const rejected = busy.map((conversationId) => ({ conversationId, reason: "仍有未结束的任务" }));
+          const rejected = busy.map((conversationId) => ({ conversationId, reason: "Still has unfinished tasks" }));
           if (deletable.length === 0) {
-            return sendJson(res, 409, { error: "目标会话仍有未结束的任务，已拒绝清理", rejected });
+            return sendJson(res, 409, { error: "Target conversation still has unfinished tasks; cleanup refused", rejected });
           }
           // AC-3：走既有维护通道（停调度 → 中止任务 → 关 Harness → 离线 SQL 删除 → 重建）；
           // 清理失败时 restartRuntime 的 finally 仍会重新拉起服务。

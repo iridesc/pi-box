@@ -104,7 +104,7 @@ export async function saveAgentWithRollback(projectName, {
       rollbackFailure = rollbackError;
     }
     if (rollbackFailure) {
-      throw new Error(`保存失败且回滚未完成：${error.message}（回滚错误：${rollbackFailure.message}）`, { cause: error });
+      throw new Error(`Save failed and rollback did not complete: ${error.message} (rollback error: ${rollbackFailure.message})`, { cause: error });
     }
     throw error;
   }
@@ -130,7 +130,7 @@ export async function deleteAgentSubtree(projectName, agentPath, scope) {
   const canonical = canonicalAgentPath(agentPath);
   const plan = await planAgentDeletion(projectName, canonical, scope);
   if (plan.locked.length > 0) {
-    throw new Error(`删除被拒绝：子树中存在被锁定的 Agent（locked=true）：${plan.locked.join("、")}。可通过 tools:[] 软停用。`);
+    throw new Error(`Deletion refused: subtree contains locked agents (locked=true): ${plan.locked.join(", ")}. Use tools:[] to soft-disable instead.`);
   }
   return await deleteAgentDefsSubtree(projectName, canonical);
 }
@@ -142,6 +142,6 @@ export async function deleteAgentFile(projectName, name, scope, agentPath = null
   const target = canonicalAgentPath(agentPath ?? name);
   const def = await getAgentDef(projectName, target);
   if (def === null) return; // 不存在也算成功
-  if (def.locked) throw new Error(`Agent “${name}” 已锁定（locked=true），不可删除。可通过 tools:[] 软停用。`);
+  if (def.locked) throw new Error(`Agent "${name}" is locked (locked=true) and cannot be deleted. Use tools:[] to soft-disable instead.`);
   await retireAgentDefSelf(projectName, target);
 }

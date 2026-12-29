@@ -29,32 +29,32 @@ export function createProxyRouteTable({ now = Date.now } = {}) {
     create(input) {
       const { token, port, ttlMs, user, passwordHash, conversationId, agentName, project } = input;
       if (typeof token !== "string" || token.length === 0) {
-        throw new Error("proxy route: token 必须是非空字符串");
+        throw new Error("proxy route: token must be a non-empty string");
       }
       if (!isValidProxyPort(port)) {
-        throw new Error("proxy route: port 必须是 1-65535 的整数");
+        throw new Error("proxy route: port must be an integer in 1-65535");
       }
       if (!Number.isInteger(ttlMs) || ttlMs <= 0) {
-        throw new Error("proxy route: ttlMs 必须是正整数毫秒");
+        throw new Error("proxy route: ttlMs must be a positive integer number of milliseconds");
       }
       if (typeof conversationId !== "string" || typeof agentName !== "string") {
-        throw new Error("proxy route: conversationId / agentName 必须是字符串");
+        throw new Error("proxy route: conversationId / agentName must be strings");
       }
       // project 可省略（历史会话可能没有项目归属）；提供时必须是字符串。
       if (project !== undefined && project !== null && typeof project !== "string") {
-        throw new Error("proxy route: project 必须是字符串或 null");
+        throw new Error("proxy route: project must be a string or null");
       }
       // 明文口令判据：任何调用方传入 password 字段都说明它想存明文，
       // 这里必须炸而不是静默丢弃（丢弃会让调用方误以为凭据已生效）。
       if (input.password !== undefined) {
-        throw new Error("proxy route: 不接受明文 password，只接受 passwordHash");
+        throw new Error("proxy route: plaintext password is not accepted; only passwordHash is allowed");
       }
       // Basic 凭据是成对语义：有哈希必有用户名，反之亦然。
       if ((user === undefined) !== (passwordHash === undefined)) {
-        throw new Error("proxy route: user 与 passwordHash 必须同时提供或同时省略");
+        throw new Error("proxy route: user and passwordHash must be provided or omitted together");
       }
       if (user !== undefined && (typeof user !== "string" || typeof passwordHash !== "string")) {
-        throw new Error("proxy route: user / passwordHash 必须是字符串");
+        throw new Error("proxy route: user / passwordHash must be strings");
       }
 
       const createdAt = now();

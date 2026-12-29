@@ -47,7 +47,7 @@ test("AC-3：会话模式纯函数行为不变", () => {
   assert.equal(agents.normalizeSessionMode(" new! "), "new!");
   assert.equal(agents.normalizeSessionMode(null), null);
   assert.equal(agents.normalizeSessionMode(undefined), undefined);
-  assert.throws(() => agents.normalizeSessionMode("bogus"), /sessionMode 取值非法/);
+  assert.throws(() => agents.normalizeSessionMode("bogus"), /Invalid sessionMode/);
   assert.equal(agents.forcedSessionModeBase("reuse!"), "reuse");
   assert.equal(agents.forcedSessionModeBase("new"), null);
   assert.equal(agents.sessionModeSummary("new!"), "强制新会话");
@@ -82,11 +82,11 @@ test("AC-3：frontmatter 解析/序列化往返不变（含 heredity 与压缩�
 test("AC-3：压缩配置的拒绝口径不变（端点 0/100 拒绝、错误正文一致）", () => {
   assert.throws(
     () => agents.normalizeCompactionInput({ threshold: 100 }),
-    /compaction\.threshold 必须是 1~99 的整数（百分比），收到：100/,
+    /compaction\.threshold must be an integer between 1 and 99 \(percent\), got: 100/,
   );
   assert.throws(
     () => agents.normalizeCompactionInput({ bogus: 1 }),
-    /compaction 不认识的字段：bogus/,
+    /compaction has unknown field: bogus/,
   );
   assert.deepEqual(
     agents.resolveCompactionSettings({ enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 }, 1000),
@@ -99,10 +99,10 @@ test("AC-3：压缩配置的拒绝口径不变（端点 0/100 拒绝、错误正
 });
 
 test("AC-3：heredity / 图标 / 模型引用的校验错误正文不变", () => {
-  assert.throws(() => agents.normalizeHeredity("x"), /heredity 必须是短句数组/);
+  assert.throws(() => agents.normalizeHeredity("x"), /heredity must be an array of short strings/);
   assert.deepEqual(agents.parseHeredityField("[约定A, 约定B]"), ["约定A", "约定B"]);
-  assert.throws(() => agents.normalizeIcon("一二三四五六七八九"), /图标最多 8 个字符/);
+  assert.throws(() => agents.normalizeIcon("一二三四五六七八九"), /Icon must not exceed 8 characters/);
   assert.equal(agents.normalizeIcon(null), null);
-  assert.throws(() => agents.validateModelRef("gpt-4o"), /模型必须写成 provider\/modelId/);
+  assert.throws(() => agents.validateModelRef("gpt-4o"), /must be written as provider\/modelId/);
   assert.equal(agents.validateModelRef("openai/gpt-4o"), "openai/gpt-4o");
 });

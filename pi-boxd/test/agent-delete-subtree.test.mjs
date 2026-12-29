@@ -127,6 +127,6 @@ test("子树中存在 locked 后代时删除被拒绝，并列出被锁节点", 
 
   await assert.rejects(
     () => deleteAgentSubtree(project, "boss", "project"),
-    /被锁定.*boss\/lockedChild/,
+    /locked agents.*boss\/lockedChild/,
   );
 });

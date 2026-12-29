@@ -2,7 +2,7 @@
 // 票 #156 起定义为数据库形态：「落盘/frontmatter」断言改为「定义字段」断言。
 //
 // 覆盖：
-// - AC-1：POST /api/agents 与 /api/assistant 接受开关 + 三个百分比，校验为 1~99 的整数
+// - AC-1：POST /api/agents 与 /api/assistant 接受开关 + 三个百分比，校验为 an integer between 1 and 99
 //         （非整数 / 越界 / 端点 0 与 100 / 非数字 → 400 并说明原因）；合法值写进定义。
 //         区间口径（票 #113 返工 F-1）：保存层 / 解析层 / 换算层统一为 1~99。
 // - AC-2：GET /api/agents（agent 树）与 GET /api/assistant 读回 compaction 字段，
@@ -112,10 +112,10 @@ test("AC-1：百分比端点 0 / 100 被拒绝（400 + 说明合法区间 1~99�
   const routes = buildExtraRoutes(harness, context, null);
   // 端点 0 / 100 没有合法的 token 换算语义：路由层与解析层/换算层同一口径 → 明确拒绝（返工 F-1）。
   for (const [compaction, pattern] of [
-    [{ enabled: false, threshold: 100 }, /compaction\.threshold.*1~99 的整数/],
-    [{ enabled: false, backgroundStart: 0 }, /compaction\.backgroundStart.*1~99 的整数/],
-    [{ enabled: false, keepRatio: 100 }, /compaction\.keepRatio.*1~99 的整数/],
-    [{ enabled: true, threshold: 0, backgroundStart: 100, keepRatio: 0 }, /compaction\.threshold.*1~99 的整数/],
+    [{ enabled: false, threshold: 100 }, /compaction\.threshold.*an integer between 1 and 99/],
+    [{ enabled: false, backgroundStart: 0 }, /compaction\.backgroundStart.*an integer between 1 and 99/],
+    [{ enabled: false, keepRatio: 100 }, /compaction\.keepRatio.*an integer between 1 and 99/],
+    [{ enabled: true, threshold: 0, backgroundStart: 100, keepRatio: 0 }, /compaction\.threshold.*an integer between 1 and 99/],
   ]) {
     const res = await call(routes["/api/agents"], {
       method: "POST", headers: { host: "x" },
@@ -142,20 +142,20 @@ test("AC-1：百分比端点 0 / 100 被拒绝（400 + 说明合法区间 1~99�
 test("AC-1：POST /api/agents 非法压缩值 → 400 并说明原因，不写入", async () => {
   const routes = buildExtraRoutes(harness, context, null);
   const bad = [
-    [{ enabled: true, threshold: 0 }, /compaction\.threshold.*1~99 的整数/],
-    [{ enabled: true, threshold: -1 }, /compaction\.threshold.*1~99 的整数/],
-    [{ enabled: true, threshold: 100 }, /compaction\.threshold.*1~99 的整数/],
-    [{ enabled: true, threshold: 101 }, /compaction\.threshold.*1~99 的整数/],
-    [{ enabled: true, backgroundStart: 80.5 }, /compaction\.backgroundStart.*1~99 的整数/],
-    [{ enabled: true, backgroundStart: 0 }, /compaction\.backgroundStart.*1~99 的整数/],
-    [{ enabled: true, keepRatio: "abc" }, /compaction\.keepRatio.*1~99 的整数/],
-    [{ enabled: true, keepRatio: "" }, /compaction\.keepRatio.*1~99 的整数/],
-    [{ enabled: true, keepRatio: " " }, /compaction\.keepRatio.*1~99 的整数/],
-    [{ enabled: true, keepRatio: "0x10" }, /compaction\.keepRatio.*1~99 的整数/],
-    [{ enabled: true, keepRatio: "1e2" }, /compaction\.keepRatio.*1~99 的整数/],
-    [{ enabled: "yes" }, /compaction\.enabled 必须是布尔值/],
-    [{ enabled: true, unknownKey: 1 }, /compaction 不认识的字段/],
-    ["nope", /compaction 必须是对象/],
+    [{ enabled: true, threshold: 0 }, /compaction\.threshold.*an integer between 1 and 99/],
+    [{ enabled: true, threshold: -1 }, /compaction\.threshold.*an integer between 1 and 99/],
+    [{ enabled: true, threshold: 100 }, /compaction\.threshold.*an integer between 1 and 99/],
+    [{ enabled: true, threshold: 101 }, /compaction\.threshold.*an integer between 1 and 99/],
+    [{ enabled: true, backgroundStart: 80.5 }, /compaction\.backgroundStart.*an integer between 1 and 99/],
+    [{ enabled: true, backgroundStart: 0 }, /compaction\.backgroundStart.*an integer between 1 and 99/],
+    [{ enabled: true, keepRatio: "abc" }, /compaction\.keepRatio.*an integer between 1 and 99/],
+    [{ enabled: true, keepRatio: "" }, /compaction\.keepRatio.*an integer between 1 and 99/],
+    [{ enabled: true, keepRatio: " " }, /compaction\.keepRatio.*an integer between 1 and 99/],
+    [{ enabled: true, keepRatio: "0x10" }, /compaction\.keepRatio.*an integer between 1 and 99/],
+    [{ enabled: true, keepRatio: "1e2" }, /compaction\.keepRatio.*an integer between 1 and 99/],
+    [{ enabled: "yes" }, /compaction\.enabled must be a boolean/],
+    [{ enabled: true, unknownKey: 1 }, /compaction has unknown field/],
+    ["nope", /compaction must be an object/],
   ];
   for (const [compaction, pattern] of bad) {
     const res = await call(routes["/api/agents"], {
@@ -193,13 +193,13 @@ test("AC-1：POST /api/assistant 非法压缩值 → 400 并说明原因，不�
   await mkdir(join(root, "workspace", project), { recursive: true });
   const routes = buildExtraRoutes(harness, context, null);
   for (const [compaction, pattern] of [
-    [{ enabled: true, threshold: 0 }, /compaction\.threshold.*1~99 的整数/],
-    [{ enabled: true, threshold: 101 }, /compaction\.threshold.*1~99 的整数/],
-    [{ enabled: true, keepRatio: -3 }, /compaction\.keepRatio.*1~99 的整数/],
-    [{ enabled: true, keepRatio: 100 }, /compaction\.keepRatio.*1~99 的整数/],
-    [{ enabled: true, backgroundStart: 1.5 }, /compaction\.backgroundStart.*1~99 的整数/],
-    [{ enabled: true, backgroundStart: 0 }, /compaction\.backgroundStart.*1~99 的整数/],
-    [{ enabled: 1 }, /compaction\.enabled 必须是布尔值/],
+    [{ enabled: true, threshold: 0 }, /compaction\.threshold.*an integer between 1 and 99/],
+    [{ enabled: true, threshold: 101 }, /compaction\.threshold.*an integer between 1 and 99/],
+    [{ enabled: true, keepRatio: -3 }, /compaction\.keepRatio.*an integer between 1 and 99/],
+    [{ enabled: true, keepRatio: 100 }, /compaction\.keepRatio.*an integer between 1 and 99/],
+    [{ enabled: true, backgroundStart: 1.5 }, /compaction\.backgroundStart.*an integer between 1 and 99/],
+    [{ enabled: true, backgroundStart: 0 }, /compaction\.backgroundStart.*an integer between 1 and 99/],
+    [{ enabled: 1 }, /compaction\.enabled must be a boolean/],
   ]) {
     const res = await call(routes["/api/assistant"], {
       method: "POST", headers: { host: "x" },
@@ -390,8 +390,8 @@ test("AC-1 / AC-4 / #111 的口径一致：路由层、保存层、解析层、�
   // 保存层与路由层：端点 0 / 100 不在区间 → 拒绝，错误正文写明合法区间 1~99
   for (const key of ["threshold", "backgroundStart", "keepRatio"]) {
     for (const bad of [0, 100]) {
-      assert.throws(() => normalizeCompactionInput({ enabled: true, [key]: bad }), /1~99 的整数/, `${key}=${bad}`);
-      assert.throws(() => normalizeCompaction({ enabled: true, [key]: bad }), /1~99 的整数/, `${key}=${bad}`);
+      assert.throws(() => normalizeCompactionInput({ enabled: true, [key]: bad }), /an integer between 1 and 99/, `${key}=${bad}`);
+      assert.throws(() => normalizeCompaction({ enabled: true, [key]: bad }), /an integer between 1 and 99/, `${key}=${bad}`);
       // 换算层：端点没有合法换算语义 → 明确抛 RangeError（不是静默改写）
       assert.throws(() => resolveCompactionSettings({ compaction: { enabled: true, [key]: bad } }, 131072), RangeError, `${key}=${bad}`);
       // 路由（HTTP）：400，不写入
@@ -400,7 +400,7 @@ test("AC-1 / AC-4 / #111 的口径一致：路由层、保存层、解析层、�
         body: agentPayload({ name: "endpoint-parity", compaction: { enabled: true, [key]: bad } }),
       });
       assert.equal(res.status, 400, `${key}=${bad}`);
-      assert.match(JSON.parse(res.body).error, /1~99 的整数/, `${key}=${bad}`);
+      assert.match(JSON.parse(res.body).error, /an integer between 1 and 99/, `${key}=${bad}`);
     }
   }
   assert.equal(await getAgentDef("demo", "endpoint-parity"), null);
@@ -420,8 +420,8 @@ test("AC-1 / AC-4 / #111 的口径一致：路由层、保存层、解析层、�
 
   // 非整数 / 越界两边都拒绝
   for (const bad of [-1, 101, 1.5, "abc"]) {
-    assert.throws(() => normalizeCompactionInput({ enabled: true, threshold: bad }), /1~99 的整数/);
-    assert.throws(() => normalizeCompaction({ enabled: true, threshold: bad }), /1~99 的整数/);
+    assert.throws(() => normalizeCompactionInput({ enabled: true, threshold: bad }), /an integer between 1 and 99/);
+    assert.throws(() => normalizeCompaction({ enabled: true, threshold: bad }), /an integer between 1 and 99/);
   }
 });
 
@@ -478,7 +478,7 @@ test("F-1 回归：用当前接口接受的任意配置保存后，读回等价�
     body: agentPayload({ name: "f1-roundtrip", compaction: { keepRatio: 100 } }),
   });
   assert.equal(badPartial.status, 400);
-  assert.match(JSON.parse(badPartial.body).error, /compaction\.keepRatio.*1~99 的整数/);
+  assert.match(JSON.parse(badPartial.body).error, /compaction\.keepRatio.*an integer between 1 and 99/);
   assert.deepEqual((await loadAgentDef("demo", "f1-roundtrip")).compaction, afterPartial);
 });
 
@@ -492,7 +492,7 @@ test("F-1 回归：/api/assistant 端点值 400 且不写入；合法值保存�
     body: assistantPayload(project, { compaction: { enabled: true, threshold: 100, backgroundStart: 0, keepRatio: 100 } }),
   });
   assert.equal(bad.status, 400);
-  assert.match(JSON.parse(bad.body).error, /compaction\.threshold.*1~99 的整数/);
+  assert.match(JSON.parse(bad.body).error, /compaction\.threshold.*an integer between 1 and 99/);
   assert.equal(await getAgentDef(project, null), null);
 
   const compaction = { enabled: true, threshold: 92, backgroundStart: 75, keepRatio: 20 };

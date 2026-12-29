@@ -226,7 +226,7 @@ test("AC-3：项目名冲突返回 409，不覆盖不合并，磁盘不留新目
   const before = await listProjects();
   const result = await importZip(await exportZip(), "demo");
   assert.equal(result.status, 409);
-  assert.match(result.json.error, /已存在/);
+  assert.match(result.json.error, /already exists/);
   assert.deepEqual(await listProjects(), before, "项目列表不变");
   // demo 的定义未被覆盖：仍是你我他三件套。
   assert.deepEqual(Object.keys(await defsByPath("demo")).sort(), ["research", "research/web", "writer"]);
@@ -279,7 +279,7 @@ test("AC-9：版本不识别 → 报错说明版本，不产生项目目录", as
     "broken2",
   );
   assert.equal(result.status, 400);
-  assert.match(result.json.error, /版本/);
+  assert.match(result.json.error, /version/);
   assert.ok(!(await dirExists(join(root, "workspace", "broken2"))));
 });
 
@@ -310,7 +310,7 @@ test("AC-4：Agent 路径不合法（..）→ 拒绝，不产生项目目录", a
     "broken5",
   );
   assert.equal(result.status, 400);
-  assert.match(result.json.error, /路径/);
+  assert.match(result.json.error, /Invalid agent path/);
   assert.ok(!(await dirExists(join(root, "workspace", "broken5"))));
 });
 
@@ -332,7 +332,7 @@ test("AC-8：包内额外文件路径冲突（同名两份）→ 拒绝，不产
   ]);
   const result = await importZip(zip, "broken6");
   assert.equal(result.status, 400);
-  assert.match(result.json.error, /冲突|不符/);
+  assert.match(result.json.error, /conflict|does not match/);
   assert.ok(!(await dirExists(join(root, "workspace", "broken6"))));
 });
 
@@ -387,7 +387,7 @@ test("导入接口：缺少 / 非法项目名 → 400（元项目保留字同样
   assert.equal(missing.status, 400);
   const meta = await importZip(zip, "meta");
   assert.equal(meta.status, 400);
-  assert.match(meta.json.error, /保留字/);
+  assert.match(meta.json.error, /reserved/);
 });
 
 /** 项目全部 Agent 定义：agentPath → def（不含助理保留 key）。 */

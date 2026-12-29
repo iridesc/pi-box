@@ -76,7 +76,7 @@ export function isAgentDefStoreBound() {
 
 function requireStore() {
   if (!bound) {
-    throw new Error("agent-def-store 未初始化：先调用 initAgentDefStore({ harness, context })");
+    throw new Error("agent-def-store not initialized: call initAgentDefStore({ harness, context }) first");
   }
   return bound;
 }
@@ -88,7 +88,7 @@ function requireStore() {
  * （canonicalAgentPath：拒 ..、绝对路径、空段、非法字符，`@` 也因此被拒）。 */
 export function agentDefKey(projectName, agentPath = null) {
   if (!projectName || typeof projectName !== "string") {
-    throw new Error("缺少项目名");
+    throw new Error("Missing project name");
   }
   if (agentPath === null || agentPath === undefined || agentPath === "") {
     return `${projectName}/${ASSISTANT_RESERVED_NAME}`;
@@ -99,7 +99,7 @@ export function agentDefKey(projectName, agentPath = null) {
 /** key → { projectName, agentPath }（agentPath 为 null 表示助理保留 key）。 */
 export function splitAgentDefKey(key) {
   const slash = key.indexOf("/");
-  if (slash <= 0) throw new Error(`非法的 agent-def key：${key}`);
+  if (slash <= 0) throw new Error(`Invalid agent-def key: ${key}`);
   const projectName = key.slice(0, slash);
   const rest = key.slice(slash + 1);
   if (rest === ASSISTANT_RESERVED_NAME) return { projectName, agentPath: null };
@@ -133,7 +133,7 @@ export async function getAgentDef(projectName, agentPath = null) {
  *  定义 —— revisions 中 at <= 传入值的最后一条；早于第一条修订时返回 null。 */
 export async function snapshotAgentDefAsOf(projectName, agentPath, at) {
   if (!Number.isSafeInteger(at)) {
-    throw new Error(`snapshotAsOf 的时间必须是整数毫秒时间戳：${JSON.stringify(at)}`);
+    throw new Error(`snapshotAsOf must be an integer millisecond timestamp: ${JSON.stringify(at)}`);
   }
   const record = await getAgentDefRecord(projectName, agentPath);
   if (!record) return null;
@@ -235,7 +235,7 @@ export async function createAgentDef(projectName, agentPath, def, { at = Date.no
   const key = agentDefKey(projectName, agentPath);
   const existing = await getAgentDefRecord(projectName, agentPath);
   if (existing !== null) {
-    throw new Error(`Agent 定义已存在：${key}；更新请用 updateAgentDef`);
+    throw new Error(`Agent definition already exists: ${key}; use updateAgentDef to update`);
   }
   const value = normalizeDefInput(null, def ?? {});
   await harness.commit(async (tx) => {
@@ -253,7 +253,7 @@ export async function updateAgentDef(projectName, agentPath, patch, { at = Date.
   const record = await getAgentDefRecord(projectName, agentPath);
   const existing = currentDefOf(record);
   if (existing === null) {
-    throw new Error(`Agent 定义不存在：${key}；创建请用 createAgentDef`);
+    throw new Error(`Agent definition not found: ${key}; use createAgentDef to create`);
   }
   const merged = normalizeDefInput(existing, patch ?? {});
   const revisions = [...record.revisions, { at, def: merged }];
@@ -270,7 +270,7 @@ export async function updateAgentDef(projectName, agentPath, patch, { at = Date.
 export async function rollbackAgentDef(projectName, agentPath, at, { now = Date.now() } = {}) {
   const value = await snapshotAgentDefAsOf(projectName, agentPath, at);
   if (value === null) {
-    throw new Error(`快照时刻 ${at} 早于定义的第一条修订或定义不存在`);
+    throw new Error(`Snapshot time ${at} is earlier than the first revision of the definition, or the definition does not exist`);
   }
   return await updateAgentDef(projectName, agentPath, value, { at: now });
 }
@@ -283,7 +283,7 @@ export async function restoreAgentDef(projectName, agentPath, def, { at = Date.n
   const key = agentDefKey(projectName, agentPath);
   const record = await getAgentDefRecord(projectName, agentPath);
   if (record === null) {
-    throw new Error(`Agent 定义不存在：${key}`);
+    throw new Error(`Agent definition not found: ${key}`);
   }
   const revisions = [...record.revisions, { at, def }];
   await harness.commit(async (tx) => {
@@ -342,13 +342,13 @@ async function collectSubtree(projectName, agentPath) {
 export async function deleteAgentDef(projectName, agentPath) {
   const { harness, context } = requireStore();
   if (agentPath === null || agentPath === undefined) {
-    throw new Error(`助理保留 key ${ASSISTANT_RESERVED_NAME} 不可删除（助理身份始终保留）`);
+    throw new Error(`Assistant reserved key ${ASSISTANT_RESERVED_NAME} cannot be deleted (assistant identity is always kept)`);
   }
   const canonical = canonicalAgentPath(agentPath);
   const members = await collectSubtree(projectName, canonical);
   const locked = members.filter((m) => m.def?.locked).map((m) => m.agentPath);
   if (locked.length > 0) {
-    throw new Error(`删除被拒绝：子树中存在被锁定的 Agent（locked=true）：${locked.join("、")}。可通过 tools:[] 软停用。`);
+    throw new Error(`Deletion refused: subtree contains locked agents (locked=true): ${locked.join(", ")}. Use tools:[] to soft-disable instead.`);
   }
   if (members.length === 0) return [];
   await harness.commit(async (tx) => {
@@ -370,17 +370,17 @@ export async function renameAgentSubtree(projectName, oldPath, newPath, { migrat
   const to = canonicalAgentPath(newPath);
   if (from === to) return to;
   if (to.startsWith(`${from}/`)) {
-    throw new Error(`不能把 Agent 移到自己或自己的后代之下：${from} → ${to}`);
+    throw new Error(`Cannot move an agent under itself or its own descendant: ${from} → ${to}`);
   }
   const members = await collectSubtree(projectName, from);
   if (members.length === 0) {
-    throw new Error(`Agent 不存在：${projectName}/${from}`);
+    throw new Error(`Agent not found: ${projectName}/${from}`);
   }
   const targetKey = agentDefKey(projectName, to);
   const collision = (await listAgentDefKeys(projectName))
     .some((key) => key === targetKey || key.startsWith(`${targetKey}/`));
   if (collision) {
-    throw new Error(`目标位置已存在 Agent “${to}”`);
+    throw new Error(`Agent "${to}" already exists at the target location`);
   }
   const fromPrefix = subtreePrefix(projectName, from);
   const selfKey = agentDefKey(projectName, from);

@@ -32,12 +32,12 @@ export async function clearBrandingIcons(keep) {
 /** 基于 dataURL 保存自定义图标，返回新的 appIcon 偏好。 */
 export async function saveBrandingIcon(dataUrl) {
   const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(String(dataUrl ?? "").trim());
-  if (!match) throw Object.assign(new Error("图标格式不正确，需要 base64 编码的 dataURL"), { status: 400 });
+  if (!match) throw Object.assign(new Error("Invalid icon format: a base64-encoded dataURL is required"), { status: 400 });
   const ext = ICON_MIME_EXT[match[1].toLowerCase()];
-  if (!ext) throw Object.assign(new Error(`不支持的图标类型：${match[1]}（支持 png / jpeg / webp / svg / ico）`), { status: 400 });
+  if (!ext) throw Object.assign(new Error(`Unsupported icon type: ${match[1]} (supported: png / jpeg / webp / svg / ico)`), { status: 400 });
   const data = Buffer.from(match[2], "base64");
-  if (data.length === 0) throw Object.assign(new Error("图标内容为空"), { status: 400 });
-  if (data.length > ICON_MAX_BYTES) throw Object.assign(new Error("图标不能超过 512KB"), { status: 413 });
+  if (data.length === 0) throw Object.assign(new Error("Icon content is empty"), { status: 400 });
+  if (data.length > ICON_MAX_BYTES) throw Object.assign(new Error("Icon must not exceed 512KB"), { status: 413 });
   await mkdir(BRANDING_DIR, { recursive: true });
   await clearBrandingIcons(ext);
   await writeFile(join(BRANDING_DIR, `icon.${ext}`), data);

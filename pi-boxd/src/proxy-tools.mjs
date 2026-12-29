@@ -48,12 +48,12 @@ function generateRandomToken(routeTable) {
 /** 强口令校验：不满足即抛（带原因），不静默降级（AC-5）。 */
 function assertStrongPassword(password) {
   if (typeof password !== "string" || password.length < PASSWORD_MIN_LENGTH) {
-    throw new Error(`password 不满足强口令要求：长度至少 ${PASSWORD_MIN_LENGTH} 位（不满足即拒绝，不会降级放行）`);
+    throw new Error(`Password does not meet the strength requirements: at least ${PASSWORD_MIN_LENGTH} characters (rejected, no downgrade allowed)`);
   }
   const classes = [/[A-Z]/, /[a-z]/, /[0-9]/, /[^A-Za-z0-9]/].filter((re) => re.test(password)).length;
   if (classes < PASSWORD_MIN_CLASSES) {
     throw new Error(
-      `password 不满足强口令要求：需在上/小写字母、数字、符号四类中至少含三类，当前只含 ${classes} 类`,
+      `Password does not meet the strength requirements: must contain at least three of upper/lowercase letters, digits, symbols; currently only ${classes} classes present`,
     );
   }
 }
@@ -71,7 +71,7 @@ function guarded(handler) {
     try {
       return await handler(args, api, ctx);
     } catch (error) {
-      return text(`代理操作失败：${error instanceof Error ? error.message : String(error)}`);
+      return text(`Proxy operation failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 }
@@ -106,10 +106,10 @@ function resolveTtlSeconds(args, maxSeconds) {
   if (args.ttl_seconds === undefined) return DEFAULT_PROXY_TTL_SECONDS;
   const ttl = args.ttl_seconds;
   if (!Number.isInteger(ttl) || ttl <= 0) {
-    throw new Error("ttl_seconds 必须是正整数秒");
+    throw new Error("ttl_seconds must be a positive integer number of seconds");
   }
   if (ttl > maxSeconds) {
-    throw new Error(`ttl_seconds=${ttl} 超过本形态租约上限 ${maxSeconds} 秒，请改用不超过 ${maxSeconds} 秒的值`);
+    throw new Error(`ttl_seconds=${ttl} exceeds the lease limit of ${maxSeconds} seconds for this form; use a value <= ${maxSeconds} seconds`);
   }
   return ttl;
 }
@@ -143,21 +143,21 @@ function createProxyRouteTool(routeTable) {
     execute: guarded(async (args, api, ctx) => {
       const port = args.port;
       if (!isValidProxyPort(port)) {
-        throw new Error(`port 无效：${String(port)}；必须是 1-65535 的整数`);
+        throw new Error(`Invalid port: ${String(port)}; must be an integer in 1-65535`);
       }
       const { path, user, password } = normalizeInput(args);
       const custom = path !== "";
       if (custom) {
         if (!CUSTOM_PATH_PATTERN.test(path)) {
-          throw new Error("path 必须匹配 [A-Za-z0-9_-]{3,32}（单段短名，不含 / 与其余字符）");
+          throw new Error("path must match [A-Za-z0-9_-]{3,32} (a single-segment short name without / or other characters)");
         }
         if (!user || !password) {
-          const missing = [!user && "user", !password && "password"].filter(Boolean).join(" 与 ");
-          throw new Error(`自定义路径路由必须同时提供 Basic Auth 凭据，缺少 ${missing}；若不需要凭据请省略 path 使用随机 token 形态`);
+          const missing = [!user && "user", !password && "password"].filter(Boolean).join(" and ");
+          throw new Error(`Custom path routes must provide Basic Auth credentials; missing ${missing}; omit path to use the random-token form without credentials`);
         }
         assertStrongPassword(password);
         if (routeTable.has(path)) {
-          throw new Error(`路径「${path}」与已有路由重名，请换一个短名`);
+          throw new Error(`Path "${path}" is already taken; choose another short name`);
         }
       }
       const maxTtl = custom ? CUSTOM_PATH_MAX_TTL_SECONDS : RANDOM_ROUTE_MAX_TTL_SECONDS;
@@ -213,15 +213,15 @@ function createProxyReleaseTool(routeTable) {
     execute: guarded(async (args, api, ctx) => {
       const token = normalizeRouteKey(args.token) || normalizeRouteKey(args.path);
       if (!token) {
-        throw new Error("请提供要释放的路由：token 或 path 至少一项");
+        throw new Error("Provide the route to release: at least one of token or path");
       }
       const record = routeTable.find(token);
       if (!record) {
-        throw new Error(`路由「${token}」不存在（可能已释放或已过期）`);
+        throw new Error(`Route "${token}" not found (maybe already released or expired)`);
       }
       const identity = await sessionIdentity(api, ctx);
       if (record.conversationId !== identity.conversationId) {
-        throw new Error(`路由「${token}」是其它会话申请的，本会话只能释放自己申请的路由`);
+        throw new Error(`Route "${token}" belongs to another conversation; this conversation can only release its own routes`);
       }
       routeTable.release(token);
       return text(`已释放路由「${token}」（/proxy/${token}），该 URL 现在返回 404。`);

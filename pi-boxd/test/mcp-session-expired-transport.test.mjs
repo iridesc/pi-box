@@ -160,7 +160,7 @@ test("真实 StreamableHttpTransport：重建失败回落 connected:false + 可�
 
   state.sessions.clear();      // 会话过期
   failHandshake = true;        // 同时服务端也不可达（重建握手 503）
-  await assert.rejects(() => tool.execute({ text: "x" }, { output() {} }), /会话重建失败/);
+  await assert.rejects(() => tool.execute({ text: "x" }, { output() {} }), /session rebuild failed/);
 
   const s = bridge.snapshot().httpdemo;
   assert.equal(s.connected, false);

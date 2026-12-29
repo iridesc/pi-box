@@ -510,7 +510,7 @@ export async function readBody(req, maxBytes = 0) {
   for await (const chunk of req) {
     size += chunk.length;
     if (maxBytes > 0 && size > maxBytes) {
-      const error = new Error(`请求体超过 ${maxBytes} 字节`);
+      const error = new Error(`Request body exceeds ${maxBytes} bytes`);
       error.code = "PAYLOAD_TOO_LARGE";
       throw error;
     }

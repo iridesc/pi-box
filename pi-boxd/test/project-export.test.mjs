@@ -244,36 +244,36 @@ test("AC-3：project.json 含项目元信息（图标 / 报告开关）与助理
 test("AC-9：元项目（meta）导出被拒", async () => {
   const result = await exportProject({ project: "meta", files: [] });
   assert.equal(result.status, 400);
-  assert.match(result.json.error, /元项目/);
+  assert.match(result.json.error, /meta-project/);
 });
 
 test("AC-9：不存在的项目 / 非法项目名 / 缺参数 / files 非数组均返回明确错误", async () => {
   const missing = await exportProject({ project: "nope", files: [] });
   assert.equal(missing.status, 404);
-  assert.match(missing.json.error, /不存在/);
+  assert.match(missing.json.error, /not found/);
 
   const badName = await exportProject({ project: "bad name!", files: [] });
   assert.equal(badName.status, 400);
-  assert.match(badName.json.error, /项目名/);
+  assert.match(badName.json.error, /Project name/);
 
   const noProject = await exportProject({ files: [] });
   assert.equal(noProject.status, 400);
 
   const badFiles = await exportProject({ project: "demo", files: "a.md" });
   assert.equal(badFiles.status, 400);
-  assert.match(badFiles.json.error, /相对路径数组/);
+  assert.match(badFiles.json.error, /project-relative paths/);
 });
 
 test("AC-9：额外文件不存在 / 是目录 / 符号链接越界均被拒", async () => {
   const missing = await exportProject({ project: "demo", files: ["missing.txt"] });
   assert.equal(missing.status, 404);
-  assert.match(missing.json.error, /不存在/);
+  assert.match(missing.json.error, /not found/);
 
   const dir = await exportProject({ project: "demo", files: ["docs"] });
   assert.equal(dir.status, 400);
-  assert.match(dir.json.error, /只能是文件/);
+  assert.match(dir.json.error, /must be files, not directories/);
 
   const escape = await exportProject({ project: "demo", files: ["escape/secret.txt"] });
   assert.equal(escape.status, 400);
-  assert.match(escape.json.error, /越界/);
+  assert.match(escape.json.error, /escapes the project/);
 });

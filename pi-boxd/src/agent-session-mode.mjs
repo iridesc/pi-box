@@ -17,7 +17,7 @@ export function normalizeSessionMode(value) {
   const raw = String(value).trim();
   if (!raw) return null;
   if (!SESSION_MODES.includes(raw)) {
-    throw new Error(`sessionMode 取值非法：“${raw}”。合法取值：new、reuse、new!、reuse!（或留空表示未指定）`);
+    throw new Error(`Invalid sessionMode: "${raw}". Valid values: new, reuse, new!, reuse! (or omit for unset)`);
   }
   return raw;
 }

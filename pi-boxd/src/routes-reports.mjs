@@ -44,7 +44,7 @@ export function reportsRoutes() {
           await requireReportsEnabled(project);
           if (req.method === "GET") {
             const meta = await loadReportGroup(project, group);
-            if (!meta) return sendJson(res, 404, { error: `报告组不存在：${group}` });
+            if (!meta) return sendJson(res, 404, { error: `Report group not found: ${group}` });
             return sendJson(res, 200, { group: meta });
           }
           if (req.method === "PATCH") {
@@ -116,7 +116,7 @@ export function reportsRoutes() {
             if (!target) {
               const listed = await listReportItems(project, group);
               target = listed.reports[0]?.stamp ?? null;
-              if (!target) throw Object.assign(new Error("这个报告组还没有任何报告"), { status: 404 });
+              if (!target) throw Object.assign(new Error("This report group has no reports yet"), { status: 404 });
             }
             return sendJson(res, 200, await readReportItem(project, group, target));
           }

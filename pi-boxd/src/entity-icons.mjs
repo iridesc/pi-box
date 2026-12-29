@@ -13,7 +13,7 @@ export function normalizeIcon(value) {
   if (!raw) return null;
   const points = Array.from(raw);
   if (points.length > ICON_MAX_CODE_POINTS) {
-    throw new Error(`图标最多 ${ICON_MAX_CODE_POINTS} 个字符`);
+    throw new Error(`Icon must not exceed ${ICON_MAX_CODE_POINTS} characters`);
   }
   return raw;
 }
@@ -36,7 +36,7 @@ export async function setAgentIcon(projectName, name, scope, icon) {
   const target = canonicalAgentPath(name);
   const saved = normalizeIcon(icon);
   const existing = await getAgentDef(projectName, target);
-  if (!existing) throw new Error(`Agent 定义不存在：${name}`);
+  if (!existing) throw new Error(`Agent definition not found: ${name}`);
   await updateAgentDef(projectName, target, { icon: saved });
   return saved;
 }
