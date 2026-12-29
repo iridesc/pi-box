@@ -7,9 +7,13 @@
 // 条目出现 / 消失完全由快照驱动（AC-6）：点选项 → 槽 done → 下一帧快照里条目自然消失。
 // 票 #705 AC-4/AC-5：无已阅概念——未读数 = 条目数（消息在就亮），
 // 只有条目真的被处理掉（槽 done）才熄灭；本地已阅账本已删除，不留死状态。
+// 票 #721 AC-1：条目数为 0 时整个入口按钮隐藏（全局 .hidden display:none，不占位）；
+// >0 时显示、角标显条数（红闪判据照 #705 不变）；显隐翻转后重摆顶栏组合（AC-2/AC-3）。
 
 import { conversationDisplayTitle, selectConversation } from "../app.js";
 import { el, state } from "./snapshot.js";
+// 票 #721 AC-2/AC-3：入口显隐翻转后重摆「头像条 | 竖线 | 信箱」组合与路由区锚点。
+import { relayoutHeaderAfterInboxVisibilityChange } from "./active-sessions.js";
 // 票 #662 AC-3：正文 MD 渲染复用会话正文的既有管线（markdownBlock），不自写解析。
 import { markdownBlock } from "./conversation-body.js";
 
@@ -47,14 +51,20 @@ export function awaitingUnreadCount(items) {
   return items.length;
 }
 
-/** 顶栏入口徽标 + 弹窗（开着时）的同步重绘。签名未变不动 DOM
- *  （SSE 高频推送下避免反复重建，同头像条口径）。 */
+/** 顶栏入口显隐 + 徽标 + 弹窗（开着时）的同步重绘。签名未变不动 DOM
+ *  （SSE 高频推送下避免反复重建，同头像条口径）。
+ *  票 #721 AC-1/AC-2：条目数为 0 时整个入口 hidden（全局 .hidden
+ *  display:none，不占位；⚙ 设置在 flex 流内位置不变）；>0 时显示。 */
 export function renderAwaitingInbox() {
   const entry = document.getElementById("awaiting-inbox-entry");
   if (!entry) return;
   const items = deriveAwaitingInbox(state);
   const unread = awaitingUnreadCount(items);
   const signature = JSON.stringify(items);
+  // 票 #721 AC-1：入口整体显隐 = 条目数是否为零（与角标同一判据）。
+  const wasHidden = entry.classList.contains("hidden");
+  const hidden = unread === 0;
+  entry.classList.toggle("hidden", hidden);
   const badge = document.getElementById("awaiting-inbox-badge");
   if (badge) {
     badge.textContent = String(unread);
@@ -66,7 +76,12 @@ export function renderAwaitingInbox() {
     entry.title = unread > 0 ? `人类信箱：${unread} 条等待你的裁决` : "人类信箱：当前没有待处理事项";
   }
   const modal = document.getElementById("awaiting-inbox-modal");
+  // 票 #721 AC-4：弹窗开着且条目归零时保持既有空态占位（确定、不崩）；
+  // 入口按钮已随条目归零隐藏，用户用 × / 点弹窗外关闭。
   if (modal && !modal.classList.contains("hidden")) renderAwaitingInboxModal(items);
+  // 票 #721 AC-2/AC-3：仅在显隐真正翻转后重摆顶栏组合（竖线 / 头像条 /
+  // 路由区锚点 / 两侧预留按隐藏态口径回落）；未翻转不做多余实测。
+  if (wasHidden !== hidden) relayoutHeaderAfterInboxVisibilityChange();
 }
 
 // 票 #662 AC-2：左列选中的条目（按会话 id）。纯前端视图状态：

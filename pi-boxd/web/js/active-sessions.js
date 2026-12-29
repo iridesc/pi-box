@@ -298,12 +298,13 @@ function renderActiveAgentStripDom() {
 // 组合额外宽 = 双间距 + 竖线 + 入口实测宽，头像条左移其一半即整体居中，
 // 竖线与信箱按头像条实测右缘绝对定位（同 layoutProxyRoutesStrip 口径）。
 
-/** 纯函数（票 #705 AC-2）：由入口实测宽派生组合布局参数。
+/** 纯函数（票 #705 AC-2；票 #721 AC-2 增加 entryVisible 判据）：由入口实测宽派生组合布局参数。
  *  attachPx = 组合相对头像条多占的宽度；shiftPx = 头像条需左移的量
  *  （= attachPx / 2，整体才居中）。头像条隐藏时信箱单独居中（AC-1），
- *  竖线不显示（attachPx/shiftPx 归零）。 */
-export function deriveAwaitingInboxLayout(stripVisible, entryWidthPx) {
-  if (!stripVisible) return { attached: false, attachPx: 0, shiftPx: 0 };
+ *  竖线不显示（attachPx/shiftPx 归零）；信箱入口隐藏时组合同样不成形
+ *  （票 #721：竖线只在「有活跃 Agent 且有信箱」时出现）。 */
+export function deriveAwaitingInboxLayout(stripVisible, entryVisible, entryWidthPx) {
+  if (!stripVisible || !entryVisible) return { attached: false, attachPx: 0, shiftPx: 0 };
   const attachPx = AWAITING_STRIP_GAP_PX * 2 + AWAITING_STRIP_DIVIDER_PX + entryWidthPx;
   return { attached: true, attachPx, shiftPx: attachPx / 2 };
 }
@@ -311,16 +312,19 @@ export function deriveAwaitingInboxLayout(stripVisible, entryWidthPx) {
 /** 信箱入口与竖线的摆放（票 #705 AC-1/AC-2）：有活跃 Agent 条时
  *  头像条左移半个组合额外宽（整体居中），竖线与信箱贴其右缘；
  *  无活跃 Agent 条时复位：信箱回整行居中（CSS 兜底口径），竖线 hidden。
+ *  票 #721 AC-2/AC-3：信箱入口 hidden 时组合同样不成形——竖线 hidden、
+ *  头像条复位整行居中（照 no-attached 分支口径）。
  *  已知边界（非本票范围）：头像条隐藏但仍有活跃代理路由时，路由区与
  *  信箱各自回退整行居中可能短暂重叠（至租约到期，与 #611 兜底同口径）。 */
-function layoutAwaitingInboxEntry() {
+export function layoutAwaitingInboxEntry() {
   const entry = document.getElementById("awaiting-inbox-entry");
   const divider = document.getElementById("awaiting-inbox-divider");
   const strip = document.getElementById("active-agent-strip");
   const header = entry?.parentElement; // header 是 position:relative 的定位锚点
   if (!entry || !divider || !strip || !header) return;
   const stripVisible = !strip.classList.contains("hidden");
-  const layout = deriveAwaitingInboxLayout(stripVisible, entry.getBoundingClientRect().width);
+  const entryVisible = !entry.classList.contains("hidden"); // 票 #721 AC-1：入口整体显隐
+  const layout = deriveAwaitingInboxLayout(stripVisible, entryVisible, entry.getBoundingClientRect().width);
   if (!layout.attached) {
     divider.classList.add("hidden");
     strip.style.left = ""; // 复位到 CSS 的整行居中（left:50%，票 #518 口径）
@@ -343,16 +347,19 @@ function layoutAwaitingInboxEntry() {
 // 没有活跃路由时整区与竖线都不渲染（AC-3）；入口计数 = 当前活跃路由数（AC-4），
 // 点击打开与活跃会话同一个弹窗（只展示路由列表）。
 
-/** 代理路由区的摆放（AC-3；票 #705 改锚点）：有活跃 Agent 条时贴
- *  活跃组合（头像条 | 竖线 | 信箱）的右缘——信箱已占住头像条右缘
- *  第一个间距位，路由区继续排在其后；没有时回退整行居中。
+/** 代理路由区的摆放（AC-3；票 #705 改锚点；票 #721 AC-3 回落口径）：
+ *  有活跃 Agent 条时贴活跃组合右缘——组合右缘最后一个元素是锚点：
+ *  信箱可见时 = 信箱入口（占住右缘第一个间距位），信箱隐藏时正确回落到
+ *  头像条（票 #721，不再误以为信箱占位）；没有活跃 Agent 条时回退整行居中。
  *  绝对定位不挤压 header 流内元素。 */
 function layoutProxyRoutesStrip(zone, placeRightOfStrip) {
   const strip = document.getElementById("active-agent-strip");
   const entry = document.getElementById("awaiting-inbox-entry");
   const header = zone.parentElement; // header 是 position:relative 的定位锚点
-  if (placeRightOfStrip && strip && entry && header) {
-    zone.style.left = `${entry.getBoundingClientRect().right - header.getBoundingClientRect().left + 10}px`;
+  const entryVisible = !!entry && !entry.classList.contains("hidden");
+  const anchor = entryVisible ? entry : strip; // 票 #721 AC-3：信箱隐藏时锚点回落到头像条
+  if (placeRightOfStrip && anchor && header) {
+    zone.style.left = `${anchor.getBoundingClientRect().right - header.getBoundingClientRect().left + AWAITING_STRIP_GAP_PX}px`;
     zone.style.transform = "translateY(-50%)";
   } else {
     zone.style.left = "50%";
@@ -383,9 +390,22 @@ function syncActiveStripSideReserve() {
   const headerRect = header.getBoundingClientRect();
   const leftUsedPx = h1.getBoundingClientRect().right - headerRect.left;
   const rightUsedPx = headerRect.right - settings.getBoundingClientRect().left;
-  const attachPx = deriveAwaitingInboxLayout(true, entry.getBoundingClientRect().width).attachPx;
+  // 票 #721 AC-2：入口隐藏时组合不成形，组合额外宽归零（预留量不虚增）。
+  const entryVisible = !entry.classList.contains("hidden");
+  const attachPx = deriveAwaitingInboxLayout(true, entryVisible, entry.getBoundingClientRect().width).attachPx;
   const reservePx = deriveActiveStripSideReserve(leftUsedPx, rightUsedPx, ACTIVE_STRIP_SIDE_SLACK_PX) + attachPx;
   header.style.setProperty("--active-strip-side-reserve", `${reservePx}px`);
+}
+
+/** 票 #721 AC-2/AC-3：信箱入口显隐翻转后重摆顶栏组合。信箱显隐同时影响
+ *  竖线 + 头像条组合（layoutAwaitingInboxEntry）、代理路由区锚点
+ *  （layoutProxyRoutesStrip）与两侧预留（syncActiveStripSideReserve），
+ *  顺序与 resize 监听一致：先预留、再组合、最后路由区。
+ *  由 awaiting-inbox.js 在翻转 hidden 后调用（未翻转不做多余实测）。 */
+export function relayoutHeaderAfterInboxVisibilityChange() {
+  syncActiveStripSideReserve();
+  layoutAwaitingInboxEntry();
+  renderProxyRoutesStrip();
 }
 
 /** 重绘顶栏代理路由区（票 #611 AC-3/AC-4）：无活跃路由时整区与竖线都不渲染；

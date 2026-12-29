@@ -23,7 +23,10 @@
     <!-- 票 #705 AC-1/AC-2：「人类信箱」入口默认整行居中（CSS 兜底）；有活跃 Agent 条时
          由 JS（layoutAwaitingInboxEntry）与头像条拼成「头像条 | 竖线 | 信箱」居中整体，
          竖线初始 hidden（无活跃 Agent 不显示）。未读数为 0 时角标 hidden（JS 按快照驱动），
-         >0 时红色闪烁（CSS 动画）；红点「消息在就亮」，不看已阅（票 #705 AC-4）。 -->
+         >0 时红色闪烁（CSS 动画）；红点「消息在就亮」，不看已阅（票 #705 AC-4）。
+         票 #721 AC-1/AC-2：条目数为 0 时整个入口也 hidden（不占位，初始帧由 JS 首绘
+         收起）；竖线只在「有活跃 Agent 且有信箱」时显示；隐藏时布局由
+         relayoutHeaderAfterInboxVisibilityChange 回落（头像条/路由区/预留量）。 -->
     <div id="awaiting-inbox-divider" class="awaiting-inbox-divider hidden"></div>
     <button id="awaiting-inbox-entry" type="button" title="人类信箱">🙋 人类信箱<span id="awaiting-inbox-badge" class="awaiting-inbox-badge hidden">0</span></button>
     <button id="open-settings" title="系统设置（模型 / Skills / MCP / MCP Token / 系统）">⚙ 设置</button>
