@@ -180,7 +180,9 @@ function appendInlineMarkdown(parent, source) {
       const parts = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
       const link = el("a", "", parts?.[1] ?? token);
       const href = parts?.[2] ?? "";
-      if (/^https?:\/\//i.test(href)) {
+      // 票 #764：`/` 开头的相对 URL（如 /api/blobs/<uuid>）也设 href；
+      // 其余非 http(s) scheme（javascript: / data: 等）仍不设 href，口径不放松。
+      if (/^https?:\/\//i.test(href) || href.startsWith("/")) {
         link.href = href;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
