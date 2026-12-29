@@ -106,22 +106,20 @@ function formatWaitedMs(ms) {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-/** 纯函数（票 #558 AC-1；票 #629 AC-1/AC-2 起按项目挂多棵独立树）：
+/** 纯函数（票 #558 AC-1；票 #711 起直接用森林按 project 挂根）：
  *  会话树同源森林 → 活跃会话弹窗的会话树结构。
  *  输入 trees（/api/conversation-tree 的森林，服务端已保证无环：
  *  成环折成根）与 SSE 快照 { conversations, agentsByProject,
  *  assistantByProject }（后者只消费图标与 statusSince/model 增强字段）；输出：
- * - sections：按项目分区（项目名排序），每分区下挂该项目的**多棵独立树**：
- *   { project, trees: [{ root, nodes }] }；root = 该树根会话的节点输出，
- *   nodes = 该树内的 DFS 扁平序（含根本身）；项目分区头（项目图标 + 项目名）
- *   仍是最外层（渲染层负责）；
- * - **assistant 节点一律自成树根**（票 #629 AC-2）：actorType === "assistant"
- *   的节点即使 parentConversationId 指向另一个 assistant 会话，也提为独立树
- *   的根（不再出现「助理 → 助理」跨树挂接）；它的子孙照旧挂在它下面；
+ * - sections：按项目分区（项目名排序），项目分区下直接挂该项目的
+ *   { project, nodes }：nodes = 该项目森林根节点各自的 DFS 扁平序按根
+ *   id 升序拼接（含根自身）。不做 assistant 提根（票 #711 AC-1：删掉
+ *   #629 的 promoteAssistants，森林子树按原样保留）；项目分区头
+ *   （项目图标 + 项目名）仍是最外层（渲染层负责）；
  * - 节点 = 会话：{ id, title, name, icon, depth, skeleton, status, statusDetail,
  *   statusSince, sinceLabel, model, guides }。status / statusDetail 取树节点
  *   （与左栏两棵树、会话列表同源）；不活跃祖先以骨架节点入树（skeleton=true）；
- *   同级按会话 id 排序，每棵树内 depth 从 1 起；
+ *   同级按会话 id 排序，每棵森林根的子树内 depth 从 1 起；
  * - guides（票 #371 竖向层级引导线）：长度 depth-1 的平铺数组，
  *   下标 i ↔ 深度 i+1 的祖先，值 "live" / "skeleton"（只在树内收口）；
  * - empty：一整窗没有活跃会话才为空态（空态文案由渲染层沿用）。
@@ -163,23 +161,6 @@ function deriveActiveSessionsModal(trees, snapshot, now = Date.now()) {
       || DEFAULT_ICONS.agent;
   };
 
-  // 票 #629 AC-2：assistant 节点一律提为独立树的根（即使 parent 是另一个
-  // assistant 会话）。提根后它的子孙照旧挂在它下面；原树 DFS 时跳过这些
-  // 被提根的 children，避免重复出现。assistant 的子孙里还可能有 assistant，
-  // 所以递归必须继续下行（森林无环、节点不共享，每个节点只被访问一次）。
-  const promoted = new Set();
-  const modalRoots = [...rootList];
-  const promoteAssistants = (node) => {
-    for (const child of node.children) {
-      if (child.actorType === "assistant") {
-        promoted.add(child);
-        modalRoots.push(child);
-      }
-      promoteAssistants(child);
-    }
-  };
-  for (const root of rootList) promoteAssistants(root);
-
   const toNodeOutput = (node, ancestors, depth, skeleton) => {
     const conv = convById.get(node.id);
     const statusSince = conv?.statusSince ?? null;
@@ -201,41 +182,39 @@ function deriveActiveSessionsModal(trees, snapshot, now = Date.now()) {
       skeleton,
       depth,
       // 骨架祖先的段淡化（票 #371）：祖先的骨架性 = 祖先不活跃；
-      // 票 #629：ancestors 只在树内收集，引导线不跨树。
+      // ancestors 只在树内收集，引导线不跨树。
       guides: ancestors.map((anc) => (isActive(anc) ? "live" : "skeleton")),
     };
   };
 
   const sections = [];
-  // 同一项目的多棵树合入同一分区（否则弹窗里会出现重复的项目分区头）；
-  // 分区内树按根会话 id 升序（票 #629 AC-4，确定性），每棵树内独立 DFS。
-  const treesByProject = new Map();
-  for (const root of modalRoots) {
+  // 票 #711 AC-2：森林树根节点直接按自身 project 挂到项目分区（不再有
+  // section.trees 多树概念）；分区按项目名排序，分区内根按根会话 id 升序
+  // （沿用 #629 的确定性口径），每棵根的子树独立 DFS 后拼接成分区的 nodes。
+  const rootsByProject = new Map();
+  for (const root of rootList) {
     // 整棵子树都没有活跃节点 → 不入弹窗（旧口径：只画活跃会话及其祖先链）。
     if (!subtreeHasActive(root)) continue;
     const project = root.project ?? "";
-    if (!treesByProject.has(project)) treesByProject.set(project, []);
-    treesByProject.get(project).push(root);
+    if (!rootsByProject.has(project)) rootsByProject.set(project, []);
+    rootsByProject.get(project).push(root);
   }
-  for (const project of [...treesByProject.keys()].sort(byName)) {
-    const treeList = [];
-    for (const root of [...treesByProject.get(project)].sort((a, b) => byId(a.id, b.id))) {
-      const flat = [];
+  for (const project of [...rootsByProject.keys()].sort(byName)) {
+    const flat = [];
+    for (const root of [...rootsByProject.get(project)].sort((a, b) => byId(a.id, b.id))) {
       const walk = (node, ancestors, depth) => {
         flat.push({ node, ancestors, depth, skeleton: !isActive(node) });
         // 只下探含活跃子孙的分支（旧口径：只画活跃会话及其祖先链，
-        // idle 子孙不入弹窗）；被提根的 assistant 子节点属于它自己的树。
+        // idle 子孙不入弹窗）。
         for (const child of [...node.children].sort((a, b) => byId(a.id, b.id))) {
-          if (promoted.has(child)) continue;
           if (subtreeHasActive(child)) walk(child, [...ancestors, node], depth + 1);
         }
       };
       walk(root, [], 1);
-      const nodes = flat.map(({ node, ancestors, depth, skeleton }) =>
-        toNodeOutput(node, ancestors, depth, skeleton));
-      treeList.push({ root: nodes[0], nodes });
     }
-    sections.push({ project, trees: treeList });
+    const nodes = flat.map(({ node, ancestors, depth, skeleton }) =>
+      toNodeOutput(node, ancestors, depth, skeleton));
+    sections.push({ project, nodes });
   }
   return { sections, empty: sections.length === 0 };
 }
@@ -528,54 +507,46 @@ export function renderActiveSessionsModal() {
     head.appendChild(el("span", "active-sessions-project-icon", iconOf("project", section.project)));
     head.appendChild(el("span", "active-sessions-project-name", section.project || "未知项目"));
     sectionEl.appendChild(head);
-    // 票 #629 AC-5：分区下逐棵独立树渲染，引导线在树内收口（一棵树的
-    // 末行不贯穿到下一棵树），树间插分隔线。
-    section.trees.forEach((tree, treeIdx) => {
-      const treeEl = el("div", "active-sessions-tree");
-      for (let p = 0; p < tree.nodes.length; p += 1) {
-        const node = tree.nodes[p];
-        const nodeEl = el("div", `active-agent-node${node.skeleton ? " active-agent-node-skeleton" : " active-agent-node-live"}`);
-        // 票 #491 AC-1/AC-5：项目行是分区树根（depth 0），会话行缩进与引导线列位
-        // 都走与左栏两棵树共用的 treeRowPadding / appendTreeGuides：竖线列位与缩进对齐，
-        // 根会话行在项目分支列补竖段连回项目行，骨架祖先的段淡化。
-        nodeEl.style.paddingLeft = `${treeRowPadding(node.depth)}px`;
-        // 票 #500 / #629：节点序列是本棵树的 DFS 扁平序 —— nextDepth 只在树内取，
-        // 子树末行 / 末位节点的竖段在横线处 └ 收口，不再通高成「卜」。
-        const nextDepth = p + 1 < tree.nodes.length ? tree.nodes[p + 1].depth : null;
-        appendTreeGuides(nodeEl, node.depth, node.guides, nextDepth);
-        nodeEl.appendChild(el("span", "active-agent-node-icon", node.icon));
-        nodeEl.appendChild(el("span", "active-agent-node-name", node.name));
-        if (!node.skeleton) {
-          // 状态圆点（AC-3）：4 档着色，不再显示路径文字与中文状态文字。
-          const label = activeSessionStatusLabel(node.status, node.statusDetail);
-          const dot = el("span", `active-session-dot active-session-dot-${node.status}`);
-          dot.setAttribute("role", "img");
-          dot.setAttribute("aria-label", label);
-          dot.title = label;
-          nodeEl.appendChild(dot);
-          // AC-4：点非骨架节点弹气泡（再点同一节点收起）；stopPropagation
-          // 防止触发「点空白处关闭」。
-          nodeEl.onclick = (ev) => {
-            ev.stopPropagation();
-            activeSessionsBubbleConvId = String(activeSessionsBubbleConvId) === String(node.id)
-              ? null
-              : String(node.id);
-            renderActiveSessionsModal();
-          };
-          if (String(activeSessionsBubbleConvId) === String(node.id)) {
-            nodeEl.appendChild(buildActiveSessionBubble(node, section.project));
-            bubbleRendered = true;
-          }
+    // 票 #711 AC-3：分区下直接挂森林树根节点（不再有树间分隔线）；引导线
+    // 沿用 appendTreeGuides：nextDepth 取扁平序下一行深度，子树末行自动 └ 收口。
+    for (let p = 0; p < section.nodes.length; p += 1) {
+      const node = section.nodes[p];
+      const nodeEl = el("div", `active-agent-node${node.skeleton ? " active-agent-node-skeleton" : " active-agent-node-live"}`);
+      // 票 #491 AC-1/AC-5：项目行是分区树根（depth 0），会话行缩进与引导线列位
+      // 都走与左栏两棵树共用的 treeRowPadding / appendTreeGuides：竖线列位与缩进对齐，
+      // 根会话行在项目分支列补竖段连回项目行，骨架祖先的段淡化。
+      nodeEl.style.paddingLeft = `${treeRowPadding(node.depth)}px`;
+      // 票 #500：节点序列是分区内各森林根 DFS 扁平序的拼接 —— nextDepth 取
+      // 下一行深度，子树末行 / 末位节点的竖段在横线处 └ 收口，不再通高成「卜」。
+      const nextDepth = p + 1 < section.nodes.length ? section.nodes[p + 1].depth : null;
+      appendTreeGuides(nodeEl, node.depth, node.guides, nextDepth);
+      nodeEl.appendChild(el("span", "active-agent-node-icon", node.icon));
+      nodeEl.appendChild(el("span", "active-agent-node-name", node.name));
+      if (!node.skeleton) {
+        // 状态圆点（AC-3）：4 档着色，不再显示路径文字与中文状态文字。
+        const label = activeSessionStatusLabel(node.status, node.statusDetail);
+        const dot = el("span", `active-session-dot active-session-dot-${node.status}`);
+        dot.setAttribute("role", "img");
+        dot.setAttribute("aria-label", label);
+        dot.title = label;
+        nodeEl.appendChild(dot);
+        // AC-4：点非骨架节点弹气泡（再点同一节点收起）；stopPropagation
+        // 防止触发「点空白处关闭」。
+        nodeEl.onclick = (ev) => {
+          ev.stopPropagation();
+          activeSessionsBubbleConvId = String(activeSessionsBubbleConvId) === String(node.id)
+            ? null
+            : String(node.id);
+          renderActiveSessionsModal();
+        };
+        if (String(activeSessionsBubbleConvId) === String(node.id)) {
+          nodeEl.appendChild(buildActiveSessionBubble(node, section.project));
+          bubbleRendered = true;
         }
-        // 骨架节点（AC-2）：只作结构占位，视觉弱化、不参与点击、不出气泡。
-        treeEl.appendChild(nodeEl);
       }
-      sectionEl.appendChild(treeEl);
-      // 票 #629 AC-5：树间分隔（最后一棵树后不画）。
-      if (treeIdx < section.trees.length - 1) {
-        sectionEl.appendChild(el("div", "active-sessions-tree-sep"));
-      }
-    });
+      // 骨架节点（AC-2）：只作结构占位，视觉弱化、不参与点击、不出气泡。
+      sectionEl.appendChild(nodeEl);
+    }
     body.appendChild(sectionEl);
   }
   // 气泡挂的会话已不活跃 / 不在快照里 → 复位，下次重建不再找它。
