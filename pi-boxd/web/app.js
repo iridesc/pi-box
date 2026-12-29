@@ -1,6 +1,7 @@
 
 import { wireAboutModal } from "./js/about-modal.js";
 import { applyBranding } from "./js/branding.js";
+import { applyLocale, setLocale, subscribe as onLocaleChange } from "./js/i18n.js";
 import { initColumnResizers } from "./js/column-resize.js";
 import { conversationBusy } from "./js/conversation-actions.js";
 import { startFileAutoRefresh } from "./js/files.js";
@@ -638,12 +639,18 @@ export function formRow(label, control) {
 // 服务端仍可能发全量帧（首推 / 差量不划算 / 基线超限），两种格式都要会合。
 export const SSE_DELTA_VERSION = 2;
 
-// 启动时先拉一次偏好，应用标题 / 图标 / 主题 / 密度（失败则保持默认外观）
+// 启动时先拉一次偏好，应用标题 / 图标 / 主题 / 密度（失败则保持默认外观）；
+// 并同步界面语言 prefs.uiLanguage（票 #732：服务端归一化保证 "en"/"zh"，缺省 English）。
 async function initPrefs() {
+  // locale 变更 → <html lang> + 重绘当前视图（票 #732 AC-4 链路；
+  // 系统设置抽屉只负责 savePrefsPatch + setLocale，重绘统一由这里收敛）。
+  onLocaleChange(() => { applyLocale(); renderView(); });
   try {
-    applyBranding(await (await fetch("/api/prefs")).json());
+    const prefs = await (await fetch("/api/prefs")).json();
+    applyBranding(prefs);
+    setLocale(prefs.uiLanguage);
   } catch {
-    // 偏好读取失败不影响主流程
+    // 偏好读取失败不影响主流程（语言保持默认 "en"）
   }
 }
 

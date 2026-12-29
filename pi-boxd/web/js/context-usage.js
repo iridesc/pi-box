@@ -1,4 +1,5 @@
 import { selected } from "../app.js";
+import { t } from "./i18n.js";
 import { el } from "./snapshot.js";
 import { refreshConversationDetail } from "./sse.js";
 import { openConversationInfoModal, renderView } from "./views.js";
@@ -112,7 +113,7 @@ export function renderContextBar(conv) {
   const compactBtn = el(
     "button",
     `btn view-context-compact${nearLimit && !busy ? " suggest" : ""}`,
-    busy ? "压缩中…" : nearLimit ? "压缩（建议）" : "压缩",
+    busy ? t("view.compactBusy") : nearLimit ? t("view.compactSuggest") : t("view.compact"),
   );
   compactBtn.type = "button";
   compactBtn.disabled = busy;
@@ -145,14 +146,14 @@ export function renderContextBar(conv) {
       if (data.skipped) {
         alert(data.skipped);
         compactBtn.disabled = false;
-        compactBtn.textContent = "压缩";
+        compactBtn.textContent = t("view.compact");
         return;
       }
       pollContextUntilIdle(key);
     } catch (error) {
       alert(error.message);
       compactBtn.disabled = false;
-      compactBtn.textContent = "压缩";
+      compactBtn.textContent = t("view.compact");
     }
   };
   wrap.appendChild(compactBtn);

@@ -584,6 +584,8 @@ export const DEFAULT_PREFS = {
   // 大图切块策略：tileEdge = 缩放后图片的长边（也是切块时的正方形块边长），
   // overlapRatio = 相邻块重叠比例。宽高比 > 1.85 才切，否则直接缩放（见 image-slices.mjs）。
   imageTiles: { tileEdge: 1568, overlapRatio: 0.15 },
+  // 界面语言（票 #732 AC-3）："en" | "zh"，默认 English；非法值读取时回落 "en"（见 normalizePrefs）。
+  uiLanguage: "en",
 };
 export const APP_TITLE_MAX = 120;
 export const APP_ICON_EXTS = ["png", "jpg", "webp", "svg", "ico"];
@@ -652,6 +654,8 @@ function normalizePrefs(raw) {
     ? windowMinutes
     : DEFAULT_PREFS.conversationWindowMinutes;
   merged.imageTiles = normalizeImageTiles(merged.imageTiles);
+  // 界面语言（票 #732 AC-3）：只认 "en"/"zh"；缺失/非法（含手改存储的其它值）回落默认 "en"。
+  if (!["en", "zh"].includes(merged.uiLanguage)) merged.uiLanguage = DEFAULT_PREFS.uiLanguage;
   return merged;
 }
 

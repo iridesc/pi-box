@@ -307,11 +307,11 @@ test("#710 AC-3/AC-4/AC-5：占用条不再平铺已用/图片/消息条数；�
   assert.doesNotMatch(bar, /messages\} 条消息/, "消息条数不再平铺");
   assert.doesNotMatch(bar, /images\.count/, "图片数量不再平铺");
   assert.doesNotMatch(bar, /formatTokens\(used\)/, "已用量不再平铺");
-  assert.match(bar, /"压缩中…"/, "运行态压缩中仍平铺");
+  assert.match(bar, /t\("view\.compactBusy"\)/, "运行态压缩中文案仍平铺（票 #732 改走 i18n key）");
   assert.match(bar, /上次压缩失败/, "压缩失败原因仍平铺");
   assert.match(bar, /"上下文：正在计算…"/, "summary 未到的加载文案保留");
   assert.match(bar, /text\.onclick = \(\) => openConversationInfoModal\(conv\);/, "点占比文本打开同一个会话信息弹窗（#725 AC-2）");
-  assert.match(bar, /busy \? "压缩中…" : nearLimit \? "压缩（建议）" : "压缩"/, "按钮文案缩短为「压缩」");
+  assert.match(bar, /busy \? t\("view\.compactBusy"\) : nearLimit \? t\("view\.compactSuggest"\) : t\("view\.compact"\)/, "按钮文案走 i18n（票 #732，zh 字典仍为「压缩」）");
   assert.doesNotMatch(bar, /压缩上下文/, "不再出现旧文案「压缩上下文」");
 });
 
@@ -353,7 +353,8 @@ test("#726 AC-1：视图头组装顺序 —— 标题 → 占比/压缩 → 提�
 
 test("#726 AC-2/AC-3：三个按钮统一 .view-context-compact 基样式；终止红框、压缩达阈值黄框", () => {
   // 终止按钮不再挂 btn-danger，改用统一基样式 + .view-stop 红框
-  assert.match(source, /el\("button", "view-context-compact view-stop", "终止"\)/, "终止按钮 class 应为 view-context-compact view-stop");
+  // 票 #732：文案改走 i18n t("view.stop")，class 断言不变。
+  assert.match(source, /el\("button", "view-context-compact view-stop", t\("view\.stop"\)\)/, "终止按钮 class 应为 view-context-compact view-stop，文案走 t(\"view.stop\")");
   assert.ok(!/btn-danger view-stop/.test(source), "终止按钮不应再挂 btn-danger");
   assert.match(css, /\.view-stop \{[^}]*border-color:\s*#f85149/, ".view-stop 应有红色边框规则");
   assert.match(css, /\.view-stop:hover:not\(:disabled\) \{[^}]*border-color:\s*#ff7b72/, ".view-stop hover 略亮");

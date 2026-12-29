@@ -9,6 +9,11 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { loadFrontendSource } from "./frontend-source.mjs";
 import { claimModal, releaseModal } from "../web/js/modal-guard.js";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #732：createPromptViewButton 的按钮文案改走 t("view.prompt")；
+// 本文件断言口径仍是中文，统一切到 zh locale（每测试文件独立进程）。
+setLocale("zh");
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
@@ -141,10 +146,10 @@ function makeRuntime({ respond }) {
   };
   const navigator = { clipboard: { writeText: async (text) => { clipboardWrites.push(String(text)); } } };
   // 票 #473：openPromptModal 入口有防重入 claim/release，注入真实 guard 实现。
-  const api = new Function("document", "fetch", "navigator", "claimModal", "releaseModal", `
+  const api = new Function("document", "fetch", "navigator", "claimModal", "releaseModal", "t", `
     ${SLICED_FUNCTIONS.map(sliceFunction).join("\n")}
     return { createPromptViewButton, derivePromptAreaText, openPromptModal };
-  `)(document, fetchImpl, navigator, claimModal, releaseModal);
+  `)(document, fetchImpl, navigator, claimModal, releaseModal, t);
   return { ...api, document, requests, clipboardWrites };
 }
 

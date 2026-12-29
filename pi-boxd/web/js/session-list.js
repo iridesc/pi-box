@@ -4,6 +4,7 @@ import { conversationTreeIndex, treeConversationStatus } from "./conversation-tr
 import { el, isActiveConversationStatus, state } from "./snapshot.js";
 import { conversationStatusDotPresentation, unreadConversations } from "./unread.js";
 import { formatDateTime } from "./views.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -353,8 +354,8 @@ export function sessionSourceLabel(conversation) {
     // 直接上级路径只有一处推导实现（后端 directParentAgentPath，随快照下发）。
     // 前端不再自己从父会话推导，避免两套逻辑漂移（票 #34）。
     const parentPath = conversation.parentAgentPath ?? null;
-    if (parentPath) return `由上级 ${parentPath}（会话 #${parentId}）派发`;
-    return `由助理会话 #${parentId} 派发`;
+    if (parentPath) return t("session.sourceSubagentPath", { path: parentPath, id: parentId });
+    return t("session.sourceSubagentAssistant", { id: parentId });
   }
   if (conversation.source === "manual") return "手动创建";
   return conversation.owner ? "后台会话" : "项目会话";
