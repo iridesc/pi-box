@@ -66,7 +66,9 @@ test("AC-5：元项目 Agent 管理入口仍在左栏元项目树与助理编辑
   // 左栏：元项目助理 / Agent 树的编辑入口（⚙ → openAssistantEditor / Agent 编辑）。
   assert.match(treeJs, /const renderAgentNode =/, "左栏仍有 Agent 树渲染");
   assert.match(treeJs, /openAgentEditor\(/, "左栏 Agent 树仍有 Agent 编辑入口");
-  assert.match(treeJs, /scopeLabel = a\.scope === "meta" \? "元项目 Agent" : "项目 Agent"/, "左栏区分元项目 Agent");
+  // 票 #713：头像不再拼作用域 class / scope title，元项目身份由项目行的
+  // tree-project-meta class 区分（头像本身无作用域装饰）。
+  assert.match(treeJs, /tree-project tree-project-meta/, "左栏以 tree-project-meta 区分元项目");
   // 助理编辑器：新建直属 Agent（对元项目同一代码路径）。
   assert.match(settingsJs, /openAgentEditor\(\{/, "助理编辑器仍能新建 / 编辑直属 Agent");
   assert.match(settingsJs, /＋ 新建直属 Agent/, "助理编辑器仍提供新建直属 Agent 入口");

@@ -228,13 +228,11 @@ export function renderTree() {
       if (isSel) n.classList.add("selected");
       // 票 #491 AC-7：Agent 行不可展开，不留空箭头占位。
       const avatarText = a.icon || DEFAULT_ICONS.agent;
-      const scopeLabel = a.scope === "meta" ? "元项目 Agent" : "项目 Agent";
       const pathHint = a.parentPath
         ? (a.parentMissing ? `上级：${a.parentPath}（已失效）` : `上级：${a.parentPath}`)
         : "直属项目助理";
       // 票 #330：头像只展示，改图标入口搬进 agent 设置弹窗（openAgentEditor）。
-      const avatar = el("span", `agent-avatar agent-avatar-${a.scope}`, avatarText);
-      avatar.title = scopeLabel;
+      const avatar = el("span", "agent-avatar", avatarText);
       n.appendChild(avatar);
       const label = el("span", "tree-label", a.name);
       label.title = `${a.path}（${pathHint}）`;

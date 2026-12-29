@@ -490,7 +490,7 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
   let iconRowControl = null;
   if (!isNew) {
     const iconTarget = existing.path ?? existing.name;
-    const iconPreview = el("span", `agent-avatar agent-avatar-${scope}`, existing.icon || DEFAULT_ICONS.agent);
+    const iconPreview = el("span", "agent-avatar", existing.icon || DEFAULT_ICONS.agent);
     iconRowControl = el("div", "agent-icon-row", "");
     iconRowControl.appendChild(iconPreview);
     const changeIcon = el("button", "btn-secondary", "修改图标…");
