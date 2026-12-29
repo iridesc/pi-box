@@ -12,6 +12,7 @@ import { CodemodeSandboxWithDefaultTimeout } from "./codemode-sandbox.mjs";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { initAgentDefStore, migrateAgentDefinitionsFromFileLayer } from "./agent-def-store.mjs";
+import { ensurePiBoxSelfMcpRecord, ensureMetaAssistantSelfMcp } from "./mcp-self-default.mjs";
 import { bindConfigDocs, migrateLegacyConfigFiles } from "./config-docs.mjs";
 import { bindBlobStore } from "./blob.mjs";
 import { MODEL_GATE } from "./model-gate-handle.mjs";
@@ -160,6 +161,9 @@ export async function createHarness() {
   // bridge 以 pending namespace 声明）；codemode/tool_search 使用 Durable 的嵌套工具机制调用它们。
   // getPiBoxRuntime 延迟绑定（票 #506）：内部 server（url: internal://pi-box）的工具执行时
   // 才解析 harness，此处 harness 尚未创建，闭包在调用时已初始化。
+  // 票 #703 AC-1/AC-2：启动补齐 pi-box 自身的 MCP 记录（幂等；用户停用/删除过则跳过）。
+  // 必须在 bridge 创建之前——reload 读的就是这份 mcp.json。
+  await ensurePiBoxSelfMcpRecord();
   const mcpBridge = new McpDurableBridge(registry, { getPiBoxRuntime: () => ({ harness, context }) });
   await mcpBridge.reload();
   // 票 #380：用带默认超时的沙箱——生产 codemode 走 start() 确定性路径，上游对
@@ -253,6 +257,11 @@ export async function createHarness() {
   } catch (error) {
     throw new Error(`Agent 定义文件层导入迁移失败（旧文件仍在磁盘上，可修复后重启）：${error.message}`, { cause: error });
   }
+
+  // 票 #703 AC-3：元项目助理默认接上 pi-box 自身 MCP（幂等；用户在 UI 上
+  // 配置过 mcps——含取消勾选后的空数组——则不再改）。放在迁移之后：
+  // 种子文件先导入成数据库定义，这里补的才是最终生效的那份。
+  await ensureMetaAssistantSelfMcp();
 
   return { harness, context, PiBoxExtension: piBoxExt, SubagentExtension, mcpBridge, modelGate, toolWatchdog };
 }
