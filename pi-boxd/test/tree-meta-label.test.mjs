@@ -63,6 +63,7 @@ function makeFakeDom() {
       title: "",
       style: {},
       attrs: {},
+      dataset: {}, // 票 #741：renderTree 给 actor 行写 data-dot-* 登记身份。
       children: [],
       appendChild(child) { node.children.push(child); return child; },
       setAttribute(name, value) { node.attrs[name] = value; },

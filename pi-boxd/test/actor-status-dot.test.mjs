@@ -66,15 +66,22 @@ test("AC-1：在动优先于未读（映射顺序与会话行一致）", () => {
   assert.equal(p.kind, "running");
 });
 
-test("AC-1：空闲且无未读 / 排队等额度（无未读）→ 不渲染圆点元素", () => {
+test("AC-1：空闲且无未读 / 未知状态 → 不渲染圆点元素", () => {
   assert.equal(actorStatusDotPresentation({ status: "idle", conversationIds: ["9"] }, unread), null);
-  assert.equal(actorStatusDotPresentation({ status: "queued", conversationIds: ["9"] }, unread), null);
   assert.equal(actorStatusDotPresentation({ status: "unknown", conversationIds: ["9"] }, unread), null);
 });
 
-test("AC-1：排队中但其它会话有未读 → 蓝静（与会话行「待读优先于静默」一致）", () => {
-  const p = actorStatusDotPresentation({ status: "queued", conversationIds: ["42"] }, unread);
-  assert.equal(p?.kind, "unread");
+test("#741 AC-1：排队中 → 黄静点（与会话行同色板，与未读无关）", () => {
+  const p = actorStatusDotPresentation({ status: "queued", conversationIds: ["9"] }, unread);
+  assert.deepEqual(p, { kind: "queued", label: "排队中（等待并发）" });
+  // 其它会话有未读也不改色：排队是真实状态，映射的状态分支优先于待读。
+  const p2 = actorStatusDotPresentation({ status: "queued", conversationIds: ["42"] }, unread);
+  assert.equal(p2?.kind, "queued");
+});
+
+test("#741 AC-1：工具卡死（stuck）→ 红静点（与会话行同色板）", () => {
+  const p = actorStatusDotPresentation({ status: "stuck", conversationIds: ["9"] }, unread);
+  assert.deepEqual(p, { kind: "error", label: "工具卡死" });
 });
 
 test("AC-1：单会话字段 conversationId（无 conversationIds）也参与判定", () => {

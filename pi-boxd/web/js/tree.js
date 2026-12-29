@@ -31,6 +31,41 @@ function actorStatusDotNode(presentation) {
   return dot;
 }
 
+/** 票 #741 AC-5：会话状态变化时只 patch 左栏 actor 行的状态点，
+ *  不重建整树（innerHTML 重建会丢左栏滚动与折叠态）：
+ *  每行按 dataset 里的 actor 身份重算映射，只增 / 删 / 改
+ *  .session-status-dot 元素本身。渲染入口在 renderTree 里给
+ *  actor 行写入 data-dot-* 属性，这里按属性找到行。 */
+export function patchTreeStatusDots() {
+  const root = document.getElementById("tree");
+  if (!root) return;
+  for (const row of root.querySelectorAll("[data-dot-actor]")) {
+    const { dotProject, dotActor, dotPath } = row.dataset;
+    const actorState = dotActor === "assistant"
+      ? actorStatusFromTree(conversationTreeIndex(), dotProject, "assistant")
+      : actorStatusFromTree(conversationTreeIndex(), dotProject, "agent", dotPath);
+    const presentation = actorStatusDotPresentation(actorState, unreadConversations);
+    const existing = row.querySelector(":scope > .session-status-dot");
+    if (!presentation) {
+      existing?.remove();
+      continue;
+    }
+    if (!existing) {
+      const dot = actorStatusDotNode(presentation);
+      const settings = row.querySelector(":scope > .tree-settings");
+      if (settings) row.insertBefore(dot, settings);
+      else row.appendChild(dot);
+      continue;
+    }
+    const dotClass = `session-status-dot session-status-dot-${presentation.kind}`;
+    if (existing.className !== dotClass) existing.className = dotClass;
+    if (existing.title !== presentation.label) existing.title = presentation.label;
+    if (existing.getAttribute("aria-label") !== presentation.label) {
+      existing.setAttribute("aria-label", presentation.label);
+    }
+  }
+}
+
 // ─── 左：项目树 ─────────────────────────────────────────────────────────────
 export function renderTree() {
   // 票 #558：树数据陈旧时后台拉取，拉到新数据后重绘本树（TTL 门控，
@@ -157,6 +192,9 @@ export function renderTree() {
     // 票 #558 AC-1：状态从会话树同源索引聚合，不再读快照 assistantStatus。
     const assistantState = actorStatusFromTree(conversationTreeIndex(), proj, "assistant");
     const assistantDot = actorStatusDotNode(actorStatusDotPresentation(assistantState, unreadConversations));
+    // 票 #741 AC-5：登记 actor 身份，供 patchTreeStatusDots 只 patch 状态点。
+    aNode.dataset.dotProject = proj;
+    aNode.dataset.dotActor = "assistant";
     if (assistantDot) aNode.appendChild(assistantDot);
     const assistantSettings = el("button", "tree-settings", "⚙");
     assistantSettings.type = "button";
@@ -244,6 +282,10 @@ export function renderTree() {
       // （身份仍是 path；后端聚合口径 agentPath ?? actorName 在索引侧同口径匹配）。
       const agentState = actorStatusFromTree(conversationTreeIndex(), proj, "agent", a.path);
       const agentDot = actorStatusDotNode(actorStatusDotPresentation(agentState, unreadConversations));
+      // 票 #741 AC-5：登记 actor 身份，供 patchTreeStatusDots 只 patch 状态点。
+      n.dataset.dotProject = proj;
+      n.dataset.dotActor = "agent";
+      n.dataset.dotPath = a.path;
       if (agentDot) n.appendChild(agentDot);
       // 配置入口：行尾 ⚙ 小按钮，纯配置入口不承载状态，仅行悬停 / 选中时显现（见 style.css）。
       const agentSettings = el("button", "tree-settings", a.locked ? "🔒" : "⚙");

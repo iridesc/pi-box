@@ -3,6 +3,7 @@ import { appendTreeGuides, treeRowPadding } from "./files.js";
 import { conversationTreeForest, ensureConversationTree } from "./conversation-tree.js";
 import { deriveProxyRouteList, deriveProxyRoutesStrip, ensureProxyRoutes, proxyRoutesList } from "./proxy-routes.js";
 import { el, isActiveConversationStatus, state } from "./snapshot.js";
+import { conversationStatusDotPresentation } from "./unread.js";
 import { DEFAULT_ICONS, iconOf } from "./tree.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
@@ -80,7 +81,8 @@ function deriveActiveAgentStrip(snapshot, options = {}) {
 /** 会话状态 → 弹窗状态描述（票 #340 AC-7，纯函数）。waiting-tool 按后端
  *  statusDetail 细分：waiting-subagent →「等待子会话」（票 #339），
  *  waiting-human →「等待人工」（票 #649，后端只在 waiting-tool 时下发该值）；
- *  否则「等待工具结果」；queued / running 沿用既有中文文案。
+ *  否则「等待工具结果」；queued / running 的文案见票 #741 统一表
+ *  （queued →「排队中（等待并发）」）。
  *  「待启动」档（pending）已删（票 #338）。 */
 function activeSessionStatusLabel(status, statusDetail = null) {
   if (status === "waiting-tool") {
@@ -90,7 +92,8 @@ function activeSessionStatusLabel(status, statusDetail = null) {
   return {
     running: "运行中",
     "waiting-tool": "等待工具结果",
-    queued: "排队中",
+    // 票 #741 AC-1：与会话行状态点的 label 统一。
+    queued: "排队中（等待并发）",
     // 票 #381 AC-3：watchdog 判定工具卡死。
     stuck: "工具卡死",
   }[status] ?? status;
@@ -543,13 +546,19 @@ export function renderActiveSessionsModal() {
       nodeEl.appendChild(el("span", "active-agent-node-icon", node.icon));
       nodeEl.appendChild(el("span", "active-agent-node-name", node.name));
       if (!node.skeleton) {
-        // 状态圆点（AC-3）：4 档着色，不再显示路径文字与中文状态文字。
-        const label = activeSessionStatusLabel(node.status, node.statusDetail);
-        const dot = el("span", `active-session-dot active-session-dot-${node.status}`);
-        dot.setAttribute("role", "img");
-        dot.setAttribute("aria-label", label);
-        dot.title = label;
-        nodeEl.appendChild(dot);
+        // 票 #741 AC-3/AC-6：画不画点走与会话行同一个映射函数
+        // （conversationStatusDotPresentation，色板同一张表），不再按
+        // status 拼类名裸画（stuck 曾因此没有 CSS 规则）；类名仍按
+        // status 分档，保住 waiting-tool 的细分文案（见 label）。
+        const presentation = conversationStatusDotPresentation({ status: node.status });
+        if (presentation) {
+          const label = activeSessionStatusLabel(node.status, node.statusDetail);
+          const dot = el("span", `active-session-dot active-session-dot-${node.status}`);
+          dot.setAttribute("role", "img");
+          dot.setAttribute("aria-label", label);
+          dot.title = label;
+          nodeEl.appendChild(dot);
+        }
         // AC-4：点非骨架节点弹气泡（再点同一节点收起）；stopPropagation
         // 防止触发「点空白处关闭」。
         nodeEl.onclick = (ev) => {

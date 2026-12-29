@@ -91,9 +91,9 @@ test("actorStatusFromTree：agent 按 (agentPath ?? actorName) 匹配，多会�
     node({ id: "3", agentPath: "other", actorName: "other", status: "running" }),
     node({ id: "4", actorType: "assistant", agentPath: null, status: "waiting-tool" }),
   ]);
-  // queued  rank 5 > running rank 4 → 取 queued。
+  // 票 #741 AC-4：queued(3) 不再压过 running(5) → 取 running。
   assert.deepEqual(actorStatusFromTree(index, "proj-a", "agent", "w"),
-    { status: "queued", conversationIds: ["1", "2"] });
+    { status: "running", conversationIds: ["1", "2"] });
   // 无匹配 → null（不渲染状态点）。
   assert.equal(actorStatusFromTree(index, "proj-a", "agent", "ghost"), null);
   assert.equal(actorStatusFromTree(index, "proj-b", "agent", "w"), null);
@@ -115,6 +115,32 @@ test("actorStatusFromTree：降级节点（status=null）不参与排序但保�
   assert.deepEqual(actorStatusFromTree(index, "proj-a", "agent", "legacy"),
     { status: "idle", conversationIds: ["8"] });
   void degraded;
+});
+
+test("#741 AC-4：ACTOR_STATUS_RANK 前后端同一张表：无 pending，queued < running，stuck 最高", async () => {
+  const webSrc = await readFile(join(WEB_DIR, "js", "conversation-tree.js"), "utf8");
+  const beSrc = await readFile(new URL("../src/box-snapshot.mjs", import.meta.url), "utf8");
+  const extract = (src, file) => {
+    const m = /const ACTOR_STATUS_RANK = \{([^}]+)\};/.exec(src);
+    assert.ok(m, `${file} 应有 ACTOR_STATUS_RANK 声明`);
+    return Object.fromEntries(m[1].split(",").map((entry) => {
+      const [key, value] = entry.trim().split(":");
+      return [key.replace(/"/g, ""), Number(value)];
+    }));
+  };
+  const webRank = extract(webSrc, "conversation-tree.js");
+  const beRank = extract(beSrc, "box-snapshot.mjs");
+  // 同一张表（两处必须同步改）。
+  assert.deepEqual(webRank, beRank);
+  // pending 已删除（会话状态里已不存在；PARKED_SLOT_STATUSES 的槽状态 pending 不在此表）。
+  assert.equal("pending" in webRank, false, "ACTOR_STATUS_RANK 不应再含 pending");
+  assert.equal("pending" in beRank, false, "后端 ACTOR_STATUS_RANK 不应再含 pending");
+  // 顺序：stuck > running > waiting-tool > queued > error > idle。
+  assert.ok(webRank.stuck > webRank.running, "stuck 应高于 running");
+  assert.ok(webRank.running > webRank["waiting-tool"], "running 应高于 waiting-tool");
+  assert.ok(webRank["waiting-tool"] > webRank.queued, "waiting-tool 应高于 queued（queued 不压过活跃档）");
+  assert.ok(webRank.queued > webRank.error, "queued 应高于 error");
+  assert.ok(webRank.error > webRank.idle, "error 应高于 idle");
 });
 
 test("treeConversationStatus：树上有节点用节点值；不在树上 = 非种子 = idle（确定性推导）", async () => {

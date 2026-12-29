@@ -13,8 +13,10 @@ export const CONVERSATION_TREE_TTL_MS = 10_000;
 
 /** actor 状态活跃度排序（与后端 box-snapshot aggregateActorStatus 的
  *  ACTOR_STATUS_RANK 同一张表；#558 只把数据源从 agentsStatus/assistantStatus
- *  换成会话树，聚合口径不变——票面 out of scope：不改 deriveAgentStatus 口径）。 */
-const ACTOR_STATUS_RANK = { stuck: 6, queued: 5, running: 4, "waiting-tool": 3, pending: 2, idle: 1 };
+ *  换成会话树，聚合口径不变——票面 out of scope：不改 deriveAgentStatus 口径）。
+ *  票 #741 AC-4：删 pending（会话状态已无该档；槽状态的 pending 不在本表）；
+ *  queued 不再压过 running/waiting-tool，error 只在无活跃会话时才露红。 */
+const ACTOR_STATUS_RANK = { stuck: 6, running: 5, "waiting-tool": 4, queued: 3, error: 2, idle: 1 };
 
 /** 把森林摊平成 id → { node, ancestors, depth } 索引（纯函数）。
  *  ancestors 为根→直接父的平铺数组，depth 从 1 起。

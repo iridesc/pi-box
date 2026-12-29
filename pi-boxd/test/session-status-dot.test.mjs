@@ -154,8 +154,16 @@ test("AC-2：空闲且无待读 / 未知状态 → 不渲染状态点元素", ()
   assert.equal(conversationStatusDotPresentation({ status: "unknown" }), null);
   assert.equal(conversationStatusDotPresentation({ status: undefined }), null);
   assert.equal(conversationStatusDotPresentation({}), null);
-  // 票 #150 AC-2 的口径没有排队档：排队中等额度不属于「在动」，静默。
-  assert.equal(conversationStatusDotPresentation({ status: "queued" }), null);
+});
+
+test("#741 AC-1/AC-2：排队中（等待并发）→ 黄静点（kind=queued）", () => {
+  assert.deepEqual(conversationStatusDotPresentation({ status: "queued" }),
+    { kind: "queued", label: "排队中（等待并发）" });
+});
+
+test("#741 AC-1：工具卡死 → 红静点，label 与弹窗统一为「工具卡死」", () => {
+  assert.deepEqual(conversationStatusDotPresentation({ status: "stuck" }),
+    { kind: "error", label: "工具卡死" });
 });
 
 test("AC-6：不再出现「黄色＝等待工具结果」「蓝色＝空闲」——这两种都映射到绿色/蓝待读", () => {
@@ -176,10 +184,11 @@ test("AC-6：旧行首圆点样式及其状态类已从 style.css 删除", async
   }
 });
 
-test("AC-6：三色新样式齐备（running 绿闪 / error 红 / unread 蓝）", async () => {
+test("AC-6：状态点样式齐备（running 绿闪 / queued 黄静 / error 红 / unread 蓝）", async () => {
   const css = await readFile(STYLE_CSS, "utf8");
   assert.ok(css.includes(".session-status-dot"), "应有基础点样式");
   assert.ok(/\.session-status-dot-running\s*\{[^}]*animation/.test(css), "running 应有闪烁动画");
+  assert.ok(/\.session-status-dot-queued\s*\{[^}]*var\(--warn-fg\)/.test(css), "queued 应为黄（#741）");
   assert.ok(/\.session-status-dot-error\s*\{[^}]*#f85149/.test(css), "error 应为红色");
   assert.ok(/\.session-status-dot-unread\s*\{[^}]*#58a6ff/.test(css), "unread 应为蓝色");
 });

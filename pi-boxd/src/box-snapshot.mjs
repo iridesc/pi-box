@@ -123,8 +123,11 @@ export function statusSinceOf(conversationId, status, now = Date.now()) {
   return now;
 }
 
-/** 状态活跃度排序：取「最活跃的那个会话」代表一个 Agent / 助理（排队中高于 running）。 */
-const ACTOR_STATUS_RANK = { stuck: 6, queued: 5, running: 4, "waiting-tool": 3, pending: 2, idle: 1 };
+/** 状态活跃度排序：取「最活跃的那个会话」代表一个 Agent / 助理。
+ *  票 #741 AC-4：删 pending（会话状态已无该档）；queued 不压过
+ *  running/waiting-tool，error 只在无活跃会话时才显示红。
+ *  与前端 conversation-tree.js 的 ACTOR_STATUS_RANK 同一张表。 */
+const ACTOR_STATUS_RANK = { stuck: 6, running: 5, "waiting-tool": 4, queued: 3, error: 2, idle: 1 };
 
 /**
  * 把某个项目的会话聚合成左栏要的两份状态：

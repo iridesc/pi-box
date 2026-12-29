@@ -294,7 +294,8 @@ test("AC-7：压缩走同一闸门函数（beforeCompact 接在同一个 waitFor
 });
 
 test("AC-10：状态快照能区分排队等额度的会话（queued）与 running / waiting-tool / idle", async () => {
-  // 纯函数口径：queued 是独立的一档状态，优先级高于 running（它抢了「最活跃」的代表权）。
+  // 纯函数口径：queued 是独立的一档状态；票 #741 AC-4 后聚合不再让它抢
+  // 「最活跃」代表权（running 压过 queued）。
   const { deriveAgentStatus, aggregateActorStatus } = await import("../src/box-snapshot.mjs");
   assert.equal(deriveAgentStatus(undefined), "idle");
   assert.equal(deriveAgentStatus({ run: {} }), "running");
@@ -303,13 +304,13 @@ test("AC-10：状态快照能区分排队等额度的会话（queued）与 runni
   assert.equal(deriveAgentStatus({ run: {} }, { queued: true }), "queued", "排队中的会话有独立状态值 queued");
   assert.equal(deriveAgentStatus({ run: {}, tools: [{ status: "running" }] }, { queued: true }), "queued", "排队优先于 running");
 
-  // 聚合：排队中的会话在左栏仍是「最活跃」的代表。
+  // 聚合：#741 AC-4 后 running 压过 queued（queued 不压过活跃档）。
   const { assistant } = aggregateActorStatus([
     { id: "1", actorType: "assistant", actorName: "助理", status: "running" },
     { id: "2", actorType: "assistant", actorName: "助理", status: "queued" },
     { id: "3", actorType: "assistant", actorName: "助理", status: "idle" },
   ]);
-  assert.equal(assistant.status, "queued");
+  assert.equal(assistant.status, "running");
 
   // 端到端：真实快照里，排队等额度的会话 status === "queued"；拿到额度后回落 runnning→idle。
   await setLimits({ "faux/faux-1": { maxConcurrency: 1 } });

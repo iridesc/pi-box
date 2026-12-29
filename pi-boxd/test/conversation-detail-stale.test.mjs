@@ -68,11 +68,11 @@ function makeRuntime() {
   const stateBox = { conversations: [] };
   const detailFetches = []; // { id, force }：refreshConversationDetail 发出的详情请求
   const contextFetches = [];
-  const renderCalls = { view: 0, status: 0, tree: 0, sessions: 0 };
+  const renderCalls = { view: 0, status: 0, tree: 0, sessions: 0, statusDots: 0 };
   const noop = () => {};
   const runtime = new Function(
     "selected", "state", "loadContextSummary", "loadConversationDetail",
-    "renderView", "renderStatus", "renderTree", "renderSessions",
+    "renderView", "renderStatus", "renderTree", "renderSessions", "patchTreeStatusDots",
     "renderActiveAgentStrip", "renderActiveSessionsModal", "renderProxyRoutesStrip", "renderAwaitingInbox",
     "refreshReportCachesIfStale", "ensureFileBrowser", "fileBrowser", "renderFilePanels", "renderReportsPanels",
     "filePanelOpen", "reportPanelOpen",
@@ -97,6 +97,7 @@ function makeRuntime() {
     () => { renderCalls.status += 1; },
     () => { renderCalls.tree += 1; },
     () => { renderCalls.sessions += 1; },
+    () => { renderCalls.statusDots += 1; }, // 票 #741 AC-5：只 patch 左栏状态点。
     noop, noop, noop, noop, noop, noop, { project: "proj-a" }, noop, noop,
     // 票 #444：面板打开态由 filePanelOpen / reportPanelOpen 决定（内联树 + 元信息面板）。
     // 本票只验证「文件/报告面板接管时 SSE 早退分支」的 stale 观察，所以这里复刻
