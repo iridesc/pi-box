@@ -17,6 +17,7 @@ import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const INDEX_HTML = join(dirname(_srcDir), "web", "index.html");
+const STYLE_CSS = join(dirname(_srcDir), "web", "style.css");
 const source = await loadFrontendSource();
 
 /** 从拼接源码里按 `function <name>(` 切出一个顶层函数的完整源码（花括号配平）。 */
@@ -350,14 +351,14 @@ test("#558：statusSince / model 从快照会话摘要按 id join（展示增强
   assert.equal(noSince[0].model, null);
 });
 
-test("AC-7：状态描述两档 statusDetail 分支；queued/running 沿用既有中文文案", () => {
+test("AC-7：状态描述两档 statusDetail 分支；queued/running 文案见票 #741 统一表", () => {
   assert.equal(activeSessionStatusLabel("waiting-tool", "waiting-subagent"), "等待子会话");
   assert.equal(activeSessionStatusLabel("waiting-tool", null), "等待工具结果");
   assert.equal(activeSessionStatusLabel("waiting-tool", undefined), "等待工具结果");
   assert.equal(activeSessionStatusLabel("running"), "运行中");
-  assert.equal(activeSessionStatusLabel("queued"), "排队中");
+  assert.equal(activeSessionStatusLabel("queued"), "排队中（等待并发）");
   // waiting-subagent 只细分 waiting-tool：其他档不受 statusDetail 影响。
-  assert.equal(activeSessionStatusLabel("queued", "waiting-subagent"), "排队中");
+  assert.equal(activeSessionStatusLabel("queued", "waiting-subagent"), "排队中（等待并发）");
 
   // 判据随树节点走：statusDetail 原样进节点字段，供渲染层出描述。
   const nodes = nodesOf(
@@ -373,7 +374,7 @@ test("票 #649 AC-4：waiting-human →「等待人工」；null / 其它值不�
   assert.equal(activeSessionStatusLabel("waiting-tool", "waiting-subagent"), "等待子会话");
   assert.equal(activeSessionStatusLabel("waiting-tool", null), "等待工具结果");
   // waiting-human 只在 waiting-tool 档细分：其它档不受 statusDetail 影响。
-  assert.equal(activeSessionStatusLabel("queued", "waiting-human"), "排队中");
+  assert.equal(activeSessionStatusLabel("queued", "waiting-human"), "排队中（等待并发）");
   assert.equal(activeSessionStatusLabel("running", "waiting-human"), "运行中");
 
   // 判据随树节点走：statusDetail 原样进节点字段，供渲染层出描述。
@@ -390,6 +391,19 @@ test("AC-8：pending 不出现在判据里（静态可查，无「待启动」�
   }
   // 行为兜底：queued 仍算活跃（唯一排队口径）。
   assert.equal(activeSessionStatusLabel("pending"), "pending", "pending 无专属文案，原样返回");
+});
+
+test("#741 AC-3/AC-6：弹窗状态点与会话行走同一映射函数，CSS 补 stuck/error 红静规则", async () => {
+  const renderSrc = sliceFunction("renderActiveSessionsModal");
+  assert.ok(renderSrc.includes("conversationStatusDotPresentation("),
+    "弹窗画点前应走与会话行同一映射函数 conversationStatusDotPresentation");
+  const css = await readFile(STYLE_CSS, "utf8");
+  // queued 黄静（不再是灰 #6e7681）；stuck / error 红静（修 stuck 裸点 bug）。
+  assert.match(css, /\.active-session-dot-queued\s*\{[^}]*var\(--warn-fg\)/);
+  assert.match(css, /\.active-session-dot-stuck,\s*\.active-session-dot-error\s*\{[^}]*#f85149/);
+  // waiting-tool 与 running 同色绿闪；idle 不再有蓝点规则（骨架只淡化）。
+  assert.match(css, /\.active-session-dot-running,\s*\.active-session-dot-waiting-tool\s*\{[^}]*#3fb950[^}]*animation/);
+  assert.ok(!css.includes(".active-session-dot-idle"), "idle 不应再有状态点规则");
 });
 
 test("AC-9：整窗只剩 modelRuns 也不进树（只消费会话树字段）", () => {

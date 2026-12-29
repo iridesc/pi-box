@@ -11,7 +11,7 @@ import { renderView } from "./views.js";
 import { ensureFileBrowser, fileBrowser, filePanelOpen, renderFilePanels } from "./files.js";
 import { refreshReportCachesIfStale, renderReportsPanels, reportPanelOpen } from "./reports.js";
 import { maybeRefreshConversationDetail, observeConversationDetailStaleness } from "./sse.js";
-import { renderTree } from "./tree.js";
+import { patchTreeStatusDots, renderTree } from "./tree.js";
 
 export let state = null;
 
@@ -136,6 +136,9 @@ export function applySnapshotDiff(prev, diff) {
   if (filesPanel || reportsPanel) {
     if (diff.status) renderStatus();
     if (diff.projects || diff.agents || diff.assistants || diff.reports) renderTree();
+    // 票 #741 AC-5：仅会话状态变化时只 patch 左栏 actor 行状态点，
+    // 不重建整树（避免丢滚动 / 折叠态）。
+    else if (diff.conversations.size > 0) patchTreeStatusDots();
     if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
     renderProxyRoutesStrip(); // 票 #611：顶栏代理路由区随快照同步更新（TTL 门控拉取）
     renderActiveSessionsModal(); // 票 #96/#277：SSE 驱动弹窗实时更新
@@ -151,6 +154,8 @@ export function applySnapshotDiff(prev, diff) {
   }
   if (diff.status) renderStatus();
   if (diff.projects || diff.agents || diff.assistants || diff.reports) renderTree();
+  // 票 #741 AC-5：仅会话状态变化时只 patch 左栏 actor 行状态点，不重建整树。
+  else if (diff.conversations.size > 0) patchTreeStatusDots();
   if (diff.conversations.size > 0 || diff.conversationList || diff.agents) renderActiveAgentStrip();
   renderProxyRoutesStrip(); // 票 #611：顶栏代理路由区随快照同步更新（TTL 门控拉取）
   renderActiveSessionsModal(); // 票 #96/#277：SSE 驱动弹窗实时更新

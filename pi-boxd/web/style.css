@@ -143,13 +143,15 @@ body:not(.mode-files) #panel-view { border-right: none; }
    （唯一入口）。显现规则排除 :disabled，禁用态保持 token 透明度、不被 hover 提亮。 */
 .session-item:hover { background: #161b22; border-color: #30363d; }
 .session-item.selected { background: rgba(31, 111, 235, .16); border-color: #1f6feb; }
-/* 票 #150：会话行三色状态点（绿闪＝在动、蓝静＝待读、红静＝出错；无点＝静默，不渲染元素）。
+/* 票 #150：会话行状态点（票 #741 统一色板：绿闪＝running/waiting-tool、
+   黄静＝queued、红静＝stuck/error、蓝静＝待读；idle/未知无点，不渲染元素）。
    位置在标题行末尾的操作按钮位，常驻可见（不参与 ✎/🗑 的悬停显隐）。 */
 .session-status-dot {
   flex-shrink: 0; align-self: center;
   width: 8px; height: 8px; border-radius: 50%;
 }
 .session-status-dot-running { background: #3fb950; animation: agent-pulse 1s ease-in-out infinite; }
+.session-status-dot-queued { background: var(--warn-fg); }
 .session-status-dot-error { background: #f85149; }
 .session-status-dot-unread { background: #58a6ff; }
 .session-title { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; color: #c9d1d9; font-weight: 600; }
@@ -1895,15 +1897,18 @@ body.mode-reports #file-upload-btn { display: none; }
 /* 活跃会话节点（AC-4）：可点弹气泡。 */
 .active-agent-node-live { cursor: pointer; border-radius: 6px; }
 .active-agent-node-live:hover { background: #1f2937; }
-/* 状态圆点（AC-3）：queued / idle / running / waiting-tool 四档，沿用既有色板。 */
+/* 状态圆点（票 #741 AC-3）：与会话行状态点同一色板 —— 绿闪（running /
+   waiting-tool 合并）、黄静（queued）、红静（stuck / error，修 stuck 原先
+   无 CSS 规则的裸点 bug）；idle 无点（骨架祖先只淡化 + 引导线）。 */
 .active-session-dot {
   width: 8px; height: 8px; border-radius: 50%;
   margin-left: auto; flex-shrink: 0;
 }
-.active-session-dot-idle { background: #58a6ff; }                    /* 蓝 */
-.active-session-dot-running { background: #3fb950; animation: agent-pulse 1s ease-in-out infinite; } /* 绿闪 */
-.active-session-dot-waiting-tool { background: var(--warn-fg); }     /* 黄 */
-.active-session-dot-queued { background: #6e7681; }                  /* 灰（排队=尚未起跑） */
+.active-session-dot-running,
+.active-session-dot-waiting-tool { background: #3fb950; animation: agent-pulse 1s ease-in-out infinite; } /* 绿闪 */
+.active-session-dot-queued { background: var(--warn-fg); }           /* 黄静 */
+.active-session-dot-stuck,
+.active-session-dot-error { background: #f85149; }                   /* 红静 */
 /* 气泡（AC-4 / AC-5）：会话 id + 标题 + 状态描述 + 持续时长 + 模型。 */
 .active-session-bubble {
   position: absolute; top: calc(100% + 2px); left: 8px; z-index: 30;

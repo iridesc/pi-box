@@ -1,7 +1,8 @@
 // 票 #324：快照模块直接调用测试（不经 HTTP）。
 // AC-3：快照对象结构与重构前完全一致 —— fixture 是在拆分前的 harness.mjs 上
 //       直接调用 boxSnapshot 采集的，规范化临时目录后深度相等。
-// AC-4：直接调用快照入口 + aggregateActorStatus 的 rank 规则（running > waiting-tool > pending > idle）。
+// AC-4：直接调用快照入口 + aggregateActorStatus 的 rank 规则
+//       （#741：stuck > running > waiting-tool > queued > error > idle）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
@@ -346,8 +347,8 @@ test("#324 AC-3/AC-4：不经 HTTP 直接调用 boxSnapshot，结构与重构前
   assert.deepStrictEqual(normalize(snap), FIXTURE);
 });
 
-test("#324 AC-4：aggregateActorStatus 的 rank 规则 running > waiting-tool > pending > idle", () => {
-  const ranks = ["running", "waiting-tool", "pending", "idle"];
+test("#741 AC-4：aggregateActorStatus 的 rank 规则 stuck > running > waiting-tool > queued > error > idle", () => {
+  const ranks = ["stuck", "running", "waiting-tool", "queued", "error", "idle"];
   // 任意两档同场：高的一档必须是代表状态，且与输入顺序无关。
   for (let i = 0; i < ranks.length; i++) {
     for (let j = i + 1; j < ranks.length; j++) {
@@ -368,10 +369,17 @@ test("#324 AC-4：aggregateActorStatus 的 rank 规则 running > waiting-tool > 
   assert.deepEqual(same.agents["a/w"], { status: "running", conversationId: "7", conversationIds: ["7", "8"] });
 });
 
-test("#324 AC-4：queued 高于 running（排队档不因拆模块而丢失）", () => {
-  const { assistant } = aggregateActorStatus([
+test("#741 AC-4：pending 已从 rank 表删除；queued 不压过 running", () => {
+  // pending 不再是会话状态：rank 表无此档（?? 0），永远压不过 idle。
+  const withPending = aggregateActorStatus([
+    { id: "1", actorType: "assistant", actorName: "助理", status: "pending" },
+    { id: "2", actorType: "assistant", actorName: "助理", status: "idle" },
+  ]);
+  assert.equal(withPending.assistant.status, "idle", "pending 不应再压过 idle");
+  // queued 低于 running / waiting-tool（#741：queued 不抢「最活跃」代表权）。
+  const running = aggregateActorStatus([
     { id: "1", actorType: "assistant", actorName: "助理", status: "running" },
     { id: "2", actorType: "assistant", actorName: "助理", status: "queued" },
   ]);
-  assert.equal(assistant.status, "queued");
+  assert.equal(running.assistant.status, "running");
 });

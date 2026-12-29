@@ -31,17 +31,23 @@ function isHumanFacingConversation(conversation) {
   return conversation?.humanIntervened === true;
 }
 
-/** 状态 → 会话行状态点形态映射（票 #150 AC-2/AC-3，纯函数）。
- *  返回 { kind, label }：kind ∈ "running"（绿闪）/ "error"（红静）/ "unread"（蓝静）；
- *  返回 null 表示不渲染状态点元素（空闲且无待读、未知状态、排队等额度）。 */
+/** 状态 → 会话行状态点形态映射（票 #150 AC-2/AC-3，纯函数；票 #741 统一色板）。
+ *  返回 { kind, label }：kind ∈ "running"（绿闪）/ "queued"（黄静）/
+ *  "error"（红静）/ "unread"（蓝静）；返回 null 表示不渲染状态点元素
+ *  （idle / 未知 / 降级）。waiting-tool 与 running 同色合并（绿闪）。 */
 export function conversationStatusDotPresentation(conversation, { unread = false } = {}) {
   const status = conversation?.status ?? "idle";
   if (status === "running" || status === "waiting-tool") {
     return { kind: "running", label: "运行中" };
   }
+  // 票 #741 AC-2：排队中等并发额度 → 黄静点。
+  if (status === "queued") {
+    return { kind: "queued", label: "排队中（等待并发）" };
+  }
   // 票 #381 AC-3：watchdog 判定工具卡死的会话用错误色点，与「模型慢」区分开。
+  // 票 #741：label 与活跃会话弹窗的 activeSessionStatusLabel 统一为「工具卡死」。
   if (status === "stuck") {
-    return { kind: "error", label: "工具卡死（超时异常，已自动处置）" };
+    return { kind: "error", label: "工具卡死" };
   }
   if (status === "error") {
     return { kind: "error", label: "上次运行出错" };
