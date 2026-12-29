@@ -222,6 +222,7 @@ const helpTipSrc = await readFile(join(WEB_DIR, "js", "help-tip.js"), "utf8");
 const schedulesSrc = await readFile(join(WEB_DIR, "js", "schedules.js"), "utf8");
 const projectFormSrc = await readFile(join(WEB_DIR, "js", "project-form.js"), "utf8");
 const contextUsageSrc = await readFile(join(WEB_DIR, "js", "context-usage.js"), "utf8");
+const viewsSrc = await readFile(join(WEB_DIR, "js", "views.js"), "utf8");
 
 test("#568 AC-1：图标不再是 ❓ emoji，样式小号低对比度、hover 才变亮", async () => {
   // 源码里不再出现 ❓（注释也不留，避免回潮）。
@@ -253,17 +254,14 @@ test("#568 AC-3/AC-5：app.js 说明性长句改挂 helpTip，原文本不再平
   assert.match(projectFormSrc, /headerTitle\.appendChild\(helpTip\("任务分三类：/);
   assert.doesNotMatch(projectFormSrc, /muted schedule-intro/);
   assert.doesNotMatch(styleSrc, /schedule-intro/);
-  // ⑥ 超长 token 说明：先入帮助提示（#568），票 #722 移入上下文详情弹窗内 muted 说明行。
-  const detailModalFn = contextUsageSrc.slice(contextUsageSrc.indexOf("function openContextDetailModal"));
-  const contextBarFn = contextUsageSrc.slice(
-    contextUsageSrc.indexOf("export function renderContextBar"),
-    contextUsageSrc.indexOf("function openContextDetailModal"),
-  );
+  // ⑥ 超长 token 说明：先入帮助提示（#568），票 #722 移入弹窗内 muted 说明行，
+  //    票 #725 弹窗合并为会话信息弹窗（views.js），说明行随之住在 openConversationInfoModal 里。
+  const infoModalFn = viewsSrc.slice(viewsSrc.indexOf("function openConversationInfoModal"));
   assert.match(
-    detailModalFn,
+    infoModalFn,
     /el\(\s*"p",\s*"muted context-detail-note",\s*"token 取模型最近一次请求上报的实测值；图片按 base64 体积单列（token 估算看不见字节）"/,
   );
-  assert.doesNotMatch(contextBarFn, /token 取模型/);
+  assert.doesNotMatch(contextUsageSrc, /token 取模型/);
   assert.doesNotMatch(contextUsageSrc, /text\.title = "token 取模型/);
 });
 

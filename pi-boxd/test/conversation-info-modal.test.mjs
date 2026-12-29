@@ -1,8 +1,10 @@
-// 票 #710（AC-2/AC-4/AC-7）：会话信息弹窗 与 上下文详情弹窗。
+// 票 #710 引入会话信息弹窗与上下文详情弹窗；票 #725（AC-1）把两者合并为
+// 唯一的会话信息弹窗 openConversationInfoModal：信息块（名称/ID/项目/创建方式）
+// + 上下文块（上限/当前/占比/图片/消息条数）+ ✎ 重命名入口（AC-3）。
 //
 // 沿用既有 seam（同 prompt-modal.test.mjs）：从拼接前端源码按函数名
-// 切出真实实现，配最小 DOM 垫片与可注入的假剪贴板；弹窗防重入注入
-// modal-guard.js 的真实 claim/release 实现。
+// 切出真实实现，配最小 DOM 垫片与可注入的假剪贴板/缓存/重命名；弹窗防重入
+// 注入 modal-guard.js 的真实 claim/release 实现。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
@@ -18,7 +20,7 @@ function sliceConst(name) {
   return match[0].replace(/^export /, "");
 }
 
-// ── 最小 DOM 垫片（只覆盖两个弹窗实现用到的部分） ──────────────────────
+// ── 最小 DOM 垫片（只覆盖弹窗实现用到的部分） ────────────────────────────
 function createFakeDom() {
   class FakeNode {
     constructor(kind, tag) {
@@ -102,109 +104,7 @@ function createFakeDom() {
   return { document };
 }
 
-// ── 会话信息弹窗（AC-2/AC-7） ─────────────────────────────────────────────
-
-function makeConvInfoRuntime() {
-  const { document } = createFakeDom();
-  const clipboardWrites = [];
-  const navigator = { clipboard: { writeText: async (text) => { clipboardWrites.push(String(text)); } } };
-  const api = new Function("document", "navigator", "claimModal", "releaseModal", `
-    ${sliceFunction(source, "el")}
-    ${sliceFunction(source, "sessionSourceLabel")}
-    ${sliceFunction(source, "openConversationInfoModal")}
-    return { openConversationInfoModal };
-  `)(document, navigator, claimModal, releaseModal);
-  return { ...api, document, clipboardWrites };
-}
-
-test("#710 AC-2：会话信息弹窗展示会话 ID（可复制）/ 所属项目 / 创建方式", async () => {
-  const rt = makeConvInfoRuntime();
-  rt.openConversationInfoModal({ id: 1205250, project: "pi-box-dev", source: "manual" });
-  const overlay = rt.document.body.childNodes[0];
-  assert.ok(overlay, "弹窗遮罩应挂到 body");
-  const text = overlay.textContent;
-  assert.ok(text.includes("会话 ID"), "应展示会话 ID 行");
-  assert.ok(text.includes("#1205250"), "应展示会话 ID 值");
-  assert.ok(text.includes("所属项目") && text.includes("pi-box-dev"), "应展示所属项目行");
-  assert.ok(text.includes("创建方式") && text.includes("手动创建"), "创建方式应走 sessionSourceLabel 词表");
-
-  // 点击会话 ID → 写剪贴板并给「已复制 ✓」反馈。
-  const idBtn = overlay.findByClass("conv-info-id");
-  assert.ok(idBtn, "会话 ID 值应可点击复制");
-  await idBtn.onclick();
-  assert.deepEqual(rt.clipboardWrites, ["1205250"]);
-  assert.equal(overlay.findByClass("conv-info-copy-status").textContent, "已复制 ✓");
-
-  overlay.findByClass("btn-primary").onclick();
-  assert.equal(overlay.parentNode, null, "收尾：关闭弹窗");
-});
-
-test("#710 AC-7：创建方式复用 sessionSourceLabel —— subagent 为「由上级 <路径>（会话 #N）派发」", () => {
-  const rt = makeConvInfoRuntime();
-  rt.openConversationInfoModal({
-    id: 3, project: "p", source: "subagent", parentConversationId: 9, parentAgentPath: "/agents/x",
-  });
-  const overlay = rt.document.body.childNodes[0];
-  assert.ok(overlay.textContent.includes("由上级 /agents/x（会话 #9）派发"), "subagent 文案原样保留");
-  overlay.findByClass("btn-primary").onclick();
-});
-
-test("#710 AC-2：弹窗关闭方式对齐 prompt-modal —— 关闭按钮 / 点遮罩 / Esc，且摘掉监听", () => {
-  {
-    // 关闭按钮
-    const rt = makeConvInfoRuntime();
-    rt.openConversationInfoModal({ id: 101, project: "p", source: "manual" });
-    const overlay = rt.document.body.childNodes[0];
-    overlay.findByClass("btn-primary").onclick();
-    assert.equal(overlay.parentNode, null, "关闭按钮应移除弹窗");
-    assert.equal(rt.document.docListenerCount("keydown"), 0, "关闭后应摘掉 Esc 监听");
-  }
-  {
-    // 点遮罩
-    const rt = makeConvInfoRuntime();
-    rt.openConversationInfoModal({ id: 102, project: "p", source: "manual" });
-    const overlay = rt.document.body.childNodes[0];
-    overlay.onclick({ target: overlay });
-    assert.equal(overlay.parentNode, null, "点遮罩应关闭弹窗");
-  }
-  {
-    // Esc
-    const rt = makeConvInfoRuntime();
-    rt.openConversationInfoModal({ id: 103, project: "p", source: "manual" });
-    const overlay = rt.document.body.childNodes[0];
-    rt.document.dispatchDoc("keydown", { key: "Escape" });
-    assert.equal(overlay.parentNode, null, "Esc 应关闭弹窗");
-  }
-});
-
-test("#710 AC-2：claimModal 防重入 —— 弹窗打开期间重复点击只挂一个遮罩，关闭后可再开", () => {
-  const rt = makeConvInfoRuntime();
-  const conv = { id: 104, project: "p", source: "manual" };
-  rt.openConversationInfoModal(conv);
-  rt.openConversationInfoModal(conv);
-  assert.equal(rt.document.body.childNodes.length, 1, "重复打开应被 claimModal 忽略");
-  rt.document.body.childNodes[0].findByClass("btn-primary").onclick();
-  rt.openConversationInfoModal(conv);
-  assert.equal(rt.document.body.childNodes.length, 1, "关闭后可再次打开");
-  rt.document.body.childNodes[0].findByClass("btn-primary").onclick();
-});
-
-// ── 上下文详情弹窗（AC-4） ────────────────────────────────────────────────
-
-function makeContextDetailRuntime() {
-  const { document } = createFakeDom();
-  // 不注入 fetch：实现若发请求会直接 ReferenceError，证明「不新拉接口」。
-  const api = new Function("document", "claimModal", "releaseModal", `
-    ${sliceFunction(source, "el")}
-    ${sliceConst("CONTEXT_LEGACY_WARN_RATIO")}
-    ${sliceConst("CONTEXT_LEGACY_DANGER_RATIO")}
-    ${sliceFunction(source, "formatTokens")}
-    ${sliceFunction(source, "contextUsageState")}
-    ${sliceFunction(source, "openContextDetailModal")}
-    return { openContextDetailModal };
-  `)(document, claimModal, releaseModal);
-  return { ...api, document };
-}
+// ── 合并后的会话信息弹窗（票 #725 AC-1/AC-2/AC-3） ───────────────────────
 
 const SUMMARY = {
   conversationId: "1",
@@ -217,24 +117,148 @@ const SUMMARY = {
   compaction: null,
 };
 
-test("#710 AC-4：上下文详情弹窗展示上限/当前大小/占比/图片数量/消息条数", () => {
-  const rt = makeContextDetailRuntime();
-  rt.openContextDetailModal(SUMMARY);
+/** 搭弹窗运行时：缓存/拉取/重命名/快照查找全部可注入。
+ *  - summaries：初始 contextSummaryCache 内容（key 为会话 id 字符串）；
+ *  - loadImpl：loadContextSummary 注入实现（默认解析为 null=失败，不触发重绘）；
+ *  - snapshot：模拟 refresh() 刷新后的快照（findConversationById 查这里）。 */
+function makeRuntime({ summaries = new Map(), loadImpl, snapshot = new Map(), renameImpl } = {}) {
+  const { document } = createFakeDom();
+  const clipboardWrites = [];
+  const navigator = { clipboard: { writeText: async (text) => { clipboardWrites.push(String(text)); } } };
+  const cache = new Map(summaries);
+  const loadCalls = [];
+  const renameCalls = [];
+  const defaultRename = async (conv) => { renameCalls.push(conv.id); };
+  const api = new Function(
+    "document", "navigator", "claimModal", "releaseModal",
+    "getContextSummary", "loadContextSummary", "renameConversation", "findConversationById",
+    `
+    ${sliceFunction(source, "el")}
+    ${sliceFunction(source, "sessionSourceLabel")}
+    ${sliceConst("CONTEXT_LEGACY_WARN_RATIO")}
+    ${sliceConst("CONTEXT_LEGACY_DANGER_RATIO")}
+    ${sliceFunction(source, "formatTokens")}
+    ${sliceFunction(source, "contextUsageState")}
+    ${sliceFunction(source, "contextDetailRows")}
+    ${sliceFunction(source, "openConversationInfoModal")}
+    const conversationDisplayTitle = (conv) => conv.title ?? ("会话 #" + conv.id);
+    return { openConversationInfoModal };
+    `,
+  )(
+    document, navigator, claimModal, releaseModal,
+    (id) => cache.get(String(id)),
+    loadImpl ?? ((id) => { loadCalls.push(String(id)); return Promise.resolve(null); }),
+    renameImpl ?? defaultRename,
+    (id) => snapshot.get(String(id)) ?? null,
+  );
+  return { ...api, document, clipboardWrites, cache, loadCalls, renameCalls };
+}
+
+test("#725 AC-1：单弹窗同时含会话信息块与上下文块（缓存命中直接用）", async () => {
+  const rt = makeRuntime({ summaries: new Map([["1205250", SUMMARY]]) });
+  rt.openConversationInfoModal({ id: 1205250, project: "pi-box-dev", source: "manual", title: "会话一" });
   const overlay = rt.document.body.childNodes[0];
+  assert.ok(overlay, "弹窗遮罩应挂到 body");
+  assert.equal(rt.document.body.childNodes.length, 1, "只挂一个弹窗");
   const text = overlay.textContent;
+  // 信息块（AC-1）：名称 / 会话 ID / 所属项目 / 创建方式。
+  assert.ok(text.includes("会话信息 · #1205250"), "弹窗标题为 会话信息 · #<id>");
+  assert.ok(text.includes("会话名称") && text.includes("会话一"), "应展示会话名称行");
+  assert.ok(text.includes("会话 ID") && text.includes("#1205250"), "应展示会话 ID 行");
+  assert.ok(text.includes("所属项目") && text.includes("pi-box-dev"), "应展示所属项目行");
+  assert.ok(text.includes("创建方式") && text.includes("手动创建"), "创建方式应走 sessionSourceLabel 词表");
+  // 上下文块（AC-1，口径同 contextUsageState：measured 优先）。
   assert.ok(text.includes("上下文最大大小") && text.includes("1M"), "应展示上下文最大大小");
   assert.ok(text.includes("当前大小") && text.includes("57k"), "应展示已用 token（measured 口径）");
   assert.ok(text.includes("上下文占比") && text.includes("5.7%"), "应展示上下文占比");
   assert.ok(text.includes("图片数量") && text.includes("3"), "应展示图片数量");
   assert.ok(text.includes("消息条数") && text.includes("165"), "应展示消息条数");
+  // 票 #722 的 token 口径说明随合并保留在弹窗内。
+  assert.ok(text.includes("token 取模型最近一次请求上报的实测值"), "应保留 #722 token 口径说明");
+  // 缓存命中：不触发拉取。
+  assert.deepEqual(rt.loadCalls, [], "缓存命中不应触发 loadContextSummary");
+
+  // 点击会话 ID → 写剪贴板并给「已复制 ✓」反馈。
+  const idBtn = overlay.findByClass("conv-info-id");
+  assert.ok(idBtn, "会话 ID 值应可点击复制");
+  await idBtn.onclick();
+  assert.deepEqual(rt.clipboardWrites, ["1205250"]);
+  assert.equal(overlay.findByClass("conv-info-copy-status").textContent, "已复制 ✓");
+
   overlay.findByClass("btn-primary").onclick();
   assert.equal(overlay.parentNode, null, "收尾：关闭弹窗");
 });
 
-test("#710 AC-4：上下文详情弹窗关闭方式对齐 —— 关闭按钮 / 点遮罩 / Esc", () => {
+test("#725 AC-2：未缓存时显示加载态并触发 loadContextSummary，到达后重绘", async () => {
+  let resolveLoad;
+  const rt = makeRuntime({
+    loadImpl: (id) => new Promise((resolve) => {
+      rt.loadCalls.push(String(id));
+      resolveLoad = () => resolve(SUMMARY);
+    }),
+  });
+  rt.openConversationInfoModal({ id: 1205250, project: "p", source: "manual", title: "会话一" });
+  const overlay = rt.document.body.childNodes[0];
+  assert.ok(overlay.textContent.includes("正在计算…"), "未缓存应先显示加载态");
+  assert.deepEqual(rt.loadCalls, ["1205250"], "应触发一次 loadContextSummary");
+  // 模拟到达（真实实现先写缓存再 resolve）：重绘出上下文块。
+  rt.cache.set("1205250", SUMMARY);
+  resolveLoad();
+  await new Promise((r) => setTimeout(r, 0));
+  const text = overlay.textContent;
+  assert.ok(!text.includes("正在计算…"), "到达后加载态应消失");
+  assert.ok(text.includes("上下文最大大小") && text.includes("5.7%"), "到达后应重绘出上下文块");
+  overlay.findByClass("btn-primary").onclick();
+});
+
+test("#725 AC-2：拉取失败保持加载态，不循环重试", async () => {
+  const rt = makeRuntime(); // loadImpl 默认 resolve(null)（失败）
+  rt.openConversationInfoModal({ id: 1, project: "p", source: "manual", title: "会话一" });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(rt.loadCalls, ["1"], "失败后不应再触发第二次拉取");
+  assert.ok(rt.document.body.childNodes[0].textContent.includes("正在计算…"), "失败时保持加载文案");
+  rt.document.body.childNodes[0].findByClass("btn-primary").onclick();
+});
+
+test("#725 AC-3：重命名入口在弹窗内，成功后从快照重取并重绘新名字", async () => {
+  const conv = { id: 7, project: "p", source: "manual", title: "旧名字" };
+  const snapshot = new Map(); // 初始无快照条目 → 首绘用传入的 conv
+  const rt = makeRuntime({
+    snapshot,
+    // 模拟真实 renameConversation：成功后 refresh() 已把新名字写进快照。
+    renameImpl: async (c) => {
+      rt.renameCalls.push(c.id);
+      snapshot.set("7", { id: 7, project: "p", source: "manual", title: "新名字" });
+    },
+  });
+  rt.openConversationInfoModal(conv);
+  const overlay = rt.document.body.childNodes[0];
+  assert.ok(overlay.textContent.includes("旧名字"), "打开时展示原名字");
+  const renameBtn = overlay.findByClass("conv-info-rename");
+  assert.ok(renameBtn, "弹窗内应有重命名按钮");
+  await renameBtn.onclick();
+  assert.deepEqual(rt.renameCalls, [7], "应走既有 renameConversation");
+  const text = overlay.textContent;
+  assert.ok(text.includes("新名字"), "重命名后弹窗内容应反映新名字（按 refresh() 后的快照）");
+  assert.ok(!text.includes("旧名字"), "旧名字不应残留");
+  overlay.findByClass("btn-primary").onclick();
+});
+
+test("#725 AC-7（沿 #710）：创建方式复用 sessionSourceLabel —— subagent 文案原样", () => {
+  const rt = makeRuntime();
+  rt.openConversationInfoModal({
+    id: 3, project: "p", source: "subagent", parentConversationId: 9, parentAgentPath: "/agents/x", title: "s",
+  });
+  const overlay = rt.document.body.childNodes[0];
+  assert.ok(overlay.textContent.includes("由上级 /agents/x（会话 #9）派发"), "subagent 文案原样保留");
+  overlay.findByClass("btn-primary").onclick();
+});
+
+test("#725 AC-4：关闭方式对齐 —— 关闭按钮 / 点遮罩 / Esc，且摘掉监听", () => {
   {
-    const rt = makeContextDetailRuntime();
-    rt.openContextDetailModal(SUMMARY);
+    // 关闭按钮
+    const rt = makeRuntime();
+    rt.openConversationInfoModal({ id: 101, project: "p", source: "manual", title: "t" });
     const overlay = rt.document.body.childNodes[0];
     assert.equal(rt.document.docListenerCount("keydown"), 1, "打开后应挂 Esc 监听");
     overlay.findByClass("btn-primary").onclick();
@@ -242,19 +266,43 @@ test("#710 AC-4：上下文详情弹窗关闭方式对齐 —— 关闭按钮 / 
     assert.equal(rt.document.docListenerCount("keydown"), 0, "关闭后应摘掉 Esc 监听");
   }
   {
-    const rt = makeContextDetailRuntime();
-    rt.openContextDetailModal(SUMMARY);
+    // 点遮罩
+    const rt = makeRuntime();
+    rt.openConversationInfoModal({ id: 102, project: "p", source: "manual", title: "t" });
     const overlay = rt.document.body.childNodes[0];
     overlay.onclick({ target: overlay });
     assert.equal(overlay.parentNode, null, "点遮罩应关闭弹窗");
   }
   {
-    const rt = makeContextDetailRuntime();
-    rt.openContextDetailModal(SUMMARY);
+    // Esc
+    const rt = makeRuntime();
+    rt.openConversationInfoModal({ id: 103, project: "p", source: "manual", title: "t" });
     const overlay = rt.document.body.childNodes[0];
     rt.document.dispatchDoc("keydown", { key: "Escape" });
     assert.equal(overlay.parentNode, null, "Esc 应关闭弹窗");
   }
-  // claim/release 幂等：关闭后 releaseModal 可重复调用不报错。
-  releaseModal("context-detail-modal");
+  // claim/release 幂等：关闭后可再次 claim 同一 key（原两个弹窗 key 已合为一个）。
+  assert.ok(claimModal("conv-info:103"), "关闭后同 key 可重新 claim");
+  releaseModal("conv-info:103");
+});
+
+test("#725 AC-4：claimModal 防重入 —— 打开期间重复点击只挂一个遮罩，关闭后可再开", () => {
+  const rt = makeRuntime();
+  const conv = { id: 104, project: "p", source: "manual", title: "t" };
+  rt.openConversationInfoModal(conv);
+  rt.openConversationInfoModal(conv);
+  assert.equal(rt.document.body.childNodes.length, 1, "重复打开应被 claimModal 忽略");
+  rt.document.body.childNodes[0].findByClass("btn-primary").onclick();
+  rt.openConversationInfoModal(conv);
+  assert.equal(rt.document.body.childNodes.length, 1, "关闭后可再次打开");
+  rt.document.body.childNodes[0].findByClass("btn-primary").onclick();
+});
+
+test("#725 AC-1：合并后不再有第二个上下文详情弹窗", () => {
+  assert.ok(
+    source.includes("function openConversationInfoModal("),
+    "唯一弹窗 openConversationInfoModal 应存在",
+  );
+  assert.ok(!source.includes("openContextDetailModal"), "openContextDetailModal 应已删除");
+  assert.ok(!source.includes("上下文详情"), "不应再有「上下文详情」弹窗文案");
 });

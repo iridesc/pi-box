@@ -307,19 +307,18 @@ test("#710 AC-3/AC-4/AC-5：占用条不再平铺已用/图片/消息条数；�
   assert.match(bar, /"压缩中…"/, "运行态压缩中仍平铺");
   assert.match(bar, /上次压缩失败/, "压缩失败原因仍平铺");
   assert.match(bar, /"上下文：正在计算…"/, "summary 未到的加载文案保留");
-  assert.match(bar, /text\.onclick = \(\) => openContextDetailModal\(summary\);/, "点占比文本打开详情弹窗（复用同一份 summary）");
+  assert.match(bar, /text\.onclick = \(\) => openConversationInfoModal\(conv\);/, "点占比文本打开同一个会话信息弹窗（#725 AC-2）");
   assert.match(bar, /busy \? "压缩中…" : nearLimit \? "压缩（建议）" : "压缩"/, "按钮文案缩短为「压缩」");
   assert.doesNotMatch(bar, /压缩上下文/, "不再出现旧文案「压缩上下文」");
 });
 
-test("#710 AC-4：上下文详情弹窗实现不发请求（数据复用同一份 summary）", () => {
-  // openContextDetailModal 位于 pollContextUntilIdle 之后、loadContextSummary 之前；函数体内不得出现 fetch。
-  const modal = source.slice(
-    source.indexOf("function openContextDetailModal("),
-    source.indexOf("export async function loadContextSummary("),
-  );
-  assert.ok(modal.length > 0, "应能找到 openContextDetailModal");
-  assert.doesNotMatch(modal, /fetch\(/, "详情弹窗不新拉接口");
+test("#725 AC-1/AC-2：弹窗合并 —— 不再有 openContextDetailModal，上下文块由 contextDetailRows 提供", () => {
+  assert.ok(!source.includes("openContextDetailModal"), "独立上下文详情弹窗应已删除");
+  // 合并后的弹窗在 views.js：claim/release 同一把 key；上下文块数据走 contextDetailRows（缓存命中不新拉）。
+  const modal = source.slice(source.indexOf("function openConversationInfoModal("));
+  assert.ok(modal.length > 0, "应能找到 openConversationInfoModal");
   assert.match(modal, /claimModal\(key\)/);
   assert.match(modal, /releaseModal\(key\)/);
+  assert.match(modal, /getContextSummary\(convNow\.id\)/, "上下文数据先读缓存");
+  assert.match(modal, /contextDetailRows\(summary\)/, "上下文块由 contextDetailRows 渲染");
 });

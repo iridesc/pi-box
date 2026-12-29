@@ -253,9 +253,10 @@ test("AC-1：createSessionItemNode 的条目里有 🗑（紧挨 ✎），详情
   assert.deepEqual(buttons.map((b) => b.textContent), ["✎", "🗑"]);
   assert.equal(entry.deleteBtn, buttons[1], "entry 应挂 deleteBtn 供 patch 更新置灰态");
 
-  // AC-1：会话详情头部（renderConversation）不加删除按钮：头部只保留既有 view-rename。
+  // AC-1：会话详情头部（renderConversation）不加删除按钮；
+  // 票 #725（AC-3）：✎ 重命名也已移入会话信息弹窗，头部既无重命名也无删除入口。
   const head = sliceFunction("renderConversation");
-  assert.match(head, /view-rename/, "详情头部应保留既有 ✎");
+  assert.doesNotMatch(head, /view-rename|renameConversation/, "详情头部不再有重命名入口（#725）");
   assert.doesNotMatch(head, /session-delete|deleteConversation/, "详情头部不得新增删除入口");
   // 全文只有创建处一处 🗑 按钮（el("button", "session-delete", ...)），避免误加到详情头部。
   assert.equal(
