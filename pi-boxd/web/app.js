@@ -49,11 +49,17 @@ export function setSelected(next) {
  * 状态机基线并清掉 stale（AC-4：选中 stale 会话必拉并清除；重复点同一条
  * 会话时，在途请求由 conversationDetailRequests 合并去重，不堆积）。
  * 这次拉取只由「用户选中」动作触发，不给空闲会话引入后台轮询（AC-5）。
+ * 票 #709 AC-3：选中会话必然把左栏该项目展开到 Agent 层——展开动作收敛在
+ * 本入口统一强制，所有选中路径（条目点击/通知/弹窗/历史跳转/刷新恢复）
+ * 不再各自散写。
  */
 export function selectConversation(project, conversation) {
   // 会话对象以最新快照/历史缓存为准：通知里捕获的 conv 可能已经陈旧。
   const conv = findConversationById(conversation.id) ?? conversation;
-  selected = { type: "conversation", project: conv.project ?? project, id: String(conv.id) };
+  const targetProject = conv.project ?? project;
+  expandedProjects.add(targetProject);
+  saveExpandedProjects();
+  selected = { type: "conversation", project: targetProject, id: String(conv.id) };
   setMobilePanel("view");
   render();
   refreshConversationDetail(conv, Date.now());
@@ -216,7 +222,6 @@ export function renderSessions() {
   void ensureConversationTree().then((refreshed) => { if (refreshed) renderSessions(); });
   const body = document.getElementById("session-list");
   const actor = actorFromSelection();
-  const nestedActor = isNestedActor(actor);
   syncNewConversationButton();
   if (!actor) {
     // 票 #264：未选中 actor → 身份条隐藏（不删节点）；列表仍显示空提示。
@@ -227,19 +232,14 @@ export function renderSessions() {
     sessionBucketNodes.clear();
     return;
   }
-  // 票 #264：身份条在 panel-head 里，只 patch 内容/显隐，不重建栏头。
+  // 票 #709：身份条仅移动端可见（CSS 默认隐藏，≤760px 显示），内容只 patch
+  // 极简一行（图标 + 角色名）；桌面端身份由左栏展开高亮承载，不在此呈现。
   const contextBar = document.getElementById("session-context");
   if (contextBar) {
     contextBar.hidden = false;
     contextBar.replaceChildren(
       el("strong", "", `${actorIcon(actor.project, actor.actorType, actor.actorName)} ${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : actor.actorName}`),
-      el("span", "", actor.project),
     );
-    // #568：说明性长句收进帮助提示，平铺只留身份标注。
-    if (nestedActor) {
-      contextBar.appendChild(el("span", "muted", "嵌套 Agent"));
-      contextBar.appendChild(helpTip("派发时只能由直属上级派发；也可在这里手动新建独立会话"));
-    }
   }
   const conversations = actorConversationList(actor);
   // 票 #385 AC-3：消费 convCoverage——快照标记为不完整子集（included < total）

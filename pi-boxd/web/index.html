@@ -188,9 +188,9 @@
 
     <section id="panel-sessions">
       <div class="panel-head">
-        <div class="panel-head-main">
+        <div>
           <h2 id="sessions-title">会话</h2>
-          <!-- 票 #264：actor 身份条固定在栏头（不随会话列表滚动）；内容由 renderSessions patch。 -->
+          <!-- 票 #709：身份条仅移动端可见（CSS 默认隐藏）；内容由 renderSessions patch 成图标+角色名。 -->
           <div id="session-context" class="session-context" hidden></div>
         </div>
         <div class="panel-head-actions">

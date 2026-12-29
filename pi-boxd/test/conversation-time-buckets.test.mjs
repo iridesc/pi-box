@@ -537,7 +537,7 @@ test("AC-7：默认区直接铺在列表里（无标题容器），抽屉紧随�
   });
   rt.renderSessions();
   const kids = rt.body.children;
-  // 默认区没有专属标题容器：行直接铺在列表里（角色条 session-context 是既有的列表头，非默认区标题）。
+  // 默认区没有专属标题容器：行直接铺在列表里。
   const rowIdx = kids.findIndex((c) => String(c.className).split(/\s+/).includes("session-item"));
   const drawerIdx = kids.findIndex((c) => c.tagName === "DETAILS");
   assert.ok(rowIdx >= 0, "默认区行直接铺在列表里");

@@ -171,6 +171,8 @@ function makeRuntime({ server }) {
   const runtime = new Function(
     "document", "fetch", "state", "convHistoryCache", "expandedProjects", "selected",
     "render", "renderView", "loadContextSummary", "closeActiveSessionsModal", "setMobilePanel",
+    // 票 #709 AC-3：selectConversation 统一强制展开后需持久化，这里给不写盘的桩。
+    "saveExpandedProjects",
     `
     const DETAIL_PROTOCOL_VERSION = 2;
     // 票 #384：新建会话乐观占位（findConversationById 兜底查它）。
@@ -197,6 +199,7 @@ function makeRuntime({ server }) {
     async (key) => { calls.contextSummary.push(String(key)); },
     () => { calls.closeActiveSessionsModal += 1; },
     (panel) => { calls.setMobilePanel.push(panel); },
+    () => {},
   );
   return { ...runtime, stateBox, expandedProjects, calls, document };
 }
@@ -356,12 +359,12 @@ test("AC-2：没有缓存的会话被选中时取尾部一批首载（同样不�
 // ── AC-3：三个「点开会话」入口行为一致，都走同一入口触发同一次刷新 ──────
 
 test("AC-3：会话条目点击 / 弹窗跳转 / 通知点击都经统一入口，行为一致", async () => {
+  // 票 #709 AC-3：选中必然展开项目——三条入口一律 expands=true（展开收敛在 selectConversation）。
   for (const [name, [trigger, expands]] of Object.entries({
-    // 条目已经在展开的项目列表里，点击不需要再展开；弹窗/通知跳转才需要。
     "会话条目点击": [(rt) => {
       const item = rt.createSessionItemNode({ id: 7, project: "proj-a", status: "idle" });
       item.node.onclick();
-    }, false],
+    }, true],
     "活跃会话弹窗跳转": [(rt) => {
       rt.stateBox.conversations = [{ id: 7, project: "proj-a", status: "idle" }];
       rt.jumpToActiveSessionRow("7", "proj-a");
