@@ -1,15 +1,16 @@
-// 左栏 actor 行状态圆点改造（票 #329）前端单测：
+// 左栏 actor 行状态圆点改造（票 #329；票 #742 改多点并列）前端单测：
 //
 // 沿用既有前端单测 seam —— 从拼接后的前端源码里按函数名切出真实实现（逐字），
 // 不打桩逻辑；再对 style.css / tree.js 源做静态断言。
 //
 // 覆盖：
-// - AC-1/AC-2/AC-3：actorStatusDotPresentation 的状态 → 圆点形态映射各分支；
-// - AC-1：圆点元素带 title / role="img" + aria-label（actorStatusDotNode 接线）；
+// - AC-1/AC-2/AC-3/AC-6（票 #742）：actorStatusDotPresentation 集合版映射：
+//   状态集合 → 0–4 个 { kind, label }，顺序固定红→绿→黄→蓝，同色去重；
+// - AC-4/AC-5：圆点容器 .tree-actor-dots + 每点 title / role="img" + aria-label；
 // - AC-3：⚙ 不再挂 tree-settings-busy/unread，相关样式与动画已删；
 // - AC-4：.tree-settings 默认隐藏、仅行悬停 / 选中显现的样式存在；
 // - AC-5：agent 行不再渲染 scope 文字标签，warn / drawer 的 tree-tag 保持原样；
-// - AC-6：状态点与 ⚙ 都在行尾区（圆点 auto 推到行尾、⚙ 跟随圆点时取消推动）。
+// - AC-4/AC-9：点组容器承载 margin-left:auto、不缩（⚙ 跟随容器时取消推动）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -43,69 +44,101 @@ const { actorStatusDotPresentation } = runtime;
 
 const unread = new Set(["42", "77"]);
 
-// ── AC-1/AC-2/AC-3：状态 → 圆点形态映射 ───────────────────────────
+// ── 集合版映射：状态集合 → 0–4 个点，顺序固定红→绿→黄→蓝（AC-2） ──
 
-test("AC-1：无状态（未启动 / 无条目）→ 不渲染圆点元素", () => {
-  assert.equal(actorStatusDotPresentation(null, unread), null);
-  assert.equal(actorStatusDotPresentation(undefined, unread), null);
+test("AC-1：无状态（未启动 / 无条目 / 空集合）→ 空数组（不渲染容器）", () => {
+  assert.deepEqual(actorStatusDotPresentation(null, unread), []);
+  assert.deepEqual(actorStatusDotPresentation(undefined, unread), []);
+  assert.deepEqual(actorStatusDotPresentation({ statuses: [], conversationIds: [] }, unread), []);
 });
 
-test("AC-1：在动（running/waiting-tool）→ 绿闪（kind=running）", () => {
+test("AC-1：在动（running/waiting-tool）→ 只 1 个绿闪点（kind=running）", () => {
   for (const status of ["running", "waiting-tool"]) {
-    const p = actorStatusDotPresentation({ status, conversationIds: ["42"] }, unread);
-    assert.deepEqual(p, { kind: "running", label: "运行中" }, `status=${status}`);
+    const dots = actorStatusDotPresentation({ statuses: [status], conversationIds: ["9"] }, unread);
+    assert.deepEqual(dots, [{ kind: "running", label: "运行中" }], `status=${status}`);
   }
 });
 
-test("AC-1：出错（error）→ 红静（kind=error）", () => {
-  const p = actorStatusDotPresentation({ status: "error", conversationIds: ["42"] }, unread);
-  assert.deepEqual(p, { kind: "error", label: "上次运行出错" });
+test("AC-3：同色去重——running + waiting-tool 并存仍只 1 个绿点", () => {
+  const dots = actorStatusDotPresentation(
+    { statuses: ["running", "waiting-tool"], conversationIds: ["9", "43"] }, unread);
+  assert.deepEqual(dots, [{ kind: "running", label: "运行中" }]);
 });
 
-test("AC-1：有未读（unreadConversations 命中）→ 蓝静（kind=unread）", () => {
-  const p = actorStatusDotPresentation({ status: "idle", conversationIds: ["42", "9"] }, unread);
-  assert.deepEqual(p, { kind: "unread", label: "有新结果未查看，点开对应会话后消失" });
+test("AC-1：出错（error）→ 红静点（kind=error）", () => {
+  const dots = actorStatusDotPresentation({ statuses: ["error"], conversationIds: ["9"] }, unread);
+  assert.deepEqual(dots, [{ kind: "error", label: "上次运行出错" }]);
 });
 
-test("AC-1：在动优先于未读（映射顺序与会话行一致）", () => {
-  const p = actorStatusDotPresentation({ status: "running", conversationIds: ["42"] }, unread);
-  assert.equal(p.kind, "running");
+test("AC-3：stuck + error 并存仍只 1 个红点，title 优先说「工具卡死」", () => {
+  const dots = actorStatusDotPresentation(
+    { statuses: ["stuck", "error"], conversationIds: ["9", "43"] }, unread);
+  assert.equal(dots.length, 1, "只 1 个红点");
+  assert.equal(dots[0].kind, "error");
+  assert.match(dots[0].label, /工具卡死/);
 });
 
-test("AC-1：空闲且无未读 / 未知状态 → 不渲染圆点元素", () => {
-  assert.equal(actorStatusDotPresentation({ status: "idle", conversationIds: ["9"] }, unread), null);
-  assert.equal(actorStatusDotPresentation({ status: "unknown", conversationIds: ["9"] }, unread), null);
+test("AC-1：排队（queued）→ 黄静点（label 沿用会话行词表，#741 同色板）", () => {
+  const dots = actorStatusDotPresentation({ statuses: ["queued"], conversationIds: ["9"] }, unread);
+  assert.deepEqual(dots, [{ kind: "queued", label: "排队中（等待并发）" }]);
 });
 
-test("#741 AC-1：排队中 → 黄静点（与会话行同色板，与未读无关）", () => {
-  const p = actorStatusDotPresentation({ status: "queued", conversationIds: ["9"] }, unread);
-  assert.deepEqual(p, { kind: "queued", label: "排队中（等待并发）" });
-  // 其它会话有未读也不改色：排队是真实状态，映射的状态分支优先于待读。
-  const p2 = actorStatusDotPresentation({ status: "queued", conversationIds: ["42"] }, unread);
-  assert.equal(p2?.kind, "queued");
+test("#741 AC-1（票 #742 集合口径下保留等价断言）：工具卡死（stuck）→ 红静点", () => {
+  const dots = actorStatusDotPresentation({ statuses: ["stuck"], conversationIds: ["9"] }, unread);
+  assert.deepEqual(dots, [{ kind: "error", label: "工具卡死" }]);
 });
 
-test("#741 AC-1：工具卡死（stuck）→ 红静点（与会话行同色板）", () => {
-  const p = actorStatusDotPresentation({ status: "stuck", conversationIds: ["9"] }, unread);
-  assert.deepEqual(p, { kind: "error", label: "工具卡死" });
+test("AC-1：有未读（unreadConversations 命中）→ 蓝静点（kind=unread）", () => {
+  const dots = actorStatusDotPresentation({ statuses: ["idle"], conversationIds: ["42", "9"] }, unread);
+  assert.deepEqual(dots, [{ kind: "unread", label: "有新结果未查看，点开对应会话后消失" }]);
 });
 
-test("AC-1：单会话字段 conversationId（无 conversationIds）也参与判定", () => {
-  const p = actorStatusDotPresentation({ status: "idle", conversationId: 77 }, unread);
-  assert.equal(p?.kind, "unread");
-  assert.equal(actorStatusDotPresentation({ status: "idle", conversationId: 9 }, unread), null);
+test("AC-6：未读与在动并存 → 绿 + 蓝两点（不再是单值择一）", () => {
+  const dots = actorStatusDotPresentation({ statuses: ["running"], conversationIds: ["42"] }, unread);
+  assert.deepEqual(dots.map((d) => d.kind), ["running", "unread"]);
+});
+
+test("AC-1：空闲且无未读 / 未知状态 → 空数组（不渲染容器）", () => {
+  assert.deepEqual(actorStatusDotPresentation({ statuses: ["idle"], conversationIds: ["9"] }, unread), []);
+  assert.deepEqual(actorStatusDotPresentation({ statuses: ["unknown"], conversationIds: ["9"] }, unread), []);
+});
+
+test("AC-2/AC-10：组合用例顺序固定红→绿→黄→蓝（绿+红 / 绿+黄+蓝 / 红+蓝 / 全 4 色）", () => {
+  const kinds = (statuses, ids = ["9"]) => actorStatusDotPresentation(
+    { statuses, conversationIds: ids }, unread).map((d) => d.kind);
+  assert.deepEqual(kinds(["running", "error"]), ["error", "running"], "绿+红 → 红在前");
+  assert.deepEqual(kinds(["running", "queued"], ["42", "9"]), ["running", "queued", "unread"], "绿+黄+蓝");
+  assert.deepEqual(kinds(["stuck"], ["42", "9"]), ["error", "unread"], "红+蓝");
+  assert.deepEqual(kinds(["stuck", "running", "queued"], ["42", "9"]),
+    ["error", "running", "queued", "unread"], "全 4 色顺序");
+});
+
+test("AC-5：每点 label 都来自 conversationStatusDotPresentation 词表（不新造）", () => {
+  const dots = actorStatusDotPresentation(
+    { statuses: ["stuck", "running", "queued"], conversationIds: ["9"] }, unread);
+  for (const dot of dots) {
+    const fromVocabulary = runtime.conversationStatusDotPresentation(
+      dot.kind === "unread"
+        ? { status: "idle", humanIntervened: true }
+        : { status: dot.kind === "error" ? "stuck" : dot.kind === "running" ? "running" : "queued" },
+      { unread: dot.kind === "unread" },
+    );
+    assert.deepEqual(dot, fromVocabulary, `kind=${dot.kind} 的 label 应与词表一致`);
+  }
 });
 
 // ── AC-1：圆点元素接线（title / role=img / aria-label） ─────────────
 
-test("AC-1：actorStatusDotNode 复用会话行三色类并带无障碍标签", () => {
+test("AC-4/AC-5：actorStatusDotNode 渲染 .tree-actor-dots 容器，空时不渲染；每点带无障碍标签", () => {
   const dotSrc = sliceFunction(source, "actorStatusDotNode");
-  assert.ok(dotSrc.includes("session-status-dot"), "应复用会话行的 session-status-dot 样式类");
-  assert.ok(dotSrc.includes('presentation.kind'), "类名应带 kind（running/error/unread）");
-  assert.ok(dotSrc.includes('setAttribute("role", "img")'), "圆点应带 role=\"img\"");
-  assert.ok(dotSrc.includes("aria-label"), "圆点应带 aria-label");
-  assert.ok(dotSrc.includes("dot.title"), "圆点应带 title");
-  assert.ok(dotSrc.includes("return null"), "无形态时不渲染元素");
+  assert.ok(dotSrc.includes("tree-actor-dots"), "应渲染 .tree-actor-dots 容器");
+  assert.ok(dotSrc.includes("return null"), "空数组 / 无形态时不渲染容器");
+  const makeSrc = sliceFunction(source, "makeStatusDot");
+  assert.ok(makeSrc.includes("session-status-dot"), "应复用会话行的 session-status-dot 样式类");
+  assert.ok(makeSrc.includes("presentation.kind"), "类名应带 kind（running/queued/error/unread）");
+  assert.ok(makeSrc.includes('setAttribute("role", "img")'), "圆点应带 role=\"img\"");
+  assert.ok(makeSrc.includes("aria-label"), "圆点应带 aria-label");
+  assert.ok(makeSrc.includes("dot.title"), "圆点应带 title");
 });
 
 // ── AC-2/AC-6：圆点与 ⚙ 都在行尾区 ────────────────────────────────
@@ -119,9 +152,12 @@ test("AC-2/AC-6：agent 行内顺序为 label → 圆点 → ⚙（圆点在头�
   assert.ok(dotIdx > orphanIdx && gearIdx > dotIdx, "圆点应在 warn 标签之后、⚙ 之前（都在行尾区）");
 });
 
-test("AC-6：圆点 auto 推到行尾，⚙ 跟随圆点时取消自身推动（不互相覆盖）", () => {
-  assert.match(css, /\.tree-item \.session-status-dot\s*\{[^}]*margin-left:\s*auto/);
-  assert.match(css, /\.tree-item \.session-status-dot \+ \.tree-settings\s*\{[^}]*margin-left:\s*0/);
+test("AC-4/AC-9：点组容器承载 auto 边距推到行尾且不缩（⚙ 跟随容器时取消自身推动）", () => {
+  assert.match(css, /\.tree-actor-dots\s*\{[^}]*margin-left:\s*auto/, "容器承载 margin-left:auto");
+  assert.match(css, /\.tree-actor-dots\s*\{[^}]*display:\s*inline-flex/, "容器应为 inline-flex");
+  assert.match(css, /\.tree-actor-dots\s*\{[^}]*gap:\s*3px/, "点间距 3px");
+  assert.match(css, /\.tree-actor-dots\s*\{[^}]*flex-shrink:\s*0/, "点组不缩（窄侧栏不换行不溢出）");
+  assert.match(css, /\.tree-item \.tree-actor-dots \+ \.tree-settings\s*\{[^}]*margin-left:\s*0/);
 });
 
 // ── AC-3：⚙ 去状态化 ──────────────────────────────────────────────

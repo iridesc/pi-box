@@ -89,15 +89,16 @@ test("formatWaitedMs：秒 / 分秒 / 时分三档（合并后的弹窗继续用
   assert.equal(formatWaitedMs(-5), "0s", "负数钳到 0");
 });
 
-test("排队状态点：旧行内徽标已删；票 #741 后 queued 渲染黄静点（kind=queued）", async () => {
+test("排队状态点：旧行内徽标已删；票 #741 统一色板后 queued 渲染黄静点（kind=queued）", async () => {
   // 票 #211 AC-5 的「排队中等额度行内黄色徽标」早被票 #150 删除；
-  // 票 #741 统一色板后 queued 是独立一档：黄静状态点。
+  // 票 #741 统一色板后 queued 是独立一档：黄静状态点（票 #742 集合版继续复用）。
   const css = await readFile(STYLE_CSS, "utf8");
   assert.ok(!css.includes(".session-dot-queued"), "style.css 不应再有旧的排队行内徽标样式");
+  assert.ok(css.includes(".session-status-dot-queued"), "统一色板应有 queued 黄静点样式");
   const presentationSrc = sliceFunction("conversationStatusDotPresentation");
   const { conversationStatusDotPresentation } = new Function(
     `${sliceFunction("isHumanFacingConversation")}\n${presentationSrc}\nreturn { conversationStatusDotPresentation };`,
   )();
   assert.deepEqual(conversationStatusDotPresentation({ status: "queued" }),
-    { kind: "queued", label: "排队中（等待并发）" });
+    { kind: "queued", label: "排队中（等待并发）" }, "排队中 → 黄静点");
 });

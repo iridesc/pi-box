@@ -118,7 +118,8 @@ function renderTreeOnce({ metaProject = null } = {}) {
     document, state, null, new Set(["meta", "proj-b"]), {},
     null, noop, noop, noop, noop, noop,
     noop, noop, noop, noop,
-    () => null, () => "项目助理",
+    // 票 #742：集合版映射恒返回数组，桩同步形状（空 = 无点）。
+    () => [], () => "项目助理",
     null, true, () => null, noop,
     { project: null }, true, noop, noop,
   );

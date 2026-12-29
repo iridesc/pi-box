@@ -21,10 +21,9 @@ setReportTreeExpandHook(() => {
   if (!fileTreeCollapsed) setFileTreeCollapsed(true);
 });
 
-/** actor 行状态圆点元素（票 #329）：复用会话行三色样式（绿闪 / 蓝静 / 红静），
- *  带 title 与 role="img" + aria-label；无形态时返回 null（不渲染元素）。 */
-function actorStatusDotNode(presentation) {
-  if (!presentation) return null;
+/** actor 行单个状态点元素（票 #329 单点 → 票 #742 多点并列）：
+ *  按 { kind, label } 构造 .session-status-dot，带 title 与 role="img" + aria-label（AC-5）。 */
+function makeStatusDot(presentation) {
   const dot = el("span", `session-status-dot session-status-dot-${presentation.kind}`);
   dot.setAttribute("role", "img");
   dot.setAttribute("aria-label", presentation.label);
@@ -32,10 +31,22 @@ function actorStatusDotNode(presentation) {
   return dot;
 }
 
+/** actor 行状态点容器元素（票 #742）：presentations 是
+ *  actorStatusDotPresentation 的 { kind, label }[]（最多 4 个，顺序红→绿→黄→蓝）；
+ *  空数组返回 null（不渲染容器，AC-4）；否则渲染一个 .tree-actor-dots 容器。 */
+function actorStatusDotNode(presentations) {
+  // presentations 恒来自 actorStatusDotPresentation：数组（可能为空）。
+  if (presentations.length === 0) return null;
+  const wrap = el("span", "tree-actor-dots");
+  for (const presentation of presentations) wrap.appendChild(makeStatusDot(presentation));
+  return wrap;
+}
+
 /** 票 #741 AC-5：会话状态变化时只 patch 左栏 actor 行的状态点，
  *  不重建整树（innerHTML 重建会丢左栏滚动与折叠态）：
- *  每行按 dataset 里的 actor 身份重算映射，只增 / 删 / 改
- *  .session-status-dot 元素本身。渲染入口在 renderTree 里给
+ *  每行按 dataset 里的 actor 身份重算映射，只增 / 删 / 改行尾
+ *  .tree-actor-dots 容器（票 #742 多点：容器内子点整体重建，≤4 个，
+ *  行结构 / 滚动 / 折叠态不动）。渲染入口在 renderTree 里给
  *  actor 行写入 data-dot-* 属性，这里按属性找到行。 */
 export function patchTreeStatusDots() {
   const root = document.getElementById("tree");
@@ -45,25 +56,22 @@ export function patchTreeStatusDots() {
     const actorState = dotActor === "assistant"
       ? actorStatusFromTree(conversationTreeIndex(), dotProject, "assistant")
       : actorStatusFromTree(conversationTreeIndex(), dotProject, "agent", dotPath);
-    const presentation = actorStatusDotPresentation(actorState, unreadConversations);
-    const existing = row.querySelector(":scope > .session-status-dot");
-    if (!presentation) {
+    const presentations = actorStatusDotPresentation(actorState, unreadConversations);
+    const existing = row.querySelector(":scope > .tree-actor-dots");
+    if (presentations.length === 0) {
       existing?.remove();
       continue;
     }
     if (!existing) {
-      const dot = actorStatusDotNode(presentation);
+      const dots = actorStatusDotNode(presentations);
       const settings = row.querySelector(":scope > .tree-settings");
-      if (settings) row.insertBefore(dot, settings);
-      else row.appendChild(dot);
+      if (settings) row.insertBefore(dots, settings);
+      else row.appendChild(dots);
       continue;
     }
-    const dotClass = `session-status-dot session-status-dot-${presentation.kind}`;
-    if (existing.className !== dotClass) existing.className = dotClass;
-    if (existing.title !== presentation.label) existing.title = presentation.label;
-    if (existing.getAttribute("aria-label") !== presentation.label) {
-      existing.setAttribute("aria-label", presentation.label);
-    }
+    // 已有容器：子点整体重建（顺序 / 去重由映射层保证，逐一对比不如重建确定）。
+    for (const child of [...existing.children]) child.remove();
+    for (const presentation of presentations) existing.appendChild(makeStatusDot(presentation));
   }
 }
 

@@ -89,7 +89,7 @@ test("flattenConversationTrees：id → { node, ancestors, depth }，depth 从 1
   assert.deepEqual(index.get("1").ancestors, []);
 });
 
-test("actorStatusFromTree：agent 按 (agentPath ?? actorName) 匹配，多会话取最活跃", async () => {
+test("actorStatusFromTree：agent 按 (agentPath ?? actorName) 匹配，多会话收集状态集合（票 #742）", async () => {
   const { flattenConversationTrees, actorStatusFromTree } = await freshModule();
   const index = flattenConversationTrees([
     node({ id: "1", agentPath: "w", actorName: "w", status: "running" }),
@@ -97,16 +97,30 @@ test("actorStatusFromTree：agent 按 (agentPath ?? actorName) 匹配，多会�
     node({ id: "3", agentPath: "other", actorName: "other", status: "running" }),
     node({ id: "4", actorType: "assistant", agentPath: null, status: "waiting-tool" }),
   ]);
-  // 票 #741 AC-4：queued(3) 不再压过 running(5) → 取 running。
+  // 集合口径（票 #742 AC-1）：running + queued 并存收集成集合，不再取最活跃单值
+  //（票 #741 AC-4 的 rank 排序只保留在后端 aggregateActorStatus 参照表，AC-8）。
   assert.deepEqual(actorStatusFromTree(index, "proj-a", "agent", "w"),
-    { status: "running", conversationIds: ["1", "2"] });
+    { statuses: ["running", "queued"], conversationIds: ["1", "2"] });
   // 无匹配 → null（不渲染状态点）。
   assert.equal(actorStatusFromTree(index, "proj-a", "agent", "ghost"), null);
   assert.equal(actorStatusFromTree(index, "proj-b", "agent", "w"), null);
   assert.equal(actorStatusFromTree(null, "proj-a", "agent", "w"), null);
   // 助理行：按 actorType === "assistant"。
   assert.deepEqual(actorStatusFromTree(index, "proj-a", "assistant"),
-    { status: "waiting-tool", conversationIds: ["4"] });
+    { statuses: ["waiting-tool"], conversationIds: ["4"] });
+});
+
+test("actorStatusFromTree：同色去重（票 #742 AC-3）——2 个 running 会话仍只 1 个状态元素", async () => {
+  const { flattenConversationTrees, actorStatusFromTree } = await freshModule();
+  const index = flattenConversationTrees([
+    node({ id: "1", agentPath: "w", actorName: "w", status: "running" }),
+    node({ id: "2", agentPath: "w", actorName: "w", status: "running" }),
+    node({ id: "3", agentPath: "w", actorName: "w", status: "stuck" }),
+    node({ id: "4", agentPath: "w", actorName: "w", status: "error" }),
+  ]);
+  // running 去重为 1 个；stuck 与 error 都保留在集合里（同色合并在渲染层做）。
+  assert.deepEqual(actorStatusFromTree(index, "proj-a", "agent", "w"),
+    { statuses: ["running", "stuck", "error"], conversationIds: ["1", "2", "3", "4"] });
 });
 
 test("actorStatusFromTree：降级节点（status=null）不参与排序但保留 id；历史会话按 actorName 匹配", async () => {
@@ -119,7 +133,7 @@ test("actorStatusFromTree：降级节点（status=null）不参与排序但保�
   assert.deepEqual(degraded, null, "只有降级节点 → 状态未知 → 不渲染");
   // (agentPath ?? actorName) 匹配：agentPath 为 null 时用 actorName。
   assert.deepEqual(actorStatusFromTree(index, "proj-a", "agent", "legacy"),
-    { status: "idle", conversationIds: ["8"] });
+    { statuses: ["idle"], conversationIds: ["8"] });
   void degraded;
 });
 

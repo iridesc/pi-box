@@ -143,7 +143,8 @@ function renderTreeOnce({ agents = AGENTS, selected = null, reportsEnabled = { "
     (proj) => calls.openAssistantEditor.push(proj),
     (opts) => calls.openAgentEditor.push(opts),
     noop, noop,
-    () => null, () => "项目助理",
+    // 票 #742：集合版映射恒返回数组，桩同步形状（空 = 无点）。
+    () => [], () => "项目助理",
     null, true, () => null, noop,
     (proj) => calls.toggleInlineFileTree.push(proj),
     { project: null }, true, noop,
