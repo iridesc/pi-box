@@ -244,12 +244,13 @@ body:not(.mode-files) #panel-view { border-right: none; }
   color: #30363d; font-size: 40px; font-weight: 200; letter-spacing: 8px; user-select: none;
 }
 .view-head {
-  display: flex; align-items: baseline; gap: 10px;
+  display: flex; align-items: baseline; gap: 8px;
   padding: 10px 14px; border-bottom: 1px solid #21262d; background: #161b22;
 }
 .view-title { font-weight: 600; color: #c9d1d9; cursor: pointer; } /* 票 #710：点标题开会话信息弹窗 */
-/* 上下文占用：一行统计 + 压缩按钮，紧跟在会话标题下面 */
-.view-context { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: #8b949e; }
+/* 上下文占用：占比文本 + 压缩按钮。票 #726（AC-1）：margin-left: auto 只在这一处，
+   右侧组（占比 · 压缩 · 提示词 · 终止）整体靠右，组内间距由 .view-head 与 .view-context 的 gap 统一。 */
+.view-context { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; font-size: 11px; color: #8b949e; }
 .view-context-text { white-space: nowrap; color: #8b949e; }
 .view-context-text.clickable { cursor: pointer; } /* 票 #725：点占比文本与点标题开同一个会话信息弹窗 */
 .view-context-text.busy { color: #3fb950; }
@@ -263,6 +264,10 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .view-context-compact:hover:not(:disabled) { border-color: #58a6ff; color: #58a6ff; }
 .view-context-compact.suggest { border-color: var(--warn-fg); color: var(--warn-fg); }
 .view-context-compact.suggest:hover:not(:disabled) { border-color: var(--warn-fg-hover); color: var(--warn-fg-hover); }
+/* 票 #726（AC-2/AC-3）：终止按钮统一用 .view-context-compact 基样式，红色边框（hover 略亮）；
+   禁用态由全局 button:disabled token 规则弱化，不另写补丁。 */
+.view-stop { flex-shrink: 0; border-color: #f85149; color: #f85149; }
+.view-stop:hover:not(:disabled) { border-color: #ff7b72; color: #ff7b72; }
 .view-body { flex: 1; overflow-y: auto; padding: 10px 14px; }
 .conversation-loading { flex: 1; display: flex; align-items: center; justify-content: center; color: #6e7681; }
 .view-input {
@@ -343,7 +348,6 @@ body:not(.mode-files) #panel-view { border-right: none; }
 }
 .view-input button.view-steer { background: #21262d; border-color: var(--warn-fg); color: var(--warn-fg); }
 .view-input button.view-steer:hover:not(:disabled) { background: var(--warn-bg-hover); border-color: var(--warn-fg-strong); color: var(--warn-fg-strong); }
-.view-stop { margin-left: auto; flex-shrink: 0; padding: 3px 10px; font-size: 11px; }
 
 /* ── 票 #314：悬浮引导队列（贴输入区上沿；非 modal，插在会话正文与输入区之间，不遮输入区） ── */
 .steer-queue {
@@ -407,9 +411,9 @@ body:not(.mode-files) #panel-view { border-right: none; }
   background: #161b22; border: 1px solid #30363d; border-radius: 999px; cursor: pointer;
 }
 
-/* 提示词查看（票 #176）：标题栏小按钮紧邻「终止会话」左侧；弹窗只读文本区域可滚动且限高。 */
-.view-prompt-btn { margin-left: auto; flex-shrink: 0; }
-.view-prompt-btn + .view-stop { margin-left: 0; }
+/* 提示词查看（票 #176）：弹窗只读文本区域可滚动且限高。票 #726（AC-1）：
+   按钮靠右由 .view-context 的 margin-left: auto 承载，这里不再单独 auto。 */
+.view-prompt-btn { flex-shrink: 0; }
 .prompt-modal { width: 720px; max-width: min(94vw, 720px); }
 .prompt-source { font-size: 11px; margin-bottom: 8px; }
 .prompt-area {

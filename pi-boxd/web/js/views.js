@@ -114,7 +114,8 @@ function renderConversation(view) {
   head.appendChild(titleSpan);
   head.appendChild(renderContextBar(conv));
   head.appendChild(createPromptViewButton(conv));
-  const stopBtn = el("button", "btn-danger view-stop", "终止");
+  // 票 #726（AC-2/AC-3）：终止按钮统一用 .view-context-compact 基样式 + 红框（CSS .view-stop）。
+  const stopBtn = el("button", "view-context-compact view-stop", "终止");
   stopBtn.type = "button";
   stopBtn.title = "终止当前会话正在进行的任务";
   stopBtn.disabled = !conversationBusy(conv);

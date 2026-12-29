@@ -25,7 +25,10 @@ import { loadFrontendSource } from "./frontend-source.mjs";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
+const CSS = join(dirname(_srcDir), "web", "style.css");
 const source = await loadFrontendSource();
+// 票 #726（AC-7）：新增 CSS 断言直接读 style.css。
+const css = await readFile(CSS, "utf8");
 // 票 #324：conversationContextSummary / contextCompactionOf 已搬到快照模块。
 const SNAPSHOT_JS = join(dirname(_srcDir), "src", "box-snapshot.mjs");
 
@@ -321,4 +324,52 @@ test("#725 AC-1/AC-2：弹窗合并 —— 不再有 openContextDetailModal，�
   assert.match(modal, /releaseModal\(key\)/);
   assert.match(modal, /getContextSummary\(convNow\.id\)/, "上下文数据先读缓存");
   assert.match(modal, /contextDetailRows\(summary\)/, "上下文块由 contextDetailRows 渲染");
+});
+
+// ── 票 #726：视图头右侧统一为 占比 · 压缩 · 提示词 · 终止 ────────────────────
+
+test("#726 AC-1：右侧组靠右 —— margin-left: auto 只在 .view-context 一处，view-stop / view-prompt-btn 不再单独 auto", () => {
+  const headRule = css.match(/^\.view-head \{[^}]*\}/m);
+  assert.ok(headRule, "style.css 应有 .view-head 规则");
+  assert.ok(!/margin-left:\s*auto/.test(headRule[0]), ".view-head 不应有 margin-left: auto");
+  const stopRules = [...css.matchAll(/^\.view-stop[^{]*\{[^}]*\}/gm)].map((m) => m[0]);
+  assert.ok(stopRules.length > 0, "style.css 应有 .view-stop 规则");
+  for (const rule of stopRules) assert.ok(!/margin-left:\s*auto/.test(rule), `.view-stop 不应再单独 auto：${rule}`);
+  const promptRules = [...css.matchAll(/^\.view-prompt-btn[^{]*\{[^}]*\}/gm)].map((m) => m[0]);
+  assert.ok(promptRules.length > 0, "style.css 应有 .view-prompt-btn 规则");
+  for (const rule of promptRules) assert.ok(!/margin-left:\s*auto/.test(rule), `.view-prompt-btn 不应再单独 auto：${rule}`);
+  assert.match(css, /\.view-context \{[^}]*margin-left:\s*auto/, "靠右由 .view-context 承载");
+});
+
+test("#726 AC-1：视图头组装顺序 —— 标题 → 占比/压缩 → 提示词 → 终止", () => {
+  const head = source.slice(source.indexOf("function renderView("), source.indexOf("function renderView(") + 8000);
+  const iTitle = head.indexOf('head.appendChild(titleSpan)');
+  const iCtx = head.indexOf("head.appendChild(renderContextBar(conv))");
+  const iPrompt = head.indexOf("head.appendChild(createPromptViewButton(conv))");
+  const iStop = head.indexOf("head.appendChild(stopBtn)");
+  assert.ok(iTitle >= 0 && iCtx > iTitle && iPrompt > iCtx && iStop > iPrompt,
+    `head 子元素顺序应为 title → context → prompt → stop，实际 ${[iTitle, iCtx, iPrompt, iStop]}`);
+});
+
+test("#726 AC-2/AC-3：三个按钮统一 .view-context-compact 基样式；终止红框、压缩达阈值黄框", () => {
+  // 终止按钮不再挂 btn-danger，改用统一基样式 + .view-stop 红框
+  assert.match(source, /el\("button", "view-context-compact view-stop", "终止"\)/, "终止按钮 class 应为 view-context-compact view-stop");
+  assert.ok(!/btn-danger view-stop/.test(source), "终止按钮不应再挂 btn-danger");
+  assert.match(css, /\.view-stop \{[^}]*border-color:\s*#f85149/, ".view-stop 应有红色边框规则");
+  assert.match(css, /\.view-stop:hover:not\(:disabled\) \{[^}]*border-color:\s*#ff7b72/, ".view-stop hover 略亮");
+  // 压缩按钮基样式与 suggest 黄框沿用既有规则
+  assert.match(css, /\.view-context-compact \{[^}]*border: 1px solid #30363d/, ".view-context-compact 基样式保持中性边框");
+  assert.match(css, /\.view-context-compact\.suggest \{[^}]*border-color:\s*var\(--warn-fg\)/, "达阈值黄框沿用 --warn-fg");
+});
+
+test("#726 AC-4b/AC-5：占比文本沿用 .view-context.warn/.danger 阈值色，未改常亮黄", () => {
+  assert.match(css, /\.view-context\.warn \.view-context-text \{[^}]*color:\s*var\(--warn-fg\)/);
+  assert.match(css, /\.view-context\.danger \.view-context-text \{[^}]*color:\s*#f85149/);
+  assert.match(source, /text\.onclick = \(\) => openConversationInfoModal\(conv\);/, "占比文本点击行为不变");
+});
+
+test("#726 AC-6：窄屏规则不回归 —— .view-head 仍 wrap、.view-title 仍可省略", () => {
+  // 这两条规则只存在于移动端 @media 块内（桌面 .view-head 不 wrap、.view-title 不省略）。
+  assert.match(css, /\.view-head \{[^}]*flex-wrap:\s*wrap/, ".view-head 仍保留窄屏 wrap 规则");
+  assert.match(css, /\.view-title \{[^}]*text-overflow:\s*ellipsis/, ".view-title 仍可省略");
 });
