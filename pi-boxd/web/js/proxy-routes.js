@@ -96,7 +96,7 @@ export function deriveProxyRouteList(routes, now = Date.now()) {
         conversationId: route.conversationId,
         expiresAt: route.expiresAt,
         remainingMs,
-        remainingLabel: `剩余 ${formatLeaseRemainingMs(remainingMs)}`,
+        remainingLabel: t("proxy.timeRemaining", { time: formatLeaseRemainingMs(remainingMs) }),
       };
     })
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

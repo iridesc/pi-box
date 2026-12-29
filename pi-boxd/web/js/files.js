@@ -6,6 +6,7 @@ import { markdownBlock } from "./conversation-body.js";
 import { formatBytes } from "./format-bytes.js";
 import { formatDateTime } from "./views.js";
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 // ─── 项目文件浏览（第二栏：文件树 / 第四栏：预览） ─────────────────────────
 // 方案 B：文件模式下第三栏（对话）让位，预览占据最右侧整块。
@@ -103,19 +104,19 @@ function fileMetaRows(fb, path) {
   const info = fileEntryInfo(fb, path);
   if (!info) return null;
   const rows = [
-    ["名称", info.name ?? (path.split("/").pop() ?? path)],
-    ["路径", path],
-    ["大小", info.size === null || info.size === undefined ? "—" : formatBytes(info.size)],
-    ["修改时间", formatDateTime(info.mtime)],
-    ["创建时间", formatDateTime(fileBirthtimeOf(info))],
+    [t("common.name"), info.name ?? (path.split("/").pop() ?? path)],
+    [t("files.path"), path],
+    [t("files.size"), info.size === null || info.size === undefined ? "—" : formatBytes(info.size)],
+    [t("files.modified"), formatDateTime(info.mtime)],
+    [t("files.created"), formatDateTime(fileBirthtimeOf(info))],
   ];
   const preview = fb.preview && fb.preview.path === path ? fb.preview : null;
   if (preview?.kind === "text") {
     const language = preview.language ?? null;
-    rows.push(["语言", language ?? "—"]);
-    rows.push(["是否截断", preview.truncated ? `是（仅读取前 ${formatBytes(preview.previewBytes ?? 0)}）` : "否"]);
+    rows.push([t("files.language"), language ?? "—"]);
+    rows.push([t("files.truncated"), preview.truncated ? t("files.yesOnlyTheFirstSizeWas", { size: formatBytes(preview.previewBytes ?? 0) }) : t("files.no")]);
   } else if (preview) {
-    rows.push(["类型", preview.kind === "media" ? preview.mime : (preview.mime || "二进制")]);
+    rows.push([t("files.type"), preview.kind === "media" ? preview.mime : (preview.mime || t("files.binary"))]);
   }
   return rows;
 }
@@ -199,7 +200,7 @@ export async function openFilePreview(fb, path) {
   try {
     const response = await fetch(filesApi("read", { project: fb.project, path }));
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || "读取文件失败");
+    if (!response.ok) throw new Error(data.error || t("files.failedToReadFile"));
     if (fileBrowser !== fb) return;
     fb.preview = data;
   } catch (error) {
@@ -239,11 +240,11 @@ export async function loadFileDir(rel, { force = false } = {}) {
     const response = await Promise.race([
       fetch(filesApi("list", { project: fb.project, path: rel })),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error("读取超时")), fileDirLoadConfig.timeoutMs);
+        timer = setTimeout(() => reject(new Error(t("files.readTimedOut"))), fileDirLoadConfig.timeoutMs);
       }),
     ]);
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || "读取目录失败");
+    if (!response.ok) throw new Error(data.error || t("files.failedToReadDirectory"));
     if (fileBrowser !== fb) return;
     // 已被 force 重试顶掉的旧请求：迟到响应直接丢弃。
     if (fb.dirs.get(rel)?.seq !== seq) return;
@@ -274,9 +275,10 @@ export async function loadFileDir(rel, { force = false } = {}) {
 // ─── 统一刷新入口（票 #675） ─────────────────────────────────────────────
 
 /** 刷新入口统一文案（AC-2）：面板头 ↻ 与根行刷新按钮共用同一语义。 */
-const FILE_REFRESH_TITLE = "刷新文件树（展开的目录与预览）";
+// 票 #733：只存 key，渲染时 t()（AC-7）。
+const FILE_REFRESH_TITLE_KEY = "files.refreshTheFileTreeExpandedDirectories";
 /** 刷新进行中（AC-3，#567 口径）：disabled 必须带解释原因。 */
-const FILE_REFRESH_BUSY_TITLE = "正在刷新文件树…完成后自动恢复";
+const FILE_REFRESH_BUSY_TITLE_KEY = "files.refreshingTheFileTreeItRestores";
 
 /** 重读选中文件的预览（票 #675）：只写 preview / previewError ——
  *  失败时旧 fb.preview 原样保留（不清空已加载内容），不触碰
@@ -285,7 +287,7 @@ async function reloadFilePreview(fb, path) {
   try {
     const response = await fetch(filesApi("read", { project: fb.project, path }));
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || "读取文件失败");
+    if (!response.ok) throw new Error(data.error || t("files.failedToReadFile"));
     if (fileBrowser !== fb) return;
     fb.preview = data;
     fb.previewError = null;
@@ -362,7 +364,7 @@ async function autoRefreshDir(fb, rel) {
   try {
     const response = await fetch(filesApi("list", { project: fb.project, path: rel }));
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || "读取目录失败");
+    if (!response.ok) throw new Error(data.error || t("files.failedToReadDirectory"));
     if (fileBrowser !== fb || fb.dirs.get(rel)?.seq !== seq) return false;
     const items = data.entries ?? [];
     const hadError = Boolean(prevNode?.error);
@@ -393,7 +395,7 @@ async function autoRefreshPreview(fb, path) {
   try {
     const response = await fetch(filesApi("read", { project: fb.project, path }));
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || "读取文件失败");
+    if (!response.ok) throw new Error(data.error || t("files.failedToReadFile"));
     if (fileBrowser !== fb || fb.selected !== path) return false;
     const prev = fb.preview;
     const hadError = Boolean(fb.previewError);
@@ -482,7 +484,7 @@ export function setFilesChrome(on) {
     // 票 #675 AC-1/AC-3：语义统一为「刷新当前看得见的东西」；进行中禁用 + 原因。
     const busy = Boolean(fileBrowser?.refreshing);
     refresh.disabled = busy;
-    refresh.title = busy ? FILE_REFRESH_BUSY_TITLE : FILE_REFRESH_TITLE;
+    refresh.title = busy ? t(FILE_REFRESH_BUSY_TITLE_KEY) : t(FILE_REFRESH_TITLE_KEY);
   } else {
     download.hidden = true;
     refresh.hidden = true;
@@ -632,15 +634,15 @@ export function fileTreeRootOps(fb, project) {
   };
   if (fb && fb.uploading && fb.uploading.dir === "") {
     const pct = el("span", "file-op-upload", `${fb.uploading.index}/${fb.uploading.total} ${fb.uploading.percent}%`);
-    pct.title = `正在上传 ${fb.uploading.name}`;
+    pct.title = t("files.uploadingName", { name: fb.uploading.name });
     ops.appendChild(pct);
   } else {
-    ops.appendChild(makeFileOp("⬆", "上传文件到项目根目录", startUpload));
+    ops.appendChild(makeFileOp("⬆", t("files.uploadAFileToTheProject"), startUpload));
   }
-  ops.appendChild(makeFileOp("＋", "在项目根目录里新建文件夹", startNewDir));
+  ops.appendChild(makeFileOp("＋", t("files.createAFolderInTheProject"), startNewDir));
   const busy = Boolean(fb?.refreshing);
-  const refreshBtn = makeFileOp("↻", busy ? FILE_REFRESH_BUSY_TITLE : FILE_REFRESH_TITLE, startRefresh);
-  refreshBtn.setAttribute("aria-label", FILE_REFRESH_TITLE);
+  const refreshBtn = makeFileOp("↻", busy ? t(FILE_REFRESH_BUSY_TITLE_KEY) : t(FILE_REFRESH_TITLE_KEY), startRefresh);
+  refreshBtn.setAttribute("aria-label", t(FILE_REFRESH_TITLE_KEY));
   if (busy) refreshBtn.disabled = true;
   ops.appendChild(refreshBtn);
   return ops;
@@ -686,14 +688,14 @@ export function renderFileMetaPanel(fb) {
   const panel = el("div", "item-meta-panel file-meta-panel");
   root.appendChild(panel);
   if (!fb.selected) {
-    panel.appendChild(el("div", "item-meta-empty", "在左侧「🗄️ 文件」展开的文件树里点一个文件，这里显示它的名称 / 路径 / 大小 / 修改时间 / 创建时间。"));
+    panel.appendChild(el("div", "item-meta-empty", t("files.clickAFileInTheFiles")));
     return;
   }
   const info = fileEntryInfo(fb, fb.selected);
   panel.appendChild(el("h3", "item-meta-title", info?.name ?? (fb.selected.split("/").pop() ?? fb.selected)));
   const rows = fileMetaRows(fb, fb.selected);
   if (!rows) {
-    panel.appendChild(el("div", "item-meta-empty", "读取元信息…"));
+    panel.appendChild(el("div", "item-meta-empty", t("files.readingMetadata")));
     return;
   }
   const dl = el("dl", "item-meta-list");
@@ -712,22 +714,22 @@ function fileRowOps(fb, item) {
     // 上传进度占位：上传到这一层时把 ⬆ 就地换成百分比
     if (fb.uploading && fb.uploading.dir === item.path) {
       const pct = el("span", "file-op-upload", `${fb.uploading.index}/${fb.uploading.total} ${fb.uploading.percent}%`);
-      pct.title = `正在上传 ${fb.uploading.name}`;
+      pct.title = t("files.uploadingName", { name: fb.uploading.name });
       ops.appendChild(pct);
     } else {
-      ops.appendChild(makeFileOp("⬆", `上传文件到 ${item.name}`, () => pickFilesFor(fb, item.path)));
+      ops.appendChild(makeFileOp("⬆", t("files.uploadAFileToName", { name: item.name }), () => pickFilesFor(fb, item.path)));
     }
-    ops.appendChild(makeFileOp("＋", `在 ${item.name} 里新建文件夹`, () => startMkdir(fb, item.path)));
+    ops.appendChild(makeFileOp("＋", t("files.createAFolderInName", { name: item.name }), () => startMkdir(fb, item.path)));
   } else {
     const download = el("a", "file-op", "⬇");
     download.href = rawFileUrl(fb.project, item.path, true);
-    download.title = `下载 ${item.name}`;
+    download.title = t("files.downloadName", { name: item.name });
     download.download = item.name;
     download.onclick = (event) => event.stopPropagation();
     ops.appendChild(download);
   }
   if (!isProtectedPath(item.path)) {
-    ops.appendChild(makeFileOp("✕", `删除 ${item.name}`, () => deleteFileEntry(fb, item)));
+    ops.appendChild(makeFileOp("✕", t("files.deleteName", { name: item.name }), () => deleteFileEntry(fb, item)));
   }
   return ops;
 }
@@ -801,13 +803,13 @@ async function submitMkdir(fb, dir, name) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     if (fileBrowser !== fb) return;
-    fb.notice = `已创建文件夹 ${target}`;
+    fb.notice = t("files.createdFolderName", { name: target });
     fb.noticeError = false;
     if (dir) fb.expanded.add(dir);
     await loadFileDir(dir, { force: true });
   } catch (error) {
     if (fileBrowser !== fb) return;
-    fb.notice = `新建文件夹失败：${error.message}`;
+    fb.notice = t("files.failedToCreateFolderMessage", { message: error.message });
     fb.noticeError = true;
     fb.treeDirty = true;
     renderFilePanels();
@@ -847,13 +849,13 @@ async function submitRename(fb, item, name) {
       for (const dir of fb.expanded) nextExpanded.add(dir.replace(item.path, data.path));
       fb.expanded = nextExpanded;
     }
-    fb.notice = `已重命名为 ${name}`;
+    fb.notice = t("files.renamedToName", { name: name });
     fb.noticeError = false;
     await loadFileDir(parentDirOf(item.path), { force: true });
     if (fb.selected) await openFilePreview(fb, fb.selected);
   } catch (error) {
     if (fileBrowser !== fb) return;
-    fb.notice = `重命名失败：${error.message}`;
+    fb.notice = t("files.renameFailedMessage", { message: error.message });
     fb.noticeError = true;
     fb.treeDirty = true;
     renderFilePanels();
@@ -862,7 +864,7 @@ async function submitRename(fb, item, name) {
 
 async function deleteFileEntry(fb, item) {
   const isDir = item.type === "dir";
-  const hint = isDir ? `删除目录「${item.name}」及其全部内容？此操作不可恢复。` : `删除文件「${item.name}」？`;
+  const hint = isDir ? t("files.deleteDirectoryNameAndEverythingInside", { name: item.name }) : t("files.deleteFileName", { name: item.name });
   if (!confirm(hint)) return;
   try {
     const response = await fetch("/api/files/delete", {
@@ -882,12 +884,12 @@ async function deleteFileEntry(fb, item) {
       fb.previewDirty = true;
       fb.metaDirty = true;
     }
-    fb.notice = `已删除 ${item.path}`;
+    fb.notice = t("files.deletedPath", { path: item.path });
     fb.noticeError = false;
     await loadFileDir(parentDirOf(item.path), { force: true });
   } catch (error) {
     if (fileBrowser !== fb) return;
-    fb.notice = `删除失败：${error.message}`;
+    fb.notice = t("files.deleteFailedMessage", { message: error.message });
     fb.noticeError = true;
     fb.treeDirty = true;
     renderFilePanels();
@@ -906,20 +908,20 @@ function appendFileRows(container, fb, rel, depth, outerNextDepth = null) {
     const row = el("div", "file-error", node.error);
     row.style.paddingLeft = `${indent}px`;
     container.appendChild(row);
-    const retry = el("div", "file-loading", "点击重试");
+    const retry = el("div", "file-loading", t("files.clickToRetry"));
     retry.style.paddingLeft = `${indent}px`;
     retry.onclick = () => loadFileDir(rel, { force: true });
     container.appendChild(retry);
     if (!node.loaded) return;
   }
   if (!node?.loaded) {
-    const row = el("div", "file-loading", node?.loading === false ? "（空目录）" : "加载中…");
+    const row = el("div", "file-loading", node?.loading === false ? t("files.emptyDirectory") : t("common.loading"));
     row.style.paddingLeft = `${indent}px`;
     container.appendChild(row);
     return;
   }
   if (node.items.length === 0 && !(fb.edit?.type === "mkdir" && fb.edit.dir === rel)) {
-    const row = el("div", "file-empty", "（空目录）");
+    const row = el("div", "file-empty", t("files.emptyDirectory"));
     row.style.paddingLeft = `${indent}px`;
     container.appendChild(row);
     return;
@@ -950,7 +952,7 @@ function appendFileRows(container, fb, rel, depth, outerNextDepth = null) {
     if (renaming) {
       const input = inlineFileInput(fb, {
         value: fb.edit.value,
-        placeholder: "新名字",
+        placeholder: t("files.newName"),
         onCommit: (name) => submitRename(fb, item, name),
       });
       row.appendChild(input);
@@ -963,7 +965,7 @@ function appendFileRows(container, fb, rel, depth, outerNextDepth = null) {
       });
     } else {
       const name = el("span", "file-name", item.name);
-      name.title = `${item.path}（双击重命名）`;
+      name.title = t("files.pathDoubleClickToRename", { path: item.path });
       if (!isProtectedPath(item.path)) {
         name.ondblclick = (event) => {
           event.stopPropagation();
@@ -994,7 +996,7 @@ function appendFileRows(container, fb, rel, depth, outerNextDepth = null) {
     container.appendChild(mkdirInputRow(fb, rel, depth));
   }
   if (node.truncated) {
-    const row = el("div", "file-loading", "目录条目过多，仅显示前一部分");
+    const row = el("div", "file-loading", t("files.tooManyDirectoryEntriesOnlyThe"));
     row.style.paddingLeft = `${indent + FILE_TREE_INDENT}px`;
     container.appendChild(row);
   }
@@ -1009,7 +1011,7 @@ function mkdirInputRow(fb, dir, depth) {
   row.appendChild(el("span", "file-icon", "📁"));
   const input = inlineFileInput(fb, {
     value: "",
-    placeholder: "新文件夹名，回车创建",
+    placeholder: t("files.newFolderNamePressEnterTo"),
     onCommit: (name) => submitMkdir(fb, dir, name),
   });
   row.appendChild(input);
@@ -1023,17 +1025,17 @@ function renderFilePreview(fb) {
   box.innerHTML = "";
   box.className = "scroll file-preview";
   if (!fb.selected) {
-    box.appendChild(el("div", "file-preview-hint", "← 在左侧文件树里点文件预览，点文件夹展开/收起。"));
+    box.appendChild(el("div", "file-preview-hint", t("files.clickAFileInTheLeft")));
     return;
   }
   if (fb.previewLoading) {
-    box.appendChild(el("div", "file-preview-hint", `读取 ${fb.selected} …`));
+    box.appendChild(el("div", "file-preview-hint", t("files.readingPath", { path: fb.selected })));
     return;
   }
   if (fb.previewError) {
     const wrap = el("div", "file-preview-body");
     wrap.appendChild(el("div", "file-preview-error", fb.previewError));
-    const retry = el("button", "btn-secondary", "重试");
+    const retry = el("button", "btn-secondary", t("files.retry"));
     retry.onclick = () => openFilePreview(fb, fb.selected);
     wrap.appendChild(retry);
     box.appendChild(wrap);
@@ -1041,7 +1043,7 @@ function renderFilePreview(fb) {
   }
   const preview = fb.preview;
   if (!preview) {
-    box.appendChild(el("div", "file-preview-hint", "读取中…"));
+    box.appendChild(el("div", "file-preview-hint", t("files.reading")));
     return;
   }
 
@@ -1050,10 +1052,10 @@ function renderFilePreview(fb) {
   bar.appendChild(title);
   bar.appendChild(el("span", "", `${formatBytes(preview.size)} · ${formatDateTime(preview.mtime)}`));
   if (preview.truncated) {
-    bar.appendChild(el("span", "file-size", `已截断，仅显示前 ${formatBytes(preview.previewBytes ?? 0)}`));
+    bar.appendChild(el("span", "file-size", t("files.truncatedOnlyTheFirstSizeIs", { size: formatBytes(preview.previewBytes ?? 0) })));
   }
   if (preview.kind === "text" && MARKDOWN_RE.test(preview.path)) {
-    const toggle = el("button", "btn-secondary", fb.markdownSource ? "渲染" : "源码");
+    const toggle = el("button", "btn-secondary", fb.markdownSource ? t("files.rendered") : t("files.source"));
     toggle.onclick = () => {
       fb.markdownSource = !fb.markdownSource;
       fb.previewDirty = true;
@@ -1063,7 +1065,7 @@ function renderFilePreview(fb) {
   }
   // 只有媒体类型允许 inline，其它类型走 raw 会触发下载，所以不给「新标签打开」。
   if (preview.kind === "media") {
-    const openRaw = el("a", "panel-link", "↗ 新标签打开");
+    const openRaw = el("a", "panel-link", t("files.openInNewTab"));
     openRaw.href = rawFileUrl(fb.project, preview.path);
     openRaw.target = "_blank";
     openRaw.rel = "noopener noreferrer";
@@ -1087,7 +1089,7 @@ function renderMediaPreview(body, fb, preview) {
     const img = el("img", "file-image");
     img.src = url;
     img.alt = preview.path;
-    img.title = "点击在新标签打开";
+    img.title = t("files.clickToOpenInANew");
     img.onclick = () => window.open(url, "_blank", "noopener");
     body.appendChild(img);
     return;
@@ -1104,7 +1106,7 @@ function renderMediaPreview(body, fb, preview) {
   // canPlayType 只能判断「容器」，判断不了编码；返回空串就是明确不支持，别硬渲染个黑框。
   const probe = document.createElement(tag);
   if (mime && probe.canPlayType(mime) === "") {
-    renderUnplayableMedia(body, fb, preview, mime, "容器格式不受支持");
+    renderUnplayableMedia(body, fb, preview, mime, t("files.containerFormatNotSupported"));
     return;
   }
   const node = document.createElement(tag);
@@ -1115,7 +1117,7 @@ function renderMediaPreview(body, fb, preview) {
   // 容器支持但编码不支持（典型 H.265/HEVC）时，浏览器只会静默失败，这里兜住。
   node.onerror = () => {
     node.remove();
-    renderUnplayableMedia(body, fb, preview, mime, "解码失败");
+    renderUnplayableMedia(body, fb, preview, mime, t("files.decodeFailed"));
   };
   body.appendChild(node);
 }
@@ -1123,10 +1125,10 @@ function renderMediaPreview(body, fb, preview) {
 /** 浏览器放不出来的媒体：给原因 + 下载入口，而不是留一个点了没反应的播放器。 */
 function renderUnplayableMedia(body, fb, preview, mime, detail) {
   const wrap = el("div", "file-binary");
-  wrap.appendChild(el("div", "", `浏览器无法直接播放 ${preview.name ?? preview.path}。`));
-  wrap.appendChild(el("div", "muted", `${formatBytes(preview.size)} · ${mime || "未知类型"}${detail ? ` · ${detail}` : ""}`));
-  wrap.appendChild(el("div", "muted", "常见原因：.mov / .avi / .wmv 容器，或 H.265(HEVC) 编码。下载后用本地播放器打开即可。"));
-  const link = el("a", "panel-link", "⬇ 下载文件");
+  wrap.appendChild(el("div", "", t("files.theBrowserCannotPlayNameDirectly", { name: preview.name ?? preview.path })));
+  wrap.appendChild(el("div", "muted", `${formatBytes(preview.size)} · ${mime || t("files.unknownType")}${detail ? ` · ${detail}` : ""}`));
+  wrap.appendChild(el("div", "muted", t("files.commonCausesMovAviWmvContainers")));
+  const link = el("a", "panel-link", t("files.downloadFile"));
   link.href = rawFileUrl(fb.project, preview.path, true);
   link.download = preview.name ?? "";
   wrap.appendChild(link);
@@ -1135,9 +1137,9 @@ function renderUnplayableMedia(body, fb, preview, mime, detail) {
 
 function renderBinaryPreview(body, fb, preview) {
   const wrap = el("div", "file-binary");
-  wrap.appendChild(el("div", "", `${preview.name ?? preview.path} 是二进制文件，不能直接预览。`));
+  wrap.appendChild(el("div", "", t("files.nameIsABinaryFileAnd", { name: preview.name ?? preview.path })));
   wrap.appendChild(el("div", "muted", `${formatBytes(preview.size)} · ${preview.mime}`));
-  const link = el("a", "panel-link", "⬇ 下载文件");
+  const link = el("a", "panel-link", t("files.downloadFile"));
   link.href = rawFileUrl(fb.project, preview.path, true);
   link.download = preview.name ?? "";
   wrap.appendChild(link);
@@ -1211,8 +1213,8 @@ function uploadOne(fb, file, dir, { overwrite = false, onProgress } = {}) {
       }
       resolve({ status: xhr.status, ok: xhr.status >= 200 && xhr.status < 300, data });
     };
-    xhr.onerror = () => resolve({ status: 0, ok: false, data: { error: "网络错误" } });
-    xhr.onabort = () => resolve({ status: 0, ok: false, data: { error: "已取消" } });
+    xhr.onerror = () => resolve({ status: 0, ok: false, data: { error: t("files.networkError") } });
+    xhr.onabort = () => resolve({ status: 0, ok: false, data: { error: t("files.cancelled") } });
     xhr.send(file);
   });
 }
@@ -1234,8 +1236,8 @@ export async function uploadFiles(files, dirOverride = null) {
     if (response.status === 409) {
       fb.uploading = null;
       renderFilePanels();
-      if (!confirm(`${file.name} 已存在，覆盖？`)) {
-        failures.push(`${file.name}：已跳过`);
+      if (!confirm(t("files.nameAlreadyExistsOverwrite", { name: file.name }))) {
+        failures.push(t("files.nameSkipped", { name: file.name }));
         continue;
       }
       fb.uploading = { dir, index: done + 1, total: files.length, name: file.name, percent: 0 };
@@ -1253,8 +1255,8 @@ export async function uploadFiles(files, dirOverride = null) {
   fb.uploading = null;
   fb.expanded.add(dir);
   const notice = failures.length
-    ? `已上传 ${done} 个，失败 ${failures.length} 个：${failures.join("；")}`
-    : `✅ 已上传 ${done} 个文件到 ${dir || "项目根目录"}`;
+    ? t("files.uploadedDoneFailedFailedFailures", { done: done, failed: failures.length, failures: failures.join("；") })
+    : t("files.uploadedCountFilesToDir", { count: done, dir: dir || t("files.projectRoot") });
   fb.notice = notice;
   fb.noticeError = failures.length > 0;
   await loadFileDir(dir, { force: true });
@@ -1301,7 +1303,7 @@ function paintUploadProgress(fb, dir, percent) {
   }
   const text = `${state.index}/${state.total} ${percent}%`;
   if (label.textContent !== text) label.textContent = text;
-  label.title = `正在上传 ${state.name}`;
+  label.title = t("files.uploadingName2", { name: state.name });
   let bar = row.querySelector(".file-progress");
   if (!bar) {
     bar = el("i", "file-progress");

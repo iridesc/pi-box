@@ -7,6 +7,12 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadFrontendSource } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const WEB_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), "web");
 const html = await readFile(join(WEB_DIR, "index.html"), "utf8");
@@ -100,7 +106,7 @@ test("AC-4：保存入口在非法重试次数时拒绝发起保存；400 错误
   // 后端 400 的 data.error 由既有 `❌ ${data.error}` 分支展示（AC-4 兜底）。
   assert.match(appJs, /if \(payload\.retryError\) \{[\s\S]{0,200}status\.textContent = `❌ \$\{payload\.retryError\}`/,
     "保存入口应对非法重试次数在界面上拒绝");
-  assert.match(appJs, /data\.error \|\| "保存失败"/, "400 错误文案应展示给用户");
+  assert.match(appJs, /data\.error \|\| t\("common\.saveFailed"\)/, "400 错误文案应展示给用户（票 #733 走 i18n key）");
   // payload 组装：0 原样进 retry.maxRetries。
   assert.match(appJs, /payload\.retry = \{ maxRetries: retry\.value \}/, "合法值应组装为 retry.maxRetries");
 });

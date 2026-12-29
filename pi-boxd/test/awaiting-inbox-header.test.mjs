@@ -7,6 +7,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { WEB_DIR, loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const indexHtml = await readFile(join(WEB_DIR, "index.html"), "utf8");
 const css = await readFile(join(WEB_DIR, "style.css"), "utf8");
@@ -23,7 +29,7 @@ test("AC-1：入口按钮 / title / 弹窗标题 / 空态文案保持「人类�
   // 用户可见处不再出现「待人工」字样（注释里的沿革说明「原『待人工』」允许保留）。
   const visibleHtml = indexHtml.replace(/<!--[\s\S]*?-->/g, "");
   assert.ok(!visibleHtml.includes("待人工"), "index.html 可见文案不应残留「待人工」");
-  assert.match(source, /人类信箱：\$\{unread\} 条等待你的裁决/, "入口 title（有未读）文案不变");
+  assert.match(source, /t\("inbox\.humanInboxCountItemsWaitingFor", \{ count: unread \}\)/, "入口 title（有未读）文案不变（票 #733 改走 i18n key，zh 逐字一致）");
 });
 
 test("#705 AC-1：信箱入口回居中——绝对定位 + 默认整行居中，不再是靠右推手", () => {
@@ -168,8 +174,8 @@ test("#721 AC-3：显隐翻转后重摆顶栏组合（预留 → 组合 → 路�
 test("#721 AC-4：弹窗开着且条目归零时保持既有空态（确定、不崩）", () => {
   assert.match(source, /if \(items\.length === 0\) \{\s*\n\s*\/\/ 空态（沿用既有占位样式与文案口径）：/,
     "弹窗空态分支保留");
-  assert.match(source, /detail\.appendChild\(el\("div", "active-sessions-placeholder", "人类信箱：当前没有待处理事项"\)\)/,
-    "空态占位文案不变");
+  assert.match(source, /detail\.appendChild\(el\("div", "active-sessions-placeholder", t\("inbox\.humanInboxNothingPendingRightNow"\)\)\)/,
+    "空态占位文案不变（票 #733 改走 i18n key，zh 逐字一致）");
 });
 
 test("#721 AC-5：纯显示层改动——筛选/两栏/回答路由/红点判据不变", () => {

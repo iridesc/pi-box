@@ -4,6 +4,7 @@ import { selected } from "../app.js";
 import { formatBytes } from "./format-bytes.js";
 import { formatMessageTime } from "./views.js";
 import { el, isActiveConversationStatus } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 // conversation id -> 会话详情（ADR 0006 尾部优先分页协议）：
 // { entries, hasOlder, olderCursor, afterCursor, latestId }
@@ -46,7 +47,7 @@ const MARKDOWN_CACHE_MAX_CHARS = 200 * 1024;
 async function fetchConversationDetailPage(key, query = "") {
   const response = await fetch(`/api/conversation?id=${encodeURIComponent(key)}${query}`);
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "加载会话失败");
+  if (!response.ok) throw new Error(result.error || t("body.failedToLoadConversations"));
   return result;
 }
 
@@ -279,16 +280,16 @@ export function markdownBlock(text) {
 }
 
 function messageRoleLabel(msg, entry) {
-  if (msg.role === "toolResult") return `工具结果${msg.toolName ? ` · ${msg.toolName}` : ""}`;
+  if (msg.role === "toolResult") return t("body.toolResultSuffix", { suffix: msg.toolName ? ` · ${msg.toolName}` : "" });
   if (msg.role === "assistant") {
     const call = Array.isArray(msg.content) && msg.content.find((part) => part?.type === "toolCall");
-    if (call) return `工具调用 · ${call.name}`;
+    if (call) return t("body.toolCallName", { name: call.name });
     const thinking = Array.isArray(msg.content) && msg.content.some((part) => part?.type === "thinking");
-    return thinking ? "思考与阶段回复" : "阶段回复";
+    return thinking ? t("body.thinkingAndStagedReplies") : t("body.stagedReply");
   }
-  if (msg.role === "user" && String(entry.kind).startsWith("pibox.")) return "Agent 回传";
+  if (msg.role === "user" && String(entry.kind).startsWith("pibox.")) return t("body.agentReply");
   // 带附件的用户消息用自定义 kind，界面上别把内部标识露出来
-  if (msg.role === "user" && String(entry.kind).startsWith("app.")) return "你";
+  if (msg.role === "user" && String(entry.kind).startsWith("app.")) return t("body.you");
   return entry.kind;
 }
 
@@ -452,7 +453,7 @@ export function updateStreamingTokenRate(convKey, conv, body, detail) {
   const title = body.querySelector?.(".agent-response-running .agent-response-title");
   if (!title) return;
   const badge = el("span", "agent-token-rate", `${rate.toFixed(1)} t/s`);
-  badge.title = "估算 token 速率：本轮流式文本估算 token 增量 ÷ 两次轮询快照的时间差（CJK ~1 token/字，其余 ~4 chars/token）";
+  badge.title = t("body.estimatedTokenRateStreamingTokenDelta");
   title.appendChild(badge);
 }
 
@@ -516,7 +517,7 @@ function renderAttachmentList(attachments, conversationId) {
       link.title = `${item.name}（${formatBytes(item.size)}）`;
       const img = document.createElement("img");
       img.src = href;
-      img.alt = item.name ?? "图片";
+      img.alt = item.name ?? t("common.images");
       img.loading = "lazy";
       link.appendChild(img);
       box.appendChild(link);
@@ -685,7 +686,7 @@ function renderConversationTurn(turn, convKey = "") {
   });
   const responseWrap = el("div", "agent-response-wrap");
   const group = el("section", `agent-response${finalIndex < 0 ? " agent-response-running" : ""}`);
-  const groupTitle = el("div", "agent-response-title", finalIndex < 0 ? "Agent 正在处理…" : "Agent 回复");
+  const groupTitle = el("div", "agent-response-title", finalIndex < 0 ? t("body.theAgentIsProcessing") : t("body.agentReply2"));
   group.appendChild(groupTitle);
   if (processItems.length > 0) {
     const process = el("details", "agent-process");
@@ -699,8 +700,8 @@ function renderConversationTurn(turn, convKey = "") {
     // 摘要行统计（#273 AC-1/AC-2）：步骤数 · 工具调用数 · 本轮耗时；
     // 耗时无法从消息时间戳推导时不显示（不显示 0 / NaN）。
     const summaryParts = [
-      `处理过程 · ${processItems.length} 个步骤`,
-      `${countProcessToolCalls(processItems)} 次工具调用`,
+      t("body.processingCountSteps", { count: processItems.length }),
+      t("body.countToolCalls", { count: countProcessToolCalls(processItems) }),
     ];
     const turnDuration = formatTurnDuration(turnElapsedMs(turn));
     if (turnDuration) summaryParts.push(turnDuration);
@@ -746,7 +747,7 @@ function renderConversationTurn(turn, convKey = "") {
     process.appendChild(list);
     // 「跟随最新步骤」按钮（#272）：默认隐藏，仅当用户上翻离开底部时出现；
     // 点击回到底部并恢复自动跟随。
-    const follow = el("button", "agent-process-follow", "跟随最新步骤 ↓");
+    const follow = el("button", "agent-process-follow", t("body.followTheLatestStep"));
     follow.type = "button";
     follow.hidden = true;
     follow.addEventListener("click", () => {
@@ -781,19 +782,19 @@ function renderConversationTurn(turn, convKey = "") {
 function renderOlderEntryButton(convKey, hasOlder) {
   const wrap = el("div", "conversation-older");
   if (!hasOlder) {
-    wrap.appendChild(el("span", "conversation-older-done", "已经是最早的记录了"));
+    wrap.appendChild(el("span", "conversation-older-done", t("body.thisIsTheEarliestRecord")));
     return wrap;
   }
-  const btn = el("button", "conversation-older-btn", "加载更早的会话记录");
+  const btn = el("button", "conversation-older-btn", t("body.loadEarlierConversationRecords"));
   btn.type = "button";
   btn.onclick = async () => {
     btn.disabled = true;
-    btn.textContent = "正在加载更早的记录…";
+    btn.textContent = t("body.loadingEarlierRecords");
     try {
       await loadOlderIntoView(convKey);
     } catch (error) {
       btn.disabled = false;
-      btn.textContent = `加载失败：${error.message}（点击重试）`;
+      btn.textContent = t("body.loadFailedMessageClickToRetry", { message: error.message });
     }
   };
   wrap.appendChild(btn);
@@ -1112,7 +1113,7 @@ function buildOptimisticSendNodes(convKey, record) {
   wrap.appendChild(bubble);
   const responseWrap = el("div", "agent-response-wrap");
   const group = el("section", "agent-response agent-response-running");
-  group.appendChild(el("div", "agent-response-title", "正在等待响应…"));
+  group.appendChild(el("div", "agent-response-title", t("body.waitingForAResponse")));
   responseWrap.appendChild(group);
   return [wrap, responseWrap];
 }

@@ -5,6 +5,7 @@ import { markdownBlock } from "./conversation-body.js";
 import { appendTreeGuides, treeRowPadding } from "./files.js";
 import { el, state } from "./snapshot.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
+import { t } from "./i18n.js";
 
 // 展开左栏内联树时的互斥回调（票 #444 返工 F-5）：与 files.js 同形，注册方在 tree.js。
 let onTreeExpand = null;
@@ -88,7 +89,7 @@ export function setReportsChrome(on) {
     const createButton = document.getElementById("new-conversation");
     if (createButton) {
       createButton.disabled = true;
-      createButton.title = "报告模式下不能新建会话";
+      createButton.title = t("reports.cannotCreateConversationsInReportMode");
       createButton.hidden = true;
     }
   } else {
@@ -129,12 +130,12 @@ export function renderReportTreeInline(host, project) {
   if (!entry) {
     const row = el("div", "report-empty-child");
     row.style.paddingLeft = `${treeRowPadding(2)}px`;
-    row.textContent = "加载中…";
+    row.textContent = t("common.loading");
     host.appendChild(row);
     return;
   }
   if (entry.groups.length === 0) {
-    const add = el("button", "report-add-row", "＋ 新建报告组");
+    const add = el("button", "report-add-row", t("reports.newReportGroup"));
     add.type = "button";
     add.onclick = (event) => {
       event.stopPropagation();
@@ -155,18 +156,18 @@ export function renderReportTreeInline(host, project) {
     const main = el("div", "report-main");
     main.appendChild(el("div", "report-name", group.name));
     const sub = el("div", "report-sub");
-    const when = group.lastReportAt ? reportTime(group.lastReportAt, true) : "还没有报告";
-    sub.textContent = `${group.reportCount} 份 · ${when}`;
+    const when = group.lastReportAt ? reportTime(group.lastReportAt, true) : t("reports.noReportsYet");
+    sub.textContent = t("reports.countReportsWhen", { count: group.reportCount, when: when });
     main.appendChild(sub);
     row.appendChild(main);
     if (group.visibility === "public") {
-      const badge = el("span", "report-badge public", "公开");
-      badge.title = "任何拿到链接的人都能看";
+      const badge = el("span", "report-badge public", t("reports.public"));
+      badge.title = t("reports.anyoneWithTheLinkCanView");
       row.appendChild(badge);
     }
     const settings = el("button", "report-settings-btn", "⚙");
     settings.type = "button";
-    settings.title = "报告组设置（名称 / 可见性 / 保留期 / 删除）";
+    settings.title = t("reports.reportGroupSettingsNameVisibilityRetention");
     settings.onclick = (event) => {
       event.stopPropagation();
       openReportGroupEditor({ project, group });
@@ -185,14 +186,14 @@ export function renderReportTreeInline(host, project) {
     if (!isOpen) continue;
     const itemEntry = reportItemsCache[key];
     if (!itemEntry) {
-      const loading = el("div", "report-empty-child", "加载中…");
+      const loading = el("div", "report-empty-child", t("common.loading"));
       loading.style.paddingLeft = `${treeRowPadding(3)}px`;
       host.appendChild(loading);
       loadReportItems(project, group.slug);
       continue;
     }
     if (itemEntry.reports.length === 0) {
-      const empty = el("div", "report-empty-child", "这个组还没有报告");
+      const empty = el("div", "report-empty-child", t("reports.thisGroupHasNoReportsYet"));
       empty.style.paddingLeft = `${treeRowPadding(3)}px`;
       host.appendChild(empty);
       continue;
@@ -204,7 +205,7 @@ export function renderReportTreeInline(host, project) {
       line.appendChild(el("span", "report-item-time", reportTime(item.createdAt, true)));
       line.appendChild(el("span", "report-item-format", item.format === "html" ? "HTML" : "MD"));
       line.appendChild(el("span", "report-item-open", "↗"));
-      line.title = `${item.title} · ${item.agent || "未知来源"}\n点击查看元信息 · 双击在新标签页打开`;
+      line.title = t("reports.titleAgentClickToViewMetadata", { title: item.title, agent: item.agent || t("reports.unknownSource") });
       const isSel = selectedReport?.project === project && selectedReport?.group?.slug === group.slug
         && selectedReport?.item?.stamp === item.stamp;
       if (isSel) line.classList.add("selected");
@@ -219,12 +220,12 @@ export function renderReportTreeInline(host, project) {
       host.appendChild(line);
     }
     if (itemEntry.reports.length > 20) {
-      const more = el("div", "report-more", `还有 ${itemEntry.reports.length - 20} 份，在阅读页右侧面板里看全部`);
+      const more = el("div", "report-more", t("reports.countMoreSeeThemAllIn", { count: itemEntry.reports.length - 20 }));
       more.style.paddingLeft = `${treeRowPadding(3)}px`;
       host.appendChild(more);
     }
   }
-  const addRow = el("button", "report-add-row", "＋ 新建报告组");
+  const addRow = el("button", "report-add-row", t("reports.newReportGroup"));
   addRow.type = "button";
   addRow.onclick = (event) => {
     event.stopPropagation();
@@ -239,7 +240,7 @@ function renderReportMetaPanel(listBody, project) {
   const sel = selectedReport;
   if (!sel || sel.project !== project) {
     const empty = el("div", "item-meta-panel report-meta-panel");
-    empty.appendChild(el("div", "item-meta-empty", "在左侧「📊 报告」展开的报告树里点一份报告，这里显示它的名称 / 组 / 时间 / 格式等元信息；双击在新标签页打开阅读。"));
+    empty.appendChild(el("div", "item-meta-empty", t("reports.clickAReportInTheReports")));
     listBody.appendChild(empty);
     return;
   }
@@ -248,12 +249,12 @@ function renderReportMetaPanel(listBody, project) {
   panel.appendChild(el("h3", "item-meta-title", item.title || item.stamp));
   const dl = el("dl", "item-meta-list");
   const rows = [
-    ["名称", item.title || item.stamp],
-    ["报告组", group.name],
-    ["时间", reportTime(item.createdAt, true) || "—"],
-    ["格式", item.format === "html" ? "HTML" : "MD"],
-    ["发布者", item.agent || "未知来源"],
-    ["份数", `${group.reportCount} 份`],
+    [t("common.name"), item.title || item.stamp],
+    [t("common.reportGroups"), group.name],
+    [t("reports.time"), reportTime(item.createdAt, true) || "—"],
+    [t("reports.format"), item.format === "html" ? "HTML" : "MD"],
+    [t("reports.publisher"), item.agent || t("reports.unknownSource")],
+    [t("reports.reports"), t("reports.countReports", { count: group.reportCount })],
   ];
   for (const [label, value] of rows) {
     const line = el("div", "item-meta-row");
@@ -262,12 +263,12 @@ function renderReportMetaPanel(listBody, project) {
   }
   panel.appendChild(dl);
   const actions = el("div", "item-meta-actions");
-  const open = el("a", "panel-link", "↗ 打开报告");
+  const open = el("a", "panel-link", t("reports.openReport"));
   open.href = reportViewUrl(project, group.slug, item.stamp);
   open.target = "_blank";
   open.rel = "noopener noreferrer";
   actions.appendChild(open);
-  const settings = el("button", "btn-secondary", "报告组设置");
+  const settings = el("button", "btn-secondary", t("reports.reportGroupSettings"));
   settings.type = "button";
   settings.onclick = () => openReportGroupEditor({ project, group });
   actions.appendChild(settings);
@@ -297,19 +298,19 @@ export function renderReportsPanels() {
   view.replaceChildren();
   const entry = reportGroupsCache[project];
   const panel = el("div", "report-guide");
-  panel.appendChild(el("h2", "", "报告"));
+  panel.appendChild(el("h2", "", t("reports.reports2")));
   panel.appendChild(
     el(
       "p",
       "",
-      "点左栏「📊 报告」展开报告树：点报告组可以展开历次报告；点具体报告在第二栏看它的元信息，双击在新标签页打开全屏阅读（右下角 ⇅ 可在组内前后翻）。",
+      t("reports.expandTheReportsTreeInThe"),
     ),
   );
   panel.appendChild(
     el(
       "p",
       "",
-      "报告由 agent 通过 report_publish 工具写入。先在 agent 编辑器的「报告组」里勾选，agent 才有写权限。",
+      t("reports.reportsAreWrittenByAgentsThrough"),
     ),
   );
   if (entry?.groups?.length) {
@@ -317,9 +318,9 @@ export function renderReportsPanels() {
     const publicCount = entry.groups.filter((group) => group.visibility === "public").length;
     const stats = el("div", "report-guide-stats");
     stats.append(
-      el("span", "", `报告组 ${entry.groups.length} 个`),
-      el("span", "", `报告 ${totalReports} 份`),
-      el("span", "", publicCount ? `其中 ${publicCount} 个组已公开` : "全部私有"),
+      el("span", "", t("reports.countReportGroups", { count: entry.groups.length })),
+      el("span", "", t("reports.countReports2", { count: totalReports })),
+      el("span", "", publicCount ? t("reports.countOfThemArePublic", { count: publicCount }) : t("reports.allPrivate")),
     );
     panel.appendChild(stats);
   }
@@ -355,7 +356,7 @@ async function fetchReportPayload(route, stamp) {
   if (route.mode === "public") {
     const base = `/r/${route.publicSlug}${stamp ? `/${stamp}` : ""}`;
     const res = await fetch(`${base}/data`, { headers: { Accept: "application/json" } });
-    if (!res.ok) throw new Error(res.status === 404 ? "报告不存在，或这份报告的公开链接已被撤销" : `加载失败（HTTP ${res.status}）`);
+    if (!res.ok) throw new Error(res.status === 404 ? t("reports.theReportDoesNotExistOr") : t("reports.loadFailedHttpStatus", { status: res.status }));
     return res.json();
   }
   const query = new URLSearchParams({ project: route.project ?? "", group: route.group ?? "" });
@@ -363,7 +364,7 @@ async function fetchReportPayload(route, stamp) {
   const res = await fetch(`/api/reports/item?${query}`, { headers: { Accept: "application/json" } });
   if (!res.ok) {
     const detail = await res.json().catch(() => ({}));
-    throw new Error(detail.error ?? `加载失败（HTTP ${res.status}）`);
+    throw new Error(detail.error ?? t("reports.loadFailedHttpStatus", { status: res.status }));
   }
   return res.json();
 }
@@ -380,7 +381,7 @@ export function bootReportView(route) {
   const pop = el("div", "rp-pop");
   const fab = el("button", "rp-fab");
   fab.type = "button";
-  fab.title = "切换报告（← →）";
+  fab.title = t("reports.switchReport");
   fab.textContent = "⇅";
   shell.append(top, wrap, pop, fab);
   document.body.appendChild(shell);
@@ -436,10 +437,10 @@ export function bootReportView(route) {
   function renderError(message) {
     doc.innerHTML = "";
     const box = el("div", "rp-error");
-    box.append(el("div", "rp-error-title", "打不开这份报告"), el("div", "rp-error-body", message));
+    box.append(el("div", "rp-error-title", t("reports.cannotOpenThisReport")), el("div", "rp-error-body", message));
     doc.appendChild(box);
     top.innerHTML = "";
-    const back = el("a", "rp-back", "← 返回");
+    const back = el("a", "rp-back", t("reports.back"));
     back.href = "/";
     top.appendChild(back);
     pop.innerHTML = "";
@@ -451,31 +452,31 @@ export function bootReportView(route) {
     // ── 顶部 bar ──
     top.innerHTML = "";
     if (route.mode !== "public") {
-      const back = el("a", "rp-back", "← 返回");
+      const back = el("a", "rp-back", t("reports.back"));
       back.href = "/";
-      back.title = "回到 pi-box";
+      back.title = t("reports.backToPiBox");
       top.appendChild(back);
     }
     const crumb = el("span", "rp-crumb");
     crumb.appendChild(el("b", "", group.name));
     crumb.appendChild(document.createTextNode(` · ${reportTime(report.createdAt, true)}`));
     top.appendChild(crumb);
-    const metaBits = [report.agent || "未知来源", report.title].filter(Boolean);
+    const metaBits = [report.agent || t("reports.unknownSource"), report.title].filter(Boolean);
     top.appendChild(el("span", "rp-meta", metaBits.join(" · ")));
 
     const right = el("div", "rp-right");
     if (group.visibility === "public") {
-      right.appendChild(el("span", "rp-tag rp-tag-public", "🌐 公开"));
+      right.appendChild(el("span", "rp-tag rp-tag-public", t("reports.public2")));
     } else {
-      right.appendChild(el("span", "rp-tag", "🔒 私有"));
+      right.appendChild(el("span", "rp-tag", t("reports.private")));
     }
     if (route.mode !== "public") {
-      const act = el("button", "rp-btn", group.visibility === "public" ? "取消公开" : "设为公开");
+      const act = el("button", "rp-btn", group.visibility === "public" ? t("reports.unpublish") : t("reports.makePublic"));
       act.type = "button";
       act.onclick = () => toggleVisibility(group);
       right.appendChild(act);
     }
-    const raw = el("a", "rp-btn", "⬇ 原始");
+    const raw = el("a", "rp-btn", t("reports.raw"));
     raw.href = route.mode === "public"
       ? `/r/${route.publicSlug}/${report.stamp}/content`
       : `/api/reports/content?${new URLSearchParams({ project: route.project ?? "", group: group.slug, stamp: report.stamp })}`;
@@ -518,7 +519,7 @@ export function bootReportView(route) {
     const head = el("div", "rp-pop-head");
     head.append(
       el("div", "rp-pop-title", group.name),
-      el("div", "rp-pop-sub", `共 ${total} 份 · 当前第 ${nav.index} 份`),
+      el("div", "rp-pop-sub", t("reports.totalTotalCurrentlyIndex", { total: total, index: nav.index })),
     );
     pop.appendChild(head);
 
@@ -528,15 +529,15 @@ export function bootReportView(route) {
       button.type = "button";
       button.disabled = !item;
       // 票 #567 返工 F-3/AC-4：禁用时补 title 说明原因（按钮内“没有了”是视觉提示）。
-      button.title = item ? "" : (label === "更新" ? "没有更新的报告了" : "没有更早的记录了");
+      button.title = item ? "" : (label === t("reports.update") ? t("reports.noNewerReports") : t("reports.noEarlierRecords"));
       button.append(
         el("span", "", `${arrow} ${label}`),
-        el("small", "", item ? reportTime(item.createdAt, true) : "没有了"),
+        el("small", "", item ? reportTime(item.createdAt, true) : t("reports.nothingMore")),
       );
       if (item) button.onclick = () => show(item.stamp);
       return button;
     };
-    row.append(navButton(nav.newer, "更新", "↑"), navButton(nav.older, "更早", "↓"));
+    row.append(navButton(nav.newer, t("reports.update"), "↑"), navButton(nav.older, t("common.earlier"), "↓"));
     pop.appendChild(row);
 
     // 面板里的完整列表（需要完整的报告清单，用当前 payload 的邻居不够，所以按需拉一次）
@@ -563,12 +564,12 @@ export function bootReportView(route) {
       if (route.mode === "public") {
         // 公开页只有组信息+最新一份，完整列表要额外拉一次（同一组的最新 payload 自带 nav.total）
         const res = await fetch(`/r/${route.publicSlug}/list`, { headers: { Accept: "application/json" } });
-        if (!res.ok) throw new Error("列表加载失败");
+        if (!res.ok) throw new Error(t("reports.failedToLoadTheList"));
         items = (await res.json()).reports;
       } else {
         const query = new URLSearchParams({ project: route.project ?? "", group: group.slug });
         const res = await fetch(`/api/reports/items?${query}`, { headers: { Accept: "application/json" } });
-        if (!res.ok) throw new Error("列表加载失败");
+        if (!res.ok) throw new Error(t("reports.failedToLoadTheList"));
         items = (await res.json()).reports;
       }
       container.innerHTML = "";
@@ -584,7 +585,7 @@ export function bootReportView(route) {
       }
     } catch {
       container.innerHTML = "";
-      container.appendChild(el("div", "rp-li", "列表加载失败"));
+      container.appendChild(el("div", "rp-li", t("reports.failedToLoadTheList")));
     }
   }
 
@@ -597,19 +598,16 @@ export function bootReportView(route) {
       try {
         const res = await fetch(`/api/reports/sensitive?${new URLSearchParams({ project: route.project ?? "", group: group.slug })}`);
         report = await res.json();
-        if (!res.ok) throw new Error(report.error ?? "扫描失败");
+        if (!res.ok) throw new Error(report.error ?? t("reports.scanFailed"));
       } catch (error) {
-        alert(`无法完成敏感信息扫描：${error.message}`);
+        alert(t("reports.cannotCompleteTheSensitiveInformationScan", { message: error.message }));
         return;
       }
       const lines = report.items.length
-        ? report.items.map((item) => `· ${item.kind} × ${item.count}（例如 ${item.sample}）`).join("\n")
-        : "没有扫描到内网 IP、凭据或私钥。";
-      const ok = confirm(
-        `把报告组「${group.name}」设为公开？\n\n` +
-          `任何拿到链接的人都能查看（无需登录），并且后续新发布的报告会自动公开。\n\n` +
-          `敏感信息扫描：\n${lines}\n\n确认这些内容可以对外公开？`,
-      );
+        ? report.items.map((item) => t("reports.kindCountEGSample", { kind: item.kind, count: item.count, sample: item.sample })).join("\n")
+        : t("reports.noInternalIpsCredentialsOrPrivate");
+      // 票 #733 AC-4：整段确认文案是单个字典条目（插值），不用拼接拼句子。
+      const ok = confirm(t("reports.makeGroupPublicConfirm", { name: group.name, lines: lines }));
       if (!ok) return;
     }
     try {
@@ -619,14 +617,14 @@ export function bootReportView(route) {
         body: JSON.stringify({ project: route.project, group: group.slug, visibility: target }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "操作失败");
+      if (!res.ok) throw new Error(data.error ?? t("common.operationFailed"));
       payload.group = { ...payload.group, visibility: data.group.visibility, publicSlug: data.group.publicSlug };
       renderReport();
       if (target === "public" && data.group.publicSlug) {
-        alert(`已公开。链接：\n${location.origin}/r/${data.group.publicSlug}`);
+        alert(t("reports.publishedLink", { url: `${location.origin}/r/${data.group.publicSlug}` }));
       }
     } catch (error) {
-      alert(`操作失败：${error.message}`);
+      alert(t("reports.operationFailedMessage", { message: error.message }));
     }
   }
 
@@ -655,7 +653,7 @@ export function bootReportView(route) {
   });
 
   doc.innerHTML = "";
-  doc.appendChild(el("div", "rp-loading-text", "加载中…"));
+  doc.appendChild(el("div", "rp-loading-text", t("common.loading")));
 
   fetchReportPayload(route, route.stamp)
     .then((data) => {
@@ -684,7 +682,7 @@ async function loadReportGroups(project) {
   try {
     const res = await fetch(`/api/reports/groups?${new URLSearchParams({ project })}`);
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error ?? "加载失败");
+    if (!res.ok) throw new Error(data.error ?? t("common.loadFailed"));
     reportGroupsCache[project] = { at: Date.now(), groups: data.groups ?? [] };
   } catch {
     reportGroupsCache[project] = { at: Date.now(), groups: [] };
@@ -703,7 +701,7 @@ async function loadReportItems(project, group) {
   try {
     const res = await fetch(`/api/reports/items?${new URLSearchParams({ project, group })}`);
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error ?? "加载失败");
+    if (!res.ok) throw new Error(data.error ?? t("common.loadFailed"));
     reportItemsCache[key] = { at: Date.now(), reports: data.reports ?? [] };
   } catch {
     reportItemsCache[key] = { at: Date.now(), reports: [] };
@@ -756,18 +754,18 @@ function openReportGroupEditor({ project, group = null }) {
   const modal = el("div", "drawer-submodal report-group-modal");
   modal.setAttribute("role", "dialog");
   modal.setAttribute("aria-modal", "true");
-  modal.appendChild(el("h3", "", isCreate ? `新建报告组 · ${project}` : `报告组设置 · ${group.name}`));
+  modal.appendChild(el("h3", "", isCreate ? t("reports.newReportGroupProject", { project: project }) : t("reports.reportGroupSettingsName", { name: group.name })));
 
   const status = el("div", "form-status");
 
   // 名称
   const nameRow = el("div", "form-row");
-  nameRow.appendChild(el("label", "", "名称"));
+  nameRow.appendChild(el("label", "", t("common.name")));
   const nameInput = document.createElement("input");
   nameInput.type = "text";
   nameInput.maxLength = 120;
   nameInput.value = group?.name ?? "";
-  nameInput.placeholder = "例如：每日资产审计";
+  nameInput.placeholder = t("reports.eGDailyAssetAudit");
   nameRow.appendChild(nameInput);
   modal.appendChild(nameRow);
 
@@ -779,7 +777,7 @@ function openReportGroupEditor({ project, group = null }) {
     slugInput = document.createElement("input");
     slugInput.type = "text";
     slugInput.maxLength = 41;
-    slugInput.placeholder = "daily-audit（小写字母/数字/短横线，留空则从名称推导）";
+    slugInput.placeholder = t("reports.dailyAuditLowercaseLettersDigitsDashes");
     slugRow.appendChild(slugInput);
     modal.appendChild(slugRow);
   } else {
@@ -791,7 +789,7 @@ function openReportGroupEditor({ project, group = null }) {
 
   // 保留期
   const retentionRow = el("div", "form-row");
-  retentionRow.appendChild(el("label", "", "保留期（天）"));
+  retentionRow.appendChild(el("label", "", t("reports.retentionDays")));
   const retentionInput = document.createElement("input");
   retentionInput.type = "number";
   retentionInput.min = "1";
@@ -799,39 +797,36 @@ function openReportGroupEditor({ project, group = null }) {
   retentionInput.value = String(group?.retentionDays ?? 30);
   retentionRow.appendChild(retentionInput);
   modal.appendChild(retentionRow);
-  modal.appendChild(el("div", "form-hint", "超过保留期的历史报告会被自动清理；每组最新一份永不删。"));
+  modal.appendChild(el("div", "form-hint", t("reports.historicalReportsPastTheRetentionPeriod")));
 
   // 可见性（仅编辑时）
   if (!isCreate) {
     const visRow = el("div", "report-visibility-row");
     const visLabel = el("div", "report-visibility-state");
-    visLabel.textContent = group.visibility === "public" ? "🌐 公开（任何拿到链接的人都能看）" : "🔒 私有（需要登录 pi-box）";
+    visLabel.textContent = group.visibility === "public" ? t("reports.publicAnyoneWithTheLinkCan") : t("reports.privatePiBoxLoginRequired");
     visRow.appendChild(visLabel);
-    const toggle = el("button", "btn-secondary", group.visibility === "public" ? "取消公开" : "设为公开");
+    const toggle = el("button", "btn-secondary", group.visibility === "public" ? t("reports.unpublish") : t("reports.makePublic"));
     toggle.type = "button";
     toggle.onclick = async () => {
       const target = group.visibility === "public" ? "private" : "public";
       if (target === "public") {
-        status.textContent = "正在扫描敏感信息…";
+        status.textContent = t("reports.scanningForSensitiveInformation");
         status.className = "form-status";
         let scan;
         try {
           const res = await fetch(`/api/reports/sensitive?${new URLSearchParams({ project, group: group.slug })}`);
           scan = await res.json();
-          if (!res.ok) throw new Error(scan.error ?? "扫描失败");
+          if (!res.ok) throw new Error(scan.error ?? t("reports.scanFailed"));
         } catch (error) {
-          status.textContent = `扫描失败：${error.message}`;
+          status.textContent = t("reports.scanFailedMessage", { message: error.message });
           status.className = "form-status error";
           return;
         }
         const lines = scan.items.length
-          ? scan.items.map((item) => `· ${item.kind} × ${item.count}（例如 ${item.sample}）`).join("\n")
-          : "没有扫描到内网 IP、凭据或私钥。";
-        const ok = confirm(
-          `把「${group.name}」设为公开？\n\n` +
-            "任何拿到链接的人都能查看，无需登录；后续新发布的报告会自动公开。\n\n" +
-            `敏感信息扫描：\n${lines}\n\n确认这些内容可以对外公开？`,
-        );
+          ? scan.items.map((item) => t("reports.kindCountEGSample", { kind: item.kind, count: item.count, sample: item.sample })).join("\n")
+          : t("reports.noInternalIpsCredentialsOrPrivate");
+        // 票 #733 AC-4：整段确认文案是单个字典条目（插值），不用拼接拼句子。
+        const ok = confirm(t("reports.makePublicConfirm", { name: group.name, lines: lines }));
         if (!ok) {
           status.textContent = "";
           return;
@@ -844,12 +839,12 @@ function openReportGroupEditor({ project, group = null }) {
           body: JSON.stringify({ project, group: group.slug, visibility: target }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error ?? "操作失败");
+        if (!res.ok) throw new Error(data.error ?? t("common.operationFailed"));
         invalidateReportCaches(project);
         close();
         render();
         if (target === "public" && data.group.publicSlug) {
-          alert(`已公开。链接：\n${location.origin}/r/${data.group.publicSlug}`);
+          alert(t("reports.publishedLink", { url: `${location.origin}/r/${data.group.publicSlug}` }));
         }
       } catch (error) {
         status.textContent = error.message;
@@ -861,15 +856,15 @@ function openReportGroupEditor({ project, group = null }) {
     if (group.visibility === "public" && group.publicSlug) {
       const linkRow = el("div", "report-public-link");
       const link = el("code", "", `${location.origin}/r/${group.publicSlug}`);
-      const copy = el("button", "btn-secondary", "复制");
+      const copy = el("button", "btn-secondary", t("common.copy"));
       copy.type = "button";
       copy.onclick = async () => {
         try {
           await navigator.clipboard.writeText(`${location.origin}/r/${group.publicSlug}`);
-          copy.textContent = "已复制";
-          setTimeout(() => (copy.textContent = "复制"), 1200);
+          copy.textContent = t("common.copied2");
+          setTimeout(() => (copy.textContent = t("common.copy")), 1200);
         } catch {
-          copy.textContent = "复制失败";
+          copy.textContent = t("reports.copyFailed");
         }
       };
       linkRow.append(link, copy);
@@ -882,21 +877,21 @@ function openReportGroupEditor({ project, group = null }) {
   const actions = el("div", "form-actions");
   // 所有关闭路径（取消 / 遮罩 / 保存或删除成功）统一走 close，确保释放防重入口。
   const close = () => { releaseModal(key); overlay.remove(); };
-  const cancel = el("button", "btn-secondary", "取消");
+  const cancel = el("button", "btn-secondary", t("common.cancel"));
   cancel.type = "button";
   cancel.onclick = close;
 
-  const submit = el("button", "", isCreate ? "创建" : "保存");
+  const submit = el("button", "", isCreate ? t("reports.create") : t("common.save"));
   submit.type = "button";
   submit.onclick = async () => {
     const name = nameInput.value.trim();
     if (!name) {
-      status.textContent = "名称不能为空";
+      status.textContent = t("common.nameCannotBeEmpty");
       status.className = "form-status error";
       return;
     }
     submit.disabled = true;
-    status.textContent = "保存中…";
+    status.textContent = t("common.saving2");
     status.className = "form-status";
     try {
       if (isCreate) {
@@ -909,7 +904,7 @@ function openReportGroupEditor({ project, group = null }) {
           body: JSON.stringify(payload),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error ?? "创建失败");
+        if (!res.ok) throw new Error(data.error ?? t("common.createFailed"));
         expandedReportGroups.add(`${project}/${data.group.slug}`);
       } else {
         const res = await fetch(`/api/reports/group?${new URLSearchParams({ project, group: group.slug })}`, {
@@ -918,7 +913,7 @@ function openReportGroupEditor({ project, group = null }) {
           body: JSON.stringify({ name, retentionDays: Number(retentionInput.value) }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error ?? "保存失败");
+        if (!res.ok) throw new Error(data.error ?? t("common.saveFailed"));
       }
       invalidateReportCaches(project);
       close();
@@ -932,18 +927,18 @@ function openReportGroupEditor({ project, group = null }) {
   actions.append(cancel, submit);
 
   if (!isCreate) {
-    const remove = el("button", "btn-secondary report-danger", "删除报告组");
+    const remove = el("button", "btn-secondary report-danger", t("reports.deleteReportGroup"));
     remove.type = "button";
     remove.onclick = async () => {
-      const ok = confirm(`删除报告组「${group.name}」及其全部 ${group.reportCount} 份报告？此操作不可恢复。`);
+      const ok = confirm(t("reports.deleteReportGroupNameAndAll", { name: group.name, count: group.reportCount }));
       if (!ok) return;
       // 票 #473（AC-3）：删除请求在途期间 disable + 文案变化。
       remove.disabled = true;
-      remove.textContent = "删除中…";
+      remove.textContent = t("common.deleting");
       try {
         const res = await fetch(`/api/reports/group?${new URLSearchParams({ project, group: group.slug })}`, { method: "DELETE" });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error ?? "删除失败");
+        if (!res.ok) throw new Error(data.error ?? t("common.deleteFailed"));
         invalidateReportCaches(project);
         expandedReportGroups.delete(`${project}/${group.slug}`);
         close();
@@ -952,7 +947,7 @@ function openReportGroupEditor({ project, group = null }) {
         status.textContent = error.message;
         status.className = "form-status error";
         remove.disabled = false;
-        remove.textContent = "删除报告组";
+        remove.textContent = t("reports.deleteReportGroup");
       }
     };
     // 危险操作放最左，和「保存」隔开，避免误点

@@ -5,6 +5,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const WEB_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), "web");
 
@@ -26,14 +32,14 @@ test("AC-2: 列表渲染名称 / 创建时间 / 最近使用时间（未使用�
   assert.match(mcpTokensDrawer, /token\.name/, "应显示名称");
   assert.match(mcpTokensDrawer, /token\.createdAt/, "应显示创建时间");
   assert.match(mcpTokensDrawer, /token\.lastUsedAt/, "应显示最近使用时间");
-  assert.match(mcpTokensDrawer, /"未使用"/, "lastUsedAt 为 null 时应显示「未使用」");
-  assert.match(mcpTokensDrawer, /已启用/, "应有启用状态徽标");
-  assert.match(mcpTokensDrawer, /已停用/, "应有停用状态徽标");
+  assert.match(mcpTokensDrawer, /t\("mcptokens\.unused"\)/, "lastUsedAt 为 null 时应显示「未使用」（票 #733 走 i18n key）");
+  assert.match(mcpTokensDrawer, /t\("mcptokens\.enabled"\)/, "应有启用状态徽标（票 #733 走 i18n key）");
+  assert.match(mcpTokensDrawer, /t\("common\.disabled"\)/, "应有停用状态徽标（票 #733 走 i18n key）");
 });
 
 test("AC-3: 创建成功后明文只展示一次（带复制按钮），且前端不持久化明文", () => {
   assert.match(mcpTokensDrawer, /navigator\.clipboard\.writeText\(token\)/, "应有复制按钮逻辑");
-  assert.match(mcpTokensDrawer, /唯一一次展示/, "应提示明文只展示一次");
+  assert.match(mcpTokensDrawer, /t\("mcptokens\.secretOnceNote"\)/, "应提示明文只展示一次（票 #733 走 i18n key）");
   // 明文不落任何持久层：关闭弹窗即不可再见（匹配实际调用，不误报注释）。
   assert.doesNotMatch(mcpTokensDrawer, /(localStorage|sessionStorage|indexedDB)\s*[.[]/, "不得把 token 写入持久存储");
 });

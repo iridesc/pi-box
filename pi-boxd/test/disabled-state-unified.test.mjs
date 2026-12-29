@@ -15,6 +15,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const WEB_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), "web");
 const css = await readFile(join(WEB_DIR, "style.css"), "utf8");
@@ -29,7 +35,7 @@ const appWiringSrc = await readFile(join(WEB_DIR, "js", "app-wiring.js"), "utf8"
 const reportsSrc = await readFile(join(WEB_DIR, "js", "reports.js"), "utf8");
 const renderPipelineSrc = await readFile(join(WEB_DIR, "js", "render-pipeline.js"), "utf8");
 // 与 render-pipeline.js / index.html 一致的用途文案，供 F-2 断言复用。
-const NEW_PROJECT_TITLE_DEFAULT = "新建项目（建目录 + 项目助理）";
+const NEW_PROJECT_TITLE_DEFAULT_KEY = "render.newProjectCreatesTheDirectoryProject";
 // 注释里也会提到 :disabled / 补丁名，源码断言前先把注释剥掉，只看真规则。
 const cssRules = css.replace(/\/\*[\s\S]*?\*\//g, "");
 
@@ -91,25 +97,25 @@ test("AC-3：tree.js 不再有内联 cursor: not-allowed", () => {
 
 test("AC-4 禁用点 1/6：树内锁定 Agent 的 🔒 带 title 说明原因", () => {
   assert.match(treeSrc, /agentSettings\.title = a\.locked\s*\?/, "Agent 行 ⚙/🔒 的 title 应按 locked 分支赋值");
-  assert.ok(treeSrc.includes("不可删除"), "锁定项 title 应解释不可删除及原因");
+  assert.ok(treeSrc.includes('t("tree.theAgentIsLockedLockedTrue")') && t("tree.theAgentIsLockedLockedTrue").includes("不可删除"), "锁定项 title 应解释不可删除及原因（票 #733 走 i18n key）");
 });
 
 test("AC-4 禁用点 2/6：会话忙碌 / 删除在途的 🗑 title 解释原因，且不叠禁用 class", () => {
-  assert.ok(sessionListSrc.includes("先终止会话"), "忙碌时 title 应说明先终止会话");
-  assert.ok(sessionListSrc.includes("删除中…"), "删除在途时 title 应说明删除中");
+  assert.ok(sessionListSrc.includes('t("sessions.stopTheConversationFirst")') && t("sessions.stopTheConversationFirst").includes("先终止会话"), "忙碌时 title 应说明先终止会话（票 #733 走 i18n key）");
+  assert.ok(sessionListSrc.includes('t("common.deleting")') && t("common.deleting") === "删除中…", "删除在途时 title 应说明删除中（票 #733 走 i18n key）");
   assert.ok(!sessionListSrc.includes("session-delete-disabled"), "不应再叠 session-delete-disabled class");
 });
 
 test("AC-4 禁用点 3/6：工具锁定 / 不可用项带 title（settings.js）", () => {
-  assert.ok(settingsSrc.includes("平台必需项，不可取消勾选"), "锁定工具应有解释 title");
-  assert.ok(settingsSrc.includes("当前角色不可用"), "不可用工具应有解释 title");
-  assert.ok(settingsSrc.includes("当前配置下不可选"), "条件锁选项应有兜底 title");
+  assert.ok(settingsSrc.includes('t("settings.requiredByThePlatformCannotBe")') && t("settings.requiredByThePlatformCannotBe") === "平台必需项，不可取消勾选", "锁定工具应有解释 title（票 #733 走 i18n key）");
+  assert.ok(settingsSrc.includes('t("settings.notAvailableForTheCurrentRole")') && t("settings.notAvailableForTheCurrentRole") === "当前角色不可用", "不可用工具应有解释 title（票 #733 走 i18n key）");
+  assert.ok(settingsSrc.includes('t("settings.notAvailableUnderTheCurrentConfiguration")') && t("settings.notAvailableUnderTheCurrentConfiguration") === "当前配置下不可选", "条件锁选项应有兜底 title（票 #733 走 i18n key）");
   assert.ok(!settingsSrc.includes("agent-option-disabled"), "不应再叠 agent-option-disabled class");
 });
 
 test("AC-4 禁用点 4/6：被禁用的 MCP 选项带 title（mcp-picker.js）", () => {
-  assert.ok(mcpPickerSrc.includes("该服务已停用，不可选"), "已停用 server 应有解释 title");
-  assert.ok(mcpPickerSrc.includes("服务未连接"), "未连接 server 的子项 title 应带原因");
+  assert.ok(mcpPickerSrc.includes('t("mcptools.thisServerIsDisabledAndCannot")') && t("mcptools.thisServerIsDisabledAndCannot") === "该服务已停用，不可选", "已停用 server 应有解释 title（票 #733 走 i18n key）");
+  assert.ok(mcpPickerSrc.includes('t("mcptools.serviceNotConnected")') && t("mcptools.serviceNotConnected") === "服务未连接", "未连接 server 的子项 title 应带原因（票 #733 走 i18n key）");
 });
 
 // ── 票 #567 返工（round 1 findings F-1/F-2/F-3）：禁用点 title 补齐 ──
@@ -127,22 +133,23 @@ test("AC-4 禁用点 5/6（F-1）：#new-conversation 禁用态全程带原因 t
   assert.ok(!/button\.disabled = !actorFromSelection\(\)/.test(appWiringSrc),
     "app-wiring 不应再绕过入口自写 disabled");
   assert.ok(appWiringSrc.includes("syncNewConversationButton()"), "app-wiring 恢复时应调用同一入口");
-  assert.ok(appWiringSrc.includes("正在创建会话"), "创建中禁用态应有原因 title");
+  assert.ok(appWiringSrc.includes('t("wiring.creatingConversation")') && t("wiring.creatingConversation") === "正在创建会话…", "创建中禁用态应有原因 title（票 #733 走 i18n key）");
   // 报告模式禁用也带原因 title（退出时同样走入口恢复）。
-  assert.ok(reportsSrc.includes("报告模式下不能新建会话"), "报告模式禁用应有原因 title");
+  assert.ok(reportsSrc.includes('t("reports.cannotCreateConversationsInReportMode")') && t("reports.cannotCreateConversationsInReportMode") === "报告模式下不能新建会话", "报告模式禁用应有原因 title（票 #733 走 i18n key）");
   assert.ok(/createButton\.hidden = false;\s*syncNewConversationButton\(\)/.test(reportsSrc),
     "退出报告模式应走同一入口恢复 disabled + title");
 });
 
 test("AC-4 禁用点 6/6（F-2）：#new-project 因未配 Key 禁用时 title 解释原因", () => {
-  assert.ok(renderPipelineSrc.includes("尚未配置模型 Key，无法新建项目"),
-    "禁用时 title 应解释禁用原因");
+  assert.ok(renderPipelineSrc.includes("NEW_PROJECT_DISABLED_TITLE_KEY") && t("render.noModelKeyConfiguredYetCannot") === "尚未配置模型 Key，无法新建项目",
+    "禁用时 title 应解释禁用原因（票 #733 走 i18n key）");
   assert.ok(/newProjectButton\.title = noKey \?/.test(renderPipelineSrc),
     "renderStatus 应按 noKey 切换 title");
-  assert.ok(renderPipelineSrc.includes(NEW_PROJECT_TITLE_DEFAULT), "启用时 title 应恢复用途文案");
+  assert.ok(renderPipelineSrc.includes(NEW_PROJECT_TITLE_DEFAULT_KEY) && t(NEW_PROJECT_TITLE_DEFAULT_KEY).includes("新建项目"), "启用时 title 应恢复用途文案（票 #733 走 i18n key）");
 });
 
 test("AC-4（F-3，非阻塞顺手修）：报告导航禁用按钮带 title", () => {
-  assert.ok(reportsSrc.includes("没有更新的报告了") && reportsSrc.includes("没有更早的记录了"),
-    "rp-navrow 禁用时 title 应说明没有更多记录");
+  assert.ok(reportsSrc.includes('t("reports.noNewerReports")') && reportsSrc.includes('t("reports.noEarlierRecords")')
+    && t("reports.noNewerReports") === "没有更新的报告了" && t("reports.noEarlierRecords") === "没有更早的记录了",
+    "rp-navrow 禁用时 title 应说明没有更多记录（票 #733 走 i18n key）");
 });

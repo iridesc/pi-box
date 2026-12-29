@@ -10,7 +10,7 @@ import { el } from "./snapshot.js";
 export function createPromptViewButton(conv) {
   const btn = el("button", "view-context-compact view-prompt-btn", t("view.prompt"));
   btn.type = "button";
-  btn.title = "查看该会话当前生效的提示词";
+  btn.title = t("prompt.viewThePromptsCurrentlyInEffect");
   btn.onclick = () => openPromptModal(conv);
   return btn;
 }
@@ -24,13 +24,13 @@ function derivePromptAreaText(data) {
   if (prompt.length > 0) {
     blocks.push(prompt);
   } else {
-    blocks.push("本会话尚未产生请求，没有生效中的提示词");
+    blocks.push(t("prompt.thisConversationHasNotMadeAny"));
     const instructions = String(data?.instructions ?? "").trim();
     if (instructions) blocks.push(instructions);
   }
   const tools = Array.isArray(data?.tools) ? data.tools : [];
   if (tools.length > 0) {
-    const lines = ["── 当前生效的工具 ──"];
+    const lines = [t("prompt.toolsCurrentlyInEffect")];
     for (const tool of tools) {
       const name = String(tool?.name ?? "");
       const firstLine = String(tool?.description ?? "").split("\n")[0].trim();
@@ -52,21 +52,21 @@ async function openPromptModal(conv) {
   modal.setAttribute("role", "dialog");
   modal.setAttribute("aria-modal", "true");
   modal.tabIndex = -1;
-  modal.appendChild(el("h3", "", `查看提示词 · 会话 #${conv.id}`));
+  modal.appendChild(el("h3", "", t("prompt.viewPromptsConversationId", { id: conv.id })));
 
-  const source = el("div", "muted prompt-source", "加载中…");
+  const source = el("div", "muted prompt-source", t("common.loading"));
   const area = document.createElement("textarea");
   area.className = "prompt-area";
   area.readOnly = true;
   area.rows = 16;
-  area.value = "加载中…";
+  area.value = t("common.loading");
   const status = el("div", "muted prompt-status", "");
   modal.append(source, area, status);
 
   const actions = el("div", "form-actions");
-  const copyBtn = el("button", "btn-secondary", "复制");
+  const copyBtn = el("button", "btn-secondary", t("common.copy"));
   copyBtn.type = "button";
-  const closeBtn = el("button", "btn-primary", "关闭");
+  const closeBtn = el("button", "btn-primary", t("common.close"));
   closeBtn.type = "button";
   actions.append(copyBtn, closeBtn);
   modal.appendChild(actions);
@@ -83,9 +83,9 @@ async function openPromptModal(conv) {
   copyBtn.onclick = async () => {
     try {
       await navigator.clipboard.writeText(area.value);
-      status.textContent = "已复制";
+      status.textContent = t("common.copied2");
     } catch (error) {
-      status.textContent = `复制失败：${error.message}`;
+      status.textContent = t("common.copyFailedMessage", { message: error.message });
     }
   };
   closeBtn.onclick = close;
@@ -98,17 +98,17 @@ async function openPromptModal(conv) {
     const res = await fetch(`/api/prompt?id=${encodeURIComponent(conv.id)}`);
     const data = await res.json().catch(() => ({}));
     if (res.status === 404) {
-      source.textContent = `来源：会话 #${conv.id}`;
-      area.value = "会话不存在";
+      source.textContent = t("prompt.sourceConversationId", { id: conv.id });
+      area.value = t("prompt.conversationDoesNotExist");
     } else if (!res.ok) {
-      source.textContent = `来源：会话 #${conv.id}`;
-      area.value = `提示词读取失败：${data.error || res.status}`;
+      source.textContent = t("prompt.sourceConversationId", { id: conv.id });
+      area.value = t("prompt.failedToReadPromptsError", { error: data.error || res.status });
     } else {
-      source.textContent = `来源：会话 #${conv.id} 最近一次实际发送 · 模型 ${data.model ?? "未知"}`;
+      source.textContent = t("prompt.sourceConversationIdActuallySentMost", { id: conv.id, model: data.model ?? t("prompt.unknown") });
       area.value = derivePromptAreaText(data);
     }
   } catch (error) {
-    source.textContent = `来源：会话 #${conv.id}`;
-    area.value = `提示词读取失败：${error.message}`;
+    source.textContent = t("prompt.sourceConversationId", { id: conv.id });
+    area.value = t("prompt.failedToReadPromptsMessage", { message: error.message });
   }
 }

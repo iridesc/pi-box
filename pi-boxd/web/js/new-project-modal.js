@@ -2,6 +2,7 @@ import { expandedProjects, saveExpandedProjects, setSelected, setMobilePanel } f
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { refresh } from "./render-pipeline.js";
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 // 票 #605（AC-1/AC-2）：「+ 新建项目」模态框，替换浏览器 prompt()。
 // 上方项目名输入框、下方「从 zip 文件导入」按钮；× / 取消 / 遮罩 / Esc 均可关闭。
@@ -19,24 +20,24 @@ export function openNewProjectModal() {
   modal.tabIndex = -1;
 
   const head = el("div", "modal-head");
-  head.appendChild(el("h2", "", "新建项目"));
+  head.appendChild(el("h2", "", t("newproject.newProject")));
   const closeBtn = el("button", "close-btn", "×");
   closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", "关闭");
+  closeBtn.setAttribute("aria-label", t("common.close"));
   head.appendChild(closeBtn);
   modal.appendChild(head);
 
   const body = el("div", "modal-body");
   const nameRow = el("div", "form-row");
-  nameRow.appendChild(el("label", "", "项目名"));
+  nameRow.appendChild(el("label", "", t("newproject.projectName")));
   const nameInput = document.createElement("input");
   nameInput.type = "text";
-  nameInput.placeholder = "字母 / 数字 / - / _";
+  nameInput.placeholder = t("newproject.lettersDigits");
   nameRow.appendChild(nameInput);
   body.appendChild(nameRow);
 
   const importRow = el("div", "form-row");
-  const zipBtn = el("button", "btn-secondary", "从 zip 文件导入");
+  const zipBtn = el("button", "btn-secondary", t("newproject.importFromAZipFile"));
   zipBtn.type = "button";
   const zipInput = document.createElement("input");
   zipInput.type = "file";
@@ -50,9 +51,9 @@ export function openNewProjectModal() {
   modal.appendChild(body);
 
   const foot = el("div", "modal-foot");
-  const cancelBtn = el("button", "btn-secondary", "取消");
+  const cancelBtn = el("button", "btn-secondary", t("common.cancel"));
   cancelBtn.type = "button";
-  const createBtn = el("button", "btn-primary", "创建项目");
+  const createBtn = el("button", "btn-primary", t("newproject.createProject"));
   createBtn.type = "button";
   foot.append(cancelBtn, createBtn);
   modal.appendChild(foot);
@@ -82,15 +83,15 @@ export function openNewProjectModal() {
     zipInput.value = "";
     if (!file) return;
     status.className = "form-status";
-    status.textContent = "校验项目包…";
+    status.textContent = t("newproject.verifyingTheProjectPackage");
     try {
       // 预检只读不写盘；AC-2：预填包内 manifest.project，用户可改名后提交。
       const res = await fetch("/api/projects/import/preview", { method: "POST", body: file });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || `校验失败（${res.status}）`);
+      if (!res.ok) throw new Error(data.error || t("newproject.verificationFailedHttpStatus", { status: res.status }));
       selectedFile = file;
       nameInput.value = data.project;
-      status.textContent = `✅ 已载入 ${file.name}（Agent ${data.counts.agents} 个 / 报告组 ${data.counts.reportGroups} 个 / 额外文件 ${data.files} 个）`;
+      status.textContent = t("newproject.loadedNameAgentsAgentsReportgroupsReport", { name: file.name, agents: data.counts.agents, reportGroups: data.counts.reportGroups, files: data.files });
     } catch (error) {
       selectedFile = null;
       status.className = "form-status err";
@@ -102,12 +103,12 @@ export function openNewProjectModal() {
     const name = nameInput.value.trim();
     if (!name) {
       status.className = "form-status err";
-      status.textContent = "❌ 请填写项目名";
+      status.textContent = t("newproject.enterAProjectName");
       return;
     }
     createBtn.disabled = true;
     status.className = "form-status";
-    status.textContent = selectedFile ? "导入中…" : "创建中…";
+    status.textContent = selectedFile ? t("newproject.importing") : t("common.creating");
     try {
       // 选了包 → 导入接口（项目名走 query，包体是 zip 原始字节）；
       // 没选包 → 既有新建接口（建目录 + 主会话）。
@@ -119,7 +120,7 @@ export function openNewProjectModal() {
             body: JSON.stringify({ name }),
           });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || `操作失败（${res.status}）`);
+      if (!res.ok) throw new Error(data.error || t("newproject.operationFailedHttpStatus", { status: res.status }));
       expandedProjects.add(name);
       saveExpandedProjects();
       if (data.conversationId) {

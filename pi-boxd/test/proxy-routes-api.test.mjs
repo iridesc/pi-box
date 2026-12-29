@@ -8,6 +8,12 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname } from "node:path";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const root = await mkdtemp(join(tmpdir(), "pi-boxd-proxy-routes-api-"));
 process.env.PI_BOXD_DATA_DIR = join(root, "data");
@@ -197,7 +203,7 @@ test("AC-4/AC-6/AC-7: 入口打开同一个弹窗的 routes 模式；拉取沿�
     "代理路由区入口必须打开同一个弹窗（routes 模式）");
   assert.match(stripSource, /activeSessionsMode === "routes"/,
     "routes 模式必须与既有会话树分支互斥（不展示会话树）");
-  assert.match(stripSource, /当前没有活跃的代理路由/, "空态必须有明确文案");
+  assert.match(stripSource, /t\("actives\.noActiveProxyRoutesRightNow"\)/, "空态必须有明确文案（票 #733 走 i18n key，zh 逐字一致）");
   const data = await readFile(join(WEB_DIR, "js", "proxy-routes.js"), "utf8");
   assert.match(data, /PROXY_ROUTES_TTL_MS/, "拉取必须有 TTL 门（AC-6：不新增高频轮询）");
   assert.match(data, /routesInflight/, "必须沿用 TTL 门 + 在途去重模式");

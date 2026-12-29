@@ -8,6 +8,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadFrontendSource, sliceFunction, WEB_DIR } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const source = await loadFrontendSource();
 const cssSource = await readFile(join(WEB_DIR, "style.css"), "utf8");
@@ -27,7 +33,7 @@ test("AC-1/AC-2（票 #431 合并后）：遗传提示词编辑框在「💬 提
   const segment = source.slice(anchor, anchor + 16000);
   // 票 #431：不再有独立「🔗 遗传提示词」tab，heredity 编辑框并入「💬 提示词」模块。
   assert.ok(!segment.includes('id: "heredity"'), "遗传提示词不再是独立 section（#431 合并）");
-  assert.match(segment, /label: "💬 提示词"/, "heredity 编辑框位于「💬 提示词」模块");
+  assert.match(segment, /label: t\("common\.prompts"\)/, "heredity 编辑框位于「💬 提示词」模块（票 #733 改走 i18n key）");
   assert.match(segment, /heredityInput\.value = \(existing\?\.heredity \?\? \[\]\)\.join\("\\n"\)/,
     "文本框按 existing.heredity 一行一条初始化（null → 空文本框）");
 });
@@ -41,7 +47,7 @@ test("AC-3/AC-6：保存 payload 带 heredity（按行拆分），错误分支�
   const okBranch = segment.indexOf("if (!response.ok)");
   const closeAt = segment.indexOf("close();", okBranch);
   assert.ok(okBranch > 0 && closeAt > okBranch, "400 分支在 close() 之前 return，用户输入保留");
-  assert.match(segment, /response\.json\(\)\)\.error \|\| "保存失败"/, "回显后端 error 消息");
+  assert.match(segment, /response\.json\(\)\)\.error \|\| t\("common\.saveFailed"\)/, "回显后端 error 消息（票 #733 改走 i18n key）");
 });
 
 test("AC-1 样式：style.css 为遗传提示词输入框提供样式", () => {

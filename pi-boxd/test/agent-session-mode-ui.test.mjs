@@ -10,6 +10,12 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { loadFrontendSource } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const source = await loadFrontendSource();
@@ -17,10 +23,11 @@ const source = await loadFrontendSource();
 test("AC-8：SESSION_MODE_OPTIONS 是五选一下拉，标签与值口径正确", () => {
   const match = /const SESSION_MODE_OPTIONS = (\[[\s\S]*?\]);/.exec(source);
   assert.ok(match, "web/app.js 里找不到 SESSION_MODE_OPTIONS 常量");
-  const options = new Function(`return ${match[1]}`)();
+  const options = new Function("t", `return ${match[1]}`)(t);
   assert.equal(options.length, 5, "五个选项");
+  // 票 #733：选项标签改存 i18n key，渲染时 t()；断言口径仍是 zh 文案。
   assert.deepEqual(
-    options.map((o) => o.label),
+    options.map((o) => t(o.labelKey)),
     ["未指定", "倾向新会话", "强制新会话", "倾向复用", "强制复用"],
   );
   assert.deepEqual(
@@ -35,7 +42,7 @@ test("AC-8：Agent 编辑弹窗渲染会话模式下拉，保存 payload 带 ses
   assert.ok(anchor >= 0, "web/app.js 里找不到 buildAgentEditor（票 #473 拆分后的编辑器主体）");
   // 从 openAgentEditor 起截取到下一个顶层函数之前的源码段做静态断言。
   const segment = source.slice(anchor, anchor + 12000);
-  assert.match(segment, /formRow\("会话模式", sessionModeSelect\)/, "基本信息区渲染会话模式下拉");
+  assert.match(segment, /formRow\(t\("agent\.sessionMode"\), sessionModeSelect\)/, "基本信息区渲染会话模式下拉（票 #733 改走 i18n key）");
   assert.match(segment, /SESSION_MODE_OPTIONS/, "下拉选项来自 SESSION_MODE_OPTIONS 常量");
   assert.match(
     segment,

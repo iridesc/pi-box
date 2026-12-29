@@ -98,7 +98,7 @@ export function renderTree() {
     const projIcon = el("span", "entity-icon", iconOf("project", proj));
     if (isMeta) {
       projIcon.classList.add("entity-icon-fixed");
-      projIcon.title = "元项目图标固定";
+      projIcon.title = t("tree.metaProjectIconIsFixed");
     }
     row.appendChild(projIcon);
     // 票 #704：元项目行的标签只显示项目名本身（元项目身份由
@@ -107,8 +107,8 @@ export function renderTree() {
     if (!isMeta) {
       const projectSettings = el("button", "tree-settings", "⚙");
       projectSettings.type = "button";
-      projectSettings.title = "项目设置（名称 / 定时任务）";
-      projectSettings.setAttribute("aria-label", `设置项目 ${proj}`);
+      projectSettings.title = t("tree.projectSettingsNameSchedules");
+      projectSettings.setAttribute("aria-label", t("tree.configureProjectName", { name: proj }));
       projectSettings.onclick = (ev) => {
         ev.stopPropagation();
         openProjectSettings(proj);
@@ -131,7 +131,7 @@ export function renderTree() {
     // 票 #500：下面还有同层行（报告行 / 助理行，depth=1），竖段通高（├）。
     appendTreeGuides(filesNode, 1, null, 1);
     filesNode.appendChild(el("span", "tree-arrow", fileIsOpen ? "▼" : "▶"));
-    filesNode.appendChild(el("span", "tree-label", "🗄️ 文件"));
+    filesNode.appendChild(el("span", "tree-label", t("tree.files")));
     if (selected?.type === "files" && selected.project === proj) filesNode.classList.add("selected");
     // 原「项目根目录」行的 ⬆ 上传 / ＋ 新建文件夹入口挂到 `🗄️ 文件` 行上（AC-1）。
     filesNode.appendChild(fileTreeRootOps(filesFb, proj));
@@ -153,7 +153,7 @@ export function renderTree() {
       const reportsNode = el("div", "tree-item tree-reports");
       reportsNode.classList.add("tree-level-1");
       reportsNode.appendChild(el("span", "tree-arrow", reportIsOpen ? "▼" : "▶"));
-      reportsNode.appendChild(el("span", "tree-label", "📊 报告"));
+      reportsNode.appendChild(el("span", "tree-label", t("tree.reports")));
       if (selected?.type === "reports" && selected.project === proj) reportsNode.classList.add("selected");
       reportsNode.onclick = (event) => {
         if (event?.target?.closest?.("button, a, input")) return;
@@ -199,15 +199,15 @@ export function renderTree() {
     if (assistantDot) aNode.appendChild(assistantDot);
     const assistantSettings = el("button", "tree-settings", "⚙");
     assistantSettings.type = "button";
-    assistantSettings.title = "助理设置";
-    assistantSettings.setAttribute("aria-label", `设置 ${proj} 的助理`);
+    assistantSettings.title = t("tree.assistantSettings");
+    assistantSettings.setAttribute("aria-label", t("tree.configureTheAssistantOfName", { name: proj }));
     assistantSettings.onclick = (ev) => {
       ev.stopPropagation();
       openAssistantEditor(proj);
     };
     aNode.appendChild(assistantSettings);
     aNode.onclick = () => {
-      setSelected({ type: "actor", project: proj, actorType: "assistant", actorName: "助理" });
+      setSelected({ type: "actor", project: proj, actorType: "assistant", actorName: t("common.assistant") });
       setMobilePanel("sessions");
       render();
     };
@@ -215,7 +215,7 @@ export function renderTree() {
 
     if (agents.length === 0) {
       // 票 #158：元项目与业务项目同一套管理入口，都在助理配置弹窗里新建直属 Agent。
-      const hint = el("div", "tree-agent-empty tree-level-1", "在助理的配置弹窗里新建直属 Agent");
+      const hint = el("div", "tree-agent-empty tree-level-1", t("tree.createADirectSubAgentIn"));
       hint.style.cursor = "pointer";
       hint.onclick = (event) => {
         event.stopPropagation();
@@ -262,8 +262,8 @@ export function renderTree() {
       // 票 #491 AC-7：Agent 行不可展开，不留空箭头占位。
       const avatarText = a.icon || DEFAULT_ICONS.agent;
       const pathHint = a.parentPath
-        ? (a.parentMissing ? `上级：${a.parentPath}（已失效）` : `上级：${a.parentPath}`)
-        : "直属项目助理";
+        ? (a.parentMissing ? t("tree.parentParentMissing", { parent: a.parentPath }) : t("tree.parentParent", { parent: a.parentPath }))
+        : t("tree.directProjectAssistant");
       // 票 #330：头像只展示，改图标入口搬进 agent 设置弹窗（openAgentEditor）。
       const avatar = el("span", "agent-avatar", avatarText);
       n.appendChild(avatar);
@@ -272,8 +272,8 @@ export function renderTree() {
       n.appendChild(label);
       if (a.parentMissing) {
         // 上级定义不在了 —— 明确提示，不静默当作项目根。
-        const orphan = el("span", "tree-tag tree-tag-warn", "上级失效");
-        orphan.title = `上级 Agent “${a.parentPath}” 的定义已不存在；请先恢复上级定义或删除它`;
+        const orphan = el("span", "tree-tag tree-tag-warn", t("common.parentMissing"));
+        orphan.title = t("tree.theDefinitionOfTheParentAgent", { parent: a.parentPath });
         n.appendChild(orphan);
       }
 
@@ -292,9 +292,9 @@ export function renderTree() {
       const agentSettings = el("button", "tree-settings", a.locked ? "🔒" : "⚙");
       agentSettings.type = "button";
       agentSettings.title = a.locked
-        ? "Agent 已锁定（locked=true），不可删除，可通过 tools:[] 软停用"
-        : "Agent 配置";
-      agentSettings.setAttribute("aria-label", `配置 Agent ${a.path}`);
+        ? t("tree.theAgentIsLockedLockedTrue")
+        : t("tree.agentConfiguration");
+      agentSettings.setAttribute("aria-label", t("tree.configureAgentName", { name: a.path }));
       if (!a.locked) {
         agentSettings.onclick = (ev) => {
           ev.stopPropagation();
@@ -332,11 +332,12 @@ export function renderTree() {
 // 存各自 .md 的 frontmatter，所以换机器、git 备份都能带走。
 export const DEFAULT_ICONS = { project: "📁", meta: "🔧", assistant: "🤖", agent: "🤖" };
 
+// 票 #733：只存 key，渲染时 t()（AC-7）。
 const ICON_EMOJI_GROUPS = [
-  ["常用", ["📁", "📂", "🗂️", "📦", "🗃️", "🎯", "🚀", "🔧", "⚙️", "💡", "🔥", "⭐", "✨", "🧩", "🛠️", "📌", "🔖", "🏷️"]],
-  ["角色", ["🤖", "🧑‍💻", "🧑‍🔬", "🕵️", "🎓", "👷", "🧙", "🧑‍🍳", "👨‍💼", "🐱", "🦊", "🐧", "🐳", "🦀", "🐍", "🐹"]],
-  ["物件", ["📄", "📝", "📊", "📈", "📜", "🗒️", "🔒", "🔑", "🧪", "🧰", "📡", "🖥️", "⌨️", "🗄️", "🧭", "🔬"]],
-  ["符号", ["✅", "❌", "⚠️", "❓", "💠", "🔷", "🔶", "🟢", "🟡", "🔴", "🟣", "⚡", "♻️", "🔁", "⏱️", "🎨"]],
+  ["tree.frequent", ["📁", "📂", "🗂️", "📦", "🗃️", "🎯", "🚀", "🔧", "⚙️", "💡", "🔥", "⭐", "✨", "🧩", "🛠️", "📌", "🔖", "🏷️"]],
+  ["tree.roles", ["🤖", "🧑‍💻", "🧑‍🔬", "🕵️", "🎓", "👷", "🧙", "🧑‍🍳", "👨‍💼", "🐱", "🦊", "🐧", "🐳", "🦀", "🐍", "🐹"]],
+  ["tree.objects", ["📄", "📝", "📊", "📈", "📜", "🗒️", "🔒", "🔑", "🧪", "🧰", "📡", "🖥️", "⌨️", "🗄️", "🧭", "🔬"]],
+  ["tree.symbols", ["✅", "❌", "⚠️", "❓", "💠", "🔷", "🔶", "🟢", "🟡", "🔴", "🟣", "⚡", "♻️", "🔁", "⏱️", "🎨"]],
 ];
 
 const ICON_MAX_POINTS = 8;
@@ -363,7 +364,7 @@ export async function saveEntityIcon({ kind, project, name, scope, icon }) {
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || "保存图标失败");
+  if (!res.ok) throw new Error(data.error || t("tree.failedToSaveTheIcon"));
   // 本地立即生效，不必等下一帧 SSE（后端快照会随后确认）。
   if (kind === "project") {
     state.projectIcons = state.projectIcons ?? {};
@@ -383,26 +384,26 @@ export async function saveEntityIcon({ kind, project, name, scope, icon }) {
 /** emoji 选择器弹层。onPick(emoji|null) 由调用方决定保存到哪个实体。
  *  票 #473（AC-1）：同一标题的 picker 已打开时忽略重复点击。 */
 export function openIconPicker({ title, current, onPick }) {
-  const key = `icon-picker:${title || "选择图标"}`;
+  const key = `icon-picker:${title || t("tree.chooseAnIcon")}`;
   if (!claimModal(key)) return;
   const overlay = el("div", "drawer-submodal-backdrop icon-picker-backdrop");
   const modal = el("div", "drawer-submodal icon-picker-modal");
   modal.setAttribute("role", "dialog");
   modal.setAttribute("aria-modal", "true");
-  modal.appendChild(el("h3", "", title || "选择图标"));
+  modal.appendChild(el("h3", "", title || t("tree.chooseAnIcon")));
 
   // 自由输入：可直接粘贴任意 emoji（不限于下方网格）。
   const input = document.createElement("input");
   input.type = "text";
   input.className = "icon-picker-input";
-  input.placeholder = "直接输入或粘贴 emoji，回车确认";
+  input.placeholder = t("tree.typeOrPasteAnEmojiPress");
   input.maxLength = ICON_MAX_POINTS;
   input.value = current ?? "";
   modal.appendChild(input);
 
   const gridWrap = el("div", "icon-picker-groups");
-  for (const [label, list] of ICON_EMOJI_GROUPS) {
-    gridWrap.appendChild(el("div", "icon-picker-group-label", label));
+  for (const [labelKey, list] of ICON_EMOJI_GROUPS) {
+    gridWrap.appendChild(el("div", "icon-picker-group-label", t(labelKey)));
     const grid = el("div", "icon-picker-grid");
     for (const emoji of list) {
       const btn = el("button", "icon-picker-cell", emoji);
@@ -419,10 +420,10 @@ export function openIconPicker({ title, current, onPick }) {
   const actions = el("div", "form-actions");
   // 所有关闭路径（关闭按钮 / 提交 / Esc / 遮罩）统一走 close，确保释放防重入口。
   const close = () => { releaseModal(key); overlay.remove(); };
-  const reset = el("button", "btn-secondary", "恢复默认");
+  const reset = el("button", "btn-secondary", t("tree.restoreDefault"));
   reset.type = "button";
   reset.onclick = () => commit(null);
-  const closeBtn = el("button", "btn-secondary", "关闭");
+  const closeBtn = el("button", "btn-secondary", t("common.close"));
   closeBtn.type = "button";
   closeBtn.onclick = close;
   actions.append(reset, closeBtn);
@@ -435,7 +436,7 @@ export function openIconPicker({ title, current, onPick }) {
       await onPick(value);
       render();
     } catch (error) {
-      alert(error.message || "保存图标失败");
+      alert(error.message || t("tree.failedToSaveTheIcon"));
     }
   };
 

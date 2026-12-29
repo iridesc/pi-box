@@ -16,6 +16,7 @@ import { el, state } from "./snapshot.js";
 import { relayoutHeaderAfterInboxVisibilityChange } from "./active-sessions.js";
 // 票 #662 AC-3：正文 MD 渲染复用会话正文的既有管线（markdownBlock），不自写解析。
 import { markdownBlock } from "./conversation-body.js";
+import { t } from "./i18n.js";
 
 /** 纯函数（AC-2/AC-3）：快照 → 信箱条目。
  *  筛选判据唯一：statusDetail === "waiting-human"（核心不变量，无第二份存储）；
@@ -73,7 +74,7 @@ export function renderAwaitingInbox() {
   }
   if (entry.dataset.signature !== signature) {
     entry.dataset.signature = signature;
-    entry.title = unread > 0 ? `人类信箱：${unread} 条等待你的裁决` : "人类信箱：当前没有待处理事项";
+    entry.title = unread > 0 ? t("inbox.humanInboxCountItemsWaitingFor", { count: unread }) : t("inbox.humanInboxNothingPendingRightNow");
   }
   const modal = document.getElementById("awaiting-inbox-modal");
   // 票 #721 AC-4：弹窗开着且条目归零时保持既有空态占位（确定、不崩）；
@@ -107,7 +108,7 @@ function renderAwaitingInboxModal(items) {
   while (detail.firstChild) detail.removeChild(detail.firstChild);
   if (items.length === 0) {
     // 空态（沿用既有占位样式与文案口径）：左列留空，右列显示占位文案。
-    detail.appendChild(el("div", "active-sessions-placeholder", "人类信箱：当前没有待处理事项"));
+    detail.appendChild(el("div", "active-sessions-placeholder", t("inbox.humanInboxNothingPendingRightNow")));
     return;
   }
   for (const item of items) nav.appendChild(buildAwaitingNavItem(item));
@@ -126,10 +127,10 @@ function buildAwaitingNavItem(item) {
   const title = el("span", "awaiting-inbox-nav-title");
   // 红点钉在标题最前（question 过长时省略号截尾，红点不被裁）。
   title.appendChild(el("span", "awaiting-inbox-nav-dot"));
-  title.appendChild(document.createTextNode(item.question || "（无摘要）"));
+  title.appendChild(document.createTextNode(item.question || t("inbox.noSummary")));
   btn.appendChild(title);
   btn.appendChild(el("span", "awaiting-inbox-nav-meta",
-    `${item.project || "未知项目"} · ${awaitingOwnerName(item)}`));
+    `${item.project || t("common.unknownProject")} · ${awaitingOwnerName(item)}`));
   btn.onclick = () => {
     selectedAwaitingConversationId = item.conversationId;
     renderAwaitingInbox();
@@ -152,9 +153,9 @@ function awaitingOwnerName(item) {
 function buildAwaitingInboxDetail(item) {
   const wrap = el("div", "awaiting-inbox-detail");
   wrap.appendChild(el("div", "awaiting-inbox-item-head",
-    `${item.project || "未知项目"} · ${awaitingOwnerName(item)} · #${item.conversationId}`));
+    `${item.project || t("common.unknownProject")} · ${awaitingOwnerName(item)} · #${item.conversationId}`));
   // 正文与 context 都走既有 markdownBlock 管线（markdown-body），不自写解析。
-  wrap.appendChild(markdownBlock(item.question || "（无摘要）"));
+  wrap.appendChild(markdownBlock(item.question || t("inbox.noSummary")));
   // context 为 null 时该块不显示（不留空壳）。
   if (item.context !== null) {
     const context = el("div", "awaiting-inbox-detail-context");
@@ -172,7 +173,7 @@ function buildAwaitingInboxDetail(item) {
     }
     wrap.appendChild(choices);
   }
-  const open = el("button", "awaiting-inbox-open", "打开会话");
+  const open = el("button", "awaiting-inbox-open", t("inbox.openConversation"));
   open.type = "button";
   open.onclick = () => openAwaitingConversation(item);
   wrap.appendChild(open);
@@ -192,10 +193,10 @@ async function answerAwaiting(requestId, choice, btn) {
     if (res.ok) return; // 条目消失由快照驱动（AC-4），这里不动 DOM。
     const data = await res.json().catch(() => null);
     btn.disabled = false;
-    btn.title = data?.error ?? `提交失败（HTTP ${res.status}）`;
+    btn.title = data?.error ?? t("inbox.submitFailedHttpStatus", { status: res.status });
   } catch {
     btn.disabled = false;
-    btn.title = "提交失败（网络错误）";
+    btn.title = t("inbox.submitFailedNetworkError");
   }
 }
 

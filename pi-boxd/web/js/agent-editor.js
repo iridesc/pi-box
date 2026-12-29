@@ -13,18 +13,20 @@ import { openSectionedModal } from "./sectioned-modal.js";
 import { agentModelScopeTip, agentParentInvalidHint, appendAgentCheckboxGroup, appendCompactionSection, appendToolGroups, appendUpstreamHeredityBox, createNewDirectAgentButton } from "./settings.js";
 import { agentsCache, el, state } from "./snapshot.js";
 import { DEFAULT_ICONS, openIconPicker, saveEntityIcon } from "./tree.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
 // ── 会话模式声明（票 #284 / AC-8）：Agent 编辑弹窗的五选一下拉 ────────────────
 // 值是 Agent 定义 frontmatter 的 sessionMode；未指定 = 空串，保存时落 null。
 // 与后端 SESSION_MODES（pi-boxd/src/agents.mjs）同一口径；强制声明带 `!` 后缀。
+// 票 #733：顶层常量只存 key，t() 延迟到渲染时求值（切语言无需刷新，AC-7）。
 const SESSION_MODE_OPTIONS = [
-  { value: "", label: "未指定" },
-  { value: "new", label: "倾向新会话" },
-  { value: "new!", label: "强制新会话" },
-  { value: "reuse", label: "倾向复用" },
-  { value: "reuse!", label: "强制复用" },
+  { value: "", labelKey: "agent.unspecified" },
+  { value: "new", labelKey: "agent.preferNewSession" },
+  { value: "new!", labelKey: "agent.forceNewSession" },
+  { value: "reuse", labelKey: "agent.preferReuse" },
+  { value: "reuse!", labelKey: "agent.forceReuse" },
 ];
 
 /**
@@ -46,7 +48,7 @@ export function createPromptEditor({ value }) {
   textarea.value = value ?? "";
 
   const count = el("div", "muted agent-prompt-count");
-  const updateCount = () => { count.textContent = `${textarea.value.length} 字`; };
+  const updateCount = () => { count.textContent = t("agent.countCharacters", { count: textarea.value.length }); };
 
   const wrapper = el("div", "prompt-editor");
   const hljs = window.hljs;
@@ -91,10 +93,10 @@ export async function appendReportBindingGroup(container, { project, selectedVal
     /* 报告接口故障不该挡住角色编辑 */
   }
   appendAgentCheckboxGroup(container, {
-    title: "报告组",
+    title: t("common.reportGroups"),
     description: groups.length
-      ? "勾选它可以写入的报告组。绑定后才有 report_publish / report_list / report_read / report_delete 工具；不勾选则不能写报告。可见性只能由人在左栏「报告」里调整。"
-      : "当前项目还没有报告组。先在左栏「报告」分组右侧 ＋ 新建一个，再回来勾选。",
+      ? t("agent.checkTheReportGroupsItMay")
+      : t("agent.thisProjectHasNoReportGroups"),
     choices: groups.map((group) => ({ value: group.slug, label: group.name, note: group.slug })),
     selectedValues,
   });
@@ -146,7 +148,8 @@ export function skillReadLinkage(selectedSkills, selectedTools) {
 // 「下级传播提示词」文本框承接，不重复展示。助理编辑器不传 path
 //（#431 AC-5：后端允许缺省，等价 agentPath:null），其「项目助理」层 self=true
 // 同样被排除，故上级框只含系统层。
-export const HEREDITY_UPSTREAM_EMPTY = "暂无遗传提示词";
+// 票 #733：导出 key 而非译文，消费方渲染时 t()（切语言无需刷新，AC-7）。
+export const HEREDITY_UPSTREAM_EMPTY_KEY = "agent.noHeredityPromptsYet";
 
 /** 排除 self:true 的层（#431 AC-6：上级不含自己）。 */
 export function excludeSelfHeredityLayers(chain) {
@@ -177,11 +180,11 @@ export function skillChoicesFor(library, referenced) {
   const known = new Set(library.map((skill) => skill.name));
   const missing = (referenced ?? []).filter((name) => !known.has(name));
   return [
-    ...missing.map((name) => ({ value: name, label: `${name}（已不存在）`, note: "请取消勾选，或重新上传同名 skill" })),
+    ...missing.map((name) => ({ value: name, label: t("agent.nameNoLongerExists", { name: name }), note: t("agent.uncheckItOrReUploadA") })),
     ...library.map((skill) => ({
       value: skill.name,
-      label: skill.enabled ? skill.name : `${skill.name}（已全局停用）`,
-      note: skill.error ? `⚠ ${skill.error}` : (skill.description || "（无描述）"),
+      label: skill.enabled ? skill.name : t("agent.nameDisabledGlobally", { name: skill.name }),
+      note: skill.error ? `⚠ ${skill.error}` : (skill.description || t("common.noDescription")),
       config: skill,
     })),
   ];
@@ -210,15 +213,15 @@ export async function deleteAgentWithSubtreeConfirm({ project, name, path = null
     return { response, data };
   };
   const first = await post(false);
-  if (!first.response.ok) return { error: first.data.error || "删除失败" };
+  if (!first.response.ok) return { error: first.data.error || t("common.deleteFailed") };
   if (first.data.needsConfirm) {
     const affected = first.data.affected ?? [];
     const lines = affected.map((item) => `- ${item.path}`).join("\n");
-    if (!confirm(`删除「${path ?? name}」会一并删除以下 ${affected.length} 个 Agent：\n${lines}\n\n确认继续？`)) {
+    if (!confirm(t("agent.deletingNameAlsoDeletesTheseCount", { name: path ?? name, count: affected.length, lines: lines }))) {
       return { cancelled: true };
     }
     const second = await post(true);
-    if (!second.response.ok) return { error: second.data.error || "删除失败" };
+    if (!second.response.ok) return { error: second.data.error || t("common.deleteFailed") };
   }
   return { ok: true };
 }
@@ -234,39 +237,39 @@ export function directAgentRow({ agent, tag, meta, readOnly, onEdit, onDelete, c
   row.appendChild(info);
   row.appendChild(el("span", "direct-agent-tag", tag));
   if (onEdit) {
-    const edit = el("button", "btn-secondary direct-agent-btn", "编辑");
+    const edit = el("button", "btn-secondary direct-agent-btn", t("common.edit"));
     edit.type = "button";
     edit.onclick = onEdit;
     row.appendChild(edit);
   }
   if (onDelete) {
-    const remove = el("button", "btn-secondary direct-agent-btn drawer-danger", "删除");
+    const remove = el("button", "btn-secondary direct-agent-btn drawer-danger", t("common.delete"));
     remove.type = "button";
     const lockedDelete = Boolean(agent.locked);
     remove.disabled = lockedDelete;
-    remove.title = lockedDelete ? "已锁定（locked=true），不可删除" : "删除这个直属 Agent（会连带它的后代）";
+    remove.title = lockedDelete ? t("agent.lockedLockedTrueCannotBeDeleted") : t("agent.deleteThisDirectSubAgentIts");
     // 票 #473（AC-3）：删除请求在途期间 disable + 文案变化，避免重复触发删除。
     remove.onclick = async () => {
       remove.disabled = true;
-      remove.textContent = "删除中…";
+      remove.textContent = t("common.deleting");
       try {
         await onDelete();
       } finally {
         remove.disabled = lockedDelete;
-        remove.textContent = "删除";
+        remove.textContent = t("common.delete");
       }
     };
     row.appendChild(remove);
   }
   if (readOnly && !checkbox && !onEdit && !onDelete) {
-    row.appendChild(el("span", "direct-agent-meta", "只读"));
+    row.appendChild(el("span", "direct-agent-meta", t("agent.readOnly")));
   }
   // 票 #565：启用开关改用滑动组件并落位行最右端；控件无文字，
   // 语义靠 aria-label/title；回调契约不变（onChange(新状态)）。
   if (checkbox) {
     const toggle = toggleSwitch({
       checked: checkbox.checked,
-      label: checkbox.checked ? "点击停用" : "点击启用",
+      label: checkbox.checked ? t("common.clickToDisable") : t("common.clickToEnable"),
       onChange: (checked) => checkbox.onChange(checked),
     });
     row.appendChild(toggle);
@@ -293,7 +296,7 @@ export async function appendDirectAgentsSection(container, {
   readOnly = false,
 }) {
   const section = el("section", "agent-editor-section direct-agents-section");
-  const directTitle = el("div", "agent-editor-section-title", "直属 Agent");
+  const directTitle = el("div", "agent-editor-section-title", t("agent.directSubAgent"));
   // 帮助气泡挂在标题后，内容由 reload 按层级填充（#433：说明文案本身不变）。
   const tipHost = el("span");
   directTitle.appendChild(tipHost);
@@ -307,12 +310,12 @@ export async function appendDirectAgentsSection(container, {
   /** 项目 / 元项目 Agent 行的统一组装：tag、摘要、编辑 / 删除。 */
   const projectAgentRow = (agent, reload) => directAgentRow({
     agent,
-    tag: agent.scope === "meta" ? "元项目" : "项目",
+    tag: agent.scope === "meta" ? t("agent.metaProject") : t("common.project"),
     meta: [
       agent.model,
-      (agent.reports ?? []).length ? `报告组 ${agent.reports.join("、")}` : null,
-      agent.locked ? "已锁定" : null,
-      agent.parentMissing ? "上级失效" : null,
+      (agent.reports ?? []).length ? t("agent.reportGroupsReports", { reports: agent.reports.join("、") }) : null,
+      agent.locked ? t("agent.locked") : null,
+      agent.parentMissing ? t("common.parentMissing") : null,
     ],
     readOnly,
     onEdit: readOnly ? null : () => openAgentEditor({
@@ -337,7 +340,7 @@ export async function appendDirectAgentsSection(container, {
     // 票 #158：元项目与业务项目同一套管理入口；后端按 scope 落库，元项目固定 scope=meta。
     const rowScope = project === state?.metaProject ? "meta" : "project";
     if (level === "assistant") {
-      tipHost.replaceChildren(helpTip("直属 Agent 恒定启用，保存即生效。"));
+      tipHost.replaceChildren(helpTip(t("agent.directSubAgentsAreAlwaysEnabled")));
       let projectNodes = [];
       try {
         const res = await fetch(`/api/agents/catalog?project=${encodeURIComponent(project)}`);
@@ -349,7 +352,7 @@ export async function appendDirectAgentsSection(container, {
       const orphans = projectNodes.filter((agent) => agent.parentMissing).sort(byName);
 
       if (!readOnly) {
-        list.appendChild(createNewDirectAgentButton("在项目根层新建直属 Agent", () => openAgentEditor({
+        list.appendChild(createNewDirectAgentButton(t("agent.newDirectSubAgentAtProject"), () => openAgentEditor({
           scope: rowScope,
           project,
           parentPath: null,
@@ -360,18 +363,18 @@ export async function appendDirectAgentsSection(container, {
       for (const agent of projectRoots) list.appendChild(projectAgentRow(agent, reload));
 
       if (orphans.length > 0) {
-        list.appendChild(el("div", "muted direct-agents-orphan-title", "上级失效的 Agent（上级定义不在，可在这里删除）"));
+        list.appendChild(el("div", "muted direct-agents-orphan-title", t("agent.agentsWithAMissingParentThe")));
         for (const agent of orphans) list.appendChild(projectAgentRow(agent, reload));
       }
 
       if (projectRoots.length === 0 && orphans.length === 0) {
-        list.appendChild(el("div", "muted", "（还没有直属 Agent）"));
+        list.appendChild(el("div", "muted", t("agent.noDirectSubAgentsYet")));
       }
       return;
     }
 
     // level === "agent"：只列它的直属 Agent 一层。
-    tipHost.replaceChildren(helpTip("这里只列这个 Agent 的直属 Agent；更深一层在各自的配置弹窗里管理。"));
+    tipHost.replaceChildren(helpTip(t("agent.onlyThisAgentSDirectSub")));
     let tree = agentsCache?.[project];
     if (!Array.isArray(tree)) {
       try {
@@ -386,7 +389,7 @@ export async function appendDirectAgentsSection(container, {
       .sort(byName);
 
     if (!readOnly) {
-      list.appendChild(createNewDirectAgentButton("在这个 Agent 下面新建直属 Agent", () => openAgentEditor({
+      list.appendChild(createNewDirectAgentButton(t("agent.newDirectSubAgentUnderThis"), () => openAgentEditor({
         scope: rowScope,
         project,
         parentPath,
@@ -397,7 +400,7 @@ export async function appendDirectAgentsSection(container, {
     for (const agent of children) list.appendChild(projectAgentRow(agent, reload));
 
     if (children.length === 0) {
-      list.appendChild(helpTip("这个 Agent 现在没有直属 Agent，因此不会装配 subagent 派发工具。"));
+      list.appendChild(helpTip(t("agent.thisAgentHasNoDirectSub")));
     }
   };
 
@@ -407,14 +410,14 @@ export async function appendDirectAgentsSection(container, {
 
 export async function openAgentEditor({ scope, project = null, existing = null, parentPath = null, onSaved = null }) {
   if (existing?.locked) {
-    alert("该 Agent 已锁定（locked=true），不可编辑。可通过 tools:[] 软停用。");
+    alert(t("agent.thisAgentIsLockedLockedTrue"));
     return;
   }
   // 元项目 Agent 的定义不依赖调用方传项目名：统一落到当前元项目。
   const resolvedProject = scope === "meta" && !project ? state?.metaProject ?? null : project;
   const isMeta = scope === "meta";
-  const kind = isMeta ? "元项目 Agent" : "项目 Agent";
-  const title = existing ? `编辑${kind} · ${existing.name}` : `新建${kind}`;
+  const kind = isMeta ? t("agent.metaProjectAgent") : t("agent.projectAgent");
+  const title = existing ? t("agent.editKindName", { kind: kind, name: existing.name }) : t("agent.newKind", { kind: kind });
   // 票 #473（AC-1）防重入 key：编辑按 Agent（scope + 路径/名），新建按入口（scope + 项目 + 上级）。
   const key = existing
     ? `agent-editor:${existing.scope ?? scope}:${existing.path ?? existing.name}`
@@ -430,13 +433,13 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
   const isNew = !existing;
   const isMeta = scope === "meta";
   const isProject = scope === "project" || isMeta;
-  const kind = isMeta ? "元项目 Agent" : "项目 Agent";
+  const kind = isMeta ? t("agent.metaProjectAgent") : t("agent.projectAgent");
   // 票 #130 AC-2：MCP 配置只在本流程顶部取一次，启用判定与 MCP 模块共用同一份结果。
   const mcpServers = await fetchMcpConfig();
 
   const nameInput = document.createElement("input");
   nameInput.type = "text";
-  nameInput.placeholder = "Agent 名（支持中文、字母、数字、-、_）";
+  nameInput.placeholder = t("agent.agentNameChineseCharactersLettersDigits");
   nameInput.value = existing?.name ?? "";
   const modelSelect = selectField({ options: [] });
   // 票 #308：settings 快照同时供思考等级下拉推导模型支持等级（复用同一次拉取）。
@@ -444,7 +447,7 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
 
   // 会话模式声明（票 #284 AC-8）：五选一下拉；未指定 = 空串 → 保存时落 null。
   const sessionModeSelect = selectField({
-    options: SESSION_MODE_OPTIONS.map((option) => ({ value: option.value, text: option.label })),
+    options: SESSION_MODE_OPTIONS.map((option) => ({ value: option.value, text: t(option.labelKey) })),
     value: existing?.sessionMode ?? "",
   });
 
@@ -471,6 +474,7 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
   const selectedReports = new Set(existing?.reports ?? []);
 
   const promptEditor = createPromptEditor({
+    // 票 #733：模型提示词默认值不在界面翻译范围（GLOSSARY i18n 词条），保留中文。
     value: existing?.instructions || `你是一个专注、可靠的${kind}。请根据收到的任务完成工作，并返回简洁、准确的结果。`,
   });
   const instructions = promptEditor.textarea;
@@ -479,7 +483,7 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
   const heredityInput = document.createElement("textarea");
   heredityInput.className = "cfg-textarea agent-heredity-input";
   heredityInput.rows = 10;
-  heredityInput.placeholder = "一行一条遗传提示词，例如：回复用简体中文";
+  heredityInput.placeholder = t("common.oneHeredityPromptPerLineE");
   heredityInput.value = (existing?.heredity ?? []).join("\n");
 
   // 票 #330：改图标入口从左栏头像搬进本弹窗，仅已落盘的 Agent 有图标可改
@@ -493,11 +497,11 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
     const iconPreview = el("span", "agent-avatar", existing.icon || DEFAULT_ICONS.agent);
     iconRowControl = el("div", "agent-icon-row", "");
     iconRowControl.appendChild(iconPreview);
-    const changeIcon = el("button", "btn-secondary", "修改图标…");
+    const changeIcon = el("button", "btn-secondary", t("common.changeIcon"));
     changeIcon.type = "button";
     changeIcon.onclick = () => {
       openIconPicker({
-        title: `Agent 图标 · ${iconTarget}`,
+        title: t("agent.agentIconName", { name: iconTarget }),
         current: existing.icon ?? null,
         onPick: async (icon) => {
           await saveEntityIcon({ kind: "agent", project, name: iconTarget, scope, icon });
@@ -517,30 +521,37 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
   const sections = [
     {
       id: "basic",
-      label: "⚙ 基本信息",
+      label: t("common.basics"),
       render(container) {
-        container.appendChild(formRow("名称", nameInput));
+        container.appendChild(formRow(t("common.name"), nameInput));
         if (iconRowControl) {
-          container.appendChild(formRow("图标", iconRowControl));
+          container.appendChild(formRow(t("common.icon"), iconRowControl));
         }
         if (isProject) {
           // 上级只读：新建时由入口决定，编辑时沿用现有上级；本期界面不提供移动。
           const parentWrap = el("div", "agent-parent-wrap");
-          parentWrap.appendChild(el("div", "fixed-field", currentParent || "项目助理（根层）"));
+          parentWrap.appendChild(el("div", "fixed-field", currentParent || t("agent.assistantRootLevel")));
           if (parentMissing) {
             // 失效告警是状态型文案（随上级定义是否存在变化），保持平铺（#433 AC-6）。
             parentWrap.appendChild(agentParentInvalidHint());
           }
-          const parentRow = formRow("上级", parentWrap);
-          if (!parentMissing) parentRow.firstChild.appendChild(helpTip("上级由创建入口决定；本期不支持在界面里移动 Agent。"));
+          const parentRow = formRow(t("agent.parent"), parentWrap);
+          if (!parentMissing) parentRow.firstChild.appendChild(helpTip(t("agent.theParentIsDecidedByThe")));
           container.appendChild(parentRow);
         }
-        container.appendChild(formRow("存放位置", el(
+        container.appendChild(formRow(t("common.location"), el(
           "div",
           "fixed-field",
-          `${isMeta ? "元项目" : "项目"}专属（${project}${currentParent ? `，上级 ${currentParent}` : "，直属助理"}）`,
+          // 票 #733 AC-4：整句走字典插值；尾部限定从句各自是完整条目。
+          t("agent.scopeLine", {
+            scope: isMeta ? t("agent.metaProject") : t("common.project"),
+            project,
+            parentSuffix: currentParent
+              ? t("agent.parentSuffixPath", { parent: currentParent })
+              : t("agent.parentSuffixAssistant"),
+          }),
         )));
-        const modelRow = formRow("模型", modelSelect);
+        const modelRow = formRow(t("common.model"), modelSelect);
         modelRow.firstChild.appendChild(agentModelScopeTip());
         // 票 #668 AC-3②/AC-4：选中项（具体模型或组）里不可用成员的红色标指示位。
         appendModelUnavailableSlot(modelRow, modelSelect, modelSettings);
@@ -552,8 +563,8 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
           saved: existing?.thinkingLevel,
         });
         // 票 #284（AC-8）：会话模式声明——派发给这个 Agent 时该用新会话还是旧会话。
-        const sessionModeRow = formRow("会话模式", sessionModeSelect);
-        sessionModeRow.firstChild.appendChild(helpTip("派发时必须显式声明 session；强制声明（带 !）与调用冲突会报错，倾向声明冲突放行。"));
+        const sessionModeRow = formRow(t("agent.sessionMode"), sessionModeSelect);
+        sessionModeRow.firstChild.appendChild(helpTip(t("agent.dispatchMustDeclareSessionExplicitlyA")));
         container.appendChild(sessionModeRow);
         // 票 #114 AC-1：自动压缩开关 + 三个百分比（默认 90/80/30）。
         compactionForm = appendCompactionSection(container, { compaction: existing?.compaction });
@@ -561,7 +572,7 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
     },
     {
       id: "tools",
-      label: "🧰 工具",
+      label: t("common.tools"),
       render(container) {
         toolsGroup = appendToolGroups(container, { catalog: toolCatalogData, selected: selectedTools });
       },
@@ -572,7 +583,7 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
       render(container) {
         appendAgentCheckboxGroup(container, {
           title: "Skills",
-          description: "从全局技能库启用；勾选后自动附带 read（Skill 正文由模型读取）。未勾选则不注入任何 skill。",
+          description: t("common.enabledFromTheGlobalSkillLibrary"),
           choices: skillChoicesFor(skillLibrary, existing?.skills ?? []),
           selectedValues: selectedSkills,
           onChange: () => { linkage.sync(); toolsGroup.refresh(); },
@@ -599,7 +610,7 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
     if (existing?.path) {
       sections.push({
         id: "direct",
-        label: "👥 直属 Agent",
+        label: t("common.directSubAgents"),
         async render(container) {
           await appendDirectAgentsSection(container, {
             project,
@@ -611,7 +622,7 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
     }
     sections.push({
       id: "reports",
-      label: "📄 报告组",
+      label: t("common.reportGroups2"),
       render(container) {
         // 报告组列表要拉接口，render 不阻塞：内容稍后自己补进容器。
         appendReportBindingGroup(container, { project, selectedValues: selectedReports });
@@ -631,13 +642,13 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
       : { path: null, excludeSelf: false };
   sections.push({
     id: "prompt",
-    label: "💬 提示词",
+    label: t("common.prompts"),
     async render(container) {
       container.classList.add("agent-prompt-tab");
       await appendUpstreamHeredityBox(container, { project, ...upstreamChain });
-      container.appendChild(helpTip("下级传播提示词（heredity）：一行一条，按层级被这个 Agent 与它的后代继承；全部清空后保存会清除该 Agent 的遗传提示词。"));
+      container.appendChild(helpTip(t("agent.downstreamHeredityPromptsOnePerLine")));
       container.appendChild(heredityInput);
-      container.appendChild(helpTip("角色提示词（instructions）会写进 Agent 定义文件，作为该角色的系统提示。"));
+      container.appendChild(helpTip(t("agent.theRolePromptInstructionsIsWritten")));
       container.appendChild(promptEditor.wrapper);
       container.appendChild(promptEditor.count);
     },
@@ -653,17 +664,17 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
   const { foot, close } = shell;
 
   const status = el("div", "form-status");
-  const cancel = el("button", "btn-secondary", "取消");
+  const cancel = el("button", "btn-secondary", t("common.cancel"));
   cancel.type = "button";
   cancel.onclick = close;
-  const save = el("button", "btn-primary", "保存");
+  const save = el("button", "btn-primary", t("common.save"));
   save.type = "button";
   // 票 #473（AC-3）：请求期间 disable + 文案变化。
-  const setSaving = (busy) => { save.disabled = busy; save.textContent = busy ? "保存中…" : "保存"; };
+  const setSaving = (busy) => { save.disabled = busy; save.textContent = busy ? t("common.saving2") : t("common.save"); };
   if (parentMissing) {
     // 上级定义失效：保存会把异常状态固化，界面直接禁用并说明原因。
     save.disabled = true;
-    save.title = "上级定义已失效：请先恢复上级定义";
+    save.title = t("agent.parentDefinitionIsMissingRestoreIt");
   }
   // 删除入口只保留在上级的「直属 Agent」列表里（谁管谁，删除也由上级发起）。
   foot.appendChild(status);
@@ -675,12 +686,12 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
     const prompt = instructions.value.trim();
     if (!name) {
       status.className = "form-status err";
-      status.textContent = "❌ 需要名称";
+      status.textContent = t("agent.nameIsRequired");
       return;
     }
     if (!prompt) {
       status.className = "form-status err";
-      status.textContent = "❌ 提示词不能为空";
+      status.textContent = t("common.promptCannotBeEmpty");
       return;
     }
     setSaving(true);
@@ -726,7 +737,7 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
     // 各 tab 输入（含遗传提示词）原样保留，用户可修正后重试。
     if (!response.ok) {
       status.className = "form-status err";
-      status.textContent = `❌ ${(await response.json()).error || "保存失败"}`;
+      status.textContent = `❌ ${(await response.json()).error || t("common.saveFailed")}`;
       return;
     }
     close();

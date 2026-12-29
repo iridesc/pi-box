@@ -8,6 +8,7 @@
 import { el, state } from "./snapshot.js";
 import { helpTip } from "./help-tip.js";
 import { formatDateTime } from "./views.js";
+import { t } from "./i18n.js";
 
 /** 冷却账本的全部条目（只读；快照还没到 → 空列表）。 */
 export function cooldownEntries() {
@@ -28,10 +29,10 @@ export function isModelUnavailable(key) {
 export function cooldownInfoText(key) {
   const entry = cooldownEntries().find((e) => e?.key === key);
   if (!entry) return "";
-  const status = entry.unavailable === true ? "模型不可用（冷却中）" : "模型冷却已到期（可重新尝试）";
+  const status = entry.unavailable === true ? t("cooldown.modelUnavailableCoolingDown") : t("cooldown.modelCooldownExpiredYouCanTry");
   const lastAvailable = entry.lastAvailableAt ? formatDateTime(entry.lastAvailableAt) : "—";
-  const lastError = entry.lastError || "（无报错文本）";
-  return `${status}\n最后可用：${lastAvailable}\n最后报错：${lastError}`;
+  const lastError = entry.lastError || t("cooldown.noErrorText");
+  return t("cooldown.statusLastAvailableLastavailableLastError", { status: status, lastAvailable: lastAvailable, lastError: lastError });
 }
 
 /**

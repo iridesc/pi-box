@@ -18,6 +18,12 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { loadFrontendSource } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
@@ -152,7 +158,7 @@ function buildStatusUi(initialState) {
   `;
   // 票 #567 返工 F-2：renderStatus 现在读写标题常量（禁用原因 title），
   // 按源码真实定义行切片注入，避免测试与实现文案脱钩。
-  const titleConstDecls = ["NEW_PROJECT_TITLE", "NEW_PROJECT_DISABLED_TITLE"]
+  const titleConstDecls = ["NEW_PROJECT_TITLE_KEY", "NEW_PROJECT_DISABLED_TITLE_KEY"]
     .map((name) => source.match(new RegExp(`^const ${name} = [^\\n]*;`, "m")));
   for (const decl of titleConstDecls) assert.ok(decl, "render-pipeline 源里找不到标题常量声明");
   const api = new Function("state", "document", `${titleConstDecls.map((d) => d[0]).join("\n")}\n${body}`)(initialState, doc);

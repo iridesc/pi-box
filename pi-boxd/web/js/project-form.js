@@ -8,17 +8,18 @@ import { openSectionedModal } from "./sectioned-modal.js";
 import { el, schedulesCache, state } from "./snapshot.js";
 import { helpTip } from "./help-tip.js";
 import { iconOf } from "./tree.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
 export function renderProjectForm(view) {
   const oldName = selected.project;
   if (!state.projects.includes(oldName)) {
-    view.textContent = "（项目已不存在）";
+    view.textContent = t("common.projectNoLongerExists");
     return;
   }
   const head = el("div", "view-head");
-  head.appendChild(el("span", "view-title", `${iconOf("project", oldName)} 项目设置 · ${oldName}`));
+  head.appendChild(el("span", "view-title", t("projform.iconProjectSettingsName", { icon: iconOf("project", oldName), name: oldName })));
   view.appendChild(head);
   buildProjectSettings(view, oldName, {
     onRenamed: (newName) => {
@@ -46,22 +47,22 @@ export function openProjectSettings(project) {
   // 项目已不存在时（与改造前 buildProjectSettings 的行为对齐）只展提示。
   const sections = state.projects.includes(project)
     ? [
-        { id: "project", label: "⚙ 项目", render: (container) => buildProjectNameForm(container, project, { onRenamed }) },
-        { id: "reports", label: "📄 报告功能", render: (container) => buildReportsToggle(container, project) },
+        { id: "project", label: t("projform.project"), render: (container) => buildProjectNameForm(container, project, { onRenamed }) },
+        { id: "reports", label: t("projform.reports"), render: (container) => buildReportsToggle(container, project) },
         // 票 #604：分享 / 导出项目入口（勾选面板在 project-export.js）。
-        { id: "export", label: "📦 分享 / 导出项目", render: (container) => buildExportSection(container, project) },
-        { id: "schedules", label: "⏰ 定时任务", render: (container) => buildScheduleSection(container, project) },
+        { id: "export", label: t("projform.shareExportProject"), render: (container) => buildExportSection(container, project) },
+        { id: "schedules", label: t("projform.schedules"), render: (container) => buildScheduleSection(container, project) },
       ]
     : [
-        { id: "project", label: "⚙ 项目", render: (container) => container.appendChild(el("div", "muted", "（项目已不存在）")) },
+        { id: "project", label: t("projform.project"), render: (container) => container.appendChild(el("div", "muted", t("common.projectNoLongerExists"))) },
       ];
   shell = openSectionedModal({
-    title: `${iconOf("project", project)} 项目设置 · ${project}`,
+    title: t("projform.iconProjectSettingsName2", { icon: iconOf("project", project), name: project }),
     sections,
     releaseKey: key,
     onClose: () => { if (!renamed) refresh(); },
   });
-  const closeBtn = el("button", "btn-secondary", "关闭");
+  const closeBtn = el("button", "btn-secondary", t("common.close"));
   closeBtn.type = "button";
   closeBtn.onclick = shell.close;
   shell.foot.appendChild(closeBtn);
@@ -72,11 +73,11 @@ export function openProjectSettings(project) {
 export function buildScheduleSection(parent, oldName) {
   const scheduleSection = el("div", "project-schedules");
   const header = el("div", "project-schedules-header");
-  const headerTitle = el("span", "project-schedules-title", "定时任务");
+  const headerTitle = el("span", "project-schedules-title", t("common.schedules"));
   // #568：任务分类说明是静态长解释——收进标题旁的帮助提示，不再平铺 intro 段。
-  headerTitle.appendChild(helpTip("任务分三类：只执行命令（不调用模型）、只调用模型、先执行命令再把输出交给模型。运行日志与退出码可在卡片上的「日志」里查看。"));
+  headerTitle.appendChild(helpTip(t("projform.tasksComeInThreeKindsRun")));
   const count = el("span", "project-schedules-count", String((schedulesCache[oldName] ?? []).length));
-  const addSchedule = el("button", "btn-primary project-schedules-add", "＋ 新建定时任务");
+  const addSchedule = el("button", "btn-primary project-schedules-add", t("projform.newSchedule"));
   addSchedule.type = "button";
   addSchedule.onclick = () => openScheduleEditor(oldName);
   header.append(headerTitle, count, addSchedule);

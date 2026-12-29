@@ -1,5 +1,6 @@
 import { releaseModal } from "./modal-guard.js";
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -25,7 +26,7 @@ export function openSectionedModal({ title, sections, releaseKey = null, onClose
   head.appendChild(el("h2", "", title));
   const closeBtn = el("button", "close-btn", "×");
   closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", "关闭");
+  closeBtn.setAttribute("aria-label", t("common.close"));
   head.appendChild(closeBtn);
   modal.appendChild(head);
 

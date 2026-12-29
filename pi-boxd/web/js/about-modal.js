@@ -1,4 +1,5 @@
 import { claimModal, releaseModal } from "./modal-guard.js";
+import { t } from "./i18n.js";
 
 // 票 #542：页头「pi-box」标题点击弹出「关于」弹窗——产品名称、构建版本 id
 // （/api/system 的 commit 短 sha + buildTime）、git 仓库地址、开源协议。
@@ -30,25 +31,25 @@ export async function openAboutModal() {
   modal.setAttribute("aria-modal", "true");
 
   const head = node("div", "modal-head");
-  head.appendChild(node("h2", "", "关于"));
+  head.appendChild(node("h2", "", t("about.about")));
   const closeBtn = node("button", "close-btn", "×");
   closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", "关闭");
+  closeBtn.setAttribute("aria-label", t("common.close"));
   head.appendChild(closeBtn);
   modal.appendChild(head);
 
   const body = node("div", "modal-body about-body");
-  const versionValue = node("span", "about-version", "加载中…");
+  const versionValue = node("span", "about-version", t("common.loading"));
   const repoLink = document.createElement("a");
   repoLink.href = ABOUT_REPO_URL;
   repoLink.textContent = ABOUT_REPO_URL;
   repoLink.target = "_blank";
   repoLink.rel = "noopener";
   for (const [label, value] of [
-    ["产品名称", node("span", "", "pi-box")],
-    ["构建版本", versionValue],
-    ["仓库", repoLink],
-    ["协议", node("span", "", ABOUT_LICENSE_LINE)],
+    [t("about.product"), node("span", "", "pi-box")],
+    [t("about.build"), versionValue],
+    [t("about.repository"), repoLink],
+    [t("about.license"), node("span", "", ABOUT_LICENSE_LINE)],
   ]) {
     const row = node("div", "form-row");
     row.appendChild(node("label", "", label));
@@ -80,7 +81,7 @@ export async function openAboutModal() {
     const c = data.container ?? {};
     versionValue.textContent = `${c.commit ?? "unknown"} · ${c.buildTime ?? "unknown"}`;
   } catch (error) {
-    versionValue.textContent = `构建版本加载失败：${error.message}`;
+    versionValue.textContent = t("about.failedToLoadBuildInfoMessage", { message: error.message });
   }
 }
 

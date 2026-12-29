@@ -5,6 +5,7 @@ import { loadContextSummary } from "./context-usage.js";
 import { renderView } from "./views.js";
 import { conversationDetailCache, loadConversationDetail } from "./conversation-body.js";
 import { applyResyncedSnapshot, applySnapshotFrame, heldStaticVersions, isActiveConversationStatus, state } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 /** 更新 SSE 连接状态指示器（票 #435：由 <h1>pi-box</h1> 表达，文字不动）。
  *  ok = header h1 默认蓝；reconnecting = 橙色 + sse-blink 闪烁（style.css）。 */
@@ -13,7 +14,7 @@ function updateSseIndicator(state, reason) {
   if (!elx) return;
   if (state === "reconnecting") {
     elx.className = "sse-reconnecting";
-    elx.title = `SSE 正在重新连接${reason ? `（${reason}）` : ""}；点击立即重连`;
+    elx.title = t("sse.sseIsReconnectingReasonClickTo", { reason: reason ? `（${reason}）` : "" });
     elx.style.cursor = "pointer";
     elx.onclick = () => {
       sseRetry = 0;
@@ -21,11 +22,11 @@ function updateSseIndicator(state, reason) {
         clearTimeout(sseRetryTimer);
         sseRetryTimer = null;
       }
-      restartSse("手动重连");
+      restartSse(t("sse.reconnectManually"));
     };
   } else {
     elx.className = "sse-ok";
-    elx.title = "SSE 已连接（15 秒一次心跳）";
+    elx.title = t("sse.sseConnectedHeartbeatEvery15Seconds");
     elx.style.cursor = "default";
     elx.onclick = null;
   }
@@ -201,7 +202,7 @@ function connectSse(isReconnect = false) {
     // delta= 回报增量合并能力；服务端才会推差量帧（票 #164，旧服务端忽略此参数）。
     es = new EventSource(`/api/events?sv=${encodeURIComponent(JSON.stringify(heldStaticVersions))}&delta=${SSE_DELTA_VERSION}`);
   } catch {
-    restartSse("创建连接失败");
+    restartSse(t("sse.failedToCreateTheConnection"));
     return;
   }
   sseSource = es;
@@ -212,7 +213,7 @@ function connectSse(isReconnect = false) {
     sseRecoveryTimer = setTimeout(() => {
       sseRecoveryTimer = null;
       if (!sseSource || sseSource.readyState === EventSource.CLOSED) return;
-      fullSnapshotFallback("重连后未收到任何数据帧");
+      fullSnapshotFallback(t("sse.noDataFrameReceivedAfterReconnecting"));
     }, SSE_RECOVERY_FALLBACK_MS);
   }
   es.onopen = () => {
@@ -234,7 +235,7 @@ function connectSse(isReconnect = false) {
     } catch {
       // 半截包：直接重连，别再拿坏数据去 diff（新连接首推的完整
       // dynamic 帧会补回坏帧覆盖的状态，票 #168）。
-      restartSse("收到无法解析的数据");
+      restartSse(t("sse.receivedUnparseableData"));
       return;
     }
     // 增量通道恢复工作：清除「连续失败内全量兜底至多一次」的上限（票 #168 AC-4）。
@@ -245,7 +246,7 @@ function connectSse(isReconnect = false) {
   };
   es.onerror = () => {
     // readyState === CLOSED 表示浏览器已经放弃这条连接，不会自己再来
-    if (es.readyState === EventSource.CLOSED) restartSse("连接已关闭");
+    if (es.readyState === EventSource.CLOSED) restartSse(t("sse.connectionClosed"));
     else updateSseIndicator("reconnecting");
   };
   // 心跳（票 #163）：服务端具名事件帧 event: heartbeat，每 15s 一帧。
@@ -267,11 +268,11 @@ function startSseWatchdog() {
   sseWatchdog = setInterval(() => {
     if (!sseStarted) return;
     if (sseSource && sseSource.readyState === EventSource.CLOSED) {
-      restartSse("连接已关闭");
+      restartSse(t("sse.connectionClosed"));
       return;
     }
     if (Date.now() - sseLastRxAt > SSE_SILENCE_MS) {
-      restartSse("超过 25 秒未收到心跳或数据");
+      restartSse(t("sse.noHeartbeatOrDataForOver"));
     }
   }, 5000);
 }
@@ -306,12 +307,12 @@ export function startEventStream() {
     if (document.hidden) return;
     if (!sseSource || sseSource.readyState === EventSource.CLOSED || Date.now() - sseLastRxAt > SSE_SILENCE_MS) {
       sseRetry = 0;
-      restartSse("页面重新可见");
+      restartSse(t("sse.pageBecameVisibleAgain"));
     }
   });
   window.addEventListener("online", () => {
     sseRetry = 0;
-    restartSse("网络恢复");
+    restartSse(t("sse.networkRecovered"));
   });
   return () => closeSse();
 }

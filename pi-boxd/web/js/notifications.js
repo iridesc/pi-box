@@ -1,7 +1,8 @@
 import { assistantDisplayNameFor, selectConversation } from "../app.js";
-import { DEFAULT_APP_TITLE, appIconHref } from "./branding.js";
+import { DEFAULT_APP_TITLE_KEY, appIconHref } from "./branding.js";
 import { conversationDetailCache, messageText } from "./conversation-body.js";
 import { unreadConversations } from "./unread.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -39,23 +40,23 @@ function canUseSystemNotification() {
 /** 主动申请权限。必须由用户手势触发（浏览器规定），所以只从设置里的按钮调。 */
 export async function requestNotifyPermission() {
   if (typeof Notification === "undefined") {
-    return { ok: false, reason: "当前环境不支持浏览器通知（需要 HTTPS 或 localhost）" };
+    return { ok: false, reason: t("notify.thisEnvironmentDoesNotSupportBrowser") };
   }
   if (!window.isSecureContext) {
-    return { ok: false, reason: "当前是非安全上下文（http + IP），浏览器不允许通知。用 https 或 localhost 访问才行" };
+    return { ok: false, reason: t("notify.thisIsAnInsecureContextHttp") };
   }
   notifyPermissionAsked = true;
   const permission = await Notification.requestPermission();
   if (permission === "granted") return { ok: true };
-  if (permission === "denied") return { ok: false, reason: "已被浏览器拒绝，需要到站点设置里手动允许" };
-  return { ok: false, reason: "未授予通知权限" };
+  if (permission === "denied") return { ok: false, reason: t("notify.rejectedByTheBrowserAllowIt") };
+  return { ok: false, reason: t("notify.notificationPermissionNotGranted") };
 }
 
 /** 标题前缀显示未读条数；没有未读就还原成偏好的标题。
  *  票 #424 AC-2：开关关闭时标题文本保留，只是不加数字前缀。
  *  导出给设置页（票 #424）：切换开关后立即重刷标题，不等下一次状态跃迁。 */
 export function updateTitleBadge() {
-  const base = appPrefs?.appTitle || DEFAULT_APP_TITLE;
+  const base = appPrefs?.appTitle || t(DEFAULT_APP_TITLE_KEY);
   const count = appPrefs?.unreadTitleBadge !== false ? unreadConversations.size : 0;
   const next = count > 0 ? `(${count}) ${base}` : base;
   if (document.title !== next) document.title = next;
@@ -111,7 +112,7 @@ async function conversationSummary(conv) {
   } catch {
     // 摘要拿不到不影响提醒本身
   }
-  return "已回复，点开查看结果";
+  return t("notify.repliedOpenItToSeeThe");
 }
 
 /** Agent 跑完了（刚跑完且进入未读，AC-4）：按三项偏好开关分别触发

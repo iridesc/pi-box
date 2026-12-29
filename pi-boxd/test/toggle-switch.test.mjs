@@ -14,6 +14,12 @@ import assert from "node:assert/strict";
 import { loadFrontendSource, sliceFunction, WEB_DIR } from "./frontend-source.mjs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const source = await loadFrontendSource();
 const readWeb = (rel) => readFile(join(WEB_DIR, rel), "utf8");
@@ -149,7 +155,7 @@ test("AC-2/AC-3：定时任务编辑弹窗去掉「启用这个定时任务」�
 test("AC-2/AC-4：skill 行尾开关改用组件，/api/skills/toggle payload 不变", () => {
   assert.match(skillsSrc, COMPONENT_IMPORT, "skills-drawer.js 必须引入组件");
   assert.match(skillsSrc, /toggleSwitch\(\{/, "skill 行尾改用滑动开关");
-  assert.match(skillsSrc, /label: "全局启用\/停用"/, "语义靠 title/aria-label 承载");
+  assert.match(skillsSrc, /label: t\("skills\.enableDisableGlobally"\)/, "语义靠 title/aria-label 承载（票 #733 走 i18n key）");
   assert.match(skillsSrc, /"\/api\/skills\/toggle"/, "端点不变");
   assert.match(skillsSrc, /JSON\.stringify\(\{ name: s\.name, enabled: checked \}\)/, "payload 不变");
   assert.doesNotMatch(skillsSrc, /toggle\.type = "checkbox"/, "不再用裸 checkbox");
@@ -158,7 +164,7 @@ test("AC-2/AC-4：skill 行尾开关改用组件，/api/skills/toggle payload �
 test("AC-2/AC-4：MCP 行尾开关改用组件，/api/mcp payload 不变", () => {
   assert.match(mcpSrc, COMPONENT_IMPORT, "mcp-drawer.js 必须引入组件");
   assert.match(mcpSrc, /toggleSwitch\(\{/, "MCP 行尾改用滑动开关");
-  assert.match(mcpSrc, /label: "启停"/, "语义靠 title/aria-label 承载");
+  assert.match(mcpSrc, /label: t\("mcp\.enableDisable"\)/, "语义靠 title/aria-label 承载（票 #733 走 i18n key）");
   assert.match(mcpSrc, /config: \{ \.\.\.config, enabled: checked \}/, "payload 不变（enabled 取新状态）");
   assert.doesNotMatch(mcpSrc, /toggle\.type = "checkbox"/, "不再用裸 checkbox");
 });
@@ -181,10 +187,10 @@ test("AC-2/AC-3/AC-4：项目设置「启用报告功能」换滑动开关，端
   assert.match(appSrc, /from "\.\/js\/toggle-switch\.js"/, "app.js 必须引入组件");
   const reports = sliceFunction(appSrc, "buildReportsToggle");
   assert.match(reports, /reportsToggle = toggleSwitch\(\{/, "改用滑动开关");
-  assert.match(reports, /label: "启用报告功能"/, "语义靠行标签 + aria-label/title");
+  assert.match(reports, /label: t\("app\.enableReports"\)/, "语义靠行标签 + aria-label/title（票 #733 走 i18n key）");
   assert.match(reports, /"\/api\/projects\/reports-enabled"/, "端点不变");
   assert.match(reports, /reportsEnabled: checked/, "payload 不变");
-  assert.match(reports, /formRow\("启用报告功能", reportsToggle\)/, "仍在项目设置表单行内");
+  assert.match(reports, /formRow\(t\("app\.enableReports"\), reportsToggle\)/, "仍在项目设置表单行内（票 #733 走 i18n key）");
   assert.doesNotMatch(reports, /reportsToggle\.type = "checkbox"/, "不再用裸 checkbox");
 });
 

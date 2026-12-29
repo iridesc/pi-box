@@ -49,7 +49,7 @@ export function renderView() {
   if (selected.type === "project") return renderProjectForm(view);
   if (selected.type === "actor") {
     view.className = "view-empty";
-    view.textContent = "选择一个会话";
+    view.textContent = t("views.selectAConversation");
     return;
   }
   if (selected.type === "conversation") return renderConversation(view);
@@ -89,7 +89,7 @@ function renderConversation(view) {
     const key = String(selected.id);
     conversationRenderCache.delete(key);
     detailRefreshState.delete(key);
-    view.textContent = "（会话已不存在）";
+    view.textContent = t("views.theConversationNoLongerExists");
     return;
   }
   const displayTitle = conversationDisplayTitle(conv);
@@ -110,7 +110,7 @@ function renderConversation(view) {
   };
   const head = el("div", "view-head");
   const titleSpan = el("span", "view-title", title);
-  titleSpan.title = "查看会话信息";
+  titleSpan.title = t("views.viewConversationInfo");
   titleSpan.onclick = () => openConversationInfoModal(conv);
   head.appendChild(titleSpan);
   head.appendChild(renderContextBar(conv));
@@ -118,7 +118,7 @@ function renderConversation(view) {
   // 票 #726（AC-2/AC-3）：终止按钮统一用 .view-context-compact 基样式 + 红框（CSS .view-stop）。
   const stopBtn = el("button", "view-context-compact view-stop", t("view.stop"));
   stopBtn.type = "button";
-  stopBtn.title = "终止当前会话正在进行的任务";
+  stopBtn.title = t("views.stopTheTaskInProgressIn");
   stopBtn.disabled = !conversationBusy(conv);
   stopBtn.onclick = async () => {
     stopBtn.disabled = true;
@@ -130,7 +130,7 @@ function renderConversation(view) {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        alert(data.error || "终止失败");
+        alert(data.error || t("views.stopFailed"));
         stopBtn.disabled = false;
       }
       // 成功后保持禁用，SSE 会按新状态重渲染并刷新按钮。
@@ -144,7 +144,7 @@ function renderConversation(view) {
 
   const detail = conversationDetailCache.get(String(conv.id));
   if (!detail) {
-    mount(el("div", "conversation-loading", "正在加载会话记录…"));
+    mount(el("div", "conversation-loading", t("views.loadingConversationRecords")));
     loadConversationDetail(conv.id).then(() => {
       // 票 #316 AC-2：首载成功后建立「已知状态」基线，状态机从此可判 stale。
       // 取基线时用**此刻** state 里的最新 status（票 #316 findings F-2）：
@@ -156,7 +156,7 @@ function renderConversation(view) {
     }).catch((error) => {
       if (selected?.type === "conversation" && selected.id === conv.id) {
         const loading = view.querySelector?.(".conversation-loading");
-        if (loading) loading.textContent = `加载失败：${error.message}`;
+        if (loading) loading.textContent = t("views.loadFailedMessage", { message: error.message });
       }
     });
     return;
@@ -217,34 +217,34 @@ export function openConversationInfoModal(conv) {
     // 重命名走 refresh() 已刷新快照；优先取快照里的最新会话，查不到则用原对象。
     const convNow = findConversationById(conv.id) ?? conv;
     for (const node of [...modal.childNodes]) node.remove();
-    modal.appendChild(el("h3", "", `会话信息 · #${convNow.id}`));
+    modal.appendChild(el("h3", "", t("views.conversationInfoId", { id: convNow.id })));
 
     const nameRow = el("div", "form-row");
-    nameRow.appendChild(el("label", "", "会话名称"));
+    nameRow.appendChild(el("label", "", t("views.conversationName")));
     nameRow.appendChild(el("span", "", conversationDisplayTitle(convNow)));
 
     const idRow = el("div", "form-row");
-    idRow.appendChild(el("label", "", "会话 ID"));
+    idRow.appendChild(el("label", "", t("views.conversationId")));
     const idBtn = el("button", "btn-secondary conv-info-id", `#${convNow.id}`);
     idBtn.type = "button";
-    idBtn.title = "点击复制会话 ID";
+    idBtn.title = t("views.clickToCopyTheConversationId");
     const copyStatus = el("span", "prompt-status conv-info-copy-status", "");
     idBtn.onclick = async () => {
       try {
         await navigator.clipboard.writeText(String(convNow.id));
-        copyStatus.textContent = "已复制 ✓";
+        copyStatus.textContent = t("common.copied");
       } catch (error) {
-        copyStatus.textContent = `复制失败：${error.message}`;
+        copyStatus.textContent = t("common.copyFailedMessage", { message: error.message });
       }
     };
     idRow.append(idBtn, copyStatus);
 
     const projectRow = el("div", "form-row");
-    projectRow.appendChild(el("label", "", "所属项目"));
+    projectRow.appendChild(el("label", "", t("views.project")));
     projectRow.appendChild(el("span", "", String(convNow.project)));
 
     const sourceRow = el("div", "form-row");
-    sourceRow.appendChild(el("label", "", "创建方式"));
+    sourceRow.appendChild(el("label", "", t("views.createdVia")));
     sourceRow.appendChild(el("span", "", sessionSourceLabel(convNow)));
 
     modal.append(nameRow, idRow, projectRow, sourceRow);
@@ -252,8 +252,8 @@ export function openConversationInfoModal(conv) {
     const summary = getContextSummary(convNow.id);
     if (summary === undefined) {
       const loadingRow = el("div", "form-row");
-      loadingRow.appendChild(el("label", "", "上下文"));
-      loadingRow.appendChild(el("span", "muted", "正在计算…"));
+      loadingRow.appendChild(el("label", "", t("views.context")));
+      loadingRow.appendChild(el("span", "muted", t("views.calculating")));
       modal.appendChild(loadingRow);
       // 未缓存才触发拉取（与上下文条在途请求去重）；失败保持加载文案，不循环重试。
       loadContextSummary(String(convNow.id)).then((result) => {
@@ -266,20 +266,20 @@ export function openConversationInfoModal(conv) {
         el(
           "p",
           "muted context-detail-note",
-          "token 取模型最近一次请求上报的实测值；图片按 base64 体积单列（token 估算看不见字节）",
+          t("views.tokensUseTheMeasuredValueReported"),
         ),
       );
     }
 
     const actions = el("div", "form-actions");
     // 票 #725（AC-3）：重命名入口从会话视图头移入弹窗，走既有重命名路径。
-    const renameBtn = el("button", "btn-secondary conv-info-rename", "重命名");
+    const renameBtn = el("button", "btn-secondary conv-info-rename", t("views.rename"));
     renameBtn.type = "button";
     renameBtn.onclick = async () => {
       await renameConversation(convNow);
       render();
     };
-    const closeBtn = el("button", "btn-primary", "关闭");
+    const closeBtn = el("button", "btn-primary", t("common.close"));
     closeBtn.type = "button";
     closeBtn.onclick = close;
     actions.append(renameBtn, closeBtn);

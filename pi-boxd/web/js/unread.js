@@ -1,6 +1,7 @@
 import { selected } from "../app.js";
 import { updateTitleBadge } from "./notifications.js";
 import { isActiveConversationStatus } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -38,22 +39,22 @@ function isHumanFacingConversation(conversation) {
 export function conversationStatusDotPresentation(conversation, { unread = false } = {}) {
   const status = conversation?.status ?? "idle";
   if (status === "running" || status === "waiting-tool") {
-    return { kind: "running", label: "运行中" };
+    return { kind: "running", label: t("common.running") };
   }
   // 票 #741 AC-2：排队中等并发额度 → 黄静点。
   if (status === "queued") {
-    return { kind: "queued", label: "排队中（等待并发）" };
+    return { kind: "queued", label: t("common.queuedWaitingForConcurrency") };
   }
   // 票 #381 AC-3：watchdog 判定工具卡死的会话用错误色点，与「模型慢」区分开。
   // 票 #741：label 与活跃会话弹窗的 activeSessionStatusLabel 统一为「工具卡死」。
   if (status === "stuck") {
-    return { kind: "error", label: "工具卡死" };
+    return { kind: "error", label: t("common.stuckTool") };
   }
   if (status === "error") {
-    return { kind: "error", label: "上次运行出错" };
+    return { kind: "error", label: t("common.lastRunErrored") };
   }
   if (unread && isHumanFacingConversation(conversation)) {
-    return { kind: "unread", label: "有新结果未查看，点开对应会话后消失" };
+    return { kind: "unread", label: t("unread.newUnreadResultsOpensAwayOnce") };
   }
   return null;
 }

@@ -2,12 +2,14 @@
 // 前三段必带不可取消；额外文件默认全不选，文件树懒加载（/api/files/list），
 // 点导出后同步下载 project-<name>.zip（/api/projects/export，无后台任务）。
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 /** 固定三段勾选（AC-2）：默认带、不可取消；只有「额外文件」是可选分组。 */
+// 票 #733：只存 key，渲染时 t()（AC-7）。
 const REQUIRED_EXPORT_SECTIONS = [
-  { label: "项目与助理", hint: "项目元信息与助理定义，随项目整体必带" },
-  { label: "Agent 层级与配置", hint: "全部 Agent 定义，层级由路径表达" },
-  { label: "报告组定义", hint: "只带组定义，不含报告正文与报告索引" },
+  { labelKey: "pexport.projectsAndAssistants", hintKey: "pexport.projectMetadataAndTheAssistantDefinition" },
+  { labelKey: "pexport.agentHierarchyAndConfiguration", hintKey: "pexport.allAgentDefinitionsTheHierarchyIs" },
+  { labelKey: "pexport.reportGroupDefinitions", hintKey: "pexport.groupDefinitionsOnlyNoReportBodies" },
 ];
 
 /** 必带段一行：勾选框恒为 checked + disabled（不可取消，AC-2）。 */
@@ -19,8 +21,8 @@ function buildRequiredExportRow(section) {
   box.disabled = true;
   box.className = "project-export-required-check";
   row.appendChild(box);
-  row.appendChild(document.createTextNode(` ${section.label}`));
-  row.appendChild(el("span", "muted", `（${section.hint}）`));
+  row.appendChild(document.createTextNode(` ${t(section.labelKey)}`));
+  row.appendChild(el("span", "muted", `（${t(section.hintKey)}）`));
   return row;
 }
 
@@ -69,7 +71,7 @@ function buildExportDirRow(container, project, selection, entry) {
 export async function renderExportFileTree(container, project, selection, dir) {
   const response = await fetch(`/api/files/list?project=${encodeURIComponent(project)}&path=${encodeURIComponent(dir)}`);
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "读取文件树失败");
+  if (!response.ok) throw new Error(data.error || t("pexport.failedToReadTheFileTree"));
   for (const entry of data.entries) {
     container.appendChild(entry.type === "dir"
       ? buildExportDirRow(container, project, selection, entry)
@@ -81,7 +83,7 @@ export async function renderExportFileTree(container, project, selection, dir) {
 export async function downloadProjectExport(project, selection, status, button) {
   button.disabled = true;
   status.className = "form-status";
-  status.textContent = "打包中…";
+  status.textContent = t("pexport.packaging");
   try {
     const response = await fetch("/api/projects/export", {
       method: "POST",
@@ -90,7 +92,7 @@ export async function downloadProjectExport(project, selection, status, button) 
     });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(data.error || "导出失败");
+      throw new Error(data.error || t("pexport.exportFailed"));
     }
     const url = URL.createObjectURL(await response.blob());
     const link = document.createElement("a");
@@ -98,7 +100,7 @@ export async function downloadProjectExport(project, selection, status, button) 
     link.download = `project-${project}.zip`;
     link.click();
     URL.revokeObjectURL(url);
-    status.textContent = "✅ 已导出";
+    status.textContent = t("pexport.exported");
   } catch (error) {
     status.className = "form-status err";
     status.textContent = `❌ ${error.message}`;
@@ -112,14 +114,14 @@ export async function buildExportSection(container, project) {
   for (const section of REQUIRED_EXPORT_SECTIONS) {
     container.appendChild(buildRequiredExportRow(section));
   }
-  container.appendChild(el("div", "project-export-files-title", "额外文件"));
-  container.appendChild(el("div", "muted", "默认全不选，请手动勾选要带上的文件；勾选的文件在包内保留项目内层级。"));
+  container.appendChild(el("div", "project-export-files-title", t("pexport.extraFiles")));
+  container.appendChild(el("div", "muted", t("pexport.nothingIsSelectedByDefaultPick")));
   const selection = new Set();
   const tree = el("div", "project-export-file-tree");
   container.appendChild(tree);
   const status = el("div", "form-status", "");
   container.appendChild(status);
-  const exportBtn = el("button", "btn-primary project-export-run", "导出 ZIP");
+  const exportBtn = el("button", "btn-primary project-export-run", t("pexport.exportZip"));
   exportBtn.type = "button";
   exportBtn.onclick = () => downloadProjectExport(project, selection, status, exportBtn);
   container.appendChild(exportBtn);

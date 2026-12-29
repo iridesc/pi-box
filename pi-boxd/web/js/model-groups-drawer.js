@@ -9,6 +9,7 @@ import { cooldownMark } from "./model-cooldown.js";
 import { helpTip } from "./help-tip.js";
 import { selectField } from "./select-field.js";
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 /** 当前已配置的模型键列表（`provider/modelId`，可跨提供商，AC-1）：
  *  内置来源看 enabledModels，自建来源看 models[] 定义。 */
@@ -62,7 +63,7 @@ async function saveModelGroups(modelGroups) {
     body: JSON.stringify({ modelGroups }),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "保存模型组失败");
+  if (!response.ok) throw new Error(result.error || t("groups.failedToSaveTheModelGroup"));
 }
 
 /** 保存 + 整体重绘（重绘重新拉取服务端状态）；失败 alert。 */
@@ -87,7 +88,7 @@ function memberRow(group, member, index, groups, rerender) {
   if (mark) row.appendChild(mark);
   const remove = el("button", "cfg-chip-remove model-group-member-remove", "×");
   remove.type = "button";
-  remove.title = "从组里移除";
+  remove.title = t("groups.removeFromGroup");
   remove.onclick = () => saveAndRerender(groupsWithoutMember(groups, group.id, index), rerender);
   row.appendChild(remove);
   row.addEventListener("dragstart", (ev) => {
@@ -111,17 +112,17 @@ function groupCard(group, settings, rerender) {
   const head = el("div", "model-group-card-head");
   head.appendChild(el("span", "model-group-name", group.name || group.id));
   head.appendChild(el("span", "muted model-group-id", group.id));
-  const rename = el("button", "btn-secondary model-group-rename", "改名");
+  const rename = el("button", "btn-secondary model-group-rename", t("groups.rename"));
   rename.type = "button";
   rename.onclick = () => {
-    const name = prompt("模型组名称：", group.name || "");
+    const name = prompt(t("groups.modelGroupName"), group.name || "");
     if (name === null) return;
     saveAndRerender(groupsRenaming(groups, group.id, name.trim()), rerender);
   };
-  const remove = el("button", "btn-secondary drawer-danger model-group-delete", "删除组");
+  const remove = el("button", "btn-secondary drawer-danger model-group-delete", t("groups.deleteGroup"));
   remove.type = "button";
   remove.onclick = () => {
-    if (!confirm(`删除模型组「${group.name || group.id}」？引用它的 Agent/助理将回落到全局默认模型。`)) return;
+    if (!confirm(t("groups.deleteModelGroupNameAgentsAssistants", { name: group.name || group.id }))) return;
     saveAndRerender(groups.filter((g) => g !== group), rerender);
   };
   head.appendChild(rename);
@@ -129,7 +130,7 @@ function groupCard(group, settings, rerender) {
   card.appendChild(head);
 
   if ((group.models ?? []).length === 0) {
-    card.appendChild(el("div", "muted", "（组内没有成员）"));
+    card.appendChild(el("div", "muted", t("groups.noMembersInTheGroup")));
   }
   const list = el("div", "model-group-members");
   group.models.forEach((member, index) => {
@@ -141,11 +142,11 @@ function groupCard(group, settings, rerender) {
   const candidates = configuredModelKeys(settings).filter((key) => !group.models.includes(key));
   const addRow = el("div", "model-group-add-row");
   if (candidates.length === 0) {
-    addRow.appendChild(el("span", "muted", "（没有可添加的已配置模型）"));
+    addRow.appendChild(el("span", "muted", t("groups.noConfiguredModelCanBeAdded")));
   } else {
     // 下拉一律走 select-field.js 封装（全站唯一 <select> 生成入口）。
     const select = selectField({ options: candidates.map((key) => ({ value: key, text: key })) });
-    const add = el("button", "btn-secondary model-group-member-add", "添加成员");
+    const add = el("button", "btn-secondary model-group-member-add", t("groups.addMember"));
     add.type = "button";
     add.onclick = () => {
       const key = select.value;
@@ -162,54 +163,54 @@ function groupCard(group, settings, rerender) {
 /** 渲染「模型组」Tab 主体（settings-tabs.js 在切换到该 Tab 时调用；
  *  每次切换都重拉，红标与组列表都跟着服务端最新状态走）。 */
 export async function renderDrawerModelGroups(panel) {
-  panel.innerHTML = `<div class="drawer-loading">加载中…</div>`;
+  panel.innerHTML = t("common.divClassDrawerLoadingLoadingDiv");
   let settings;
   try {
     const response = await fetch("/api/settings");
     settings = await response.json();
-    if (!response.ok) throw new Error(settings.error || "读取失败");
+    if (!response.ok) throw new Error(settings.error || t("common.readFailed"));
   } catch (error) {
     panel.innerHTML = "";
-    panel.appendChild(el("div", "drawer-section", `读取失败：${error.message}`));
+    panel.appendChild(el("div", "drawer-section", t("groups.readFailedMessage", { message: error.message })));
     return;
   }
   const rerender = () => renderDrawerModelGroups(panel);
   panel.innerHTML = "";
   const section = el("div", "drawer-section");
-  const title = el("h3", "", "👥 模型组");
-  title.appendChild(helpTip("模型组是一组有序模型：Agent / 助理可以整组引用，运行时按组内顺序选可用模型。拖动成员行调整顺序，顺序即优先级。"));
+  const title = el("h3", "", t("groups.modelGroups"));
+  title.appendChild(helpTip(t("groups.aModelGroupIsAnOrdered")));
   section.appendChild(title);
 
   const groups = settings.modelGroups ?? [];
   if (groups.length === 0) {
-    section.appendChild(el("div", "muted", "（还没有模型组；点击下方按钮新建）"));
+    section.appendChild(el("div", "muted", t("groups.noModelGroupsYetUseThe")));
   }
   for (const group of groups) {
     section.appendChild(groupCard(group, settings, rerender));
   }
 
-  const create = el("button", "btn-secondary model-group-create", "＋ 新建模型组");
+  const create = el("button", "btn-secondary model-group-create", t("groups.newModelGroup"));
   create.type = "button";
   create.onclick = async () => {
-    const id = (prompt("模型组 ID（供 group:<id> 引用；已存在则报错）：") ?? "").trim();
+    const id = (prompt(t("groups.modelGroupIdReferencedAsGroup")) ?? "").trim();
     if (!id) return;
     if (groups.some((g) => g.id === id)) {
-      alert(`模型组 ID 已存在：${id}`);
+      alert(t("groups.modelGroupIdAlreadyExistsId", { id: id }));
       return;
     }
     const candidates = configuredModelKeys(settings);
     if (candidates.length === 0) {
-      alert("还没有已配置的模型；请先在「模型」Tab 配置模型。");
+      alert(t("groups.noConfiguredModelYetSetOne"));
       return;
     }
     // 后端归一化会丢弃成员为空的组：新组必须带首个成员才有意义。
-    const first = (prompt(`首个成员（从已配置模型里选一个）：\n${candidates.join("\n")}`, candidates[0]) ?? "").trim();
+    const first = (prompt(t("groups.firstMemberPickOneFromThe", { candidates: candidates.join("\n") }), candidates[0]) ?? "").trim();
     if (!first) return;
     if (!candidates.includes(first)) {
-      alert(`成员必须是已配置的模型：${first}`);
+      alert(t("groups.theMemberMustBeAConfigured", { first: first }));
       return;
     }
-    const name = (prompt("模型组名称：", id) ?? "").trim();
+    const name = (prompt(t("groups.modelGroupName"), id) ?? "").trim();
     try {
       await saveModelGroups([...groups, { id, name, models: [first] }]);
     } catch (error) {

@@ -1,14 +1,16 @@
 import { appPrefs, setAppPrefs, updateTitleBadge } from "./notifications.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
 // ─── 品牌（浏览器标签页标题 / 图标） ────────────────────────────────────────
-export const DEFAULT_APP_TITLE = "pi-box · 多 Agent 平台";
+// 票 #733：导出 key 而非译文，消费方渲染时 t()（切语言无需刷新，AC-7）。
+export const DEFAULT_APP_TITLE_KEY = "brand.piBoxMultiAgentPlatform";
 
 export const APP_ICON_MODES = [
-  ["default", "默认图标"],
-  ["emoji", "Emoji"],
-  ["upload", "上传图片"],
+  ["default", "brand.defaultIcon"],
+  ["emoji", null], // "Emoji" 一词不翻译
+  ["upload", "brand.uploadImage"],
 ];
 
 function escapeXml(value) {
@@ -41,6 +43,6 @@ export async function savePrefsPatch(patch) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
   });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "保存失败");
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || t("common.saveFailed"));
   return r.json();
 }

@@ -5,6 +5,7 @@ import { refresh } from "./render-pipeline.js";
 import { convHistoryCache, dropConversationFromHistoryCaches } from "./session-list.js";
 import { steerQueueCache, steerRendered } from "./steer-queue.js";
 import { previousConvStatus, saveUnread, unreadConversations } from "./unread.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -16,11 +17,11 @@ export function conversationBusy(conversation) {
 /** 重命名会话：只改显示名。 */
 export async function renameConversation(conversation) {
   const current = conversationDisplayTitle(conversation);
-  const title = prompt("会话名称：", current);
+  const title = prompt(t("conv.conversationName"), current);
   if (title === null) return;
   const value = title.trim();
   if (!value) {
-    alert("名称不能为空");
+    alert(t("common.nameCannotBeEmpty"));
     return;
   }
   if (value === current) return;
@@ -31,7 +32,7 @@ export async function renameConversation(conversation) {
   });
   const data = await response.json();
   if (!response.ok) {
-    alert(data.error || "重命名失败");
+    alert(data.error || t("common.renameFailed"));
     return;
   }
   // 票 #167：重命名后的会话可能落在快照瘦身窗口之外，历史缓存里是旧标题，作废重拉。
@@ -48,10 +49,8 @@ export async function deleteConversation(conversation, button) {
   if (conversationBusy(conversation)) return; // 忙碌会话不可删（同时有按钮置灰兜底）
   const id = String(conversation.id);
   if (deletingConversations.has(id)) return;
-  const ok = confirm(
-    `删除会话「${conversationDisplayTitle(conversation)}」？\n`
-    + "删除后不可恢复，该会话的全部历史都会一并删除。",
-  );
+  // 票 #733 AC-4：整段确认文案是单个字典条目（插值），不用拼接拼句子。
+  const ok = confirm(t("conv.deleteConfirm", { title: conversationDisplayTitle(conversation) }));
   if (!ok) return;
   deletingConversations.add(id);
   if (button) button.disabled = true;
@@ -64,7 +63,7 @@ export async function deleteConversation(conversation, button) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       // 409 / 404 / 503 / 400 等：提示服务端文案，界面状态保持不变（AC-3）。
-      alert(data.error || `删除失败（HTTP ${response.status}）`);
+      alert(data.error || t("conv.deleteFailedHttpStatus", { status: response.status }));
       return;
     }
     forgetDeletedConversation(id);
@@ -75,10 +74,10 @@ export async function deleteConversation(conversation, button) {
     if (disabledSchedules.length > 0 || disableFailures.length > 0) {
       const parts = [];
       if (disabledSchedules.length > 0) {
-        parts.push(`已停用 ${disabledSchedules.length} 个定时任务：${disabledSchedules.map((s) => s.name).join("、")}`);
+        parts.push(t("conv.disabledCountSchedulesNames", { count: disabledSchedules.length, names: disabledSchedules.map((s) => s.name).join("、") }));
       }
       if (disableFailures.length > 0) {
-        parts.push(`${disableFailures.length} 个定时任务停用失败（仍可能在报错）：${disableFailures.map((s) => s.name).join("、")}`);
+        parts.push(t("conv.failedToDisableCountSchedulesThey", { count: disableFailures.length, names: disableFailures.map((s) => s.name).join("、") }));
       }
       alert(parts.join("；"));
     }
@@ -113,15 +112,15 @@ function forgetDeletedConversation(id) {
 /** agent 状态 → 中文提示词（用于圆点 tooltip / flash hint）。 */
 export function agentStatusLabel(status) {
   return {
-    idle: "空闲",
-    running: "运行中",
-    "waiting-tool": "等待工具结果",
+    idle: t("conv.idle"),
+    running: t("common.running"),
+    "waiting-tool": t("common.waitingForToolResult"),
     // 票 #211 AC-5：排队中等额度是独立一档，与 running / waiting-tool / idle 区分开。
-    queued: "排队中等额度",
+    queued: t("conv.queuedForQuota"),
     // 票 #381 AC-3：watchdog 判定工具卡死是独立一档。
-    stuck: "工具卡死（超时异常）",
-    error: "上次运行出错",
-    unknown: "未启动",
+    stuck: t("conv.stuckToolTimeoutAnomaly"),
+    error: t("common.lastRunErrored"),
+    unknown: t("conv.notStarted"),
   }[status] ?? status;
 }
 

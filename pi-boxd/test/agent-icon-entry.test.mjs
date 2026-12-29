@@ -17,6 +17,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { WEB_DIR, loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const source = await loadFrontendSource();
 const treeSrc = await readFile(join(WEB_DIR, "js", "tree.js"), "utf8");
@@ -39,9 +45,9 @@ assert.ok(nodeStart >= 0 && nodeEnd > nodeStart, "tree.js 里找不到 renderAge
 const agentNodeSrc = treeSrc.slice(nodeStart, nodeEnd);
 
 test("AC-1：openAgentEditor 基本信息区提供图标编辑入口（选择器 + 保存到 /api/entities/icon）", () => {
-  assert.match(editorSrc, /formRow\("图标", iconRowControl\)/, "基本信息区渲染「图标」行");
+  assert.match(editorSrc, /formRow\(t\("common\.icon"\), iconRowControl\)/, "基本信息区渲染「图标」行");
   assert.match(editorSrc, /if \(!isNew\) \{[\s\S]*?iconRowControl = el\("div", "agent-icon-row"/, "仅已落盘 Agent 构建图标行");
-  assert.match(editorSrc, /openIconPicker\(\{[\s\S]*?title: `Agent 图标 · /, "图标行打开既有 emoji 选择器");
+  assert.match(editorSrc, /openIconPicker\(\{[\s\S]*?title: t\("agent\.agentIconName"/, "图标行打开既有 emoji 选择器");
   assert.match(editorSrc, /const iconTarget = existing\.path \?\? existing\.name/, "身份统一用 path（缺省 name）");
   assert.match(
     editorSrc,
@@ -64,8 +70,8 @@ test("AC-2：renderAgentNode 的头像不再以 openIconPicker 为点击动作�
   assert.match(agentNodeSrc, /el\("span", "agent-avatar", avatarText\)/, "头像是纯展示 span，只带中性 agent-avatar class");
   assert.doesNotMatch(agentNodeSrc, /agent-avatar-/, "不再拼 agent-avatar-<scope> 作用域 class");
   // 票 #737：项目 / 助理图标入口也已从左栏搬进各自配置弹窗，左栏不再有可点图标。
-  assert.doesNotMatch(treeSrc, /openIconPicker\(\{[\s\S]*?title: `项目图标/, "项目图标入口不再在左栏");
-  assert.doesNotMatch(treeSrc, /openIconPicker\(\{[\s\S]*?title: `助理图标/, "助理图标入口不再在左栏");
+  assert.doesNotMatch(treeSrc, /openIconPicker\(\{[\s\S]*?title: t\("app\.projectIconName"/, "项目图标入口不再在左栏");
+  assert.doesNotMatch(treeSrc, /openIconPicker\(\{[\s\S]*?title: t\("asst\.assistantIconProject"/, "助理图标入口不再在左栏");
   assert.doesNotMatch(treeSrc, /点击修改图标/, "左栏不再有「点击修改图标」文案");
   assert.doesNotMatch(treeSrc, /iconButton/, "iconButton 已从 tree.js 删除");
 });
@@ -73,8 +79,8 @@ test("AC-2：renderAgentNode 的头像不再以 openIconPicker 为点击动作�
 test("票 #737 AC-2：项目设置弹窗（buildProjectNameForm）提供图标编辑入口", () => {
   const formSrc = sliceFunction(source, "buildProjectNameForm");
   assert.match(formSrc, /if \(oldName !== state\.metaProject\)/, "元项目不提供修改入口");
-  assert.match(formSrc, /formRow\("图标", iconRowControl\)/, "基本信息区渲染「图标」行");
-  assert.match(formSrc, /openIconPicker\(\{[\s\S]*?title: `项目图标 · /, "图标行打开既有 emoji 选择器");
+  assert.match(formSrc, /formRow\(t\("common\.icon"\), iconRowControl\)/, "基本信息区渲染「图标」行");
+  assert.match(formSrc, /openIconPicker\(\{[\s\S]*?title: t\("app\.projectIconName"/, "图标行打开既有 emoji 选择器");
   assert.match(
     formSrc,
     /saveEntityIcon\(\{ kind: "project", project: oldName, icon \}\)/,
@@ -85,8 +91,8 @@ test("票 #737 AC-2：项目设置弹窗（buildProjectNameForm）提供图标�
 
 test("票 #737 AC-3：助理编辑弹窗（buildAssistantEditor）提供图标编辑入口", () => {
   const editorSrc = sliceFunction(source, "buildAssistantEditor");
-  assert.match(editorSrc, /formRow\("图标", iconRowControl\)/, "基本信息区渲染「图标」行");
-  assert.match(editorSrc, /openIconPicker\(\{[\s\S]*?title: `助理图标 · /, "图标行打开既有 emoji 选择器");
+  assert.match(editorSrc, /formRow\(t\("common\.icon"\), iconRowControl\)/, "基本信息区渲染「图标」行");
+  assert.match(editorSrc, /openIconPicker\(\{[\s\S]*?title: t\("asst\.assistantIconProject"/, "图标行打开既有 emoji 选择器");
   assert.match(
     editorSrc,
     /saveEntityIcon\(\{ kind: "assistant", project: proj, icon \}\)/,
