@@ -16,6 +16,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { WEB_DIR, loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const source = await loadFrontendSource();
 

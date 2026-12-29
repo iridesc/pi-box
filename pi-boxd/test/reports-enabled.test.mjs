@@ -13,6 +13,12 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const root = await mkdtemp(join(tmpdir(), "pibox-reports-enabled-"));
 process.env.PI_BOX_WORKSPACE = join(root, "workspace");
@@ -192,7 +198,7 @@ test("AC-2：左栏 📊 报告入口仅在开关为 true 时渲染（关闭时�
   const guard = treeSrc.indexOf("if (state?.projectReportsEnabled?.[proj] === true) {");
   assert.ok(guard >= 0, "tree.js 须按 projectReportsEnabled 判断报告入口显隐");
   const block = treeSrc.slice(guard, guard + 900);
-  assert.match(block, /📊 报告/, "开关开启分支里才创建报告入口");
+  assert.match(block, /t\("tree\.reports"\)/, "开关开启分支里才创建报告入口（票 #733 走 i18n key）");
   // 票 #444：点报告行改为左栏内联展开 / 收起报告树（不再占第二栏）。
   assert.match(block, /toggleInlineReportTree\(proj\)/, "报告入口点开走内联展开（toggleInlineReportTree）");
   // 报告节点的创建不得出现在守卫之外（关闭时不留空占位）。
@@ -207,9 +213,9 @@ test("AC-1：项目设置里有「启用报告功能」滑动开关，默认 fal
   // 票 #565：勾选框换成滑动开关组件，无控件文字，语义靠行标签 + aria-label/title。
   assert.match(block, /reportsToggle = toggleSwitch\(\{/, "须是滑动开关组件（票 #565）");
   assert.match(block, /checked: state\?\.projectReportsEnabled\?\.\[oldName\] === true/, "初值取当前开关（缺省 false）");
-  assert.match(block, /label: "启用报告功能"/, "开关须带 aria-label/title 语义");
+  assert.match(block, /label: t\("app\.enableReports"\)/, "开关须带 aria-label/title 语义（票 #733 走 i18n key）");
   assert.match(block, /reportsEnabled: checked/, "保存 payload 字段不变");
-  assert.match(block, /formRow\("启用报告功能", reportsToggle\)/, "须在项目设置里提供该开关");
+  assert.match(block, /formRow\(t\("app\.enableReports"\), reportsToggle\)/, "须在项目设置里提供该开关（票 #733 走 i18n key）");
   assert.match(block, /"\/api\/projects\/reports-enabled"/, "保存走新的项目级端点");
 });
 

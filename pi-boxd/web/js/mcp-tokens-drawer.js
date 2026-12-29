@@ -1,5 +1,6 @@
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 // 票 #505：系统设置「MCP Token」管理区（独立 tab，与 pi-box 作为 MCP 客户端的
 // tab-mcp 共存互不干扰）。列表 / 创建 / 重命名 / 启停 / 删除，全部走 /api/mcp-tokens。
@@ -15,25 +16,25 @@ const DATE_FORMAT = new Intl.DateTimeFormat("zh-CN", {
 
 /** 时间字段的展示值：lastUsedAt 为 null（从未用过）时显示「未使用」（AC-2）。 */
 function formatTime(value) {
-  return value ? DATE_FORMAT.format(new Date(value)) : "未使用";
+  return value ? DATE_FORMAT.format(new Date(value)) : t("mcptokens.unused");
 }
 
 // ── MCP Token Tab ──
 export async function renderDrawerMcpTokens(panel) {
-  panel.innerHTML = `<div class="drawer-loading">加载中…</div>`;
+  panel.innerHTML = t("common.divClassDrawerLoadingLoadingDiv");
   const render = async () => {
     const data = await fetch("/api/mcp-tokens").then((response) => response.json());
     panel.innerHTML = "";
     const head = el("div", "drawer-section-head");
     head.appendChild(el("h3", "", "🔑 MCP Tokens"));
-    const addBtn = el("button", "btn-secondary", "＋ 新建");
-    addBtn.title = "创建 MCP token（外部 MCP 客户端用它以 Bearer 方式调用 /mcp）";
+    const addBtn = el("button", "btn-secondary", t("mcptokens.new"));
+    addBtn.title = t("mcptokens.createAnMcpTokenExternalMcp");
     addBtn.onclick = () => openCreateTokenDialog(render);
     head.appendChild(addBtn);
     panel.appendChild(head);
     const tokens = data.tokens ?? [];
     if (tokens.length === 0) {
-      panel.appendChild(el("div", "muted drawer-empty", "（还没有 MCP token）"));
+      panel.appendChild(el("div", "muted drawer-empty", t("mcptokens.noMcpTokenYet")));
       return;
     }
     for (const token of tokens) {
@@ -41,15 +42,15 @@ export async function renderDrawerMcpTokens(panel) {
       const main = el("div", "drawer-row-main");
       const title = el("div", "drawer-row-title");
       title.textContent = token.name;
-      title.appendChild(el("span", token.enabled ? "tag tag-ok" : "tag tag-warn", token.enabled ? "已启用" : "已停用"));
+      title.appendChild(el("span", token.enabled ? "tag tag-ok" : "tag tag-warn", token.enabled ? t("mcptokens.enabled") : t("common.disabled")));
       main.appendChild(title);
       const desc = el("div", "muted drawer-row-desc");
-      desc.textContent = `创建于 ${formatTime(token.createdAt)} · 最近使用 ${formatTime(token.lastUsedAt)}`;
+      desc.textContent = t("mcptokens.createdCreatedatLastUsedLastusedat", { createdAt: formatTime(token.createdAt), lastUsedAt: formatTime(token.lastUsedAt) });
       main.appendChild(desc);
       row.appendChild(main);
       const acts = el("div", "drawer-row-actions");
-      const toggle = el("button", "btn-secondary", token.enabled ? "停用" : "启用");
-      toggle.title = token.enabled ? "停用后该 token 调用 /mcp 立即 401" : "重新启用该 token";
+      const toggle = el("button", "btn-secondary", token.enabled ? t("mcptokens.disable") : t("mcptokens.enable"));
+      toggle.title = token.enabled ? t("mcptokens.onceDisabledThisTokenGetsAn") : t("mcptokens.reEnableThisToken");
       toggle.onclick = async () => {
         await fetch("/api/mcp-tokens", {
           method: "PATCH", headers: { "Content-Type": "application/json" },
@@ -59,9 +60,9 @@ export async function renderDrawerMcpTokens(panel) {
       };
       acts.appendChild(toggle);
       const rename = el("button", "tree-settings", "✎");
-      rename.title = "重命名（只改名称，不影响 token 本身）";
+      rename.title = t("mcptokens.renameNameOnlyTheTokenItself");
       rename.onclick = async () => {
-        const name = prompt("新的名称：", token.name);
+        const name = prompt(t("mcptokens.newName"), token.name);
         if (name === null) return;
         await fetch("/api/mcp-tokens", {
           method: "PATCH", headers: { "Content-Type": "application/json" },
@@ -71,9 +72,9 @@ export async function renderDrawerMcpTokens(panel) {
       };
       acts.appendChild(rename);
       const del = el("button", "tree-settings drawer-danger", "🗑");
-      del.title = "删除后该 token 调用 /mcp 立即 401";
+      del.title = t("mcptokens.onceDeletedThisTokenGetsAn");
       del.onclick = async () => {
-        if (!confirm(`确认删除 token「${token.name}」？持有它的客户端会立刻失去访问。`)) return;
+        if (!confirm(t("mcptokens.deleteTokenNameClientsHoldingIt", { name: token.name }))) return;
         await fetch(`/api/mcp-tokens?id=${encodeURIComponent(token.id)}`, { method: "DELETE" });
         await render();
       };
@@ -93,12 +94,12 @@ function openCreateTokenDialog(onSaved) {
   const overlay = el("div", "drawer-submodal-backdrop");
   const form = el("div", "drawer-submodal");
   form.innerHTML = `
-    <h3>新建 MCP token</h3>
-    <div class="form-row"><label>名称</label><input id="mctf-name" type="text" placeholder="例如 我的 Claude Desktop"></div>
+    <h3>${t("mcptokens.formHeading")}</h3>
+    <div class="form-row"><label>${t("common.name")}</label><input id="mctf-name" type="text" placeholder="${t("mcptokens.placeholderEgClaudeDesktop")}"></div>
     <div id="mctf-status" class="form-status"></div>
     <div class="form-actions">
-      <button id="mctf-cancel" class="btn-secondary" type="button">取消</button>
-      <button id="mctf-save" class="btn-primary" type="button">创建</button>
+      <button id="mctf-cancel" class="btn-secondary" type="button">${t("common.cancel")}</button>
+      <button id="mctf-save" class="btn-primary" type="button">${t("reports.create")}</button>
     </div>
   `;
   overlay.appendChild(form);
@@ -110,7 +111,7 @@ function openCreateTokenDialog(onSaved) {
   saveBtn.onclick = async () => {
     const status = form.querySelector("#mctf-status");
     const name = form.querySelector("#mctf-name").value.trim();
-    if (!name) { status.className = "form-status err"; status.textContent = "❌ 名称不能为空"; return; }
+    if (!name) { status.className = "form-status err"; status.textContent = t("mcptokens.nameCannotBeEmpty"); return; }
     // 票 #473（AC-3）：请求期间 disable，避免重复创建（明文只会各出现一次）。
     saveBtn.disabled = true;
     const response = await fetch("/api/mcp-tokens", {
@@ -119,7 +120,7 @@ function openCreateTokenDialog(onSaved) {
     });
     const data = await response.json();
     if (!response.ok) {
-      status.className = "form-status err"; status.textContent = `❌ ${data.error || "创建失败"}`;
+      status.className = "form-status err"; status.textContent = `❌ ${data.error || t("common.createFailed")}`;
       saveBtn.disabled = false;
       return;
     }
@@ -132,14 +133,14 @@ function showTokenOnce(overlay, token, onSaved) {
   overlay.innerHTML = "";
   const form = el("div", "drawer-submodal");
   form.innerHTML = `
-    <h3>✅ token 已创建</h3>
-    <div class="muted">这是 token 明文唯一一次展示 —— 关闭后无法再查看，请立即复制保存。</div>
+    <h3>${t("mcptokens.createdHeading")}</h3>
+    <div class="muted">${t("mcptokens.secretOnceNote")}</div>
     <div class="form-row form-row-stack">
       <input id="mctf-secret" type="text" readonly>
-      <button id="mctf-copy" class="btn-secondary" type="button">复制</button>
+      <button id="mctf-copy" class="btn-secondary" type="button">${t("common.copy")}</button>
     </div>
     <div class="form-actions">
-      <button id="mctf-done" class="btn-primary" type="button">我已保存，关闭</button>
+      <button id="mctf-done" class="btn-primary" type="button">${t("mcptokens.savedAndClose")}</button>
     </div>
   `;
   overlay.appendChild(form);
@@ -147,7 +148,7 @@ function showTokenOnce(overlay, token, onSaved) {
   const copyBtn = form.querySelector("#mctf-copy");
   copyBtn.onclick = async () => {
     await navigator.clipboard.writeText(token);
-    copyBtn.textContent = "已复制 ✓";
+    copyBtn.textContent = t("common.copied");
   };
   form.querySelector("#mctf-done").onclick = async () => {
     releaseModal("mcp-token-create");

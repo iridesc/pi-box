@@ -1,5 +1,6 @@
 import { syncCollapseStripLabels } from "../app.js";
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -10,9 +11,10 @@ import { el } from "./snapshot.js";
 // 移动端（≤760px 断点）不渲染折叠按钮与竖窄条，单栏 tab 行为不变（AC-6）。
 const COLLAPSED_PANELS_STORAGE_KEY = "pi-box.collapsed-panels.v1";
 
+// 票 #733：只存 key，渲染时 t()（AC-7）。
 export const COLLAPSE_PANELS = [
-  { id: "tree", name: "项目栏" },
-  { id: "sessions", name: "会话栏" },
+  { id: "tree", nameKey: "layout.projectsColumn" },
+  { id: "sessions", nameKey: "layout.conversationsColumn" },
 ];
 
 const COLLAPSE_MOBILE_MEDIA = "(max-width: 760px)";
@@ -69,7 +71,7 @@ function setPanelCollapsed(id, collapsed) {
 /** 按视口创建（或移除）折叠按钮与竖窄条：移动端不渲染（AC-6）。 */
 function renderCollapseControls() {
   const mobile = isCollapseMobile();
-  for (const { id, name } of COLLAPSE_PANELS) {
+  for (const { id, nameKey } of COLLAPSE_PANELS) {
     const actions = document.querySelector(`#panel-${id} .panel-head-actions`);
     if (!actions) continue;
     let button = collapseButtonFor(id);
@@ -83,7 +85,7 @@ function renderCollapseControls() {
       button = el("button", "panel-collapse-btn", "‹");
       button.type = "button";
       button.dataset.collapseTarget = id;
-      button.title = `收起${name}`;
+      button.title = t("layout.collapseName", { name: t(nameKey) });
       button.setAttribute("aria-label", button.title);
       button.addEventListener("click", () => setPanelCollapsed(id, true));
       actions.appendChild(button);
@@ -94,7 +96,7 @@ function renderCollapseControls() {
       strip = el("button", "panel-collapse-strip");
       strip.type = "button";
       strip.dataset.collapseTarget = id;
-      strip.title = `展开${name}`;
+      strip.title = t("layout.expandName", { name: t(nameKey) });
       strip.setAttribute("aria-label", strip.title);
       strip.appendChild(el("span", "panel-collapse-strip-label", ""));
       strip.appendChild(el("span", "panel-collapse-strip-arrow", "›"));

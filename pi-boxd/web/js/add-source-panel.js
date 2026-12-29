@@ -4,6 +4,7 @@ import { refresh } from "./render-pipeline.js";
 import { reloadModelSettings, sourceFormPayload } from "./settings.js";
 import { selectField } from "./select-field.js";
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -13,9 +14,9 @@ function renderAddSourcePanel() {
   panel.innerHTML = "";
   const configured = new Set(cfgSources.map((s) => s.id));
   const candidates = cfgCatalog.filter((p) => !configured.has(p.id));
-  panel.appendChild(el("div", "provider-add-title", "内置提供商"));
+  panel.appendChild(el("div", "provider-add-title", t("addsource.builtInProviders")));
   if (candidates.length === 0) {
-    panel.appendChild(el("div", "muted", "全部内置提供商都已添加"));
+    panel.appendChild(el("div", "muted", t("addsource.allBuiltInProvidersHaveBeen")));
   }
   for (const p of candidates) {
     const b = el("button", "provider-add-item", p.name);
@@ -28,7 +29,7 @@ function renderAddSourcePanel() {
       });
       const data = await r.json();
       if (!r.ok) {
-        alert(data.error || "添加失败");
+        alert(data.error || t("addsource.addFailed"));
         return;
       }
       panel.classList.add("hidden");
@@ -37,25 +38,25 @@ function renderAddSourcePanel() {
     panel.appendChild(b);
   }
 
-  panel.appendChild(el("div", "provider-add-title", "自建提供商"));
+  panel.appendChild(el("div", "provider-add-title", t("addsource.customProviders")));
   const idInput = el("input");
   idInput.type = "text";
-  idInput.placeholder = "提供商 ID，如 local-qwen";
+  idInput.placeholder = t("addsource.providerIdEGLocalQwen");
   idInput.className = "provider-add-input";
   const nameInput = el("input");
   nameInput.type = "text";
-  nameInput.placeholder = "显示名称（可选）";
+  nameInput.placeholder = t("addsource.displayNameOptional");
   nameInput.className = "provider-add-input";
   const urlInput = el("input");
   urlInput.type = "text";
-  urlInput.placeholder = "Base URL，如 http://192.168.1.10:8000/v1";
+  urlInput.placeholder = t("addsource.baseUrlEGHttp192");
   urlInput.className = "provider-add-input";
   const modelInput = el("input");
   modelInput.type = "text";
-  modelInput.placeholder = "模型 ID（逗号分隔，如 qwen3-35b-a3b）";
+  modelInput.placeholder = t("addsource.modelIdsCommaSeparatedEG");
   modelInput.className = "provider-add-input";
   const apiSel = selectField({
-    options: cfgApis.map((api) => ({ value: api, text: api === "openai-completions" ? "OpenAI 兼容" : "Anthropic 兼容" })),
+    options: cfgApis.map((api) => ({ value: api, text: api === "openai-completions" ? t("addsource.openaiCompatible") : t("addsource.anthropicCompatible") })),
     className: "provider-add-input",
   });
   panel.appendChild(idInput);
@@ -63,12 +64,12 @@ function renderAddSourcePanel() {
   panel.appendChild(urlInput);
   panel.appendChild(apiSel);
   panel.appendChild(modelInput);
-  const create = el("button", "provider-add-item", "创建自建提供商");
+  const create = el("button", "provider-add-item", t("addsource.createCustomProvider"));
   create.type = "button";
   create.onclick = async () => {
     const id = idInput.value.trim();
     if (!id) {
-      alert("请填写提供商 ID（小写字母开头）");
+      alert(t("addsource.enterAProviderIdMustStart"));
       return;
     }
     // 票 #440：允许先建空壳提供商（模型可空），之后再往里面加模型。
@@ -86,7 +87,7 @@ function renderAddSourcePanel() {
     });
     const data = await r.json();
     if (!r.ok) {
-      alert(data.error || "创建失败");
+      alert(data.error || t("common.createFailed"));
       return;
     }
     panel.classList.add("hidden");
@@ -101,7 +102,7 @@ const sourceKeyInput = document.getElementById("source-key");
 async function fetchModelCatalog() {
   const status = document.getElementById("source-status");
   status.className = "form-status";
-  status.textContent = "正在获取模型目录…";
+  status.textContent = t("addsource.fetchingTheModelCatalog");
   const r = await fetch("/api/models", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -110,13 +111,13 @@ async function fetchModelCatalog() {
   const data = await r.json();
   if (!r.ok) {
     status.className = "form-status err";
-    status.textContent = `❌ ${data.error || "获取失败"}`;
+    status.textContent = `❌ ${data.error || t("addsource.fetchFailed")}`;
     return false;
   }
   setCfgModelsCatalog(data.models ?? []);
   fillModelCatalog();
   status.className = "form-status ok";
-  status.textContent = `✅ 目录包含 ${cfgModelsCatalog.length} 个模型`;
+  status.textContent = t("addsource.catalogContainsCountModels", { count: cfgModelsCatalog.length });
   return true;
 }
 
@@ -157,7 +158,7 @@ document.getElementById("add-source").onclick = () => {
 document.getElementById("source-test").onclick = async () => {
   const status = document.getElementById("source-status");
   status.className = "form-status";
-  status.textContent = "正在发起真实模型请求…";
+  status.textContent = t("addsource.sendingARealModelRequest");
   const payload = sourceFormPayload();
   const modelId = payload.models?.[0]?.id ?? payload.enabledModels?.[0];
   const r = await fetch("/api/settings/test", {
@@ -168,8 +169,8 @@ document.getElementById("source-test").onclick = async () => {
   const data = await r.json();
   status.className = `form-status ${r.ok ? "ok" : "err"}`;
   status.textContent = r.ok
-    ? `✅ 连接成功 · ${data.provider}/${data.modelId} · ${data.latencyMs}ms`
-    : `❌ ${data.error || "连接失败"}`;
+    ? t("addsource.connectedProviderModelLatencyMs", { provider: data.provider, model: data.modelId, latency: data.latencyMs })
+    : `❌ ${data.error || t("common.connectionFailed")}`;
 };
 
 // 删除来源
@@ -177,7 +178,7 @@ document.getElementById("source-delete").onclick = async () => {
   const id = cfgCurrentSource;
   if (!id) return;
   const source = sourceById(id);
-  if (!confirm(`删除提供商「${sourceDisplayName(source)}」？引用了它的 Agent 会回到「未配置」状态。`)) return;
+  if (!confirm(t("addsource.deleteProviderNameAgentsReferencingIt", { name: sourceDisplayName(source) }))) return;
   const r = await fetch("/api/settings/delete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -185,7 +186,7 @@ document.getElementById("source-delete").onclick = async () => {
   });
   const data = await r.json();
   if (!r.ok) {
-    alert(data.error || "删除失败");
+    alert(data.error || t("common.deleteFailed"));
     return;
   }
   await reloadModelSettings();
@@ -196,11 +197,11 @@ document.getElementById("source-delete").onclick = async () => {
 document.getElementById("source-save").onclick = async () => {
   const status = document.getElementById("source-status");
   status.className = "form-status";
-  status.textContent = "保存中…";
+  status.textContent = t("common.saving2");
   const payload = sourceFormPayload();
   if (!payload.id) {
     status.className = "form-status err";
-    status.textContent = "❌ 请填写提供商 ID";
+    status.textContent = t("addsource.enterAProviderId");
     return;
   }
   // 票 #210 AC-1：非法并发上限在界面上拒绝，不发起保存（不允许写入坏值）。
@@ -223,13 +224,13 @@ document.getElementById("source-save").onclick = async () => {
   const data = await r.json();
   if (!r.ok) {
     status.className = "form-status err";
-    status.textContent = `❌ ${data.error || "保存失败"}`;
+    status.textContent = `❌ ${data.error || t("common.saveFailed")}`;
     return;
   }
   await reloadModelSettings(payload.id);
   // 重绘会清空状态区，所以保存结果放在重绘之后写。
   const done = document.getElementById("source-status");
   done.className = "form-status ok";
-  done.textContent = "✅ 已保存";
+  done.textContent = t("common.saved");
   refresh();
 };

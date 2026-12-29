@@ -30,10 +30,11 @@ const SESSION_BUCKET_DAY_MS = 86400000;
 const SESSION_BUCKET_WEEK_MS = 7 * 86400000;
 
 // 抽屉自上而下顺序：一天以内 → 一周以内 → 更早。
+// 票 #733：只存 key，渲染时 t()（AC-7）。
 const SESSION_DRAWER_DEFS = [
-  ["withinDay", "一天以内"],
-  ["withinWeek", "一周以内"],
-  ["older", "更早"],
+  ["withinDay", "sessions.withinADay"],
+  ["withinWeek", "sessions.withinAWeek"],
+  ["older", "common.earlier"],
 ];
 
 /** 会话最后活跃时间的毫秒时间戳；lastActivityAt 缺失回落 createdAt（票 #363），
@@ -73,7 +74,7 @@ export function bucketSessions(conversations, { now = Date.now(), isUnread } = {
   };
   return {
     default: [...groups.unread.sort(byActivityDesc), ...groups.active.sort(byActivityDesc), ...groups.fresh.sort(byActivityDesc)],
-    drawers: SESSION_DRAWER_DEFS.map(([key, label]) => ({ key, label, items: groups[key].sort(byActivityDesc) })),
+    drawers: SESSION_DRAWER_DEFS.map(([key, labelKey]) => ({ key, label: t(labelKey), items: groups[key].sort(byActivityDesc) })),
   };
 }
 
@@ -242,10 +243,10 @@ function createSessionItemNode(conversation) {
   const titleText = el("span", "session-title-text");
   const renameBtn = el("button", "session-rename", "✎");
   renameBtn.type = "button";
-  renameBtn.title = "重命名会话";
+  renameBtn.title = t("sessions.renameConversation");
   const deleteBtn = el("button", "session-delete", "🗑");
   deleteBtn.type = "button";
-  deleteBtn.title = "删除会话";
+  deleteBtn.title = t("sessions.deleteConversation");
   titleDiv.appendChild(titleText);
   titleDiv.appendChild(renameBtn);
   titleDiv.appendChild(deleteBtn);
@@ -315,7 +316,7 @@ function patchSessionItemNode(entry, conversation) {
     const disabled = busy || pending;
     if (entry.deleteBtn.disabled !== disabled) entry.deleteBtn.disabled = disabled;
     // #567：置灰由 CSS :disabled 规则接管，不再叠禁用 class；title 解释禁用原因。
-    const tip = busy ? "先终止会话" : pending ? "删除中…" : "删除会话";
+    const tip = busy ? t("sessions.stopTheConversationFirst") : pending ? t("common.deleting") : t("sessions.deleteConversation");
     if (entry.deleteBtn.title !== tip) entry.deleteBtn.title = tip;
   }
 }
@@ -347,8 +348,8 @@ export function renderSessionItemsInto(container, conversations) {
 }
 
 export function sessionSourceLabel(conversation) {
-  if (conversation.source === "main") return "项目主会话";
-  if (conversation.source === "schedule") return "定时任务";
+  if (conversation.source === "main") return t("sessions.projectMainConversation");
+  if (conversation.source === "schedule") return t("common.schedules");
   if (conversation.source === "subagent") {
     const parentId = conversation.parentConversationId ?? "—";
     // 直接上级路径只有一处推导实现（后端 directParentAgentPath，随快照下发）。
@@ -357,6 +358,6 @@ export function sessionSourceLabel(conversation) {
     if (parentPath) return t("session.sourceSubagentPath", { path: parentPath, id: parentId });
     return t("session.sourceSubagentAssistant", { id: parentId });
   }
-  if (conversation.source === "manual") return "手动创建";
-  return conversation.owner ? "后台会话" : "项目会话";
+  if (conversation.source === "manual") return t("sessions.createdManually");
+  return conversation.owner ? t("sessions.backgroundConversation") : t("sessions.projectConversation");
 }

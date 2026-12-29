@@ -17,6 +17,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { WEB_DIR, loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const source = await loadFrontendSource();
 const treeSrc = await readFile(join(WEB_DIR, "js", "tree.js"), "utf8");
@@ -59,7 +65,7 @@ test("AC-1：session-list.js 状态点改吃 treeConversationStatus", () => {
 test("AC-3：系统设置 → 偏好 有会话窗口（分钟）配置入口，保存经 /api/prefs", async () => {
   assert.ok(systemDrawerSrc.includes("conversationWindowMinutes"),
     "偏好区应有 conversationWindowMinutes 配置项");
-  assert.ok(systemDrawerSrc.includes("会话窗口（分钟）"), "应有中文标签");
+  assert.ok(systemDrawerSrc.includes('t("system.conversationWindowMinutes")') && t("system.conversationWindowMinutes") === "会话窗口（分钟）", "应有中文标签（票 #733 走 i18n key）");
   assert.ok(systemDrawerSrc.includes("savePrefsPatch({ conversationWindowMinutes:"),
     "保存应走 savePrefsPatch（POST /api/prefs）");
   // 保存后强制刷新树缓存（fresh），窗口改动立即生效。

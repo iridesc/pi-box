@@ -1,6 +1,7 @@
 import { helpTip } from "./help-tip.js";
 import { mcpEmptyTip } from "./settings.js";
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -13,8 +14,8 @@ import { el } from "./snapshot.js";
  *  而不是只看到 productdb 一个，怀疑自己是不是配错了。 */
 export function appendMcpPicker(container, { catalog, status = [], selectedServers, selectedTools, isEnabled }) {
   const section = el("section", "agent-editor-section");
-  const mcpTitle = el("div", "agent-editor-section-title", "MCP 工具");
-  mcpTitle.appendChild(helpTip("勾「整组」= 该服务全部工具；只勾部分工具则按勾选收窄。未连接或已停用的服务不可选。"));
+  const mcpTitle = el("div", "agent-editor-section-title", t("mcptools.mcpTools"));
+  mcpTitle.appendChild(helpTip(t("mcptools.checkingAllSelectsEveryToolOf")));
   section.appendChild(mcpTitle);
   const state = new Map();
   const rows = [];
@@ -48,16 +49,16 @@ export function appendMcpPicker(container, { catalog, status = [], selectedServe
     groupBox.disabled = !connected || !enabled;
     head.appendChild(groupBox);
     const reason = !connected
-      ? (info?.error || (enabled ? "未连接" : "已停用"))
+      ? (info?.error || (enabled ? t("mcptools.notConnected") : t("common.disabled")))
       : null;
-    head.appendChild(el("span", "agent-option-text", connected ? `${server}（整组）` : `${server}（不可选）`));
-    head.appendChild(el("span", "agent-option-note", connected ? `${allNames.length} 个工具` : reason));
+    head.appendChild(el("span", "agent-option-text", connected ? t("mcptools.serverAll", { server: server }) : t("mcptools.serverUnavailable", { server: server })));
+    head.appendChild(el("span", "agent-option-note", connected ? t("mcptools.countTools", { count: allNames.length }) : reason));
     if (!connected) {
-      head.title = `连接失败：${reason}`;
+      head.title = t("mcptools.connectionFailedReason", { reason: reason });
       row.classList.add("tool-group-offline");
     } else if (!enabled) {
       // #567 AC-4：MCP 选项被禁用时必须带 title 说明原因。
-      head.title = "该服务已停用，不可选";
+      head.title = t("mcptools.thisServerIsDisabledAndCannot");
     }
     row.appendChild(head);
 
@@ -89,7 +90,7 @@ export function appendMcpPicker(container, { catalog, status = [], selectedServe
       // 部分勾选显示半选态
       row.groupBox.indeterminate = !st.all && st.picked.size > 0;
       // #567 AC-4：子项禁用时 title 附带 server 级原因（只写名字解释不了为什么不可勾）。
-      const offTitle = !st.connected ? "服务未连接" : "服务已停用";
+      const offTitle = !st.connected ? t("mcptools.serviceNotConnected") : t("mcptools.serviceDisabled");
       for (const child of row.childBoxes) {
         child.box.disabled = disabled;
         child.box.checked = st.picked.has(child.name);

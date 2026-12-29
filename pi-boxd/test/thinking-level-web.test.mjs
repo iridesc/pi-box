@@ -13,6 +13,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const src = await loadFrontendSource();
 
@@ -134,13 +140,13 @@ test("AC-2/AC-3：保存来源时 models[] 条目带 thinkingLevel，内置来�
 test("AC-4：两个配置页都在「模型」行下方创建思考等级下拉", () => {
   for (const name of ["buildAssistantEditor", "buildAgentEditor"]) {
     const editor = sliceFunction(src, name);
-    const modelRow = editor.indexOf('formRow("模型", modelSelect)');
+    const modelRow = editor.indexOf('formRow(t("common.model"), modelSelect)');
     const thinking = editor.indexOf("appendThinkingLevelSection(container, {");
     assert.ok(modelRow >= 0, `${name} 应有「模型」行`);
     assert.ok(thinking > modelRow, `${name} 的思考等级下拉应在「模型」行之后创建`);
   }
   const section = sliceFunction(src, "appendThinkingLevelSection");
-  assert.ok(section.includes("跟随模型默认（当前："), "选项应含「跟随模型默认（当前：X）」");
+  assert.ok(section.includes('t("models.followTheModelDefaultCurrentLevel"'), "选项应含「跟随模型默认（当前：X）」（票 #733 走 i18n key）");
   assert.ok(section.includes("settings?.currentModel"), "所选模型未设置时应按 settings.currentModel 推断");
 });
 

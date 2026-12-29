@@ -1,5 +1,5 @@
 import { parseHeredityLines } from "./agent-editor.js";
-import { APP_ICON_MODES, DEFAULT_APP_TITLE, appIconHref, applyBranding, savePrefsPatch } from "./branding.js";
+import { APP_ICON_MODES, DEFAULT_APP_TITLE_KEY, appIconHref, applyBranding, savePrefsPatch } from "./branding.js";
 import { ensureConversationTree } from "./conversation-tree.js";
 import { helpTip } from "./help-tip.js";
 import { setLocale, t } from "./i18n.js";
@@ -16,7 +16,7 @@ export async function renderDrawerSystem(panel) {
   panel.innerHTML = "";
   // 容器信息
   const sec1 = el("div", "drawer-section");
-  sec1.appendChild(el("h3", "", "📦 容器"));
+  sec1.appendChild(el("h3", "", t("system.container")));
   const info = el("table", "kv-table");
   for (const [k, v] of Object.entries(sys.container)) {
     const tr = el("tr");
@@ -28,7 +28,7 @@ export async function renderDrawerSystem(panel) {
   panel.appendChild(sec1);
   // 路径
   const sec2 = el("div", "drawer-section");
-  sec2.appendChild(el("h3", "", "📁 路径"));
+  sec2.appendChild(el("h3", "", t("system.paths")));
   const paths = el("table", "kv-table");
   for (const [k, v] of Object.entries(sys.paths)) {
     const tr = el("tr");
@@ -40,25 +40,25 @@ export async function renderDrawerSystem(panel) {
   panel.appendChild(sec2);
   // 凭据总览
   const sec3 = el("div", "drawer-section");
-  sec3.appendChild(el("h3", "", "🔐 凭据总览"));
+  sec3.appendChild(el("h3", "", t("system.credentialsOverview")));
   for (const p of sys.providers) {
     const row = el("div", "kv-row");
     row.appendChild(el("span", "", `${p.label} (${p.id})`));
     const tag = el("span", p.configured ? "tag tag-ok" : "tag tag-warn");
-    tag.textContent = p.configured ? "已配置" : "未配置";
+    tag.textContent = p.configured ? t("system.configured") : t("system.notConfigured");
     row.appendChild(tag);
     sec3.appendChild(row);
   }
   panel.appendChild(sec3);
   // 偏好
   const sec4 = el("div", "drawer-section");
-  sec4.appendChild(el("h3", "", "🎨 偏好"));
+  sec4.appendChild(el("h3", "", t("system.preferences")));
   const densityRow = el("div", "form-row");
-  densityRow.appendChild(el("label", "", "密度"));
+  densityRow.appendChild(el("label", "", t("system.density")));
   const densitySel = selectField({
     options: [
-      { value: "comfortable", text: "舒适" },
-      { value: "compact", text: "紧凑" },
+      { value: "comfortable", text: t("system.comfortable") },
+      { value: "compact", text: t("system.compact") },
     ],
     value: prefs.density,
     onChange: async () => {
@@ -69,11 +69,11 @@ export async function renderDrawerSystem(panel) {
   densityRow.appendChild(densitySel);
   sec4.appendChild(densityRow);
   const themeRow = el("div", "form-row");
-  themeRow.appendChild(el("label", "", "主题"));
+  themeRow.appendChild(el("label", "", t("system.theme")));
   const themeSel = selectField({
     options: [
-      { value: "dark", text: "深色" },
-      { value: "light", text: "浅色" },
+      { value: "dark", text: t("system.dark") },
+      { value: "light", text: t("system.light") },
     ],
     value: prefs.theme,
     onChange: async () => {
@@ -108,13 +108,13 @@ export async function renderDrawerSystem(panel) {
   // 服务端读取侧归一化（非法值回落 60，字段恒存在）；保存后以
   // 服务端归一化结果回填输入框，并强制刷新一次树缓存（fresh，跳过 10s TTL）立即生效。
   const convWindowRow = el("div", "form-row");
-  convWindowRow.appendChild(el("label", "", "会话窗口（分钟）"));
+  convWindowRow.appendChild(el("label", "", t("system.conversationWindowMinutes")));
   const convWindowInput = document.createElement("input");
   convWindowInput.type = "number";
   convWindowInput.min = "1";
   convWindowInput.step = "1";
   convWindowInput.value = String(prefs.conversationWindowMinutes);
-  convWindowInput.title = "会话树与状态展示的活跃时间窗口（分钟）：窗口内无更新的会话收起（默认 60）。";
+  convWindowInput.title = t("system.theActiveTimeWindowMinutesFor");
   convWindowRow.appendChild(convWindowInput);
   convWindowInput.onchange = async () => {
     const saved = await savePrefsPatch({ conversationWindowMinutes: Number(convWindowInput.value) });
@@ -128,7 +128,7 @@ export async function renderDrawerSystem(panel) {
   // 大图处理：边长阈值 + 重叠率。比例正常（宽高比 ≤ 1.85）的图直接缩放到边长阈值；
   // 长条图（> 1.85）先切成正方形块再缩放。
   const tileEdgeRow = el("div", "form-row");
-  tileEdgeRow.appendChild(el("label", "", "图片边长"));
+  tileEdgeRow.appendChild(el("label", "", t("system.imageEdgeLength")));
   const tileEdgeInput = document.createElement("input");
   tileEdgeInput.type = "number";
   tileEdgeInput.min = "128";
@@ -136,26 +136,26 @@ export async function renderDrawerSystem(panel) {
   tileEdgeInput.step = "1";
   tileEdgeInput.value = String(prefs.imageTiles?.tileEdge ?? 1568);
   tileEdgeInput.title =
-    "图片进上下文时缩放后的长边（像素）。1568 是 Anthropic 协议的服务端长边上限，交付后再也不会被缩。";
+    t("system.theLongEdgePixelsAfterImages");
   tileEdgeRow.appendChild(tileEdgeInput);
   sec4.appendChild(tileEdgeRow);
 
   const overlapRow = el("div", "form-row");
-  overlapRow.appendChild(el("label", "", "切块重叠"));
+  overlapRow.appendChild(el("label", "", t("system.tileOverlap")));
   const overlapInput = document.createElement("input");
   overlapInput.type = "number";
   overlapInput.min = "0";
   overlapInput.max = "50";
   overlapInput.step = "1";
   overlapInput.value = String(Math.round((prefs.imageTiles?.overlapRatio ?? 0.15) * 100));
-  overlapInput.title = "长条图切成方块时，相邻块之间的重叠比例（%）。";
+  overlapInput.title = t("system.theOverlapRatioBetweenAdjacentTiles");
   overlapRow.appendChild(overlapInput);
   sec4.appendChild(overlapRow);
 
   const tileHint = el("div", "muted", "");
   const renderTileHint = () => {
     const tiles = prefs.imageTiles ?? {};
-    tileHint.textContent = `缩放到长边 ${tiles.tileEdge ?? 1568}px；宽高比 > 1.85 的长条图会切成正方形块，相邻块重叠 ${Math.round((tiles.overlapRatio ?? 0.15) * 100)}%。下次读图生效。`;
+    tileHint.textContent = t("system.scaledToALongEdgeOf", { edge: tiles.tileEdge ?? 1568, overlap: Math.round((tiles.overlapRatio ?? 0.15) * 100) });
   };
   renderTileHint();
   const saveTilePrefs = async () => {
@@ -177,31 +177,31 @@ export async function renderDrawerSystem(panel) {
 
   // 品牌：浏览器标签页标题 + 图标（品牌名 h1 不可修改）
   const sec5 = el("div", "drawer-section");
-  const brandTitle = el("h3", "", "🏷 品牌");
-  brandTitle.appendChild(helpTip("只影响浏览器标签页的标题与图标；页面左上角品牌名固定为 pi-box。"));
+  const brandTitle = el("h3", "", t("system.branding"));
+  brandTitle.appendChild(helpTip(t("system.affectsOnlyTheBrowserTabTitle")));
   sec5.appendChild(brandTitle);
 
   const titleRow = el("div", "form-row");
-  titleRow.appendChild(el("label", "", "页面标题"));
+  titleRow.appendChild(el("label", "", t("system.pageTitle")));
   const titleInput = document.createElement("input");
   titleInput.type = "text";
   titleInput.maxLength = 120;
-  titleInput.placeholder = DEFAULT_APP_TITLE;
+  titleInput.placeholder = t(DEFAULT_APP_TITLE_KEY);
   titleInput.value = prefs.appTitle ?? "";
   titleRow.appendChild(titleInput);
   sec5.appendChild(titleRow);
 
   const iconRow = el("div", "form-row");
-  iconRow.appendChild(el("label", "", "图标"));
+  iconRow.appendChild(el("label", "", t("common.icon")));
   const iconBox = el("div", "brand-icon");
   const preview = document.createElement("img");
   preview.className = "brand-icon-preview";
-  preview.alt = "图标预览";
+  preview.alt = t("system.iconPreview");
   iconBox.appendChild(preview);
 
   // ui-select-nogrow：在 .form-row 里不被 select 的 flex:1 拉伸（品牌图标行内固定宽度）。
   const iconSel = selectField({
-    options: APP_ICON_MODES.map(([value, label]) => ({ value, text: label })),
+    options: APP_ICON_MODES.map(([value, labelKey]) => ({ value, text: labelKey ? t(labelKey) : "Emoji" })),
     className: "ui-select-nogrow",
   });
   iconBox.appendChild(iconSel);
@@ -250,7 +250,7 @@ export async function renderDrawerSystem(panel) {
     if (!file) return;
     if (file.size > 512 * 1024) {
       status.className = "form-status err";
-      status.textContent = "❌ 图标不能超过 512KB";
+      status.textContent = t("system.theIconCannotExceed512Kb");
       fileInput.value = "";
       return;
     }
@@ -259,7 +259,7 @@ export async function renderDrawerSystem(panel) {
       iconDraft = { kind: "upload", dataUrl: String(reader.result), href: String(reader.result) };
       renderIconPreview();
       status.className = "form-status";
-      status.textContent = `已选择 ${file.name}，点「保存」后生效`;
+      status.textContent = t("system.selectedNameItTakesEffectAfter", { name: file.name });
     };
     reader.readAsDataURL(file);
   };
@@ -267,13 +267,13 @@ export async function renderDrawerSystem(panel) {
   const brandActions = el("div", "form-actions");
   const status = el("div", "form-status");
   brandActions.appendChild(status);
-  const resetIcon = el("button", "btn-secondary", "恢复默认图标");
+  const resetIcon = el("button", "btn-secondary", t("system.restoreTheDefaultIcon"));
   resetIcon.type = "button";
   resetIcon.onclick = async () => {
     try {
       const r = await fetch("/api/branding/icon", { method: "DELETE" });
       const data = await r.json();
-      if (!r.ok) throw new Error(data.error || "恢复失败");
+      if (!r.ok) throw new Error(data.error || t("system.restoreFailed"));
       prefs.appIcon = data.appIcon;
       iconDraft = null;
       fileInput.value = "";
@@ -281,18 +281,18 @@ export async function renderDrawerSystem(panel) {
       syncIconMode();
       applyBranding(prefs);
       status.className = "form-status ok";
-      status.textContent = "✅ 已恢复默认图标";
+      status.textContent = t("system.defaultIconRestored");
     } catch (error) {
       status.className = "form-status err";
       status.textContent = `❌ ${error.message}`;
     }
   };
   brandActions.appendChild(resetIcon);
-  const saveBrand = el("button", "", "保存");
+  const saveBrand = el("button", "", t("common.save"));
   saveBrand.type = "button";
   saveBrand.onclick = async () => {
     status.className = "form-status";
-    status.textContent = "保存中…";
+    status.textContent = t("common.saving2");
     try {
       let appIcon = currentIcon();
       const mode = iconSel.value;
@@ -304,14 +304,14 @@ export async function renderDrawerSystem(panel) {
             body: JSON.stringify({ dataUrl: iconDraft.dataUrl }),
           });
           const data = await r.json();
-          if (!r.ok) throw new Error(data.error || "图标上传失败");
+          if (!r.ok) throw new Error(data.error || t("system.iconUploadFailed"));
           appIcon = data.appIcon;
         } else if (appIcon.type !== "upload") {
-          throw new Error("请先选择图标文件");
+          throw new Error(t("system.pleasePickAnIconFileFirst"));
         }
       } else if (mode === "emoji") {
         const emoji = emojiInput.value.trim();
-        if (!emoji) throw new Error("请填写 Emoji");
+        if (!emoji) throw new Error(t("system.pleaseEnterAnEmoji"));
         appIcon = { type: "emoji", emoji };
       } else {
         if (appIcon.type === "upload") await fetch("/api/branding/icon", { method: "DELETE" });
@@ -324,7 +324,7 @@ export async function renderDrawerSystem(panel) {
       syncIconMode();
       applyBranding(prefs);
       status.className = "form-status ok";
-      status.textContent = "✅ 已保存";
+      status.textContent = t("common.saved");
     } catch (error) {
       status.className = "form-status err";
       status.textContent = `❌ ${error.message}`;
@@ -340,20 +340,20 @@ export async function renderDrawerSystem(panel) {
   // 放在「⚙ 系统」tab 内作小节：低频平台配置，与偏好/品牌同类，
   // 复用本 tab 既有加载链路与 form-status 状态位，不新增顶级导航项。
   const secHeredity = el("div", "drawer-section");
-  const sysHeredityTitle = el("h3", "", "🔗 系统级遗传提示词");
-  sysHeredityTitle.appendChild(helpTip("平台级约定：位于遗传链最外层，对所有项目的所有 Agent 生效。一行一条；全部清空后保存将不再参与拼接。"));
+  const sysHeredityTitle = el("h3", "", t("system.systemLevelHeredityPrompts"));
+  sysHeredityTitle.appendChild(helpTip(t("system.platformLevelConventionsOutermostInThe")));
   secHeredity.appendChild(sysHeredityTitle);
   const heredityTextarea = document.createElement("textarea");
   heredityTextarea.className = "cfg-textarea agent-heredity-input";
   heredityTextarea.rows = 6;
-  heredityTextarea.placeholder = "一行一条约定，例如：所有回复使用简体中文";
+  heredityTextarea.placeholder = t("system.oneConventionPerLineEG");
   const heredityStatus = el("div", "form-status");
-  const hereditySave = el("button", "", "保存");
+  const hereditySave = el("button", "", t("common.save"));
   hereditySave.type = "button";
   hereditySave.onclick = async () => {
     hereditySave.disabled = true;
     heredityStatus.className = "form-status";
-    heredityStatus.textContent = "保存中…";
+    heredityStatus.textContent = t("common.saving2");
     try {
       const r = await fetch("/api/heredity", {
         method: "POST",
@@ -361,11 +361,11 @@ export async function renderDrawerSystem(panel) {
         body: JSON.stringify({ heredity: parseHeredityLines(heredityTextarea.value) }),
       });
       const data = await r.json();
-      if (!r.ok) throw new Error(data.error || "保存失败");
+      if (!r.ok) throw new Error(data.error || t("common.saveFailed"));
       heredityStatus.className = "form-status ok";
       heredityStatus.textContent = (data.heredity ?? []).length > 0
-        ? "✅ 已保存"
-        : "✅ 已清空，不再参与链拼接";
+        ? t("common.saved")
+        : t("system.clearedNoLongerPartOfThe");
     } catch (error) {
       // 票 #389（AC-5）：后端 400 + error 回显，不静默失败。
       heredityStatus.className = "form-status err";
@@ -381,11 +381,11 @@ export async function renderDrawerSystem(panel) {
   // 读回当前条目；读失败只在本小节内报错，不阻断系统 tab 其它小节（AC-6）。
   fetch("/api/heredity").then(async (r) => {
     const data = await r.json();
-    if (!r.ok) throw new Error(data.error || "读取失败");
+    if (!r.ok) throw new Error(data.error || t("common.readFailed"));
     heredityTextarea.value = (data.heredity ?? []).join("\n");
   }).catch((error) => {
     heredityStatus.className = "form-status err";
-    heredityStatus.textContent = `❌ 遗传提示词读取失败：${error.message}`;
+    heredityStatus.textContent = t("system.failedToReadHeredityPromptsMessage", { message: error.message });
   });
 
   syncIconMode();

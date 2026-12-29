@@ -12,6 +12,7 @@ import { openSectionedModal } from "./sectioned-modal.js";
 import { appendAgentCheckboxGroup, appendCompactionSection, appendToolGroups, appendUpstreamHeredityBox, assistantModelScopeTip } from "./settings.js";
 import { el, state } from "./snapshot.js";
 import { iconOf, openIconPicker, saveEntityIcon } from "./tree.js";
+import { t } from "./i18n.js";
 
 /**
  * 项目助理编辑器：与Agent 编辑器同一套两栏弹窗（左侧模块导航 + 右侧内容）。
@@ -23,7 +24,7 @@ import { iconOf, openIconPicker, saveEntityIcon } from "./tree.js";
 export async function openAssistantEditor(proj) {
   await openEditorWithSkeleton({
     key: `assistant-editor:${proj}`,
-    title: `编辑项目助理 · ${proj}`,
+    title: t("asst.editProjectAssistantProject", { project: proj }),
     load: (host) => buildAssistantEditor(proj, host),
   });
 }
@@ -54,6 +55,7 @@ async function buildAssistantEditor(proj, host) {
   const selectedReports = new Set(asst.reports ?? []);
 
   const promptEditor = createPromptEditor({
+    // 票 #733：模型提示词默认值不在界面翻译范围（GLOSSARY i18n 词条），保留中文。
     value: asst.instructions || `你是项目「${proj}」的助理。理解用户意图，必要时将任务派发给合适的直属 Agent，并汇总结果。`,
   });
   const instructions = promptEditor.textarea;
@@ -62,7 +64,7 @@ async function buildAssistantEditor(proj, host) {
   const heredityInput = document.createElement("textarea");
   heredityInput.className = "cfg-textarea agent-heredity-input";
   heredityInput.rows = 10;
-  heredityInput.placeholder = "一行一条遗传提示词，例如：回复用简体中文";
+  heredityInput.placeholder = t("common.oneHeredityPromptPerLineE");
   heredityInput.value = (asst.heredity ?? []).join("\n");
   // toolsGroup / mcpPicker 由各模块的 render 回调填充；Skills 模块依赖 toolsGroup.refresh()，
   // 因此模块顺序必须保持 工具 → Skills。
@@ -74,7 +76,7 @@ async function buildAssistantEditor(proj, host) {
   const sections = [
     {
       id: "basic",
-      label: "⚙ 基本信息",
+      label: t("common.basics"),
       render(container) {
         // 票 #180 AC-4/AC-9：名称从只读固定字段改为可编辑输入；留空 = 回落默认名
         //（业务「助理」/元项目「元项目助理」）。元项目助理同样可编辑（禁写特例已解禁）。
@@ -83,19 +85,19 @@ async function buildAssistantEditor(proj, host) {
         nameInput.className = "cfg-agent-name-input";
         nameInput.value = asst.name ?? "";
         nameInput.maxLength = 32;
-        nameInput.placeholder = "留空 = 默认名";
-        container.appendChild(formRow("名称", nameInput));
-        container.appendChild(formRow("存放位置", el("div", "fixed-field", `项目专属（${proj}，不可移动或删除）`)));
+        nameInput.placeholder = t("asst.emptyDefaultName");
+        container.appendChild(formRow(t("common.name"), nameInput));
+        container.appendChild(formRow(t("common.location"), el("div", "fixed-field", t("asst.projectScopedProjectCannotBeMoved", { project: proj }))));
         // 票 #737 AC-3：改助理图标入口从左栏助理行搬进本弹窗（与 Agent 编辑器同款交互）；
         // 保存走 /api/entities/icon，不碰其它助理字段（/api/assistant 未传 icon 即保留现有值）。
         const iconPreview = el("span", "entity-icon", iconOf("assistant", proj));
         const iconRowControl = el("div", "agent-icon-row", "");
         iconRowControl.appendChild(iconPreview);
-        const changeIcon = el("button", "btn-secondary", "修改图标…");
+        const changeIcon = el("button", "btn-secondary", t("common.changeIcon"));
         changeIcon.type = "button";
         changeIcon.onclick = () => {
           openIconPicker({
-            title: `助理图标 · ${proj}`,
+            title: t("asst.assistantIconProject", { project: proj }),
             current: state?.assistantByProject?.[proj]?.icon ?? null,
             onPick: async (icon) => {
               await saveEntityIcon({ kind: "assistant", project: proj, icon });
@@ -104,8 +106,8 @@ async function buildAssistantEditor(proj, host) {
           });
         };
         iconRowControl.appendChild(changeIcon);
-        container.appendChild(formRow("图标", iconRowControl));
-        const modelRow = formRow("模型", modelSelect);
+        container.appendChild(formRow(t("common.icon"), iconRowControl));
+        const modelRow = formRow(t("common.model"), modelSelect);
         modelRow.firstChild.appendChild(assistantModelScopeTip());
         // 票 #668 AC-3②/AC-4：选中项（具体模型或组）里不可用成员的红色标指示位。
         appendModelUnavailableSlot(modelRow, modelSelect, modelSettings);
@@ -122,7 +124,7 @@ async function buildAssistantEditor(proj, host) {
     },
     {
       id: "tools",
-      label: "🧰 工具",
+      label: t("common.tools"),
       render(container) {
         toolsGroup = appendToolGroups(container, { catalog: toolCatalogData, selected: selectedTools });
       },
@@ -133,7 +135,7 @@ async function buildAssistantEditor(proj, host) {
       render(container) {
         appendAgentCheckboxGroup(container, {
           title: "Skills",
-          description: "从全局技能库启用；勾选后自动附带 read（Skill 正文由模型读取）。未勾选则不注入任何 skill。",
+          description: t("common.enabledFromTheGlobalSkillLibrary"),
           choices: skillChoicesFor(skillLibrary, asst.skills ?? []),
           selectedValues: selectedSkills,
           onChange: () => { linkage.sync(); toolsGroup.refresh(); },
@@ -155,7 +157,7 @@ async function buildAssistantEditor(proj, host) {
     },
     {
       id: "direct",
-      label: "👥 直属 Agent",
+      label: t("common.directSubAgents"),
       async render(container) {
         // 直属 Agent 的入口在角色自己的配置页里（票 #35）：项目根层 Agent 恒定启用。
         await appendDirectAgentsSection(container, {
@@ -167,7 +169,7 @@ async function buildAssistantEditor(proj, host) {
     },
     {
       id: "reports",
-      label: "📄 报告组",
+      label: t("common.reportGroups2"),
       render(container) {
         // 报告组列表要拉接口，render 不阻塞：内容稍后自己补进容器。
         appendReportBindingGroup(container, { project: proj, selectedValues: selectedReports });
@@ -179,13 +181,13 @@ async function buildAssistantEditor(proj, host) {
     // 被排除（AC-6），故上级框只含系统层。
     {
       id: "prompt",
-      label: "💬 提示词",
+      label: t("common.prompts"),
       async render(container) {
         container.classList.add("agent-prompt-tab");
         await appendUpstreamHeredityBox(container, { project: proj, path: null, excludeSelf: true });
-        container.appendChild(helpTip("下级传播提示词（heredity）是项目根层（助理层）约定，被该助理与全部直属 Agent 继承；一行一条，全部清空后保存会清除该助理的遗传提示词。"));
+        container.appendChild(helpTip(t("asst.downstreamHeredityPromptsAreProjectRoot")));
         container.appendChild(heredityInput);
-        container.appendChild(helpTip("角色提示词（instructions）会写进助理定义文件，作为该角色的系统提示。"));
+        container.appendChild(helpTip(t("asst.theRolePromptInstructionsIsWritten")));
         container.appendChild(promptEditor.wrapper);
         container.appendChild(promptEditor.count);
       },
@@ -195,20 +197,20 @@ async function buildAssistantEditor(proj, host) {
   // 用户已取消等待（关掉骨架）：不再弹窗，入口已释放，可重新点击。
   if (host.isAbandoned()) return null;
   const shell = openSectionedModal({
-    title: `编辑项目助理 · ${proj}`,
+    title: t("asst.editProjectAssistantProject", { project: proj }),
     sections,
     releaseKey: key,
   });
   const { foot, close } = shell;
 
   const status = el("div", "form-status", "");
-  const cancel = el("button", "btn-secondary", "取消");
+  const cancel = el("button", "btn-secondary", t("common.cancel"));
   cancel.type = "button";
   cancel.onclick = close;
-  const save = el("button", "btn-primary", "保存");
+  const save = el("button", "btn-primary", t("common.save"));
   save.type = "button";
   // 票 #473（AC-3）：请求期间 disable + 文案变化。
-  const setSaving = (busy) => { save.disabled = busy; save.textContent = busy ? "保存中…" : "保存"; };
+  const setSaving = (busy) => { save.disabled = busy; save.textContent = busy ? t("common.saving2") : t("common.save"); };
   foot.appendChild(status);
   foot.appendChild(cancel);
   foot.appendChild(save);
@@ -216,7 +218,7 @@ async function buildAssistantEditor(proj, host) {
     const prompt = instructions.value.trim();
     if (!prompt) {
       status.className = "form-status err";
-      status.textContent = "❌ 提示词不能为空";
+      status.textContent = t("common.promptCannotBeEmpty");
       return;
     }
     setSaving(true);
@@ -252,7 +254,7 @@ async function buildAssistantEditor(proj, host) {
     if (!res.ok) {
       setSaving(false);
       status.className = "form-status err";
-      status.textContent = `❌ ${(await res.json()).error || "保存失败"}`;
+      status.textContent = `❌ ${(await res.json()).error || t("common.saveFailed")}`;
       return;
     }
     // 票 #180 AC-6：改名走「只改名字」的独立入口，不随整份保存链路写回
@@ -267,7 +269,7 @@ async function buildAssistantEditor(proj, host) {
       if (!renameRes.ok) {
         setSaving(false);
         status.className = "form-status err";
-        status.textContent = `❌ ${(await renameRes.json()).error || "改名失败"}`;
+        status.textContent = `❌ ${(await renameRes.json()).error || t("asst.renameFailed")}`;
         return;
       }
     }
@@ -279,7 +281,7 @@ async function buildAssistantEditor(proj, host) {
 export async function populateAgentModelSelect(select, selectedValue) {
   select.innerHTML = "";
   const loading = document.createElement("option");
-  loading.textContent = "正在加载模型…";
+  loading.textContent = t("asst.loadingModels");
   loading.value = selectedValue || "";
   select.appendChild(loading);
   select.disabled = true;
@@ -292,13 +294,13 @@ export async function populateAgentModelSelect(select, selectedValue) {
     inherit.value = "";
     const fallbackLabel = settings.currentModel
       ? `${settings.currentModel.provider}/${settings.currentModel.modelId}`
-      : "（未配置）";
-    inherit.textContent = `跟随全局模型（${fallbackLabel}）`;
+      : t("asst.notConfigured");
+    inherit.textContent = t("asst.followTheGlobalModelLabel", { label: fallbackLabel });
     select.appendChild(inherit);
     if (sources.length === 0) {
       const empty = document.createElement("option");
       empty.value = "";
-      empty.textContent = "（尚未配置任何提供商，请先在 ⚙ 设置 → 模型中配置）";
+      empty.textContent = t("asst.noProviderConfiguredYetSetOne");
       empty.disabled = true;
       select.appendChild(empty);
     }
@@ -325,7 +327,7 @@ export async function populateAgentModelSelect(select, selectedValue) {
     for (const group of settings.modelGroups ?? []) {
       const option = document.createElement("option");
       option.value = `group:${group.id}`;
-      option.textContent = `模型组 › ${group.name || group.id}`;
+      option.textContent = t("asst.modelGroupName", { name: group.name || group.id });
       select.appendChild(option);
     }
     // 保留当前已保存但可能不再在列表里的值（例如厂商被删或模型被移出）
@@ -339,7 +341,7 @@ export async function populateAgentModelSelect(select, selectedValue) {
     // 票 #308：把这份 settings 快照返回给调用方（思考等级下拉复用，不再重复拉取）。
     return settings;
   } catch {
-    loading.textContent = selectedValue || "模型列表加载失败";
+    loading.textContent = selectedValue || t("asst.failedToLoadTheModelList");
     return null;
   } finally {
     select.disabled = false;

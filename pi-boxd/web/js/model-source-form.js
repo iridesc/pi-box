@@ -5,6 +5,7 @@ import { refresh } from "./render-pipeline.js";
 import { selectField, setSelectOptions } from "./select-field.js";
 import { reloadModelSettings } from "./settings.js";
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -44,7 +45,7 @@ export const THINKING_LEVEL_ALL = ["off", "minimal", "low", "medium", "high", "x
 
 /** 等级选项的展示文本：off 带「不思考」说明，其它用原名。 */
 function thinkingLevelOptionText(level) {
-  return level === "off" ? "off（不思考）" : level;
+  return level === "off" ? t("models.offNoThinking") : level;
 }
 
 /** 票 #308 AC-1：模型能力编辑里「思考等级」下拉的选项。
@@ -112,7 +113,7 @@ export function appendThinkingLevelSection(container, { modelSelect, settings, s
     const { levels, defaultLevel } = thinkingLevelSupport(settings, ref);
     if (current && !levels.includes(current)) levels.push(current);
     setSelectOptions(select, [
-      { value: "", text: `跟随模型默认（当前：${defaultLevel ?? "off"}）` },
+      { value: "", text: t("models.followTheModelDefaultCurrentLevel", { level: defaultLevel ?? "off" }) },
       ...thinkingLevelOptions(levels),
     ]);
     select.value = current;
@@ -120,8 +121,8 @@ export function appendThinkingLevelSection(container, { modelSelect, settings, s
   modelSelect.onchange = () => { current = ""; rebuild(); };
   select.onchange = () => { current = select.value; };
   rebuild();
-  const thinkingRow = formRow("思考等级", select);
-  thinkingRow.firstChild.appendChild(helpTip("「跟随模型默认」即不设置；实际等级在解析时钳到该模型支持的范围。"));
+  const thinkingRow = formRow(t("models.thinkingLevel"), select);
+  thinkingRow.firstChild.appendChild(helpTip(t("models.followTheModelDefaultMeansUnset")));
   container.appendChild(thinkingRow);
   return { value: () => current || null };
 }
@@ -165,19 +166,19 @@ function isDefaultSource(id) {
 function modelLimitStatsText(sourceId, modelId) {
   const key = `${sourceId}/${modelId}`;
   const limit = cfgSettings?.modelLimits?.[key]?.maxConcurrency;
-  if (!limit) return "不限";
+  if (!limit) return t("models.unlimited");
   const stats = cfgSettings?.gateStats?.[key] ?? { holders: 0, queued: 0 };
-  return `占用 ${stats.holders} / 上限 ${limit} / 排队 ${stats.queued}`;
+  return t("models.heldHoldersLimitLimitQueuedQueued", { holders: stats.holders, limit: limit, queued: stats.queued });
 }
 
 /** 某模型的并发上限输入行（AC-1：只接受正整数，留空 = 不限）。 */
 function modelLimitRow(sourceId, modelId) {
   const row = el("div", "cfg-model-limit-row");
-  row.appendChild(el("label", "muted", "并发上限"));
+  row.appendChild(el("label", "muted", t("models.concurrencyLimit")));
   const input = el("input", "cfg-model-limit-input");
   input.type = "text";
   input.inputMode = "numeric";
-  input.placeholder = "不限";
+  input.placeholder = t("models.unlimited");
   input.value = cfgModelLimits[modelId] ?? "";
   input.oninput = () => { cfgModelLimits[modelId] = input.value; };
   row.appendChild(input);
@@ -211,7 +212,7 @@ export function collectModelLimits(modelIds) {
     const raw = String(cfgModelLimits[id] ?? "").trim();
     if (raw === "") continue;
     if (!/^[1-9][0-9]*$/.test(raw)) {
-      return { error: `模型 ${id} 的并发上限只能是正整数，或留空（不限）` };
+      return { error: t("models.theConcurrencyLimitOfModelId", { id: id }) };
     }
     limits[id] = raw;
   }
@@ -238,13 +239,13 @@ function initModelThinkingLevels(source) {
  * 选项 = 基础集 + 已存的集合外值（如 xhigh）原样保留。 */
 function modelThinkingLevelRow(modelId) {
   const row = el("div", "cfg-model-thinking-row");
-  row.appendChild(el("label", "muted", "思考等级"));
+  row.appendChild(el("label", "muted", t("models.thinkingLevel")));
   const saved = cfgModelThinkingLevels[modelId];
   const levels = THINKING_LEVEL_ALL.includes(saved) && !THINKING_LEVEL_BASE.includes(saved)
     ? [...THINKING_LEVEL_BASE, saved]
     : [...THINKING_LEVEL_BASE];
   const sel = selectField({
-    options: [{ value: "", text: "未设置" }, ...thinkingLevelOptions(levels)],
+    options: [{ value: "", text: t("models.notSet") }, ...thinkingLevelOptions(levels)],
     value: THINKING_LEVEL_ALL.includes(saved) ? saved : "",
     onChange: () => { cfgModelThinkingLevels[modelId] = sel.value; },
   });
@@ -264,13 +265,13 @@ function renderSourceTree() {
     btn.appendChild(el("span", "provider-tab-name", sourceDisplayName(source)));
     if (source.hasKey) btn.appendChild(el("span", "provider-tab-badge", "✓"));
     if (isDefaultSource(source.id)) btn.appendChild(el("span", "provider-tab-badge default", "★"));
-    if (!source.builtin) btn.appendChild(el("span", "provider-tab-badge", "自建"));
+    if (!source.builtin) btn.appendChild(el("span", "provider-tab-badge", t("models.custom")));
     btn.onclick = () => selectSource(source.id);
     row.appendChild(btn);
     nav.appendChild(row);
   }
   if (cfgSources.length === 0) {
-    nav.appendChild(el("div", "muted", "还没有配置任何提供商"));
+    nav.appendChild(el("div", "muted", t("models.noProviderConfiguredYet")));
   }
 }
 
@@ -293,8 +294,8 @@ function defaultModelCheck(sourceId, modelId) {
   box.checked = isDefaultModel(cfgSettings, sourceId, modelId);
   box.dataset.provider = sourceId;
   box.dataset.modelId = modelId;
-  box.title = box.checked ? "当前默认模型（不可取消；勾选其它模型可切换）" : "设为默认模型";
-  box.setAttribute("aria-label", `设为默认模型：${sourceId}/${modelId}`);
+  box.title = box.checked ? t("models.currentDefaultModelCannotBeUnchecked") : t("models.setAsDefaultModel");
+  box.setAttribute("aria-label", t("models.setAsDefaultModelSourceModel", { source: sourceId, model: modelId }));
   box.onclick = async (ev) => {
     // AC-3：已勾选时点击不取消；未勾选时也不让浏览器先翻转状态，
     // 成功后统一由服务端状态重绘（失败则保持原勾选态）。
@@ -307,7 +308,7 @@ function defaultModelCheck(sourceId, modelId) {
     });
     const data = await r.json();
     if (!r.ok) {
-      alert(data.error || "设置默认模型失败");
+      alert(data.error || t("models.failedToSetTheDefaultModel"));
       return;
     }
     await reloadModelSettings(cfgCurrentSource);
@@ -325,10 +326,10 @@ const SOURCE_MAX_RETRIES_DEFAULT = 8;
  *  非法（负数/非整数/超上限/空）返回 { error }，由界面展示，不静默吞掉。 */
 export function parseSourceRetryInput(raw) {
   const text = String(raw ?? "").trim();
-  if (!text) return { error: "重试次数不能为空（默认 8；0 = 不重试）" };
+  if (!text) return { error: t("models.retryCountCannotBeEmptyDefault") };
   const n = Number(text);
   if (!Number.isInteger(n) || n < 0 || n > 100) {
-    return { error: "重试次数需为 0~100 的整数（0 = 不重试）" };
+    return { error: t("models.retryCountMustBeAnInteger") };
   }
   return { value: n };
 }
@@ -352,11 +353,11 @@ function renderSourceForm() {
   idInput.value = draft ? (draft.id ?? "") : source.id;
   idInput.readOnly = !!source; // 已存在的来源：ID 不允许改
   document.getElementById("source-form-title").textContent = draft
-    ? "添加提供商"
+    ? t("models.addProvider")
     : (source.name || sourceDisplayName(source));
   document.getElementById("source-form-kind").textContent = builtin
-    ? "内置提供商 · 模型目录来自官方，勾选后可用"
-    : "自建提供商 · 模型与能力由你定义";
+    ? t("models.builtInProvidersTheModelCatalog")
+    : t("models.customProvidersModelsAndCapabilitiesAre");
   document.getElementById("source-name").value = draft ? (draft.name ?? "") : (source.name ?? "");
   document.getElementById("source-baseurl").value = draft
     ? (draft.baseUrl ?? "")
@@ -373,12 +374,12 @@ function renderSourceForm() {
   key.dataset.hasStoredKey = hasKey ? "true" : "false";
   key.dataset.masked = hasKey ? "true" : "false";
   key.value = hasKey ? MASKED_API_KEY : "";
-  key.placeholder = hasKey ? "已保存；输入新值可替换" : (builtin ? "填入你的 API Key" : "可选：本地服务通常不需要");
+  key.placeholder = hasKey ? t("models.savedTypeANewValueTo") : (builtin ? t("models.enterYourApiKey") : t("models.optionalLocalServicesUsuallyDonT"));
   const keyHint = document.getElementById("source-key-hint");
   const envName = draft ? null : source.keyFromEnv;
   if (envName) {
     keyHint.classList.remove("hidden");
-    keyHint.textContent = `当前使用环境变量 ${envName}`;
+    keyHint.textContent = t("models.currentlyUsingTheEnvironmentVariableName", { name: envName });
   } else {
     keyHint.classList.add("hidden");
   }
@@ -422,7 +423,7 @@ function renderSourceModels() {
 
   if (builtin) {
     if (cfgEnabledModels.length === 0) {
-      box.appendChild(el("div", "muted", "（还没有勾选模型；从下方目录添加）"));
+      box.appendChild(el("div", "muted", t("models.noModelCheckedYetAddOne")));
     }
     // 票 #210：内置来源的每个已勾选模型也有一行并发上限（AC-3：内置来源同样可配）。
     // 票 #308 AC-3：内置来源的每个已勾选模型也有一行思考等级（经顶层表提交）。
@@ -434,8 +435,8 @@ function renderSourceModels() {
       const def = defs.get(id) ?? { id };
       const item = el("div", "cfg-model-item");
       const tags = el("span", "cfg-model-tags");
-      if (def.reasoning) tags.appendChild(el("span", "provider-tab-badge", "推理"));
-      if ((def.input ?? []).includes("image")) tags.appendChild(el("span", "provider-tab-badge", "图片"));
+      if (def.reasoning) tags.appendChild(el("span", "provider-tab-badge", t("models.reasoning")));
+      if ((def.input ?? []).includes("image")) tags.appendChild(el("span", "provider-tab-badge", t("common.images")));
       // 票 #668 AC-3③：不可用模型标红（不论在不在组里）；红标点开看
       // 最后可用时间与最后报错（AC-4，只读运行时快照）。
       const mark = cooldownMark(`${limitSourceId}/${id}`);
@@ -448,7 +449,7 @@ function renderSourceModels() {
       actions.appendChild(defaultSlot);
       const rm = el("button", "cfg-chip-remove", "×");
       rm.type = "button";
-      rm.title = "移除";
+      rm.title = t("common.remove");
       rm.onclick = () => {
         cfgEnabledModels = cfgEnabledModels.filter((m) => m !== id);
         if (cfgEditingModel === id) cfgEditingModel = "";
@@ -467,13 +468,13 @@ function renderSourceModels() {
   }
 
   if (cfgSourceModels.length === 0) {
-    box.appendChild(el("div", "muted", "（还没有模型；在下方添加模型 ID）"));
+    box.appendChild(el("div", "muted", t("models.noModelYetAddAModel")));
   }
   for (const m of cfgSourceModels) {
     const item = el("div", "cfg-model-item");
     const tags = el("span", "cfg-model-tags");
-    if (m.reasoning) tags.appendChild(el("span", "provider-tab-badge", "推理"));
-    if ((m.input ?? []).includes("image")) tags.appendChild(el("span", "provider-tab-badge", "图片"));
+    if (m.reasoning) tags.appendChild(el("span", "provider-tab-badge", t("models.reasoning")));
+    if ((m.input ?? []).includes("image")) tags.appendChild(el("span", "provider-tab-badge", t("common.images")));
     tags.appendChild(el("span", "muted", `${m.contextWindow ?? 128000} / ${m.maxTokens ?? 16384}`));
     // 票 #668 AC-3③：不可用模型标红（自建来源同样，不论在不在组里）。
     const mark = cooldownMark(`${source.id}/${m.id}`);
@@ -488,7 +489,7 @@ function renderSourceModels() {
     actions.appendChild(defaultSlot);
     const rm = el("button", "cfg-chip-remove", "×");
     rm.type = "button";
-    rm.title = "移除";
+    rm.title = t("common.remove");
     rm.onclick = () => {
       cfgSourceModels = cfgSourceModels.filter((x) => x.id !== m.id);
       if (cfgEditingModel === m.id) cfgEditingModel = "";
@@ -512,7 +513,7 @@ function modelCapabilityEditor(model) {
   reasoning.checked = !!model.reasoning;
   const rLabel = el("label", "cfg-inline");
   rLabel.appendChild(reasoning);
-  rLabel.appendChild(document.createTextNode(" 推理模型（思考块）"));
+  rLabel.appendChild(document.createTextNode(t("models.reasoningModelThinkingBlocks")));
   wrap.appendChild(rLabel);
 
   const vision = el("input");
@@ -520,7 +521,7 @@ function modelCapabilityEditor(model) {
   vision.checked = (model.input ?? ["text"]).includes("image");
   const vLabel = el("label", "cfg-inline");
   vLabel.appendChild(vision);
-  vLabel.appendChild(document.createTextNode(" 支持图片输入"));
+  vLabel.appendChild(document.createTextNode(t("models.imageInputSupported")));
   wrap.appendChild(vLabel);
 
   // 票 #308 AC-1：勾选推理模型时才渲染「思考等级」下拉（选项为空 = 不渲染）。
@@ -533,7 +534,7 @@ function modelCapabilityEditor(model) {
       value: THINKING_LEVEL_ALL.includes(model.thinkingLevel) ? model.thinkingLevel : "off",
     });
     const tRow = el("label", "cfg-inline");
-    tRow.appendChild(el("span", "muted", " 思考等级"));
+    tRow.appendChild(el("span", "muted", t("models.thinkingLevel2")));
     tRow.appendChild(thinkingSel);
     wrap.appendChild(tRow);
   }
@@ -542,20 +543,20 @@ function modelCapabilityEditor(model) {
   ctx.type = "number";
   ctx.min = "1024";
   ctx.step = "1024";
-  ctx.placeholder = "上下文窗口";
+  ctx.placeholder = t("models.contextWindow");
   ctx.value = model.contextWindow ?? "";
   ctx.className = "cfg-num";
   const max = el("input");
   max.type = "number";
   max.min = "256";
   max.step = "256";
-  max.placeholder = "最大输出";
+  max.placeholder = t("models.maxOutput");
   max.value = model.maxTokens ?? "";
   max.className = "cfg-num";
   const nums = el("div", "cfg-inline");
   nums.style.gap = "8px";
   nums.style.flexWrap = "wrap";
-  nums.appendChild(el("span", "muted", "上下文 / 输出"));
+  nums.appendChild(el("span", "muted", t("models.contextOutput")));
   nums.appendChild(ctx);
   nums.appendChild(max);
   wrap.appendChild(nums);
@@ -590,7 +591,7 @@ export function fillModelCatalog() {
   const chosen = new Set(cfgEnabledModels.concat(cfgSourceModels.map((m) => m.id)));
   const list = cfgModelsCatalog.filter((m) => !chosen.has(m));
   if (list.length === 0) {
-    box.appendChild(el("div", "muted", "（没有可添加的模型）"));
+    box.appendChild(el("div", "muted", t("models.noModelCanBeAdded")));
     return;
   }
   for (const id of list) {
@@ -598,7 +599,7 @@ export function fillModelCatalog() {
     row.appendChild(el("span", "cfg-model-catalog-id", id));
     const add = el("button", "cfg-model-catalog-add", "➕");
     add.type = "button";
-    add.title = `添加模型 ${id}`;
+    add.title = t("models.addModelId", { id: id });
     add.onclick = () => addModel(id);
     row.appendChild(add);
     box.appendChild(row);

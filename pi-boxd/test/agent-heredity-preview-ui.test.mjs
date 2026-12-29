@@ -6,6 +6,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const source = await loadFrontendSource();
 
@@ -17,14 +23,14 @@ test("AC-1：agent 编辑器不再有独立「🔗 遗传提示词」「🔗 当
   assert.ok(!segment.includes('id: "heredity-preview"'), "当前生效链 section 已删除");
   assert.ok(!segment.includes('label: "🔗 遗传提示词"'), "导航里没有独立的遗传提示词入口");
   assert.ok(!segment.includes('label: "🔗 当前生效链"'), "导航里没有独立的当前生效链入口");
-  assert.match(segment, /label: "💬 提示词"/, "只保留一个「💬 提示词」模块");
+  assert.match(segment, /label: t\("common\.prompts"\)/, "只保留一个「💬 提示词」模块（票 #733 改走 i18n key）");
 });
 
 test("AC-1：助理编辑器同样合并，无独立遗传提示词模块", () => {
   const segment = sliceFunction(source, "buildAssistantEditor");
   assert.ok(!segment.includes('id: "heredity"'), "助理编辑器遗传提示词不再是独立 section");
   assert.ok(!segment.includes('label: "🔗 遗传提示词"'), "助理导航里没有独立的遗传提示词入口");
-  assert.match(segment, /label: "💬 提示词"/, "助理只保留一个「💬 提示词」模块");
+  assert.match(segment, /label: t\("common\.prompts"\)/, "助理只保留一个「💬 提示词」模块（票 #733 改走 i18n key）");
 });
 
 test("AC-1：合并模块自上而下三个文本框（上级 → 下级传播 → 角色）", () => {
@@ -48,10 +54,10 @@ test("AC-2：上级框只读（readOnly）且复用 .cfg-textarea 样式", () =>
 });
 
 test("AC-2：无任何上级条目时显示「暂无遗传提示词」空态，不给空白框", () => {
-  assert.match(source, /const HEREDITY_UPSTREAM_EMPTY = "暂无遗传提示词"/);
+  assert.match(source, /export const HEREDITY_UPSTREAM_EMPTY_KEY = "agent\.noHeredityPromptsYet"/);
   const fn = sliceFunction(source, "appendUpstreamHeredityBox");
   assert.match(fn, /upstream\.length === 0/);
-  assert.match(fn, /HEREDITY_UPSTREAM_EMPTY/);
+  assert.match(fn, /HEREDITY_UPSTREAM_EMPTY_KEY/);
 });
 
 // ── AC-6：上级不含自己（纯函数求值） ────────────────────────────────────────

@@ -3,6 +3,7 @@ import { claimModal, releaseModal } from "./modal-guard.js";
 import { settingsLoadedTabs } from "./settings-tabs.js";
 import { el, state } from "./snapshot.js";
 import { toggleSwitch } from "./toggle-switch.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -24,7 +25,7 @@ export async function fetchMcpConfig() {
  *  保留标记判定与后端 isInternalPiBoxServer（src/mcp-bridge.mjs）同一口径——
  *  精确匹配，其它 internal:// 前缀仍按普通 http 处理，不误判。 */
 export function mcpTypeLabel(config) {
-  if (config.url === "internal://pi-box") return "内部";
+  if (config.url === "internal://pi-box") return t("mcp.internal");
   return config.url ? "http" : (config.command ? "stdio" : "?");
 }
 
@@ -41,7 +42,7 @@ async function fetchMcpPanelData() {
 
 // ── MCP Tab ──
 export async function renderDrawerMcp(panel) {
-  panel.innerHTML = `<div class="drawer-loading">加载中…</div>`;
+  panel.innerHTML = t("common.divClassDrawerLoadingLoadingDiv");
   const render = async () => {
     const { servers, statusCatalog } = await fetchMcpPanelData();
     // 连接状态：没连上的 server 在列表里直接标出来（之前只写日志，界面上看不到）。
@@ -49,35 +50,35 @@ export async function renderDrawerMcp(panel) {
     panel.innerHTML = "";
     const head = el("div", "drawer-section-head");
     head.appendChild(el("h3", "", "🔌 MCP Servers"));
-    const addBtn = el("button", "btn-secondary", "＋ 新增");
+    const addBtn = el("button", "btn-secondary", t("mcp.add"));
     addBtn.onclick = () => openMcpForm(null, render);
     head.appendChild(addBtn);
-    const retryBtn = el("button", "btn-secondary", "↻ 重连失败项");
-    retryBtn.title = "重新连接未连上的 MCP 服务（后台每分钟也会自动重试一次）";
+    const retryBtn = el("button", "btn-secondary", t("mcp.reconnectFailedItems"));
+    retryBtn.title = t("mcp.reconnectMcpServersThatFailedTo");
     retryBtn.onclick = async () => {
       retryBtn.disabled = true;
-      retryBtn.textContent = "重连中…";
+      retryBtn.textContent = t("mcp.reconnecting");
       try {
         const res = await fetch("/api/mcp/retry", { method: "POST" });
         const data = await res.json();
         if (!data.ok) {
-          alert(`重连失败：${data.error || "未知错误"}`);
+          alert(t("mcp.reconnectFailedError", { error: data.error || t("common.unknownError") }));
         } else if (data.recovered?.length) {
-          alert(`已重连：${data.recovered.join("、")}`);
+          alert(t("mcp.reconnectedNames", { names: data.recovered.join("、") }));
         } else {
-          alert("没有可重连的服务（失败的服务仍未恢复，请看下方错误原因）");
+          alert(t("mcp.nothingToReconnectTheFailedServers"));
         }
       } catch (error) {
-        alert(`重连失败：${error.message}`);
+        alert(t("mcp.reconnectFailedMessage", { message: error.message }));
       }
       retryBtn.disabled = false;
-      retryBtn.textContent = "↻ 重连失败项";
+      retryBtn.textContent = t("mcp.reconnectFailedItems");
       await render();
     };
     head.appendChild(retryBtn);
     panel.appendChild(head);
     if (servers.length === 0) {
-      panel.appendChild(el("div", "muted drawer-empty", "（还没有配置 MCP server）"));
+      panel.appendChild(el("div", "muted drawer-empty", t("mcp.noMcpServerConfiguredYet")));
       return;
     }
     for (const [name, config] of servers) {
@@ -85,24 +86,24 @@ export async function renderDrawerMcp(panel) {
       const left = el("div", "drawer-row-main");
       const title = el("div", "drawer-row-title");
       const type = mcpTypeLabel(config);
-      title.textContent = `${name}  ·  ${type}${config.enabled === false ? " · 已禁用" : ""}`;
+      title.textContent = `${name}  ·  ${type}${config.enabled === false ? t("mcp.disabled") : ""}`;
       left.appendChild(title);
       const desc = el("div", "muted drawer-row-desc");
-      desc.textContent = config.description || (type === "stdio" ? config.command : config.url) || "（无描述）";
+      desc.textContent = config.description || (type === "stdio" ? config.command : config.url) || t("common.noDescription");
       left.appendChild(desc);
       // 连接状态：已连接 / 未连接（带原因）/ 已停用
       const stateLine = el("div", "mcp-state-line");
       if (config.enabled === false) {
         stateLine.className = "mcp-state-line muted";
-        stateLine.textContent = "⏸ 已停用";
+        stateLine.textContent = t("mcp.disabled2");
       } else if (statusByServer.get(name)?.connected) {
         const info = statusByServer.get(name);
         stateLine.className = "mcp-state-line ok";
-        stateLine.textContent = `✅ 已连接 · ${info.tools?.length ?? 0} 个工具`;
+        stateLine.textContent = t("mcp.connectedCountTools", { count: info.tools?.length ?? 0 });
       } else {
         const info = statusByServer.get(name);
         stateLine.className = "mcp-state-line err";
-        stateLine.textContent = `❌ 未连接：${info?.error || "原因未知"}`;
+        stateLine.textContent = t("mcp.notConnectedError", { error: info?.error || t("mcp.reasonUnknown") });
         stateLine.title = info?.error || "";
       }
       left.appendChild(stateLine);
@@ -110,17 +111,17 @@ export async function renderDrawerMcp(panel) {
       const acts = el("div", "drawer-row-actions");
       // 票 #565：启停改用滑动开关并落位行最右端（编辑/测试/删除在前）；端点与 payload 不变。
       const edit = el("button", "tree-settings", "✎");
-      edit.title = "编辑";
+      edit.title = t("common.edit");
       edit.onclick = () => openMcpForm({ name, config }, render);
       acts.appendChild(edit);
-      const test = el("button", "btn-secondary mcp-test-button", "测试连接");
+      const test = el("button", "btn-secondary mcp-test-button", t("mcp.testConnection"));
       test.type = "button";
-      test.title = `测试 ${name} 并列出工具`;
+      test.title = t("mcp.testNameAndListItsTools", { name: name });
       acts.appendChild(test);
       const del = el("button", "tree-settings drawer-danger", "🗑");
-      del.title = "删除";
+      del.title = t("common.delete");
       del.onclick = async () => {
-        if (!confirm(`确认删除 MCP server "${name}"？`)) return;
+        if (!confirm(t("mcp.deleteMcpServerName", { name: name }))) return;
         await fetch("/api/mcp", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name, delete: true }),
@@ -130,7 +131,7 @@ export async function renderDrawerMcp(panel) {
       acts.appendChild(del);
       const toggle = toggleSwitch({
         checked: config.enabled !== false,
-        label: "启停",
+        label: t("mcp.enableDisable"),
         onChange: async (checked) => {
           await fetch("/api/mcp", {
             method: "POST", headers: { "Content-Type": "application/json" },
@@ -146,9 +147,9 @@ export async function renderDrawerMcp(panel) {
       panel.appendChild(testResult);
       test.onclick = async () => {
         test.disabled = true;
-        test.textContent = "测试中…";
+        test.textContent = t("mcp.testing");
         testResult.className = "mcp-test-result testing";
-        testResult.textContent = "正在连接 MCP 并获取工具列表…";
+        testResult.textContent = t("mcp.connectingToTheMcpServerAnd");
         try {
           const response = await fetch("/api/mcp/test", {
             method: "POST",
@@ -159,13 +160,13 @@ export async function renderDrawerMcp(panel) {
           testResult.innerHTML = "";
           if (!response.ok || !data.ok) {
             testResult.className = "mcp-test-result error";
-            testResult.appendChild(el("div", "mcp-test-title", `❌ MCP 不可用：${data.error || "连接失败"}`));
+            testResult.appendChild(el("div", "mcp-test-title", t("mcp.mcpUnavailableError", { error: data.error || t("common.connectionFailed") })));
             return;
           }
           testResult.className = "mcp-test-result success";
-          testResult.appendChild(el("div", "mcp-test-title", `✅ MCP 可用 · ${data.tools.length} 个工具`));
+          testResult.appendChild(el("div", "mcp-test-title", t("mcp.mcpAvailableCountTools", { count: data.tools.length })));
           if (data.tools.length === 0) {
-            testResult.appendChild(el("div", "muted", "该 MCP 没有声明可调用工具。"));
+            testResult.appendChild(el("div", "muted", t("mcp.thisMcpDeclaresNoCallableTools")));
           } else {
             const list = el("div", "mcp-tool-list");
             for (const tool of data.tools) {
@@ -178,10 +179,10 @@ export async function renderDrawerMcp(panel) {
           }
         } catch (error) {
           testResult.className = "mcp-test-result error";
-          testResult.textContent = `❌ 测试失败：${error.message}`;
+          testResult.textContent = t("mcp.testFailedMessage", { message: error.message });
         } finally {
           test.disabled = false;
-          test.textContent = "测试连接";
+          test.textContent = t("mcp.testConnection");
         }
       };
     }
@@ -199,8 +200,8 @@ function openMcpForm(existing, onSaved) {
   const overlay = el("div", "drawer-submodal-backdrop");
   const form = el("div", "drawer-submodal");
   form.innerHTML = `
-    <h3>${isNew ? "新增" : "编辑"} MCP server</h3>
-    <div class="form-row"><label>name</label><input id="mcf-name" type="text" value="${initName}" ${isNew ? "" : "disabled"} placeholder="字母 / 数字 / _ / -"></div>
+    <h3>${isNew ? t("mcp.add2") : t("common.edit")} MCP server</h3>
+    <div class="form-row"><label>name</label><input id="mcf-name" type="text" value="${initName}" ${isNew ? "" : "disabled"} placeholder="${t("newproject.lettersDigits")}"></div>
     <div class="form-row"><label>type</label>
       <select id="mcf-type">
         <option value="stdio" ${!initCfg.url ? "selected" : ""}>stdio</option>
@@ -208,15 +209,15 @@ function openMcpForm(existing, onSaved) {
       </select>
     </div>
     <div id="mcf-stdio">
-      <div class="form-row"><label>command</label><input id="mcf-cmd" type="text" value="${initCfg.command ?? ""}" placeholder="例如 npx -y @modelcontextprotocol/server-filesystem"></div>
-      <div class="form-row form-row-stack"><label>args</label><textarea id="mcf-args" rows="2" placeholder="每行一个参数">${(initCfg.args ?? []).join("\n")}</textarea></div>
-      <div class="form-row form-row-stack"><label>env (K=V 每行一组)</label><textarea id="mcf-env" rows="3" placeholder="API_KEY=xxx\nLOG_LEVEL=info">${Object.entries(initCfg.env ?? {}).map(([k,v]) => `${k}=${v}`).join("\n")}</textarea></div>
+      <div class="form-row"><label>command</label><input id="mcf-cmd" type="text" value="${initCfg.command ?? ""}" placeholder="${t("mcp.placeholderEgNpx")}"></div>
+      <div class="form-row form-row-stack"><label>args</label><textarea id="mcf-args" rows="2" placeholder="${t("mcp.placeholderOneArgPerLine")}">${(initCfg.args ?? []).join("\n")}</textarea></div>
+      <div class="form-row form-row-stack"><label>${t("mcp.envKV")}</label><textarea id="mcf-env" rows="3" placeholder="API_KEY=xxx\nLOG_LEVEL=info">${Object.entries(initCfg.env ?? {}).map(([k,v]) => `${k}=${v}`).join("\n")}</textarea></div>
     </div>
     <div id="mcf-http" class="hidden">
       <div class="form-row"><label>url</label><input id="mcf-url" type="text" value="${initCfg.url ?? ""}" placeholder="https://..."></div>
-      <div class="form-row form-row-stack"><label>headers (K=V 每行一组)</label><textarea id="mcf-headers" rows="3" placeholder="Authorization=Bearer xxx\nX-Custom=value">${Object.entries(initCfg.headers ?? {}).map(([k,v]) => `${k}=${v}`).join("\n")}</textarea></div>
+      <div class="form-row form-row-stack"><label>${t("mcp.headersKV")}</label><textarea id="mcf-headers" rows="3" placeholder="Authorization=Bearer xxx\nX-Custom=value">${Object.entries(initCfg.headers ?? {}).map(([k,v]) => `${k}=${v}`).join("\n")}</textarea></div>
     </div>
-    <div class="form-row form-row-stack"><label>description</label><textarea id="mcf-desc" rows="2" placeholder="一句话说明这个 server 的作用">${initCfg.description ?? ""}</textarea></div>
+    <div class="form-row form-row-stack"><label>description</label><textarea id="mcf-desc" rows="2" placeholder="${t("mcp.placeholderDescribeServer")}">${initCfg.description ?? ""}</textarea></div>
     <div class="form-row"><label>exposure</label>
       <select id="mcf-exposure">
         <option value="codemode" ${initCfg.exposure === "codemode" || !initCfg.exposure ? "selected" : ""}>codemode</option>
@@ -225,12 +226,12 @@ function openMcpForm(existing, onSaved) {
         <option value="hidden" ${initCfg.exposure === "hidden" ? "selected" : ""}>hidden</option>
       </select>
     </div>
-    <div class="form-row"><label>timeout (秒)</label><input id="mcf-timeout" type="number" value="${initCfg.timeout ?? ""}" placeholder="默认 120，浏览器类 MCP 建议 240"></div>
+    <div class="form-row"><label>${t("mcp.timeoutSeconds")}</label><input id="mcf-timeout" type="number" value="${initCfg.timeout ?? ""}" placeholder="${t("mcp.placeholderTimeoutDefault")}"></div>
     <div class="form-row"><label>enabled</label><input id="mcf-enabled" type="checkbox" ${initCfg.enabled !== false ? "checked" : ""}></div>
     <div id="mcf-status" class="form-status"></div>
     <div class="form-actions">
-      <button id="mcf-cancel" class="btn-secondary" type="button">取消</button>
-      <button id="mcf-save" class="btn-primary" type="button">保存</button>
+      <button id="mcf-cancel" class="btn-secondary" type="button">${t("common.cancel")}</button>
+      <button id="mcf-save" class="btn-primary" type="button">${t("common.save")}</button>
     </div>
   `;
   overlay.appendChild(form);
@@ -257,7 +258,7 @@ function openMcpForm(existing, onSaved) {
   const saveBtn = form.querySelector("#mcf-save");
   saveBtn.onclick = async () => {
     const status = form.querySelector("#mcf-status");
-    status.className = "form-status"; status.textContent = "保存中…";
+    status.className = "form-status"; status.textContent = t("common.saving2");
     // 票 #473（AC-3）：请求期间 disable，避免重复提交。
     saveBtn.disabled = true;
     const name = form.querySelector("#mcf-name").value.trim();
@@ -285,7 +286,7 @@ function openMcpForm(existing, onSaved) {
       body: JSON.stringify({ name, config: cfg }),
     });
     const data = await r.json();
-    if (!r.ok) { status.className = "form-status err"; status.textContent = `❌ ${data.error || "保存失败"}`; saveBtn.disabled = false; return; }
+    if (!r.ok) { status.className = "form-status err"; status.textContent = `❌ ${data.error || t("common.saveFailed")}`; saveBtn.disabled = false; return; }
     close();
     settingsLoadedTabs.delete("mcp"); await onSaved();
   };

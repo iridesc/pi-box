@@ -3,6 +3,7 @@ import { formatBytes } from "./format-bytes.js";
 import { helpTip } from "./help-tip.js";
 import { el } from "./snapshot.js";
 import { formatDateTime } from "./views.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -16,9 +17,9 @@ import { formatDateTime } from "./views.js";
  */
 export function appendBackupSection(panel, maintenanceConfig) {
   const sec = el("div", "drawer-section backup-section");
-  const title = el("h3", "", "💾 备份");
+  const title = el("h3", "", t("backup.backups"));
   title.appendChild(
-    helpTip("在线备份会话库（SQLite online backup，不打断服务）。备份时间点跟系统维护同一时间点，不单独配置。"),
+    helpTip(t("backup.onlineBackupOfTheConversationDatabase")),
   );
   sec.appendChild(title);
 
@@ -31,10 +32,10 @@ export function appendBackupSection(panel, maintenanceConfig) {
     overview.appendChild(tr);
     return tr;
   };
-  const dirRow = addRow("备份目录", "…");
+  const dirRow = addRow(t("backup.backupDirectory"), "…");
   addRow(
-    "备份时间",
-    `随系统维护（${maintenanceConfig.database.autoMaintenanceAt}，只读）`,
+    t("backup.backupTime"),
+    t("backup.withSystemMaintenanceTimeReadOnly", { time: maintenanceConfig.database.autoMaintenanceAt }),
   );
   sec.appendChild(overview);
 
@@ -43,7 +44,7 @@ export function appendBackupSection(panel, maintenanceConfig) {
   enabled.type = "checkbox";
   enabled.checked = true;
   const enabledWrap = el("label", "checkbox-item");
-  enabledWrap.append(enabled, el("span", "", "启用自动备份（每次系统维护先备份再清理）"));
+  enabledWrap.append(enabled, el("span", "", t("backup.enableAutomaticBackupsBackUpBefore")));
   sec.appendChild(enabledWrap);
 
   const days = document.createElement("input");
@@ -51,8 +52,8 @@ export function appendBackupSection(panel, maintenanceConfig) {
   days.min = "0";
   days.max = "3650";
   days.value = "7";
-  const daysRow = formRow("保留天数", days);
-  daysRow.firstChild.appendChild(helpTip("0 = 不自动删除。每次备份后按该天数裁掉旧备份。"));
+  const daysRow = formRow(t("common.retentionDays"), days);
+  daysRow.firstChild.appendChild(helpTip(t("backup.0NeverDeleteAutomaticallyAfterEach")));
   sec.appendChild(daysRow);
 
   const configStatus = el("div", "form-status");
@@ -67,12 +68,12 @@ export function appendBackupSection(panel, maintenanceConfig) {
         body: JSON.stringify(payload),
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "未知错误");
+      if (!response.ok) throw new Error(result.error || t("common.unknownError"));
       configStatus.className = "form-status ok";
-      configStatus.textContent = "✅ 备份配置已保存";
+      configStatus.textContent = t("backup.backupSettingsSaved");
     } catch (error) {
       configStatus.className = "form-status err";
-      configStatus.textContent = `❌ 保存失败：${error.message}`;
+      configStatus.textContent = t("backup.saveFailedMessage", { message: error.message });
     }
   };
   enabled.onchange = () => saveConfig();
@@ -80,19 +81,19 @@ export function appendBackupSection(panel, maintenanceConfig) {
   sec.appendChild(configStatus);
 
   // 手动备份按钮 + 状态反馈。
-  const backupBtn = el("button", "btn-secondary", "立即备份");
+  const backupBtn = el("button", "btn-secondary", t("backup.backUpNow"));
   const backupStatus = el("div", "form-status");
   sec.appendChild(backupBtn);
 
   // 备份列表（每项：name / 大小 / 时间 + 一个「校验」按钮）+ 校验结果。
   const list = el("div", "backup-list");
-  list.appendChild(el("div", "muted", "正在加载…"));
+  list.appendChild(el("div", "muted", t("common.loading2")));
   const verifyStatus = el("div", "form-status");
   sec.append(list, backupStatus, verifyStatus);
 
   const renderBackups = (backups) => {
     if (backups.length === 0) {
-      list.replaceChildren(el("div", "muted", "还没有备份。"));
+      list.replaceChildren(el("div", "muted", t("backup.noBackupsYet")));
       return;
     }
     list.replaceChildren();
@@ -102,21 +103,21 @@ export function appendBackupSection(panel, maintenanceConfig) {
         el("span", "backup-name", item.name),
         el("span", "backup-meta", `${formatBytes(item.size)} · ${formatDateTime(item.at)}`),
       );
-      const verifyBtn = el("button", "btn-secondary", "校验");
+      const verifyBtn = el("button", "btn-secondary", t("backup.verify"));
       verifyBtn.type = "button";
       verifyBtn.onclick = async () => {
         verifyBtn.disabled = true;
         verifyStatus.className = "form-status";
-        verifyStatus.textContent = `正在校验 ${item.name}…`;
+        verifyStatus.textContent = t("backup.verifyingName", { name: item.name });
         try {
           const response = await fetch(`/api/backups/open?name=${encodeURIComponent(item.name)}`);
           const detail = await response.json();
-          if (!response.ok) throw new Error(detail.error || "未知错误");
+          if (!response.ok) throw new Error(detail.error || t("common.unknownError"));
           verifyStatus.className = "form-status ok";
-          verifyStatus.textContent = `✅ 可打开：${item.name}（${formatBytes(detail.size)}，会话 ${detail.conversations}，条目 ${detail.entries}）`;
+          verifyStatus.textContent = t("backup.openableNameSizeConversationsConversationsEn", { name: item.name, size: formatBytes(detail.size), conversations: detail.conversations, entries: detail.entries });
         } catch (error) {
           verifyStatus.className = "form-status err";
-          verifyStatus.textContent = `❌ 校验失败：${error.message}`;
+          verifyStatus.textContent = t("backup.verificationFailedMessage", { message: error.message });
         } finally {
           verifyBtn.disabled = false;
         }
@@ -130,7 +131,7 @@ export function appendBackupSection(panel, maintenanceConfig) {
     try {
       const response = await fetch("/api/backups");
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "加载失败");
+      if (!response.ok) throw new Error(data.error || t("common.loadFailed"));
       if (!sec.isConnected) return;
       enabled.checked = data.config.enabled !== false;
       days.value = String(data.config.retentionDays);
@@ -138,24 +139,24 @@ export function appendBackupSection(panel, maintenanceConfig) {
       renderBackups(data.backups);
     } catch (error) {
       if (!sec.isConnected) return;
-      list.replaceChildren(el("div", "form-status err", `❌ 读取备份失败：${error.message}`));
+      list.replaceChildren(el("div", "form-status err", t("backup.failedToReadBackupMessage", { message: error.message })));
     }
   };
 
   backupBtn.onclick = async () => {
     backupBtn.disabled = true;
     backupStatus.className = "form-status";
-    backupStatus.textContent = "正在备份…";
+    backupStatus.textContent = t("backup.backingUp");
     try {
       const response = await fetch("/api/backups", { method: "POST" });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "未知错误");
+      if (!response.ok) throw new Error(result.error || t("common.unknownError"));
       backupStatus.className = "form-status ok";
-      backupStatus.textContent = `✅ 备份完成：${result.backup.name}（${formatBytes(result.backup.bytes)}）`;
+      backupStatus.textContent = t("backup.backupCompleteNameSize", { name: result.backup.name, size: formatBytes(result.backup.bytes) });
       renderBackups(result.backups);
     } catch (error) {
       backupStatus.className = "form-status err";
-      backupStatus.textContent = `❌ 备份失败：${error.message}`;
+      backupStatus.textContent = t("backup.backupFailedMessage", { message: error.message });
     } finally {
       backupBtn.disabled = false;
     }

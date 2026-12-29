@@ -21,7 +21,10 @@ import { dirname, join } from "node:path";
 import vm from "node:vm";
 import { loadFrontendSource } from "./frontend-source.mjs";
 // 票 #732：切出的真实 sessionSourceLabel 引用 t()，沙箱里注入真实实现（避免夹具改成 subagent 时 ReferenceError）。
-import { t } from "../web/js/i18n.js";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：本文件断言口径仍是中文，统一切到 zh locale。
+setLocale("zh");
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
@@ -203,6 +206,7 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
   })()
   `;
   const context = {
+  t,
     document: dom.document,
     localStorage: {
       getItem: (k) => (localStorageStore.has(k) ? localStorageStore.get(k) : null),

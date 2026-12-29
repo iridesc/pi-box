@@ -22,6 +22,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { loadFrontendSource, WEB_DIR } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const frontend = await loadFrontendSource();
 
@@ -202,6 +208,7 @@ function setupDrawer({ settings = SETTINGS, state = { modelCooldown: [] }, promp
   const promptQueue = [...prompts];
   const alerts = [];
   const context = {
+    t,
     document: dom,
     console,
     alert: (message) => alerts.push(String(message)),
@@ -360,6 +367,7 @@ test("AC-1：新建组要求首个成员是已配置模型（后端会丢空成�
 function setupPopulate({ settings = SETTINGS, state = { modelCooldown: [] } } = {}) {
   const dom = makeDocument();
   const context = {
+    t,
     document: dom,
     console,
     state,
@@ -425,6 +433,7 @@ test("AC-3②：下拉里不可用模型选项标红（class），可用模型�
 test("AC-3③：模型设置模型列表按快照标红（不论在不在组里）", () => {
   const dom = makeDocument();
   const context = {
+    t,
     document: dom,
     console,
     alert: () => {},

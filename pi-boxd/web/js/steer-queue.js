@@ -2,6 +2,7 @@ import { composerCache, selected } from "../app.js";
 import { loadConversationDetail } from "./conversation-body.js";
 import { el } from "./snapshot.js";
 import { renderView } from "./views.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -51,13 +52,13 @@ function steerQueueRowView(row) {
 /** AC-4：撤回响应 → UI 动作（refill=回填输入框 / placed=播插入动画 / error=可见错误且条目保留）。 */
 function steerAbortOutcome(response) {
   if (!response || response.ok !== true) {
-    return { kind: "error", message: response?.error || "撤回失败：服务未返回成功" };
+    return { kind: "error", message: response?.error || t("steer.withdrawFailedTheServerDidNot") };
   }
   if (response.result === "aborted") return { kind: "refill" };
   if (response.result === "already_placed") return { kind: "placed" };
-  if (response.result === "settled") return { kind: "error", message: "撤回失败：这条引导已被会话处理" };
-  if (response.result === "not_found") return { kind: "error", message: "撤回失败：这条引导已不存在" };
-  return { kind: "error", message: `撤回失败：未知状态 ${String(response.result)}` };
+  if (response.result === "settled") return { kind: "error", message: t("steer.withdrawFailedThisSteerWasAlready") };
+  if (response.result === "not_found") return { kind: "error", message: t("steer.withdrawFailedThisSteerNoLonger") };
+  return { kind: "error", message: t("steer.withdrawFailedUnknownStatusStatus", { status: String(response.result) }) };
 }
 
 /** AC-4：撤回文本回填到输入框已有草稿之前；两者以换行分隔（绝不自动重发）。 */
@@ -97,14 +98,14 @@ function createSteerItemEl(convKey, view) {
   const followUp = view.kind === "followUp";
   const item = el("div", followUp ? "steer-item steer-item-followup" : "steer-item");
   item.dataset.steerId = view.submissionId;
-  item.appendChild(el("span", "steer-item-badge", followUp ? "后续" : "引导"));
+  item.appendChild(el("span", "steer-item-badge", followUp ? t("common.later") : t("common.steer")));
   item.appendChild(el("span", "steer-item-text", view.text));
   if (view.canAbort) {
-    const abortBtn = el("button", "steer-item-abort", "撤回");
+    const abortBtn = el("button", "steer-item-abort", t("steer.withdraw"));
     abortBtn.type = "button";
     abortBtn.title = followUp
-      ? "撤回这条后续：文本回到输入框继续编辑"
-      : "撤回这条引导：文本回到输入框继续编辑";
+      ? t("steer.withdrawThisFollowUpTheText")
+      : t("steer.withdrawThisSteerTheTextReturns");
     abortBtn.onclick = () => abortSteerItem(convKey, item, view.text);
     item.appendChild(abortBtn);
   }
@@ -135,7 +136,7 @@ async function abortSteerItem(convKey, item, text) {
     });
     const data = await res.json().catch(() => ({}));
     const outcome = steerAbortOutcome(
-      res.ok ? data : { ...data, ok: false, error: data.error || `撤回失败（HTTP ${res.status}）` },
+      res.ok ? data : { ...data, ok: false, error: data.error || t("steer.withdrawFailedHttpStatus", { status: res.status }) },
     );
     if (outcome.kind === "refill") {
       item.remove();
@@ -253,7 +254,7 @@ export async function syncSteerQueue(convKey, view, anchor) {
     try {
       const res = await fetch(`/api/steering-queue?conversationId=${encodeURIComponent(convKey)}`);
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || `引导队列加载失败（HTTP ${res.status}）`);
+      if (!res.ok) throw new Error(data.error || t("steer.failedToLoadTheSteerQueue", { status: res.status }));
       record = { fetchedAt: Date.now(), queue: Array.isArray(data.queue) ? data.queue : [] };
       steerQueueCache.set(convKey, record);
     } catch {

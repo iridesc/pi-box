@@ -87,7 +87,7 @@ export function renderContextBar(conv) {
     loadContextSummary(key, { force: true }).then(() => {
       if (selected?.type === "conversation" && String(selected.id) === key) renderView();
     });
-    wrap.appendChild(el("span", "view-context-text muted", "上下文：正在计算…"));
+    wrap.appendChild(el("span", "view-context-text muted", t("context.contextCalculating")));
     return wrap;
   }
 
@@ -96,13 +96,13 @@ export function renderContextBar(conv) {
   const ratio = state.ratio;
   const busy = (summary.compactions ?? []).length > 0;
   const parts = [contextBarPercentText(ratio, window)];
-  if (busy) parts.push("压缩中…");
+  if (busy) parts.push(t("context.compacting"));
   const text = el("span", `view-context-text clickable${busy ? " busy" : ""}`, parts.join(" · "));
   // 票 #725（AC-2）：点占比文本与点会话标题打开同一个会话信息弹窗。
   text.onclick = () => openConversationInfoModal(conv);
   if (summary.failure?.error) {
     text.classList.add("failed");
-    text.textContent = `${parts.join(" · ")} · 上次压缩失败：${summary.failure.error}`;
+    text.textContent = t("context.partsLastCompactionFailedError", { parts: parts.join(" · "), error: summary.failure.error });
   }
   // 只是提醒，不自动做任何事：颜色阈值来自该会话的压缩配置（票 #114）。
   if (state.level === "danger") wrap.classList.add("danger");
@@ -119,22 +119,19 @@ export function renderContextBar(conv) {
   compactBtn.disabled = busy;
   // 提示文案：自动压缩开着时把「何时该手动压」说清（失败 / 已达后台起点）；未开时沿用旧说法。
   const compactHint = summary.failure?.error
-    ? `上次压缩失败（${summary.failure.error}），建议手动压一次`
+    ? t("context.lastCompactionFailedErrorAManual", { error: summary.failure.error })
     : state.compactionOn
-      ? `自动压缩起点 ${Math.round(state.warnAt * 100)}%、阻塞阈值 ${Math.round(state.dangerAt * 100)}%；达到起点后按钮会变「建议」`
-      : "把早期历史摘要成一段文字（原始记录仍保留在页面历史里，但不再发给模型）";
+      ? t("context.autoCompactionStartsAtWarnatBlocks", { warnAt: Math.round(state.warnAt * 100), dangerAt: Math.round(state.dangerAt * 100) })
+      : t("context.summarizeEarlyHistoryIntoOnePassage");
   compactBtn.title = busy
-    ? "压缩任务正在跑，完成后这里会自动刷新"
+    ? t("context.aCompactionTaskIsRunningThis")
     : compactHint;
   compactBtn.onclick = async () => {
-    const ok = confirm(
-      "把早期历史压缩成一段摘要？\n\n" +
-        "· 压缩后早期消息不再发给模型，原始记录仍能在页面里翻看\n" +
-        "· 需要保留的细节，先让助理写进文件或笔记再压",
-    );
+    // 票 #733 AC-4：整段确认文案是单个字典条目（插值），不用拼接拼句子。
+    const ok = confirm(t("context.compactConfirm"));
     if (!ok) return;
     compactBtn.disabled = true;
-    compactBtn.textContent = "已提交…";
+    compactBtn.textContent = t("context.submitted");
     try {
       const res = await fetch("/api/compact", {
         method: "POST",
@@ -142,7 +139,7 @@ export function renderContextBar(conv) {
         body: JSON.stringify({ conversationId: key }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "压缩失败");
+      if (!res.ok) throw new Error(data.error || t("context.compactionFailed"));
       if (data.skipped) {
         alert(data.skipped);
         compactBtn.disabled = false;
@@ -196,11 +193,11 @@ export function contextDetailRows(summary) {
   const used = Number.isFinite(tokens.measured) ? tokens.measured : tokens.estimated;
   const ratio = contextUsageState(summary).ratio;
   const rows = [
-    ["上下文最大大小", formatTokens(summary.contextWindow)],
-    ["当前大小", `${formatTokens(used)} token`],
-    ["上下文占比", ratio === null ? "?" : `${(ratio * 100).toFixed(ratio < 0.1 ? 1 : 0)}%`],
-    ["图片数量", String(summary.images.count)],
-    ["消息条数", String(summary.messages)],
+    [t("context.maxContextSize"), formatTokens(summary.contextWindow)],
+    [t("context.currentSize"), `${formatTokens(used)} token`],
+    [t("context.contextUsage"), ratio === null ? "?" : `${(ratio * 100).toFixed(ratio < 0.1 ? 1 : 0)}%`],
+    [t("context.imageCount"), String(summary.images.count)],
+    [t("context.messageCount"), String(summary.messages)],
   ];
   return rows.map(([label, value]) => {
     const row = el("div", "form-row");
@@ -217,7 +214,7 @@ export async function loadContextSummary(id, { force = false } = {}) {
   const request = fetch(`/api/context?id=${encodeURIComponent(key)}`)
     .then(async (response) => {
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "加载上下文占用失败");
+      if (!response.ok) throw new Error(result.error || t("context.failedToLoadContextUsage"));
       contextSummaryCache.set(key, result);
       return result;
     })

@@ -22,6 +22,12 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { loadFrontendSource } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
@@ -151,12 +157,13 @@ test("AC-1（源码断言）：两个配置编辑器都渲染压缩表单并把 
 
 test("AC-1：压缩表单渲染的四个字段（开关 + 三个百分比）与默认值提示文案", () => {
   const section = source.slice(source.indexOf("function appendCompactionSection("), source.indexOf("async function openAssistantEditor("));
-  for (const label of ["开启自动压缩", "压缩阈值（%）", "后台压缩起点（%）", "压缩保留比例（%）"]) {
-    assert.ok(section.includes(label), `压缩表单应包含字段：${label}`);
+  // 票 #733：字段文案改走 i18n key，zh 字典值仍逐字一致。
+  for (const key of ["settings.enableAutoCompaction", "settings.compactionThreshold", "settings.backgroundCompactionStart", "settings.compactionKeepRatio"]) {
+    assert.ok(section.includes(`t("${key}")`), `压缩表单应包含字段：${t(key)}`);
   }
-  assert.match(section, /field\("压缩阈值（%）", initial\.threshold, "默认 90"\)/);
-  assert.match(section, /field\("后台压缩起点（%）", initial\.backgroundStart, "默认 80"\)/);
-  assert.match(section, /field\("压缩保留比例（%）", initial\.keepRatio, "默认 30",/);
+  assert.match(section, /field\(t\("settings\.compactionThreshold"\), initial\.threshold, t\("settings\.default90"\)\)/);
+  assert.match(section, /field\(t\("settings\.backgroundCompactionStart"\), initial\.backgroundStart, t\("settings\.default80"\)\)/);
+  assert.match(section, /field\(t\("settings\.compactionKeepRatio"\), initial\.keepRatio, t\("settings\.default30"\),/);
 });
 
 // ── AC-2：颜色不再硬编码 0.8/0.95；未开启自动压缩沿用原有提醒语义 ─────────────
@@ -267,7 +274,7 @@ test("AC-4：压缩失败时按钮给建议样式并显示失败提示文案", (
   });
   assert.equal(contextUsageState(failed).suggest, true);
   // 渲染层（源码断言）：失败时按钮 title 写明失败原因
-  assert.match(source, /summary\.failure\?\.error\s*\?\s*`上次压缩失败（\$\{summary\.failure\.error\}），建议手动压一次`/);
+  assert.match(source, /summary\.failure\?\.error\s*\?\s*t\("context\.lastCompactionFailedErrorAManual", \{ error: summary\.failure\.error \}\)/);
 });
 
 test("AC-4：渲染层按钮标签 / suggest class / 提示文案依据 contextUsageState", () => {
@@ -308,8 +315,8 @@ test("#710 AC-3/AC-4/AC-5：占用条不再平铺已用/图片/消息条数；�
   assert.doesNotMatch(bar, /images\.count/, "图片数量不再平铺");
   assert.doesNotMatch(bar, /formatTokens\(used\)/, "已用量不再平铺");
   assert.match(bar, /t\("view\.compactBusy"\)/, "运行态压缩中文案仍平铺（票 #732 改走 i18n key）");
-  assert.match(bar, /上次压缩失败/, "压缩失败原因仍平铺");
-  assert.match(bar, /"上下文：正在计算…"/, "summary 未到的加载文案保留");
+  assert.match(bar, /t\("context\.partsLastCompactionFailedError"/, "压缩失败原因仍平铺（票 #733 走 i18n key）");
+  assert.match(bar, /t\("context\.contextCalculating"\)/, "summary 未到的加载文案保留（票 #733 走 i18n key）");
   assert.match(bar, /text\.onclick = \(\) => openConversationInfoModal\(conv\);/, "点占比文本打开同一个会话信息弹窗（#725 AC-2）");
   assert.match(bar, /busy \? t\("view\.compactBusy"\) : nearLimit \? t\("view\.compactSuggest"\) : t\("view\.compact"\)/, "按钮文案走 i18n（票 #732，zh 字典仍为「压缩」）");
   assert.doesNotMatch(bar, /压缩上下文/, "不再出现旧文案「压缩上下文」");

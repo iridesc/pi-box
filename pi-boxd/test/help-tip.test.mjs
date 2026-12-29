@@ -9,6 +9,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = join(dirname(TEST_DIR), "web");
@@ -186,25 +192,25 @@ const styleSrc = await readFile(join(WEB_DIR, "style.css"), "utf8");
 
 test("AC-4：说明文本改挂 helpTip（覆盖 3 个已知设置项），原文本不再平铺", async () => {
   // ① 自动压缩「保留比例」说明：挂到字段标签，不再是平铺 .muted 段落。
-  assert.match(settingsSrc, /field\("压缩保留比例（%）", initial\.keepRatio, "默认 30",\s*"保留比例 = /);
+  assert.match(settingsSrc, /field\(t\("settings\.compactionKeepRatio"\), initial\.keepRatio, t\("settings\.default30"\),\s*t\("settings\.keepRatioTheShareOfThe"\)/);
   assert.doesNotMatch(settingsSrc, /el\("div", "muted", "保留比例/);
   // ② 模型作用域说明（助理 + Agent 两处；票 #668 改为「具体模型 / 模型组」二选一）：
-  assert.equal(settingsSrc.split('helpTip("二选一：provider/modelId 精确指定').length - 1, 2);
+  assert.equal(settingsSrc.split('helpTip(t("settings.eitherWayWorksAnExactProvider")').length - 1, 2);
   assert.doesNotMatch(settingsSrc, /el\("div", "muted", "只支持 provider\/modelId/);
   // ③ 孤儿会话清理说明：挂到 section 标题，不再是平铺 .muted。
-  assert.match(settingsSrc, /helpTip\("孤儿会话：会话元数据中的项目名/);
-  assert.doesNotMatch(settingsSrc, /el\("div", "muted", "孤儿会话：/);
+  assert.match(settingsSrc, /helpTip\(t\("settings\.orphanedConversationsConversationsWhoseMetad"/);
+  assert.doesNotMatch(settingsSrc, /el\("div", "muted", `?"?孤儿会话：/);
 });
 
 test("AC-6：状态型 / 错误文案保持平铺，不改 helpTip", async () => {
   // 上级遗传提示词加载失败是错误状态文案。
-  assert.match(settingsSrc, /el\("div", "muted agent-editor-section-desc", `⚠ 上级遗传提示词加载失败/);
+  assert.match(settingsSrc, /el\("div", "muted agent-editor-section-desc", t\("settings\.failedToLoadUpstreamHeredityPrompts"/);
   // 上级定义失效告警是状态型文案。
-  assert.match(settingsSrc, /el\("div", "muted agent-parent-hint", "⚠ 上级定义已失效/);
+  assert.match(settingsSrc, /el\("div", "muted agent-parent-hint", t\("settings\.theParentDefinitionIsMissingThe"\)/);
   // 空态占位不改。
-  assert.match(settingsSrc, /el\("div", "muted", "（暂无可选项）"\)/);
-  assert.match(settingsSrc, /el\("div", "muted", "（工具目录为空）"\)/);
-  assert.match(settingsSrc, /el\("div", "muted", "（还没有配置任何 MCP 服务）"\)/);
+  assert.match(settingsSrc, /el\("div", "muted", t\("settings\.nothingToChoose"\)\)/);
+  assert.match(settingsSrc, /el\("div", "muted", t\("settings\.theToolCatalogIsEmpty"\)\)/);
+  assert.match(settingsSrc, /el\("div", "muted", t\("settings\.noMcpServerConfiguredYet"\)\)/);
 });
 
 test("AC-3/AC-5：气泡样式全站统一；死样式清理", async () => {
@@ -240,18 +246,18 @@ test("#568 AC-3/AC-5：app.js 说明性长句改挂 helpTip，原文本不再平
   assert.doesNotMatch(appSrc, /helpTip\("只能由上级派发，不能直接建会话"\)/);
   assert.doesNotMatch(appSrc, /嵌套 Agent 不能直接新建会话/);
   // ② 保存后重命名工作区说明：收进项目名称标签，不再是平铺 .muted 段落。
-  assert.match(appSrc, /nameRow\.firstChild\.appendChild\(helpTip\("保存后会同时重命名工作区目录/);
-  assert.doesNotMatch(appSrc, /el\("div", "muted", "保存后会同时重命名工作区目录/);
+  assert.match(appSrc, /nameRow\.firstChild\.appendChild\(helpTip\(t\("app\.savingAlsoRenamesTheWorkspaceDirectory"\)\)/);
+  assert.doesNotMatch(appSrc, /el\("div", "muted", `?保存后会同时重命名工作区目录/);
   // ③ 报告开关说明：收进开关标签，reportsHint 只承载状态文案。
-  assert.match(appSrc, /reportsRow\.firstChild\.appendChild\(helpTip\("关闭时隐藏左栏「📊 报告」入口/);
+  assert.match(appSrc, /reportsRow\.firstChild\.appendChild\(helpTip\(t\("app\.whenOffHidesTheReportsEntry"\)\)/);
   assert.doesNotMatch(appSrc, /el\("span", "muted", "关闭时隐藏左栏/);
   // ④ 定时任务两处说明（schedules.js）。
-  assert.match(schedulesSrc, /commandLabel\.appendChild\(helpTip\("输出写入项目 \.pi\/schedule-logs\//);
-  assert.doesNotMatch(schedulesSrc, /el\("div", "muted", "输出写入项目/);
-  assert.match(schedulesSrc, /roleLabel\.appendChild\(helpTip\("模型可以派发当前项目中已启用的直属 Agent/);
+  assert.match(schedulesSrc, /commandLabel\.appendChild\(helpTip\(t\("sched\.outputGoesToTheProjectS"\)\)/);
+  assert.doesNotMatch(schedulesSrc, /el\("div", "muted", `?"?输出写入项目/);
+  assert.match(schedulesSrc, /roleLabel\.appendChild\(helpTip\(t\("sched\.theModelMayDispatchEnabledDirect"\)/);
   assert.doesNotMatch(schedulesSrc, /el\("div", "muted", "模型可以派发当前项目/);
   // ⑤ 任务分类说明（project-form.js）：收进标题，intro 平铺段与死样式一并删除。
-  assert.match(projectFormSrc, /headerTitle\.appendChild\(helpTip\("任务分三类：/);
+  assert.match(projectFormSrc, /headerTitle\.appendChild\(helpTip\(t\("projform\.tasksComeInThreeKindsRun"\)/);
   assert.doesNotMatch(projectFormSrc, /muted schedule-intro/);
   assert.doesNotMatch(styleSrc, /schedule-intro/);
   // ⑥ 超长 token 说明：先入帮助提示（#568），票 #722 移入弹窗内 muted 说明行，
@@ -259,7 +265,7 @@ test("#568 AC-3/AC-5：app.js 说明性长句改挂 helpTip，原文本不再平
   const infoModalFn = viewsSrc.slice(viewsSrc.indexOf("function openConversationInfoModal"));
   assert.match(
     infoModalFn,
-    /el\(\s*"p",\s*"muted context-detail-note",\s*"token 取模型最近一次请求上报的实测值；图片按 base64 体积单列（token 估算看不见字节）"/,
+    /el\(\s*"p",\s*"muted context-detail-note",\s*t\("views\.tokensUseTheMeasuredValueReported"\)/,
   );
   assert.doesNotMatch(contextUsageSrc, /token 取模型/);
   assert.doesNotMatch(contextUsageSrc, /text\.title = "token 取模型/);
@@ -267,13 +273,13 @@ test("#568 AC-3/AC-5：app.js 说明性长句改挂 helpTip，原文本不再平
 
 test("#568 AC-4：状态文案 / 空态 / 短 title 例外保留，不改帮助提示", () => {
   // 状态型文案仍平铺：reportsHint 只写保存状态。
-  assert.match(appSrc, /reportsHint\.textContent = "正在保存…"/);
-  assert.match(appSrc, /reportsHint\.textContent = "已保存，左栏报告入口随之更新。"/);
+  assert.match(appSrc, /reportsHint\.textContent = t\("common\.saving"\)/);
+  assert.match(appSrc, /reportsHint\.textContent = t\("app\.savedTheReportsEntryInThe"\)/);
   // 空态占位不改。
-  assert.match(appSrc, /el\("div", "muted", "（项目已不存在）"\)/);
+  assert.match(appSrc, /el\("div", "muted", t\("common\.projectNoLongerExists"\)\)/);
   // 计算中状态不改。
-  assert.match(contextUsageSrc, /"上下文：正在计算…"/);
+  assert.match(contextUsageSrc, /t\("context\.contextCalculating"\)/);
   // ≤ 20 字的按钮/动作说明保留原生 title。
-  assert.match(appSrc, /attachBtn\.title = "添加图片或文件（也可以直接粘贴、拖进来）"/);
+  assert.match(appSrc, /attachBtn\.title = t\("app\.addAnImageOrFileYou"\)/);
   assert.match(appSrc, /createButton\.title = !actor/);
 });

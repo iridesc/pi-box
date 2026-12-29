@@ -20,6 +20,12 @@ import { mkdtemp, rm, mkdir, writeFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadFrontendSource, WEB_DIR } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 // ── 后端：io.mjs 的 DEFAULT_PREFS / normalizePrefs / loadPrefs / savePrefs ──
 
@@ -126,7 +132,9 @@ function balanceBraces(src, start) {
   throw new Error(`函数源码花括号不配平：${src.slice(start, start + 60)}`);
 }
 
+// 票 #733：branding.js 改为导出 key 常量；切片代码仍按参数注入同名变量。
 const DEFAULT_APP_TITLE = "pi-box · 多 Agent 平台";
+const DEFAULT_APP_TITLE_KEY = "brand.piBoxMultiAgentPlatform";
 
 /** 提醒区被测实现切片（真实实现，逐字）。 */
 const reminderSource = [
@@ -173,13 +181,13 @@ function setupReminderEnv(appPrefs, { unread = new Set(), permission = "granted"
   FakeNotification.permission = permission;
   const document = { title: DEFAULT_APP_TITLE, visibilityState: "visible" };
   const factory = new Function(
-    "appPrefs", "DEFAULT_APP_TITLE", "unreadConversations", "document",
+    "appPrefs", "DEFAULT_APP_TITLE", "DEFAULT_APP_TITLE_KEY", "unreadConversations", "document",
     "Notification", "AudioContext",
     "conversationNotifyTitle", "conversationSummary", "appIconHref", "openConversationFromNotification",
     `${reminderSource}\nreturn { updateTitleBadge, notifyConversationFinished, browserNotifyMode };`,
   );
   const api = factory(
-    appPrefs, DEFAULT_APP_TITLE, unread, document, FakeNotification, FakeAudioContext,
+    appPrefs, DEFAULT_APP_TITLE, DEFAULT_APP_TITLE_KEY, unread, document, FakeNotification, FakeAudioContext,
     (conv) => `demo · ${conv.actorName ?? "assistant"}`,
     async () => "已回复摘要",
     () => "/favicon.svg",

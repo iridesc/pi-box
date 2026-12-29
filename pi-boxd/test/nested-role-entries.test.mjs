@@ -15,6 +15,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
 import { loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 // 票 #102：在任何动态 import("../src/...") 之前完成环境隔离（临时 DATA_DIR 等），
 // 绝不指向生产数据目录。
@@ -128,7 +134,7 @@ test("AC-4：层级纪律不变——派发仍只认直属子 Agent", async () =
 
 test("AC-1 前端：嵌套 Agent 选中时「＋ 新建会话」按钮可用且 title 正常", () => {
   const button = { disabled: true, title: "" };
-  const sandbox = {
+  const sandbox = { t,
     document: { getElementById: () => button },
     actorFromSelection: () => ({
       project, actorType: "agent", actorName: "research/web",
@@ -149,7 +155,7 @@ test("AC-2 前端：定时任务角色下拉不再按 parentPath 过滤", () => 
 });
 
 test("AC-7：manual 会话的来源标签是「手动创建」，不串成「由上级 … 派发」", () => {
-  const sandbox = {};
+  const sandbox = { t,};
   vm.createContext(sandbox);
   vm.runInContext(sliceFunction(frontendSource, "sessionSourceLabel"), sandbox);
   const label = (conversation) => vm.runInContext(`sessionSourceLabel(${JSON.stringify(conversation)})`, sandbox);

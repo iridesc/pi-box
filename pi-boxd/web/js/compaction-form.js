@@ -23,10 +23,10 @@ export function deriveCompactionForm(compaction) {
 /** 读表单里的百分比：空/非整数/越界（1~99）→ 返回错误提示，不默默回落。 */
 export function readCompactionPercent(raw, label) {
   const text = String(raw ?? "").trim();
-  if (!/^[+-]?\d+$/.test(text)) return { error: `${label}必须是 ${COMPACTION_PERCENT_RANGE.min}~${COMPACTION_PERCENT_RANGE.max} 的整数（百分比）` };
+  if (!/^[+-]?\d+$/.test(text)) return { error: t("compaction.labelMustBeAnIntegerBetween", { label: label, min: COMPACTION_PERCENT_RANGE.min, max: COMPACTION_PERCENT_RANGE.max }) };
   const value = Number.parseInt(text, 10);
   if (!Number.isSafeInteger(value) || value < COMPACTION_PERCENT_RANGE.min || value > COMPACTION_PERCENT_RANGE.max) {
-    return { error: `${label}必须是 ${COMPACTION_PERCENT_RANGE.min}~${COMPACTION_PERCENT_RANGE.max} 的整数（百分比）` };
+    return { error: t("compaction.labelMustBeAnIntegerBetween", { label: label, min: COMPACTION_PERCENT_RANGE.min, max: COMPACTION_PERCENT_RANGE.max }) };
   }
   return { value };
 }

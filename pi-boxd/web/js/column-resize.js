@@ -1,4 +1,5 @@
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -66,8 +67,8 @@ function setupColumnResizer(mainEl, slot) {
   const handle = el("div", "col-resizer");
   handle.setAttribute("role", "separator");
   handle.setAttribute("aria-orientation", "vertical");
-  handle.setAttribute("aria-label", slot.key === "tree" ? "拖动调整项目栏宽度" : "拖动调整会话栏宽度");
-  handle.title = "拖动调整栏宽";
+  handle.setAttribute("aria-label", slot.key === "tree" ? t("layout.dragToResizeTheProjectsColumn") : t("layout.dragToResizeTheConversationsColumn"));
+  handle.title = t("layout.dragToResizeTheColumn");
   panel.appendChild(handle);
 
   let drag = null; // { startX, startWidth }

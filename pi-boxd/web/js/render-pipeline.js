@@ -9,6 +9,7 @@ import { adoptSnapshot, preserveSnapshotUnderMaintenance, rememberStaticVersions
 import { renderTree } from "./tree.js";
 import { saveUnread, unreadConversations } from "./unread.js";
 import { renderView } from "./views.js";
+import { t } from "./i18n.js";
 
 // 票 #482：主界面渲染管线（render/refresh/renderStatus/维护横幅）。
 // 从 app.js 拆出；app.js 以 re-export 保持既有 import 路径不变。
@@ -68,8 +69,9 @@ export function render() {
 }
 
 // 票 #567 返工 F-2/AC-4：新建项目按钮的用途文案与禁用原因文案统一在这里维护。
-const NEW_PROJECT_TITLE = "新建项目（建目录 + 项目助理）";
-const NEW_PROJECT_DISABLED_TITLE = "尚未配置模型 Key，无法新建项目";
+// 票 #733：只存 key，渲染时 t()（AC-7）。
+const NEW_PROJECT_TITLE_KEY = "render.newProjectCreatesTheDirectoryProject";
+const NEW_PROJECT_DISABLED_TITLE_KEY = "render.noModelKeyConfiguredYetCannot";
 
 export function renderStatus() {
   // 票 #188 AC-2：只有明确拿到 hasKey === false 才禁用新建项目按钮。
@@ -78,7 +80,7 @@ export function renderStatus() {
   const newProjectButton = document.getElementById("new-project");
   newProjectButton.disabled = noKey;
   // 禁用时 title 解释原因，启用时恢复用途文案（与 index.html 初始 title 一致）。
-  newProjectButton.title = noKey ? NEW_PROJECT_DISABLED_TITLE : NEW_PROJECT_TITLE;
+  newProjectButton.title = noKey ? t(NEW_PROJECT_DISABLED_TITLE_KEY) : t(NEW_PROJECT_TITLE_KEY);
   renderMaintenanceBanner();
 }
 
@@ -95,8 +97,8 @@ function renderMaintenanceBanner() {
     }
     return;
   }
-  const step = m.step ? maintenanceStepLabel(m.step) : "准备中";
-  const recovering = m.recovering ? "，故障恢复中" : "";
-  banner.textContent = `🔧 维护中（${step}）：界面显示的是最近一次可用数据${recovering}，维护结束后自动恢复。`;
+  const step = m.step ? maintenanceStepLabel(m.step) : t("render.preparing");
+  const recovering = m.recovering ? t("render.recoveringFromAFailure") : "";
+  banner.textContent = t("render.underMaintenanceStepTheUiShows", { step: step, recovering: recovering });
   banner.classList.remove("hidden");
 }

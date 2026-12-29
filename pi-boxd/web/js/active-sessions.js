@@ -5,6 +5,7 @@ import { deriveProxyRouteList, deriveProxyRoutesStrip, ensureProxyRoutes, proxyR
 import { el, isActiveConversationStatus, state } from "./snapshot.js";
 import { conversationStatusDotPresentation } from "./unread.js";
 import { DEFAULT_ICONS, iconOf } from "./tree.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -86,16 +87,16 @@ function deriveActiveAgentStrip(snapshot, options = {}) {
  *  「待启动」档（pending）已删（票 #338）。 */
 function activeSessionStatusLabel(status, statusDetail = null) {
   if (status === "waiting-tool") {
-    if (statusDetail === "waiting-subagent") return "等待子会话";
-    if (statusDetail === "waiting-human") return "等待人工";
+    if (statusDetail === "waiting-subagent") return t("actives.waitingForSubConversation");
+    if (statusDetail === "waiting-human") return t("actives.waitingForHuman");
   }
   return {
-    running: "运行中",
-    "waiting-tool": "等待工具结果",
+    running: t("common.running"),
+    "waiting-tool": t("common.waitingForToolResult"),
     // 票 #741 AC-1：与会话行状态点的 label 统一。
-    queued: "排队中（等待并发）",
+    queued: t("common.queuedWaitingForConcurrency"),
     // 票 #381 AC-3：watchdog 判定工具卡死。
-    stuck: "工具卡死",
+    stuck: t("common.stuckTool"),
   }[status] ?? status;
 }
 
@@ -151,7 +152,7 @@ function deriveActiveSessionsModal(trees, snapshot, now = Date.now()) {
    *  （#370 / ADR 0017：助理有且仅有一个名字）。 */
   const nodeName = (node) => {
     if (node.actorType === "assistant") return assistantDisplayNameFor(node.project ?? "");
-    return node.actorName || node.agentPath?.split("/").pop() || node.agentPath || `会话 #${node.id}`;
+    return node.actorName || node.agentPath?.split("/").pop() || node.agentPath || t("actives.conversationId", { id: node.id });
   };
   /** 节点头像 = agent 图标；助理会话取 assistantByProject 的图标 / 缺省助理图标。 */
   const nodeIcon = (node) => {
@@ -179,7 +180,7 @@ function deriveActiveSessionsModal(trees, snapshot, now = Date.now()) {
       statusDetail: node.statusDetail ?? null,
       statusSince,
       sinceLabel: statusSince != null
-        ? `已 ${formatWaitedMs(now - statusSince)}`
+        ? t("actives.waitedWaited", { waited: formatWaitedMs(now - statusSince) })
         : null,
       model: conv?.model ?? null,
       skeleton,
@@ -275,7 +276,7 @@ function renderActiveAgentStripDom() {
     btn.dataset.agentPath = item.agentPath;
     // 角标数字写进 data-count / title，=1 时也能被读出（AC-3）。
     btn.dataset.count = String(item.count);
-    btn.title = `${item.project} · ${item.name}：${item.count} 个活跃会话`;
+    btn.title = t("actives.projectNameCountActiveConversations", { project: item.project, name: item.name, count: item.count });
     btn.setAttribute("aria-label", btn.title);
     btn.appendChild(document.createTextNode(item.icon));
     const badge = document.createElement("span");
@@ -290,7 +291,7 @@ function renderActiveAgentStripDom() {
     more.type = "button";
     more.className = "active-agent-more";
     more.textContent = `＋${derived.overflowCount}`;
-    more.title = `还有 ${derived.overflowCount} 个活跃 Agent 未展示，点击查看`;
+    more.title = t("actives.countMoreActiveAgentsNotShown", { count: derived.overflowCount });
     more.onclick = () => openActiveSessionsModal(null);
     strip.appendChild(more);
   }
@@ -436,9 +437,9 @@ export function renderProxyRoutesStrip() {
   if (derived.showDivider) {
     zone.appendChild(el("span", "proxy-routes-divider"));
   }
-  const entry = el("button", "proxy-routes-entry", `🔗 代理路由 ${derived.count}`);
+  const entry = el("button", "proxy-routes-entry", t("actives.proxyRoutesCount", { count: derived.count }));
   entry.type = "button";
-  entry.title = `当前有 ${derived.count} 条活跃代理路由，点击查看`;
+  entry.title = t("actives.countActiveProxyRoutesRightNow", { count: derived.count });
   entry.onclick = () => openActiveSessionsModal(null, "routes");
   zone.appendChild(entry);
 }
@@ -463,7 +464,7 @@ function openActiveSessionsModal(focus, mode = "sessions") {
   }
   activeSessionsMode = mode === "routes" ? "routes" : "sessions";
   const title = document.getElementById("active-sessions-title");
-  if (title) title.textContent = activeSessionsMode === "routes" ? "代理路由" : "活跃会话";
+  if (title) title.textContent = activeSessionsMode === "routes" ? t("actives.proxyRoutes") : t("actives.activeConversations");
   activeSessionsBubbleConvId = null;
   modal.classList.remove("hidden");
   // 票 #340 AC-6：弹窗打开期间点空白处（含弹窗内空白）关闭气泡。
@@ -516,7 +517,7 @@ export function renderActiveSessionsModal() {
   if (derived.empty) {
     // 空态：整窗没有任何活跃会话（AC-1，沿用既有文案）。
     body.className = "active-sessions-placeholder";
-    body.textContent = "当前没有正在运行的会话";
+    body.textContent = t("actives.noConversationsAreRunningRightNow");
     scroll.scrollTop = 0;
     return;
   }
@@ -528,7 +529,7 @@ export function renderActiveSessionsModal() {
     // 树根 = 项目（项目图标 + 项目名，AC-1）。
     const head = el("div", "active-sessions-project");
     head.appendChild(el("span", "active-sessions-project-icon", iconOf("project", section.project)));
-    head.appendChild(el("span", "active-sessions-project-name", section.project || "未知项目"));
+    head.appendChild(el("span", "active-sessions-project-name", section.project || t("common.unknownProject")));
     sectionEl.appendChild(head);
     // 票 #711 AC-3：分区下直接挂森林树根节点（不再有树间分隔线）；引导线
     // 沿用 appendTreeGuides：nextDepth 取扁平序下一行深度，子树末行自动 └ 收口。
@@ -611,7 +612,7 @@ function renderProxyRoutesInModal() {
   while (body.firstChild) body.removeChild(body.firstChild);
   if (derived.length === 0) {
     body.className = "active-sessions-placeholder";
-    body.textContent = "当前没有活跃的代理路由";
+    body.textContent = t("actives.noActiveProxyRoutesRightNow");
     scroll.scrollTop = 0;
     return;
   }
@@ -626,11 +627,11 @@ function renderProxyRoutesInModal() {
       link.rel = "noopener";
       item.appendChild(link);
     } else {
-      item.appendChild(el("span", "proxy-route-url", route.path || "（URL 未知）"));
+      item.appendChild(el("span", "proxy-route-url", route.path || t("actives.urlUnknown")));
     }
     // Agent 名与所属项目 + 剩余租约（1s ticker 驱动现算）。
     item.appendChild(el("div", "proxy-route-meta",
-      `${route.agentName || "未知 Agent"} · ${route.project || "未知项目"} · ${route.remainingLabel}`));
+      `${route.agentName || t("actives.unknownAgent")} · ${route.project || t("common.unknownProject")} · ${route.remainingLabel}`));
     body.appendChild(item);
   }
   scroll.scrollTop = prevScroll;
@@ -642,7 +643,7 @@ function buildActiveSessionBubble(node, project) {
   const bubble = el("div", "active-session-bubble");
   const idBtn = el("button", "active-session-bubble-id", `#${node.id}`);
   idBtn.type = "button";
-  idBtn.title = `跳转到会话 #${node.id}`;
+  idBtn.title = t("actives.goToConversationId", { id: node.id });
   // AC-5：会话 id 走既有跳转路径（切 selected、必要时切移动端面板、关弹窗并重绘）。
   idBtn.onclick = (ev) => {
     ev.stopPropagation();
@@ -651,8 +652,8 @@ function buildActiveSessionBubble(node, project) {
   bubble.appendChild(idBtn);
   bubble.appendChild(el("div", "active-session-bubble-title", node.title));
   bubble.appendChild(el("div", "active-session-bubble-row", activeSessionStatusLabel(node.status, node.statusDetail)));
-  bubble.appendChild(el("div", "active-session-bubble-row", node.sinceLabel ?? "时长未知"));
-  bubble.appendChild(el("div", "active-session-bubble-row", node.model || "未知模型"));
+  bubble.appendChild(el("div", "active-session-bubble-row", node.sinceLabel ?? t("actives.durationUnknown")));
+  bubble.appendChild(el("div", "active-session-bubble-row", node.model || t("actives.unknownModel")));
   return bubble;
 }
 
@@ -671,7 +672,7 @@ export function closeActiveSessionsModal() {
   // 票 #611：关闭后复位展示模式与标题（下次打开默认会话树）。
   activeSessionsMode = "sessions";
   const title = document.getElementById("active-sessions-title");
-  if (title) title.textContent = "活跃会话";
+  if (title) title.textContent = t("actives.activeConversations");
   stopActiveSessionsTicker();
 }
 

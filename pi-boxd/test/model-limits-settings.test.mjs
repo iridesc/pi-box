@@ -20,6 +20,12 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import vm from "node:vm";
 import { loadFrontendSource } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const root = await mkdtemp(join(tmpdir(), "pibox-model-limits-settings-"));
 process.env.PI_BOX_WORKSPACE = join(root, "workspace");
@@ -197,7 +203,7 @@ function sliceFunction(name) {
 
 /** collectModelLimits：留空 = 不限；正整数通过；其它拒绝（AC-1）。 */
 function runCollect(cfgModelLimits, modelIds) {
-  const sandbox = { cfgModelLimits };
+  const sandbox = { t, cfgModelLimits };
   vm.createContext(sandbox);
   vm.runInContext(sliceFunction("collectModelLimits"), sandbox);
   // vm 跨 realm 对象的原型不同：JSON 往返后再比较。
@@ -216,7 +222,7 @@ test("前端 AC-1：collectModelLimits 留空=不限、正整数通过、非法�
 
 /** modelLimitStatsText：未配上限 → 「不限」（AC-4）；已配 → 占用/上限/排队。 */
 function runStatsText(cfgSettings, sourceId, modelId) {
-  const sandbox = { cfgSettings };
+  const sandbox = { t, cfgSettings };
   vm.createContext(sandbox);
   vm.runInContext(sliceFunction("modelLimitStatsText"), sandbox);
   return sandbox.modelLimitStatsText(sourceId, modelId);
@@ -239,7 +245,7 @@ test("前端 AC-2 / AC-4：未配上限显示「不限」；已配显示占用/�
 
 /** 在同一个 vm 沙箱里跑多个 app.js 顶层函数（共享状态），返回调用结果。 */
 function runAppFunctions(names, callName, args) {
-  const sandbox = {};
+  const sandbox = { t,};
   vm.createContext(sandbox);
   for (const name of names) vm.runInContext(sliceFunction(name), sandbox);
   sandbox.cfgSettings = runAppFunctions._settings;
@@ -268,7 +274,7 @@ test("F-1：已存上限从 GET 响应回填；未动表单再保存不丢配置
 
   // 4) 用户没动上限输入、只改了别的字段 → 收集到的仍是已存值 → 再保存不丢。
   runAppFunctions._settings = settings;
-  const sandbox = {};
+  const sandbox = { t,};
   vm.createContext(sandbox);
   for (const name of ["sourceModelIds", "initModelLimits", "collectModelLimits"]) {
     vm.runInContext(sliceFunction(name), sandbox);

@@ -205,7 +205,8 @@ function buildRuntime() {
     };
   })()
   `;
-  const context = { document: dom.document, console, t };
+  const context = {
+  t, document: dom.document, console, t };
   const api = vm.runInNewContext(template, context);
   return { api, view: dom.view };
 }

@@ -1,5 +1,6 @@
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { el } from "./snapshot.js";
+import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -18,10 +19,10 @@ function createModalSkeleton(title, onCancel) {
   head.appendChild(el("h2", "", title));
   const closeBtn = el("button", "close-btn", "×");
   closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", "关闭");
+  closeBtn.setAttribute("aria-label", t("common.close"));
   head.appendChild(closeBtn);
   modal.appendChild(head);
-  modal.appendChild(el("div", "modal-body drawer-loading", "加载中…"));
+  modal.appendChild(el("div", "modal-body drawer-loading", t("common.loading")));
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
   // close 只移除；cancel 额外通知调用方（用户主动取消等待）。

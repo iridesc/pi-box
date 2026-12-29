@@ -8,6 +8,12 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadFrontendSource } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const WEB_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), "web");
 const appJs = await loadFrontendSource();
@@ -18,9 +24,9 @@ const indexHtml = await readFile(join(WEB_DIR, "index.html"), "utf8");
 
 test("AC-1：项目/会话两栏 panel-head 各挂一个 ‹ 折叠按钮，title 为「收起项目栏」「收起会话栏」", () => {
   assert.match(appJs, /el\("button",\s*"panel-collapse-btn",\s*"‹"\)/, "折叠按钮须由 JS 动态创建、文字为 ‹");
-  assert.match(appJs, /title = `收起\$\{name}`/, "按钮 title 须拼接「收起<栏名>」");
-  assert.match(appJs, /COLLAPSE_PANELS = \[\s*\{ id: "tree", name: "项目栏" \},\s*\{ id: "sessions", name: "会话栏" \},?\s*\]/,
-    "两栏 id 与中文名须齐全");
+  assert.match(appJs, /title = t\("layout\.collapseName", \{ name: t\(nameKey\) \}\)/, "按钮 title 须为「收起<栏名>」（票 #733 走 i18n key）");
+  assert.match(appJs, /COLLAPSE_PANELS = \[\s*\{ id: "tree", nameKey: "layout\.projectsColumn" \},\s*\{ id: "sessions", nameKey: "layout\.conversationsColumn" \},?\s*\]/,
+    "两栏 id 与栏名 key 须齐全（票 #733 走 i18n key）");
   const treeBlock = indexHtml.slice(indexHtml.indexOf('id="panel-tree"'), indexHtml.indexOf('id="panel-sessions"'));
   const sessionsBlock = indexHtml.slice(indexHtml.indexOf('id="panel-sessions"'), indexHtml.indexOf('id="panel-view"'));
   assert.match(treeBlock, /panel-head-actions/, "项目栏 panel-head 须有 actions 容器");

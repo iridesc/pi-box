@@ -26,6 +26,12 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { loadFrontendSource, sliceFunction as sliceFunctionFrom, WEB_DIR } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const source = await loadFrontendSource();
 const styleCss = (await readFile(join(WEB_DIR, "style.css"), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
@@ -585,10 +591,10 @@ test("#626 AC-1/AC-2：回车分支——执行中默认引导、空闲仍普通
 });
 
 test("#626 AC-3：主按钮文案空闲/执行中切换为 发送/后续，title 说明；引导按钮不变（源码级核对）", () => {
-  assert.match(appJs, /sendBtn\.textContent = busy \? "后续" : "发送";/);
-  assert.match(appJs, /sendBtn\.title = busy \? "后续：这一轮执行完后处理" : "发送";/);
+  assert.match(appJs, /sendBtn\.textContent = busy \? t\("common\.later"\) : t\("app\.send"\);/);
+  assert.match(appJs, /sendBtn\.title = busy \? t\("app\.laterHandleItAfterThisTurn"\) : t\("app\.send"\);/);
   // 「引导」按钮文案与行为不变。
-  assert.match(appJs, /el\("button", "view-steer", "引导"\)/);
+  assert.match(appJs, /el\("button", "view-steer", t\("common\.steer"\)\)/);
   assert.match(appJs, /steerBtn\.onclick = \(\) => send\("steer"\);/);
 });
 

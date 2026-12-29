@@ -21,6 +21,12 @@ import vm from "node:vm";
 import { loadFrontendSource } from "./frontend-source.mjs";
 // 票 #473：编辑器入口新增防重入 claim/release，注入真实 guard 实现。
 import { claimModal, releaseModal } from "../web/js/modal-guard.js";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #733：界面文案已迁移到 i18n 字典；本文件断言口径仍是中文，
+// 统一切到 zh locale，并把 t 注入全局（new Function 切片代码在全局作用域求值）。
+setLocale("zh");
+globalThis.t = t;
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
@@ -256,6 +262,7 @@ function buildEditorRuntime() {
     return {};
   };
   const context = {
+  t,
     document: dom.document,
     window: {},
     console,
@@ -341,6 +348,7 @@ function buildDrawerRuntime({ fetchImpl }) {
   const dom = makeFakeDom();
   const calls = { fetch: [] };
   const context = {
+  t,
     document: dom.document,
     fetch: (...args) => {
       calls.fetch.push(args);
@@ -534,6 +542,7 @@ test("AC-2/AC-4：fetchMcpConfig 只发一次请求并在流程内复用同一�
   const dom = makeFakeDom();
   const calls = { fetch: [] };
   const context = {
+  t,
     document: dom.document,
     fetch: (...args) => {
       calls.fetch.push(args);

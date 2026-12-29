@@ -25,6 +25,7 @@ import { actorIcon, iconOf, openIconPicker, saveEntityIcon } from "./js/tree.js"
 import { unreadConversations } from "./js/unread.js";
 import { toggleSwitch, setToggleSwitchChecked } from "./js/toggle-switch.js";
 import { renderView } from "./js/views.js";
+import { t } from "./js/i18n.js";
 import "./js/add-source-panel.js"; // provider 表单接线（副作用导入，#515：#482 拆分漏接线）
 import "./js/app-wiring.js"; // 模块级交互接线（副作用导入）
 export { refresh, render, renderStatus } from "./js/render-pipeline.js";
@@ -151,19 +152,19 @@ setMobilePanel(activeMobilePanel);
 export function assistantDisplayNameFor(project) {
   const root = typeof state !== "undefined" ? state : null;
   const name = root?.assistantByProject?.[project]?.name;
-  return typeof name === "string" && name.trim() ? name.trim() : "助理";
+  return typeof name === "string" && name.trim() ? name.trim() : t("common.assistant");
 }
 
 /** 会话显示名（重命名前的默认值）。票 #180：助理会话默认标题用助理当前名字。 */
 export function conversationDisplayTitle(conversation) {
   return conversation.title
-    || (conversation.actorType === "assistant" ? `${assistantDisplayNameFor(conversation.project)}会话` : conversation.actorName)
-    || `会话 #${conversation.id}`;
+    || (conversation.actorType === "assistant" ? t("app.nameConversations", { name: assistantDisplayNameFor(conversation.project) }) : conversation.actorName)
+    || t("app.conversationId", { id: conversation.id });
 }
 
 /** 票 #180 AC-5：定时任务角色下拉里的助理项标签——自定义名 + 「项目助理」身份提示。 */
 export function scheduleAssistantRoleLabel(project) {
-  return `${assistantDisplayNameFor(project)}（项目助理）`;
+  return t("app.nameAssistant", { name: assistantDisplayNameFor(project) });
 }
 
 /** 竖窄条标题跟随面板 h2（会话/文件/报告模式下标题会变）。
@@ -209,8 +210,8 @@ export function syncNewConversationButton() {
   const actor = actorFromSelection();
   createButton.disabled = !actor;
   createButton.title = !actor
-    ? "请先选择助理或 Agent"
-    : `为${actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : ` Agent ${actor.actorName}`}新建独立会话`;
+    ? t("app.selectAnAssistantOrAgentFirst")
+    : t("app.newStandaloneConversationForWho", { who: actor.actorType === "assistant" ? assistantDisplayNameFor(actor.project) : ` Agent ${actor.actorName}` });
 }
 
  // conversationId -> /api/context 的响应
@@ -228,7 +229,7 @@ export function renderSessions() {
     // 票 #264：未选中 actor → 身份条隐藏（不删节点）；列表仍显示空提示。
     const contextBar = document.getElementById("session-context");
     if (contextBar) contextBar.hidden = true;
-    body.replaceChildren(el("div", "session-empty", "请在第一栏选择一个助理或 Agent，这里会显示它的全部会话。"));
+    body.replaceChildren(el("div", "session-empty", t("app.pickAnAssistantOrAgentIn")));
     sessionItemNodes.clear();
     sessionBucketNodes.clear();
     return;
@@ -255,7 +256,7 @@ export function renderSessions() {
   }
   if (conversations.length === 0) {
     // 票 #264 评审 F-1：切到零会话 actor 时旧会话行/抽屉不能残留——整体清空。
-    body.replaceChildren(el("div", "session-empty", actor.actorType === "agent" ? "这个 Agent 还没有会话；助理首次派发任务后会自动创建。" : "暂无会话。"));
+    body.replaceChildren(el("div", "session-empty", actor.actorType === "agent" ? t("app.thisAgentHasNoConversationsYet") : t("app.noConversationsYet")));
     sessionItemNodes.clear();
     sessionBucketNodes.clear();
     return;
@@ -291,7 +292,7 @@ export function renderSessions() {
       sessionBucketNodes.set(drawer.key, folded);
     }
     const summary = folded.querySelector(".session-history-summary");
-    const summaryText = `${drawer.label} · ${items.length} 个会话`;
+    const summaryText = t("app.labelCountConversations", { label: drawer.label, count: items.length });
     if (summary.textContent !== summaryText) summary.textContent = summaryText;
     folded.__items = items;
     const selectedIn = items.some((conversation) => selected?.type === "conversation" && String(selected.id) === String(conversation.id));
@@ -355,14 +356,14 @@ export function getComposer(convKey, conv) {
     input.autocomplete = "off";
     const attachBtn = el("button", "view-attach", "📎");
     attachBtn.type = "button";
-    attachBtn.title = "添加图片或文件（也可以直接粘贴、拖进来）";
+    attachBtn.title = t("app.addAnImageOrFileYou");
     const filePicker = document.createElement("input");
     filePicker.type = "file";
     filePicker.multiple = true;
     filePicker.hidden = true;
-    const sendBtn = el("button", "", "发送");
+    const sendBtn = el("button", "", t("app.send"));
     sendBtn.type = "submit";
-    const steerBtn = el("button", "view-steer", "引导");
+    const steerBtn = el("button", "view-steer", t("common.steer"));
     steerBtn.type = "button";
     steerBtn.hidden = true;
     row.append(attachBtn, input, sendBtn, steerBtn);
@@ -382,9 +383,9 @@ export function getComposer(convKey, conv) {
       steerBtn.hidden = !(busy && hasContent);
       sendBtn.disabled = !hasContent || !state.hasKey;
       // 票 #626 AC-3：执行中主按钮变「后续」（仍发 followUp），空闲时为「发送」。
-      sendBtn.textContent = busy ? "后续" : "发送";
-      sendBtn.title = busy ? "后续：这一轮执行完后处理" : "发送";
-      steerBtn.title = "引导：立即插话，让 Agent 据此调整当前回复";
+      sendBtn.textContent = busy ? t("common.later") : t("app.send");
+      sendBtn.title = busy ? t("app.laterHandleItAfterThisTurn") : t("app.send");
+      steerBtn.title = t("app.steerInterjectNowSoTheAgent");
       steerBtn.disabled = !hasContent;
     };
 
@@ -405,7 +406,7 @@ export function getComposer(convKey, conv) {
         chip.appendChild(el("span", "attach-size", item.uploading ? `${item.progress ?? 0}%` : formatBytes(item.size)));
         const del = el("button", "attach-del", "×");
         del.type = "button";
-        del.title = "移除";
+        del.title = t("common.remove");
         del.onclick = () => {
           if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
           pending = pending.filter((other) => other !== item);
@@ -445,7 +446,7 @@ export function getComposer(convKey, conv) {
           pending = pending.filter((other) => other !== item);
           renderAttachBar();
           updateButtons();
-          reject(new Error(data.error || `上传失败（${xhr.status}）`));
+          reject(new Error(data.error || t("app.uploadFailedHttpStatus", { status: xhr.status })));
           return;
         }
         Object.assign(item, { uploading: false, path: data.path, size: data.size, isImage: data.isImage, mimeType: data.mimeType });
@@ -459,7 +460,7 @@ export function getComposer(convKey, conv) {
         pending = pending.filter((other) => other !== item);
         renderAttachBar();
         updateButtons();
-        reject(new Error("上传失败：网络错误"));
+        reject(new Error(t("app.uploadFailedNetworkError")));
       };
       xhr.send(file);
     });
@@ -469,10 +470,10 @@ export function getComposer(convKey, conv) {
       if (list.length === 0) return;
       const room = ATTACH_MAX_COUNT - pending.length;
       if (room <= 0) {
-        alert(`一次最多 ${ATTACH_MAX_COUNT} 个附件`);
+        alert(t("app.atMostMaxAttachmentsAtA", { max: ATTACH_MAX_COUNT }));
         return;
       }
-      if (list.length > room) alert(`一次最多 ${ATTACH_MAX_COUNT} 个附件，多余的已忽略`);
+      if (list.length > room) alert(t("app.atMostMaxAttachmentsAtA2", { max: ATTACH_MAX_COUNT }));
       for (const file of list.slice(0, room)) {
         try {
           await uploadAttachment(file);
@@ -552,7 +553,7 @@ export function getComposer(convKey, conv) {
       if (!content && attachments.length === 0) return;
       // 上传还没完就别发，否则附件会丢
       if (pending.some((item) => item.uploading)) {
-        alert("附件还在上传，稍等一下");
+        alert(t("app.attachmentsAreStillUploadingHoldOn"));
         return;
       }
       const sentCount = attachments.length;
@@ -579,7 +580,7 @@ export function getComposer(convKey, conv) {
         });
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
-          throw new Error(data.error || "发送失败");
+          throw new Error(data.error || t("app.sendFailed"));
         }
         // 票 #314/#626：队列条目（steer / 执行中的 followUp）进服务端双队列，
         // 立即强刷悬浮队列（内容以服务端只读接口为准）。
@@ -610,8 +611,8 @@ export function getComposer(convKey, conv) {
   }
   composer.conv = conv;
   composer.input.placeholder = conv.actorType === "agent"
-    ? `和 Agent ${conv.agentPath || conv.actorName || ""} 对话…`
-    : "和项目助理对话…";
+    ? t("app.chatWithAgentName", { name: conv.agentPath || conv.actorName || "" })
+    : t("app.chatWithTheProjectAssistant");
   composer.input.disabled = !state.hasKey;
   composer.btn.disabled = !state.hasKey;
   composer.steerBtn.disabled = !state.hasKey;
@@ -685,7 +686,7 @@ if (REPORT_ROUTE) {
  */
 export function buildProjectSettings(container, oldName, { onRenamed } = {}) {
   if (!state.projects.includes(oldName)) {
-    container.appendChild(el("div", "muted", "（项目已不存在）"));
+    container.appendChild(el("div", "muted", t("common.projectNoLongerExists")));
     return;
   }
   const form = el("div", "view-form project-settings-form");
@@ -700,10 +701,10 @@ export function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
   const nameInput = document.createElement("input");
   nameInput.type = "text";
   nameInput.value = oldName;
-  nameInput.placeholder = "项目名（字母/数字/-/_）";
+  nameInput.placeholder = t("app.projectNameLettersDigits");
   // #568：重命名副作用是静态长解释（> 20 字）——收进标签旁的帮助提示，不再平铺。
-  const nameRow = formRow("项目名称", nameInput);
-  nameRow.firstChild.appendChild(helpTip("保存后会同时重命名工作区目录，并更新该项目所有会话的工作目录。"));
+  const nameRow = formRow(t("app.projectName"), nameInput);
+  nameRow.firstChild.appendChild(helpTip(t("app.savingAlsoRenamesTheWorkspaceDirectory")));
   parent.appendChild(nameRow);
 
   // 票 #737 AC-2：改项目图标入口从左栏项目行搬进本表单（与 Agent 编辑器同款交互）。
@@ -712,11 +713,11 @@ export function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
     const iconPreview = el("span", "entity-icon", iconOf("project", oldName));
     const iconRowControl = el("div", "agent-icon-row", "");
     iconRowControl.appendChild(iconPreview);
-    const changeIcon = el("button", "btn-secondary", "修改图标…");
+    const changeIcon = el("button", "btn-secondary", t("common.changeIcon"));
     changeIcon.type = "button";
     changeIcon.onclick = () => {
       openIconPicker({
-        title: `项目图标 · ${oldName}`,
+        title: t("app.projectIconName", { name: oldName }),
         current: state?.projectIcons?.[oldName] ?? null,
         onPick: async (icon) => {
           await saveEntityIcon({ kind: "project", project: oldName, icon });
@@ -725,21 +726,21 @@ export function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
       });
     };
     iconRowControl.appendChild(changeIcon);
-    parent.appendChild(formRow("图标", iconRowControl));
+    parent.appendChild(formRow(t("common.icon"), iconRowControl));
   }
 
   const status = el("div", "form-status", "");
-  const save = el("button", "btn-primary", "保存项目名称");
+  const save = el("button", "btn-primary", t("app.saveProjectName"));
   save.onclick = async () => {
     const newName = nameInput.value.trim();
     if (!newName) {
       status.className = "form-status err";
-      status.textContent = "❌ 项目名称不能为空";
+      status.textContent = t("app.projectNameCannotBeEmpty");
       return;
     }
     save.disabled = true;
     status.className = "form-status";
-    status.textContent = "正在重命名…";
+    status.textContent = t("app.renaming");
     const response = await fetch("/api/projects/rename", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -749,7 +750,7 @@ export function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
     save.disabled = false;
     if (!response.ok) {
       status.className = "form-status err";
-      status.textContent = `❌ ${data.error || "重命名失败"}`;
+      status.textContent = `❌ ${data.error || t("common.renameFailed")}`;
       return;
     }
     // agents-* 标记已废弃（Agent 始终展开），仅迁移项目本身。
@@ -763,7 +764,7 @@ export function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
   };
   const bar = el("div", "form-actions");
   bar.appendChild(save);
-  const remove = el("button", "btn-danger", "删除项目");
+  const remove = el("button", "btn-danger", t("app.deleteProject"));
   remove.type = "button";
   remove.onclick = () => openProjectDeleteDialog(oldName);
   bar.appendChild(remove);
@@ -778,10 +779,10 @@ export function buildReportsToggle(parent, oldName) {
   // 端点与 payload 不变，失败回滚开关状态。
   const reportsToggle = toggleSwitch({
     checked: state?.projectReportsEnabled?.[oldName] === true,
-    label: "启用报告功能",
+    label: t("app.enableReports"),
     onChange: async (checked) => {
       reportsToggle.disabled = true;
-      reportsHint.textContent = "正在保存…";
+      reportsHint.textContent = t("common.saving");
       try {
         const response = await fetch("/api/projects/reports-enabled", {
           method: "POST",
@@ -789,8 +790,8 @@ export function buildReportsToggle(parent, oldName) {
           body: JSON.stringify({ project: oldName, reportsEnabled: checked }),
         });
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "保存失败");
-        reportsHint.textContent = "已保存，左栏报告入口随之更新。";
+        if (!response.ok) throw new Error(data.error || t("common.saveFailed"));
+        reportsHint.textContent = t("app.savedTheReportsEntryInThe");
         await refresh();
       } catch (error) {
         setToggleSwitchChecked(reportsToggle, state?.projectReportsEnabled?.[oldName] === true);
@@ -803,8 +804,8 @@ export function buildReportsToggle(parent, oldName) {
   // #568：静态长解释（> 20 字）收进开关标签旁的帮助提示；
   // reportsHint 只承载状态型文案（正在保存… / 已保存… / ❌ 错误），初始为空。
   const reportsHint = el("span", "muted", "");
-  const reportsRow = formRow("启用报告功能", reportsToggle);
-  reportsRow.firstChild.appendChild(helpTip("关闭时隐藏左栏「📊 报告」入口并停用报告接口；已有报告数据保留。"));
+  const reportsRow = formRow(t("app.enableReports"), reportsToggle);
+  reportsRow.firstChild.appendChild(helpTip(t("app.whenOffHidesTheReportsEntry")));
   parent.appendChild(reportsRow);
   parent.appendChild(reportsHint);
 }
@@ -817,19 +818,19 @@ export function openProjectDeleteDialog(project) {
   const modal = el("div", "drawer-submodal project-delete-modal");
   modal.setAttribute("role", "dialog");
   modal.setAttribute("aria-modal", "true");
-  modal.appendChild(el("h3", "", `删除项目 · ${project}`));
-  modal.appendChild(el("div", "delete-warning", "删除将物理销毁项目目录与其下全部会话历史，不可恢复、无回收站。库内会话数据由后台维护窗口清理。"));
+  modal.appendChild(el("h3", "", t("app.deleteProjectName", { name: project })));
+  modal.appendChild(el("div", "delete-warning", t("app.deletingPhysicallyDestroysTheProjectDirector")));
   // 影响面预检（AC-6）：确认框展示将销毁的会话数 / 历史条目数 / 目录体积。
-  const impact = el("div", "muted delete-impact", "正在统计影响面…");
+  const impact = el("div", "muted delete-impact", t("app.countingWhatWillBeAffected"));
   modal.appendChild(impact);
   fetch(`/api/projects/delete-impact?project=${encodeURIComponent(project)}`)
     .then(async (response) => {
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "预检失败");
-      impact.textContent = `将销毁：${data.conversations} 个会话、${data.entries} 条历史记录，目录占用 ${formatBytes(data.dirBytes ?? 0)}。`;
+      if (!response.ok) throw new Error(data.error || t("app.preCheckFailed"));
+      impact.textContent = t("app.willDestroyConversationsConversationsEntries", { conversations: data.conversations, entries: data.entries, size: formatBytes(data.dirBytes ?? 0) });
     })
-    .catch((error) => { impact.textContent = `影响面统计失败：${error.message}`; });
-  modal.appendChild(el("div", "muted", `请输入项目名称“${project}”确认删除：`));
+    .catch((error) => { impact.textContent = t("app.impactCountFailedMessage", { message: error.message }); });
+  modal.appendChild(el("div", "muted", t("app.typeTheProjectNameNameTo", { name: project })));
   const input = document.createElement("input");
   input.className = "confirm-name-input";
   input.placeholder = project;
@@ -839,14 +840,14 @@ export function openProjectDeleteDialog(project) {
   const actions = el("div", "form-actions");
   // 所有关闭路径（取消 / 遮罩 / 删除成功）统一走 dismiss，确保释放防重入口。
   const dismiss = () => { releaseModal(key); overlay.remove(); };
-  const cancel = el("button", "btn-secondary", "取消");
+  const cancel = el("button", "btn-secondary", t("common.cancel"));
   cancel.onclick = dismiss;
-  const confirmDelete = el("button", "btn-danger", "确认删除项目");
+  const confirmDelete = el("button", "btn-danger", t("app.confirmProjectDeletion"));
   confirmDelete.disabled = true;
   input.oninput = () => { confirmDelete.disabled = input.value !== project; };
   confirmDelete.onclick = async () => {
     confirmDelete.disabled = true;
-    status.textContent = "正在删除…";
+    status.textContent = t("app.deleting");
     const response = await fetch("/api/projects/delete", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: project, confirmation: input.value }),
@@ -854,7 +855,7 @@ export function openProjectDeleteDialog(project) {
     const result = await response.json();
     if (!response.ok) {
       status.className = "form-status err";
-      status.textContent = `❌ ${result.error || "删除失败"}`;
+      status.textContent = `❌ ${result.error || t("common.deleteFailed")}`;
       confirmDelete.disabled = false;
       return;
     }

@@ -3,6 +3,7 @@ import { fileBrowser, isFileDrag, refreshFilePanel, pendingUploadDir, setPending
 import { openNewProjectModal } from "./new-project-modal.js";
 import { refresh, render } from "./render-pipeline.js";
 import { trackPendingConversation } from "./session-list.js";
+import { t } from "./i18n.js";
 
 // 票 #482：主界面的模块级交互接线（新建项目 / 移动端面板 / 文件上传入口）。
 // 从 app.js 拆出；均为独立 DOM 事件接线，求值顺序不影响行为。
@@ -54,8 +55,8 @@ document.getElementById("new-conversation").onclick = async () => {
   const button = document.getElementById("new-conversation");
   const oldText = button.textContent;
   button.disabled = true;
-  button.textContent = "创建中…";
-  button.title = "正在创建会话…"; // 票 #567 返工 F-1/AC-4：禁用态带原因 title
+  button.textContent = t("common.creating");
+  button.title = t("wiring.creatingConversation"); // 票 #567 返工 F-1/AC-4：禁用态带原因 title
   try {
     const response = await fetch("/api/role-conversations", {
       method: "POST",
@@ -63,7 +64,7 @@ document.getElementById("new-conversation").onclick = async () => {
       body: JSON.stringify(actor),
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "创建会话失败");
+    if (!response.ok) throw new Error(result.error || t("wiring.failedToCreateConversation"));
     setSelected({ type: "conversation", project: actor.project, id: String(result.conversationId) });
     setMobilePanel("view");
     // 票 #384 AC-1/AC-2：乐观并入新会话 + 失效历史缓存后立即本地渲染——
