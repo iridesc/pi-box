@@ -120,7 +120,7 @@ test("F-1（回归）：send 不带 session 行为不变；spawn 的 session 语
   const { api, captured } = fakeApi({ state });
   const sent = await tool.execute({ action: "send", name: "web", message: "跟进" }, api, {});
   assert.match(sent.output[0].text, /已发送给 web（会话 #501）/, "不带 session 的 send 照旧发当前会话");
-  const spawned = await tool.execute({ action: "spawn", name: "web", message: "新起一场", session: "new" }, api, {});
+  const spawned = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "新起一场", session: "new" }, api, {});
   assert.match(spawned.output[0].text, /已启动 web（新会话 #900）/, "spawn 的 session=new 语义不变");
 });
 

@@ -53,7 +53,7 @@ test("派发跨层路径被拒绝，并说明只能派发给直属 Agent", async
 
   const tool = makeSubagentTool(() => ({}));
   const result = await tool.execute(
-    { action: "spawn", name: "research/web", message: "抓取网页" },
+    { action: "spawn", title: "干活", name: "research/web", message: "抓取网页" },
     fakeApi(cwd),
     {},
   );
@@ -67,7 +67,7 @@ test("派发含 .. 的路径被拒绝（路径逃逸）", async () => {
 
   const tool = makeSubagentTool(() => ({}));
   const result = await tool.execute(
-    { action: "spawn", name: "../outside", message: "读点不该读的" },
+    { action: "spawn", title: "干活", name: "../outside", message: "读点不该读的" },
     fakeApi(cwd),
     {},
   );
@@ -81,7 +81,7 @@ test("派发绝对路径被拒绝", async () => {
 
   const tool = makeSubagentTool(() => ({}));
   const result = await tool.execute(
-    { action: "spawn", name: "/etc/passwd", message: "读点不该读的" },
+    { action: "spawn", title: "干活", name: "/etc/passwd", message: "读点不该读的" },
     fakeApi(cwd),
     {},
   );
@@ -97,7 +97,7 @@ test("派发直属 Agent 仍然可用（未被路径规则误伤）", async () =
   const state = { agents: { research: { conversationId: 58, reported: [] } }, reporters: {} };
   const tool = makeSubagentTool(() => ({}));
   const result = await tool.execute(
-    { action: "spawn", name: "research", message: "做研究", session: "reuse" },
+    { action: "spawn", title: "干活", name: "research", message: "做研究", session: "reuse" },
     fakeApi(cwd, state),
     {},
   );

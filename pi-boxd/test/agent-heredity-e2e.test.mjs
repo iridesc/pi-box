@@ -95,7 +95,7 @@ faux.appendResponses(
       if (/\[Agent worker 回复（会话 #\d+）\] Worker完成标记/.test(all)) return fauxAssistantMessage("Lead汇总标记");
       if (spawned) return fauxAssistantMessage("已派发给 worker，等待结果。");
       return fauxAssistantMessage(
-        [fauxToolCall("subagent", { action: "spawn", name: "worker", message: "请干第二层的活", session: "reuse" })],
+        [fauxToolCall("subagent", { action: "spawn", title: "干活", name: "worker", message: "请干第二层的活", session: "reuse" })],
         { stopReason: "toolUse" },
       );
     }
@@ -110,13 +110,13 @@ faux.appendResponses(
     if (spawned) return fauxAssistantMessage("已派发，等待结果。");
     if (!leadAnyReport) {
       return fauxAssistantMessage(
-        [fauxToolCall("subagent", { action: "spawn", name: "lead", message: "请安排工作", session: "reuse" })],
+        [fauxToolCall("subagent", { action: "spawn", title: "干活", name: "lead", message: "请安排工作", session: "reuse" })],
         { stopReason: "toolUse" },
       );
     }
     if (!siblingAnyReport) {
       return fauxAssistantMessage(
-        [fauxToolCall("subagent", { action: "spawn", name: "sibling", message: "再做一件事", session: "reuse" })],
+        [fauxToolCall("subagent", { action: "spawn", title: "干活", name: "sibling", message: "再做一件事", session: "reuse" })],
         { stopReason: "toolUse" },
       );
     }

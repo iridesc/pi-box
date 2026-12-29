@@ -100,14 +100,14 @@ faux.appendResponses(
       // 下游回流已在上下文里 → 给最终结论。
       if (all.includes("[Agent 广场扫描员 回复")) return fauxAssistantMessage("选品结论：扫描结果-552 汇总");
       if (!all.includes('"action":"spawn"')) {
-        return fauxAssistantMessage([fauxToolCall("subagent", { action: "spawn", name: "广场扫描员", message: "扫描", session: "reuse" })], { stopReason: "toolUse" });
+        return fauxAssistantMessage([fauxToolCall("subagent", { action: "spawn", title: "广场扫描员", name: "广场扫描员", message: "扫描", session: "reuse" })], { stopReason: "toolUse" });
       }
       // 根因场景：本轮只答「已派发」回执 → 应被上层压住，不回流助理。
       return fauxAssistantMessage("已派给广场扫描员，等回流。");
     }
     if (sys.includes("助理链路PROMPT")) {
       if (!all.includes('"action":"spawn"')) {
-        return fauxAssistantMessage([fauxToolCall("subagent", { action: "spawn", name: "选品官", message: "选品", session: "reuse" })], { stopReason: "toolUse" });
+        return fauxAssistantMessage([fauxToolCall("subagent", { action: "spawn", title: "选品官", name: "选品官", message: "选品", session: "reuse" })], { stopReason: "toolUse" });
       }
       return fauxAssistantMessage("已派给选品官，等回流。");
     }

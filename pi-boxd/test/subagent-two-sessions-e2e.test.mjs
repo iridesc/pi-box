@@ -64,13 +64,13 @@ faux.appendResponses(
     }
     if (spawnCount === 0) {
       return fauxAssistantMessage(
-        [fauxToolCall("subagent", { action: "spawn", name: "worker", message: "任务A", session: "reuse" })],
+        [fauxToolCall("subagent", { action: "spawn", title: "干活", name: "worker", message: "任务A", session: "reuse" })],
         { stopReason: "toolUse" },
       );
     }
     if (spawnCount === 1) {
       return fauxAssistantMessage(
-        [fauxToolCall("subagent", { action: "spawn", name: "worker", message: "任务B", session: "new" })],
+        [fauxToolCall("subagent", { action: "spawn", title: "干活", name: "worker", message: "任务B", session: "new" })],
         { stopReason: "toolUse" },
       );
     }
