@@ -65,14 +65,14 @@ const validInput = (overrides = {}) => ({
 test("非法名（含空格）被拒绝", async () => {
   await assert.rejects(
     () => validateAgentCandidate(validInput({ name: "bad name" })),
-    /Agent 名只能含中文或其他语言的字母、数字、-、_/,
+    /Agent name may only contain letters \(any language\), digits/,
   );
 });
 
 test("空名字被拒绝", async () => {
   await assert.rejects(
     () => validateAgentCandidate(validInput({ name: "" })),
-    /Agent 名只能含/,
+    /Agent name may only contain/,
   );
 });
 
@@ -81,14 +81,14 @@ test("空名字被拒绝", async () => {
 test("路径逃逸（..）被拒绝", async () => {
   await assert.rejects(
     () => validateAgentCandidate(validInput({ name: "x", path: "../evil" })),
-    /路径逃逸/,
+    /escape the root/,
   );
 });
 
 test("绝对路径被拒绝", async () => {
   await assert.rejects(
     () => validateAgentCandidate(validInput({ name: "x", path: "/etc/passwd" })),
-    /相对路径/,
+    /must be relative/,
   );
 });
 
@@ -97,7 +97,7 @@ test("绝对路径被拒绝", async () => {
 test("项目级 agent 缺 project 参数被拒绝", async () => {
   await assert.rejects(
     () => validateAgentCandidate(validInput({ project: undefined })),
-    /项目级 agent 需要 project 参数/,
+    /requires the project parameter/,
   );
 });
 
@@ -106,7 +106,7 @@ test("项目级 agent 缺 project 参数被拒绝", async () => {
 test("嵌套到不存在的上级被拒绝", async () => {
   await assert.rejects(
     () => validateAgentCandidate(validInput({ name: "web", path: "ghost/web" })),
-    /上级 Agent “ghost”不存在/,
+    /Parent agent "ghost" does not exist/,
   );
 });
 
@@ -115,7 +115,7 @@ test("上级自身孤儿（parentMissing）同样被拒绝", async () => {
   await createAgentDef("demo", "orphan/child", { instructions: "x", tools: [] });
   await assert.rejects(
     () => validateAgentCandidate(validInput({ name: "grand", path: "orphan/child/grand" })),
-    /上级 Agent “orphan\/child”不存在/,
+    /Parent agent "orphan\/child" does not exist/,
   );
 });
 
@@ -125,7 +125,7 @@ test("嵌套到全局（库外）Agent 上被拒绝：上级只存在于别的�
   await createAgentDef("other", "global-lead", { instructions: "x", tools: [] });
   await assert.rejects(
     () => validateAgentCandidate(validInput({ name: "web", path: "global-lead/web" })),
-    /上级 Agent “global-lead”不存在/,
+    /Parent agent "global-lead" does not exist/,
   );
 });
 
@@ -134,7 +134,7 @@ test("嵌套到全局（库外）Agent 上被拒绝：上级只存在于别的�
 test("提示词为空被拒绝", async () => {
   await assert.rejects(
     () => validateAgentCandidate(validInput({ instructions: "   " })),
-    /提示词不能为空/,
+    /Prompt must not be empty/,
   );
 });
 
@@ -152,14 +152,14 @@ test("模型简写（无 provider/）被拒绝", async () => {
 test("未知工具名被拒绝", async () => {
   await assert.rejects(
     () => validateAgentCandidate(validInput({ tools: ["no_such_tool"] })),
-    /未知工具：no_such_tool/,
+    /Unknown tool: no_such_tool/,
   );
 });
 
 test("启用 Skill 但没有 read/bash 工具被拒绝", async () => {
   await assert.rejects(
     () => validateAgentCandidate(validInput({ tools: ["write"], skills: ["some-skill"] })),
-    /没有 read\/bash 工具/,
+    /read\/bash tool is missing/,
   );
 });
 
@@ -169,7 +169,7 @@ test("未知 MCP 被拒绝（MCP 不存在或已停用）", async () => {
   // mcp.json 未创建 → 配置里没有任何 server。
   await assert.rejects(
     () => validateAgentCandidate(validInput({ mcps: ["demo-mcp"] })),
-    /MCP 不存在或已停用：demo-mcp/,
+    /MCP not found or disabled: demo-mcp/,
   );
 });
 
@@ -180,7 +180,7 @@ test("已停用的 MCP 被拒绝", async () => {
   );
   await assert.rejects(
     () => validateAgentCandidate(validInput({ mcps: ["off-mcp"] })),
-    /MCP 不存在或已停用：off-mcp/,
+    /MCP not found or disabled: off-mcp/,
   );
   // 恢复空配置，避免影响其它用例。
   await writeFile(process.env.PI_BOX_MCP_CONFIG, JSON.stringify({ mcpServers: {} }));
@@ -191,7 +191,7 @@ test("已停用的 MCP 被拒绝", async () => {
 test("未知 Skill 被拒绝", async () => {
   await assert.rejects(
     () => validateAgentCandidate(validInput({ skills: ["no-such-skill"] })),
-    /未知 Skill：no-such-skill/,
+    /Unknown skill: no-such-skill/,
   );
 });
 
@@ -203,7 +203,7 @@ test("未知报告组被拒绝", async () => {
       tools: ["read", "report_publish"],
       reports: ["no-such-group"],
     })),
-    /报告组不存在：no-such-group/,
+    /Report group not found: no-such-group/,
   );
 });
 
@@ -212,7 +212,7 @@ test("未知报告组被拒绝", async () => {
 test("非法 sessionMode 被拒绝", async () => {
   await assert.rejects(
     () => validateAgentCandidate(validInput({ sessionMode: "sometimes" })),
-    /sessionMode 取值非法/,
+    /Invalid sessionMode/,
   );
 });
 

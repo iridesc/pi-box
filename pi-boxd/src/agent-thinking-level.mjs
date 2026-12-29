@@ -19,7 +19,7 @@ export function normalizeThinkingLevel(value) {
   const raw = String(value).trim();
   if (!raw) return null;
   if (!THINKING_LEVELS.includes(raw)) {
-    throw new Error(`thinkingLevel 取值非法：“${raw}”。合法取值：${THINKING_LEVELS.join("、")}（或留空表示未设置）`);
+    throw new Error(`Invalid thinkingLevel: "${raw}". Valid values: ${THINKING_LEVELS.join(", ")} (or omit for unset)`);
   }
   return raw;
 }

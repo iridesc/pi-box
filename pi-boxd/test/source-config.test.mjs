@@ -101,8 +101,8 @@ test("validateSourceEntry：内置 id 与自建 id 的要求不同；id 不可�
 
   // 自建 id：必须 baseUrl + 协议；模型允许为空（票 #440）。
   assert.throws(() => validateSourceEntry("mylocal", { models: [{ id: "m" }] }), /Base URL/);
-  assert.throws(() => validateSourceEntry("mylocal", { baseUrl: "http://x/v1", api: "grpc", models: [{ id: "m" }] }), /协议/);
-  assert.throws(() => validateSourceEntry("Bad Id", { baseUrl: "http://x/v1", models: [{ id: "m" }] }), /小写字母/);
+  assert.throws(() => validateSourceEntry("mylocal", { baseUrl: "http://x/v1", api: "grpc", models: [{ id: "m" }] }), /Unknown protocol/);
+  assert.throws(() => validateSourceEntry("Bad Id", { baseUrl: "http://x/v1", models: [{ id: "m" }] }), /lowercase letter/);
 
   // 票 #440：空模型列表合法，enabledModels 过滤后也是空。
   const empty = validateSourceEntry("mylocal", { baseUrl: "http://x/v1", api: "openai-completions", models: [], enabledModels: ["m"] });
@@ -117,7 +117,7 @@ test("validateSourceEntry：内置 id 与自建 id 的要求不同；id 不可�
   // id 不允许改（被会话与 agent 引用）。
   assert.throws(
     () => validateSourceEntry("other", { baseUrl: "http://x/v1", models: [{ id: "m" }] }, { existing: { id: "mylocal" } }),
-    /不允许修改/,
+    /cannot be changed/,
   );
 });
 

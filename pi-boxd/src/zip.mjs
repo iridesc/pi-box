@@ -34,15 +34,15 @@ const FLAG_ENCRYPTED = 0x0001;
 const RELATIVE_PATH_RE = /^[A-Za-z0-9._/-]+$/;
 
 function requireBytes(buffer, offset, length, what) {
-  if (offset + length > buffer.length) throw new Error(`zip 损坏：${what} 超出文件边界`);
+  if (offset + length > buffer.length) throw new Error(`Corrupted zip: ${what} exceeds the file bounds`);
 }
 
 function normalizeEntryPath(name) {
   const normalized = name.replace(/\\/g, "/");
-  if (!normalized || normalized.startsWith("/")) throw new Error(`zip 条目路径不安全：${name}`);
-  if (!RELATIVE_PATH_RE.test(normalized)) throw new Error(`zip 条目路径含非法字符：${name}`);
+  if (!normalized || normalized.startsWith("/")) throw new Error(`Unsafe zip entry path: ${name}`);
+  if (!RELATIVE_PATH_RE.test(normalized)) throw new Error(`zip entry path contains invalid characters: ${name}`);
   if (normalized.split("/").some((s) => s === "" || s === "." || s === "..")) {
-    throw new Error(`zip 条目路径不能包含 . / .. / 空段：${name}`);
+    throw new Error(`zip entry path must not contain . / .. / empty segments: ${name}`);
   }
   return normalized;
 }
@@ -54,7 +54,7 @@ function findEocd(buffer) {
     const commentLen = buffer.readUInt16LE(p + 20);
     if (p + 22 + commentLen <= buffer.length) return p;
   }
-  throw new Error("不是有效的 zip 文件：找不到 EOCD（PK\\x05\\x06）");
+  throw new Error("Not a valid zip file: EOCD not found (PK\\x05\\x06)");
 }
 
 /**
@@ -63,15 +63,15 @@ function findEocd(buffer) {
  */
 function parseCentralDirectory(buffer, cdOffset, entryCount) {
   if (entryCount > MAX_ENTRIES) {
-    throw new Error(`zip 条目过多：${entryCount} 个（最多 ${MAX_ENTRIES} 个）`);
+    throw new Error(`Too many zip entries: ${entryCount} (max ${MAX_ENTRIES})`);
   }
   const plans = [];
   let totalUncompressed = 0;
   let offset = cdOffset;
   for (let i = 0; i < entryCount; i++) {
-    requireBytes(buffer, offset, 46, `中央目录条目 ${i}`);
+    requireBytes(buffer, offset, 46, `central directory entry ${i}`);
     if (buffer.readUInt32LE(offset) !== SIG_CENTRAL) {
-      throw new Error(`zip 损坏：中央目录条目 ${i} 签名不是 PK\\x01\\x02`);
+      throw new Error(`Corrupted zip: central directory entry ${i} signature is not PK\\x01\\x02`);
     }
     const flags = buffer.readUInt16LE(offset + 8);
     const method = buffer.readUInt16LE(offset + 10);
@@ -81,12 +81,12 @@ function parseCentralDirectory(buffer, cdOffset, entryCount) {
     const extraLen = buffer.readUInt16LE(offset + 30);
     const commentLen = buffer.readUInt16LE(offset + 32);
     const localHeaderOffset = buffer.readUInt32LE(offset + 42);
-    requireBytes(buffer, offset + 46, nameLen + extraLen + commentLen, `中央目录条目 ${i} 变长字段`);
+    requireBytes(buffer, offset + 46, nameLen + extraLen + commentLen, `variable-length fields of central directory entry ${i}`);
     const rawName = buffer.toString("utf8", offset + 46, offset + 46 + nameLen);
 
-    if (flags & FLAG_ENCRYPTED) throw new Error(`不支持加密的 zip 条目：${rawName}`);
+    if (flags & FLAG_ENCRYPTED) throw new Error(`Encrypted zip entries are not supported: ${rawName}`);
     if (method !== METHOD_STORED && method !== METHOD_DEFLATE) {
-      throw new Error(`不支持的压缩方法 ${method}：${rawName}（只支持 0=stored / 8=deflate）`);
+      throw new Error(`Unsupported compression method ${method}: ${rawName} (only 0=stored / 8=deflate supported)`);
     }
 
     // 目录条目（名字以 `/` 结尾）不进入输出：目录由 #511 落盘时按文件路径隐式创建，
@@ -95,11 +95,11 @@ function parseCentralDirectory(buffer, cdOffset, entryCount) {
     const path = normalizeEntryPath(isDirectory ? rawName.slice(0, -1) : rawName);
 
     if (uncompressedSize > MAX_ENTRY_BYTES) {
-      throw new Error(`${path} 解压后超过 ${MAX_ENTRY_BYTES / 1024}KB 上限`);
+      throw new Error(`${path} exceeds ${MAX_ENTRY_BYTES / 1024}KB after decompression`);
     }
     totalUncompressed += uncompressedSize;
     if (totalUncompressed > MAX_TOTAL_BYTES) {
-      throw new Error(`zip 总解压量超过 ${MAX_TOTAL_BYTES / 1024}KB 上限`);
+      throw new Error(`Total zip decompressed size exceeds the ${MAX_TOTAL_BYTES / 1024}KB limit`);
     }
 
     if (!isDirectory) {
@@ -114,18 +114,18 @@ function extractEntry(buffer, plan) {
   const { localHeaderOffset, path } = plan;
   requireBytes(buffer, localHeaderOffset, 30, "local file header");
   if (buffer.readUInt32LE(localHeaderOffset) !== SIG_LOCAL) {
-    throw new Error(`zip 损坏：${path} 的 local file header 签名不是 PK\\x03\\x04`);
+    throw new Error(`Corrupted zip: local file header signature of ${path} is not PK\\x03\\x04`);
   }
   const nameLen = buffer.readUInt16LE(localHeaderOffset + 26);
   const extraLen = buffer.readUInt16LE(localHeaderOffset + 28);
   const dataStart = localHeaderOffset + 30 + nameLen + extraLen;
-  requireBytes(buffer, dataStart, plan.compressedSize, `${path} 的压缩数据`);
+  requireBytes(buffer, dataStart, plan.compressedSize, `compressed data of ${path}`);
   const raw = buffer.subarray(dataStart, dataStart + plan.compressedSize);
 
   if (plan.method === METHOD_STORED) {
     // stored 不压缩：两个尺寸必须一致，不一致说明中央目录或数据已损坏
     if (plan.compressedSize !== plan.uncompressedSize) {
-      throw new Error(`zip 损坏：${path} stored 条目压缩尺寸与解压尺寸不一致`);
+      throw new Error(`Corrupted zip: stored entry of ${path} has compressed size different from uncompressed size`);
     }
     return Buffer.from(raw);
   }
@@ -136,10 +136,10 @@ function extractEntry(buffer, plan) {
   try {
     data = inflateRawSync(raw, { maxOutputLength: plan.uncompressedSize });
   } catch (error) {
-    throw new Error(`zip 条目 ${path} 解压失败：${error.message}`);
+    throw new Error(`zip entry ${path} failed to decompress: ${error.message}`);
   }
   if (data.length !== plan.uncompressedSize) {
-    throw new Error(`zip 损坏：${path} 解压尺寸与中央目录声明不一致`);
+    throw new Error(`Corrupted zip: decompressed size of ${path} differs from the central directory`);
   }
   return data;
 }
@@ -149,13 +149,13 @@ function extractEntry(buffer, plan) {
  * 目录条目不进入结果；加密 / 不支持的压缩方法 / 路径不安全 / 超限 / 非 zip 输入一律抛错。
  */
 export function readZip(buffer) {
-  if (!Buffer.isBuffer(buffer)) throw new Error("readZip 只接受 Buffer 输入");
+  if (!Buffer.isBuffer(buffer)) throw new Error("readZip only accepts Buffer input");
   const eocd = findEocd(buffer); // AC-6：非 zip 字节在这里就报错，不会返回空数组
   const entryCount = buffer.readUInt16LE(eocd + 10);
   const cdSize = buffer.readUInt32LE(eocd + 12);
   const cdOffset = buffer.readUInt32LE(eocd + 16);
   if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
-    throw new Error("不支持 zip64");
+    throw new Error("zip64 is not supported");
   }
   const plans = parseCentralDirectory(buffer, cdOffset, entryCount);
   return plans.map((plan) => ({ path: plan.path, data: extractEntry(buffer, plan) }));

@@ -241,7 +241,7 @@ test("AC-4：在线备份（不停库、不裸拷贝）→ 备份产物可列出
   assert.equal(opened.conversations, currentCount, "在线备份拿到的是一致快照（会话数一致）");
 
   // 非法备份名（路径穿越）拒绝。
-  await assert.rejects(() => openBackup("../session.sqlite"), /非法备份文件名/);
+  await assert.rejects(() => openBackup("../session.sqlite"), /Invalid backup file name/);
 });
 
 test("AC-4：保留期生效——超期的旧备份被裁掉，保留期内的留下", async () => {

@@ -61,7 +61,7 @@ test("slug 校验挡住非法字符与路径穿越", () => {
   assert.equal(normalizeGroupSlug("daily-audit"), "daily-audit");
   assert.equal(normalizeGroupSlug("  Audit1  "), "audit1");
   for (const bad of ["../etc", "a/b", "", "-x", "大写", "with space", "a".repeat(60)]) {
-    assert.throws(() => normalizeGroupSlug(bad), /报告组名/, `应拒绝：${bad}`);
+    assert.throws(() => normalizeGroupSlug(bad), /Report group names/, `应拒绝：${bad}`);
   }
 });
 
@@ -69,7 +69,7 @@ test("report stamp 必须是时间戳格式", () => {
   assert.equal(normalizeReportStamp("20261112-140000"), "20261112-140000");
   assert.equal(normalizeReportStamp("20261112-140000-2"), "20261112-140000-2");
   for (const bad of ["../../etc/passwd", "2026-11-12", "abc", ""]) {
-    assert.throws(() => normalizeReportStamp(bad), /报告 ID/);
+    assert.throws(() => normalizeReportStamp(bad), /Invalid report ID/);
   }
 });
 
@@ -89,9 +89,9 @@ test("建组 / 重名 409 / 从名称推导 slug", async () => {
   assert.equal(meta.slug, "daily-audit");
   assert.equal(meta.visibility, "private");
   assert.equal(meta.reports.length, 0);
-  await assert.rejects(() => createGroup(PROJECT, { name: "Daily Audit" }), /已存在/);
+  await assert.rejects(() => createGroup(PROJECT, { name: "Daily Audit" }), /already exists/);
   // 纯中文名推导不出 slug，要求显式指定
-  await assert.rejects(() => createGroup(PROJECT, { name: "每日审计" }), /英文 slug/);
+  await assert.rejects(() => createGroup(PROJECT, { name: "每日审计" }), /English slug/);
   const groups = await listGroups(PROJECT);
   assert.equal(groups.length, 1);
   assert.equal(groups[0].slug, "daily-audit");
@@ -101,7 +101,7 @@ test("建组 / 重名 409 / 从名称推导 slug", async () => {
 test("publish 到不存在的组报错，不会自动建组", async () => {
   await assert.rejects(
     () => publishReport(PROJECT, "not-exist", { agent: "a1", content: "hello" }),
-    /报告组不存在/,
+    /Report group not found/,
   );
   const leftover = await loadGroupMeta(PROJECT, "not-exist");
   assert.equal(leftover, null);
@@ -140,10 +140,10 @@ test("publish：md/html 落盘、索引降序、同秒追加序号", async () =>
 test("publish 拒绝外链 html、空内容、超限格式", async () => {
   await assert.rejects(
     () => publishReport(PROJECT, "daily-audit", { agent: "a", format: "html", content: '<script src="https://x/y.js"></script>' }),
-    /自包含/,
+    /self-contained/,
   );
-  await assert.rejects(() => publishReport(PROJECT, "daily-audit", { agent: "a", content: "   " }), /不能为空/);
-  await assert.rejects(() => publishReport(PROJECT, "daily-audit", { agent: "a", format: "pdf", content: "x" }), /md 或 html/);
+  await assert.rejects(() => publishReport(PROJECT, "daily-audit", { agent: "a", content: "   " }), /must not be empty/);
+  await assert.rejects(() => publishReport(PROJECT, "daily-audit", { agent: "a", format: "pdf", content: "x" }), /md or html/);
 });
 
 test("readReport 返回正文与前后导航", async () => {
@@ -173,7 +173,7 @@ test("readReport 返回正文与前后导航", async () => {
   assert.equal(oldest.nav.older, null);
   assert.equal(oldest.nav.newer.stamp, b.stamp);
 
-  await assert.rejects(() => readReport(PROJECT, group, "20260101-000000"), /报告不存在/);
+  await assert.rejects(() => readReport(PROJECT, group, "20260101-000000"), /Report not found/);
 });
 
 test("删除：跨 agent 被拒，本人可删", async () => {
@@ -181,7 +181,7 @@ test("删除：跨 agent 被拒，本人可删", async () => {
   await createGroup(PROJECT, { name: group });
   const mine = await publishReport(PROJECT, group, { agent: "alice", content: "mine" });
   // 另一个 agent 删不掉
-  await assert.rejects(() => deleteReport(PROJECT, group, mine.stamp, { agent: "bob" }), /不能由/);
+  await assert.rejects(() => deleteReport(PROJECT, group, mine.stamp, { agent: "bob" }), /cannot be deleted by/);
   // 本人可以
   await deleteReport(PROJECT, group, mine.stamp, { agent: "alice" });
   const { reports } = await listReports(PROJECT, group);
@@ -279,8 +279,8 @@ test("改名称与保留期；slug 不可改", async () => {
   const updated = await updateGroup(PROJECT, group, { name: "新名字", retentionDays: 90 });
   assert.equal(updated.name, "新名字");
   assert.equal(updated.retentionDays, 90);
-  await assert.rejects(() => updateGroup(PROJECT, group, { name: "  " }), /不能为空/);
-  await assert.rejects(() => updateGroup(PROJECT, "nope", { name: "x" }), /不存在/);
+  await assert.rejects(() => updateGroup(PROJECT, group, { name: "  " }), /must not be empty/);
+  await assert.rejects(() => updateGroup(PROJECT, "nope", { name: "x" }), /not found/);
 });
 
 test("删除组会连同报告目录一起清掉", async () => {

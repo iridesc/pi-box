@@ -82,7 +82,7 @@ function scheduleLlmTimeoutMs() {
   if (raw === undefined || raw === "") return DEFAULT_SCHEDULE_LLM_TIMEOUT_MS;
   const value = Number(raw);
   if (!Number.isInteger(value) || value <= 0) {
-    throw new Error(`PI_BOX_SCHEDULE_LLM_TIMEOUT_MS 必须是正整数毫秒（当前 ${JSON.stringify(raw)}）`);
+    throw new Error(`PI_BOX_SCHEDULE_LLM_TIMEOUT_MS must be a positive integer number of milliseconds (got ${JSON.stringify(raw)})`);
   }
   return value;
 }
@@ -129,7 +129,7 @@ export const ScheduleLlmTask = defineTask({
     submit: async (task, runtime, ctx) => {
       const { conversationId, prompt, occurrenceId } = task.input;
       const conversation = await runtime.conversation(conversationId, ctx);
-      if (!conversation) throw new Error(`找不到定时任务的 LLM 会话 #${conversationId}`);
+      if (!conversation) throw new Error(`Schedule LLM conversation #${conversationId} not found`);
       const key = `answered-${runtime.taskId}`;
       try {
         // requestId 保证重启重投不会双发（durable 的 submissions_by_request 去重）。
@@ -171,7 +171,7 @@ export const ScheduleLlmTask = defineTask({
           await runtime.commit(
             () => ({
               status: "terminal",
-              outcome: { status: "failed", error: { message: `LLM 等待超时：${timeoutMs}ms 内未给出回答` } },
+              outcome: { status: "failed", error: { message: `LLM wait timed out: no answer within ${timeoutMs}ms` } },
             }),
             ctx,
           );
@@ -181,7 +181,7 @@ export const ScheduleLlmTask = defineTask({
           await runtime.commit(
             () => ({
               status: "terminal",
-              outcome: { status: "failed", error: { message: "LLM 等待结果丢失（信号未到）" } },
+              outcome: { status: "failed", error: { message: "LLM wait result lost (no signal received)" } },
             }),
             ctx,
           );
@@ -202,7 +202,7 @@ export const ScheduleLlmTask = defineTask({
                 outcome:
                   reason === "aborted"
                     ? { status: "aborted", reason }
-                    : { status: "failed", error: { message: `LLM 未给出回答：${reason}` } },
+                    : { status: "failed", error: { message: `LLM gave no answer: ${reason}` } },
               }),
             ctx,
           );
@@ -278,7 +278,7 @@ export async function resolveScheduleRole(project, agentRef) {
   const name = String(agentRef).replace(/^agent:/, "");
   // 票 #708：嵌套 Agent 也能作为定时任务角色，与保存时校验同口径。
   const def = await loadRoleAgentDef(project, name);
-  if (!def) throw new Error(`定时任务指定的 Agent“${name}”不存在或未在当前项目中启用`);
+  if (!def) throw new Error(`Schedule agent "${name}" does not exist or is not enabled in the current project`);
   const agentPath = def.path ?? name;
   const agentModel = await resolveAgentModelForCreate(def.model, piBoxHarnessGetter());
   // 票 #112 AC-1：Agent 角色同理。
@@ -497,7 +497,7 @@ export const ScheduleCommandTask = defineTask({
             // AC-7：task outcome 与 run 记录状态可对照——空跳以 completed + result.status="skipped" 表达，
             // 纯命令空跳为 completed + result.status="completed" + noop 标记；失败仍为 failed + error。
             outcome: status === "failed"
-              ? { status: "failed", error: { message: `命令退出码 ${result.exitCode ?? "null"}`, detail: { ...commandSummary, logPath: log.path } } }
+              ? { status: "failed", error: { message: `Command exit code ${result.exitCode ?? "null"}`, detail: { ...commandSummary, logPath: log.path } } }
               : { status: "completed", result: { status, ...(noop ? { noop: true } : {}), ...commandSummary, logPath: log.path } },
           }),
           ctx,
@@ -671,11 +671,11 @@ export const ScheduleCommandTask = defineTask({
             llmStatus = "aborted";
           } else {
             llmStatus = outcome?.status ?? "unknown";
-            if (outcome?.error?.message) answer = `[LLM 段失败：${outcome.error.message}]`;
+            if (outcome?.error?.message) answer = `[LLM segment failed: ${outcome.error.message}]`;
           }
         } catch (error) {
           llmStatus = "unavailable";
-          answer = `[读取 LLM 段结果失败：${error instanceof Error ? error.message : String(error)}]`;
+          answer = `[Failed to read LLM segment result: ${error instanceof Error ? error.message : String(error)}]`;
         }
       }
 
@@ -728,7 +728,7 @@ export const ScheduleCommandTask = defineTask({
           releaseScheduleLockInDraft(draft, { scheduleId: input.scheduleId, token: cp.lockToken });
           return ok
             ? { status: "terminal", outcome: { status: "completed", result: summary } }
-            : { status: "terminal", outcome: { status: "failed", error: { message: "定时任务失败", detail: summary }, result: summary } };
+            : { status: "terminal", outcome: { status: "failed", error: { message: "Schedule task failed", detail: summary }, result: summary } };
         }, ctx);
         terminalCommitted = true;
       } catch (error) {

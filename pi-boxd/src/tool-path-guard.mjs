@@ -172,14 +172,14 @@ export async function isExemptRead({ project, target, cwd } = {}) {
 
 // ── 决策（纯函数：项目归属 × 操作 × 受保护面类型） ────────────────────────
 
-const API_SUGGESTION = "替代做法：需要的平台信息改走平台 API（GET /api/state、会话详情接口等）；平台配置改动走管理 API（POST /api/settings）。";
+const API_SUGGESTION = "Alternative: use the platform APIs for platform information (GET /api/state, conversation detail endpoints), and the admin API for platform config changes (POST /api/settings).";
 
 /** 写受保护面的拒绝信息（AC-2：任何会话都不得直接写受保护面，无豁免）。 */
 export function denyWriteMessage(shown, kind) {
-  const what = kind === "credential" ? "平台凭据文件" : "平台数据目录";
+  const what = kind === "credential" ? "platform credential files" : "the platform data directory";
   return (
-    `[平台路径守卫] 已拒绝这次写入：${shown} 落在${what}内。\n` +
-    `原因：任何会话都不得直接写${what}——直接写会与平台进程双写同一个库/配置，造成数据损坏。\n` +
+    `[platform path guard] Write refused: ${shown} is inside ${what}.\n` +
+    `Reason: no conversation may write ${what} directly — a direct write would double-write the same store/config as the platform process and corrupt data.\n` +
     API_SUGGESTION
   );
 }
@@ -187,8 +187,8 @@ export function denyWriteMessage(shown, kind) {
 /** 业务项目会话读数据目录的拒绝信息（AC-1：可读原因 + 替代路径建议）。 */
 export function denyBusinessReadMessage(shown) {
   return (
-    `[平台路径守卫] 已拒绝这次读取：${shown} 落在平台数据目录内。\n` +
-    `原因：业务项目会话不得读取平台数据目录——里面是所有项目的会话数据与 provider 凭据，跨项目共享。\n` +
+    `[platform path guard] Read refused: ${shown} is inside the platform data directory.\n` +
+    `Reason: business-project conversations must not read the platform data directory — it holds conversation data and provider credentials of all projects, shared across projects.\n` +
     API_SUGGESTION
   );
 }
@@ -196,21 +196,21 @@ export function denyBusinessReadMessage(shown) {
 /** 凭据文件的拒绝信息（AC-3：对所有会话含元项目默认拒绝）。 */
 export function denyCredentialMessage(shown) {
   return (
-    `[平台路径守卫] 已拒绝：${shown} 是平台凭据文件（含 provider API Key）。\n` +
-    `原因：凭据文件对所有会话（含元项目）默认拒绝读写，不在任何授权清单里。\n` +
+    `[platform path guard] Refused: ${shown} is a platform credential file (contains provider API keys).\n` +
+    `Reason: credential files are denied to every conversation (including the meta-project) and are not in any exemption list.\n` +
     API_SUGGESTION
   );
 }
 
 /** 命令类调用命中受保护路径的拒绝信息（AC-4；豁免不适用于命令类，指引不导向豁免名单）。 */
 export function denyCommandMessage(hits) {
-  const shown = hits.map((hit) => `\n  - ${hit.token}（→ ${hit.real ?? hit.resolved}）`).join("");
+  const shown = hits.map((hit) => `\n  - ${hit.token} (-> ${hit.real ?? hit.resolved})`).join("");
   return (
-    `[平台路径守卫] 已拒绝这次命令调用：命令里引用了受保护路径：${shown}\n` +
-    `原因：命令类调用无法区分读与写，触碰平台数据目录/凭据文件一律拒绝，并已记入审计。\n` +
-    `替代做法：只读查看请改用 read 工具（元项目数据目录可直接读；业务项目/凭据文件需平台管理员在 ` +
-    `豁免名单（pibox.guard-exemptions 文档）里加 read 豁免后由 read 工具读取），或走平台 API。` +
-    `read 豁免只放宽 read 工具、不适用于命令类调用——命令即使引用已豁免路径也一律拒绝。`
+    `[platform path guard] Command refused: the command references protected paths:${shown}\n` +
+    `Reason: command-style calls cannot distinguish reads from writes; touching the platform data directory / credential files is always refused and has been logged to the audit trail.\n` +
+    `Alternative: for read-only access use the read tool (the meta-project data directory may be read directly; business-project / credential files require a platform admin ` +
+    `to add a read exemption in the pibox.guard-exemptions doc before read can access them), or use the platform APIs.` +
+    `The read exemption only relaxes the read tool and does not apply to command-style calls — commands are always refused even if they reference exempted paths.`
   );
 }
 

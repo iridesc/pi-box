@@ -59,7 +59,7 @@ export function mcpTokensRoutes() {
           const body = await readBody(req, MAX_BODY_BYTES);
           const name = validName(body.name);
           if (name === null) {
-            return sendJson(res, 400, { error: `name 必填且不超过 ${NAME_MAX_LENGTH} 字符` });
+            return sendJson(res, 400, { error: `name is required and must not exceed ${NAME_MAX_LENGTH} characters` });
           }
           const { token, record } = await createMcpToken({ name });
           // token 明文的唯一出口（AC-3）：只在这个响应里出现，落盘只有 hash。
@@ -69,33 +69,33 @@ export function mcpTokensRoutes() {
         // DELETE：id 走 query（同 /api/reports/group 的 DELETE 口径）。
         if (req.method === "DELETE") {
           const queryId = new URL(req.url, "http://local").searchParams.get("id");
-          if (!queryId) return sendJson(res, 400, { error: "缺少 id" });
+          if (!queryId) return sendJson(res, 400, { error: "Missing id" });
           const deleted = await deleteMcpToken(queryId);
-          if (!deleted) return sendJson(res, 404, { error: `token 不存在：${queryId}` });
+          if (!deleted) return sendJson(res, 404, { error: `Token not found: ${queryId}` });
           return sendJson(res, 200, { ok: true, deleted: queryId });
         }
 
         // PATCH：重命名 / 启停，id 走 body。
         const body = await readBody(req, MAX_BODY_BYTES);
         const id = typeof body.id === "string" && body.id !== "" ? body.id : null;
-        if (id === null) return sendJson(res, 400, { error: "缺少 id" });
+        if (id === null) return sendJson(res, 400, { error: "Missing id" });
 
         // 重命名与启停按携带字段分流，二者都缺按 400 —— 不做「部分生效」的模糊语义。
         if (body.name !== undefined) {
           const name = validName(body.name);
           if (name === null) {
-            return sendJson(res, 400, { error: `name 必须是非空且不超过 ${NAME_MAX_LENGTH} 字符的字符串` });
+            return sendJson(res, 400, { error: `name must be a non-empty string of at most ${NAME_MAX_LENGTH} characters` });
           }
           const updated = await renameMcpToken(id, name);
-          if (!updated) return sendJson(res, 404, { error: `token 不存在：${id}` });
+          if (!updated) return sendJson(res, 404, { error: `Token not found: ${id}` });
           return sendJson(res, 200, { token: publicRecord(updated) });
         }
         if (typeof body.enabled === "boolean") {
           const updated = await setMcpTokenEnabled(id, body.enabled);
-          if (!updated) return sendJson(res, 404, { error: `token 不存在：${id}` });
+          if (!updated) return sendJson(res, 404, { error: `Token not found: ${id}` });
           return sendJson(res, 200, { token: publicRecord(updated) });
         }
-        return sendJson(res, 400, { error: "需要 name 或 enabled 字段" });
+        return sendJson(res, 400, { error: "The name or enabled field is required" });
       },
     },
   };

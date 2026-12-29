@@ -100,20 +100,20 @@ export function latestDueRun(schedule, cursor, now) {
 function integer(value, min, max, label) {
   const number = Number(value);
   if (!Number.isInteger(number) || number < min || number > max) {
-    throw new Error(`${label}必须是 ${min} 到 ${max} 之间的整数`);
+    throw new Error(`${label}must be an integer between ${min} and ${max}`);
   }
   return number;
 }
 
 function timeParts(value) {
   const match = /^(\d{2}):(\d{2})$/.exec(String(value ?? ""));
-  if (!match) throw new Error("执行时间格式无效");
-  return { hour: integer(match[1], 0, 23, "小时"), minute: integer(match[2], 0, 59, "分钟") };
+  if (!match) throw new Error("Invalid execution time format");
+  return { hour: integer(match[1], 0, 23, "hour "), minute: integer(match[2], 0, 59, "minute ") };
 }
 
 function zonedLocalDate(localDateTime, timezone) {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(String(localDateTime ?? ""));
-  if (!match) throw new Error("单次执行时间格式无效");
+  if (!match) throw new Error("Invalid one-shot run time format");
   const desired = Date.UTC(...match.slice(1).map(Number).map((value, index) => index === 1 ? value - 1 : value));
   let instant = desired;
   const formatter = new Intl.DateTimeFormat("en-CA", {
@@ -129,18 +129,18 @@ function zonedLocalDate(localDateTime, timezone) {
 
 export function compileScheduleRule(input, timezone = DEFAULT_TIMEZONE) {
   const rule = input && typeof input === "object" ? input : {};
-  if (!RULE_TYPES.has(rule.type)) throw new Error("请选择执行频率");
+  if (!RULE_TYPES.has(rule.type)) throw new Error("Choose an execution frequency");
   if (rule.type === "once") {
     const runAt = rule.localDateTime ? zonedLocalDate(rule.localDateTime, timezone) : new Date(rule.runAt);
-    if (Number.isNaN(runAt.getTime())) throw new Error("单次执行时间无效");
-    if (runAt <= new Date()) throw new Error("单次执行时间必须晚于当前时间");
+    if (Number.isNaN(runAt.getTime())) throw new Error("Invalid one-shot run time");
+    if (runAt <= new Date()) throw new Error("One-shot run time must be later than the current time");
     return { rule: { type: "once", runAt: runAt.toISOString() }, cron: null };
   }
   if (rule.type === "interval") {
     const unit = ["minute", "hour", "day"].includes(rule.unit) ? rule.unit : null;
-    if (!unit) throw new Error("请选择间隔单位");
+    if (!unit) throw new Error("Choose an interval unit");
     const limits = unit === "minute" ? [5, 59] : unit === "hour" ? [1, 23] : [1, 28];
-    const every = integer(rule.every, limits[0], limits[1], "执行间隔");
+    const every = integer(rule.every, limits[0], limits[1], "Execution interval ");
     return { rule: { type: "interval", every, unit }, cron: null };
   }
   const { hour, minute } = timeParts(rule.time);
@@ -149,10 +149,10 @@ export function compileScheduleRule(input, timezone = DEFAULT_TIMEZONE) {
   if (rule.type === "weekly") {
     const weekdays = [...new Set((Array.isArray(rule.weekdays) ? rule.weekdays : []).map(Number))]
       .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6).sort((a, b) => a - b);
-    if (weekdays.length === 0) throw new Error("每周任务至少选择一天");
+    if (weekdays.length === 0) throw new Error("Weekly schedules must select at least one day");
     return { rule: { type: "weekly", weekdays, time: rule.time }, cron: `${minute} ${hour} * * ${weekdays.join(",")}` };
   }
-  const day = integer(rule.day, 1, 28, "每月日期");
+  const day = integer(rule.day, 1, 28, "Day of month ");
   return { rule: { type: "monthly", day, time: rule.time }, cron: `${minute} ${hour} ${day} * *` };
 }
 
@@ -201,7 +201,7 @@ export function normalizeExecution(input) {
   const rawCommand = input.command;
   if (rawCommand && typeof rawCommand === "object") {
     const run = String(rawCommand.run ?? "").trim();
-    if (!run) throw new Error("执行命令不能为空");
+    if (!run) throw new Error("Execution command must not be empty");
     command = {
       run,
       cwd: rawCommand.cwd ? String(rawCommand.cwd).trim() : null,
@@ -219,7 +219,7 @@ export function normalizeExecution(input) {
   const wantsLlm = rawLlm ? rawLlm.enabled !== false : !command && Boolean(promptText);
   let llm = null;
   if (wantsLlm) {
-    if (!promptText) throw new Error("LLM 段的提示词不能为空");
+    if (!promptText) throw new Error("The LLM segment prompt must not be empty");
     const agent = String(rawLlm?.agent ?? "assistant").trim() || "assistant";
     const session =
       rawLlm?.session === "persistent"
@@ -233,7 +233,7 @@ export function normalizeExecution(input) {
     const reportTo =
       rawReportTo === "main" || rawReportTo === "none" || rawReportTo.startsWith("channel:") ? rawReportTo : "none";
     if (session === "persistent" && agent !== "assistant") {
-      throw new Error("指定 Agent 的 LLM 段只支持 ephemeral 会话（每次新建），避免与其他对话混在一起");
+      throw new Error("An LLM segment with a specific agent only supports ephemeral conversations (fresh each run) to avoid mixing with other conversations");
     }
     llm = {
       agent,
@@ -244,7 +244,7 @@ export function normalizeExecution(input) {
     };
   }
 
-  if (!command && !llm) throw new Error("请至少配置一条执行命令或一段提示词");
+  if (!command && !llm) throw new Error("Configure at least one execution command or one prompt segment");
   return {
     command,
     llm,
@@ -264,22 +264,22 @@ export function scheduleKind(schedule) {
 export function validateScheduleInput(input) {
   const name = String(input.name ?? "").trim();
   const timezone = String(input.timezone ?? DEFAULT_TIMEZONE).trim();
-  if (!name) throw new Error("定时任务名称不能为空");
+  if (!name) throw new Error("Schedule name must not be empty");
   const execution = normalizeExecution(input);
   const compiled = input.rule ? compileScheduleRule(input.rule, timezone) : { rule: inferLegacyRule(input.cron), cron: String(input.cron ?? "").trim() };
-  if (!compiled.cron && !["once", "interval"].includes(compiled.rule?.type)) throw new Error("执行规则不能为空");
+  if (!compiled.cron && !["once", "interval"].includes(compiled.rule?.type)) throw new Error("Execution rules must not be empty");
   try {
     if (compiled.cron) new Cron(compiled.cron, { timezone, paused: true }).nextRun();
     else new Intl.DateTimeFormat("zh-CN", { timeZone: timezone }).format(new Date());
   } catch (error) {
-    throw new Error(`执行规则或时区无效：${error.message}`);
+    throw new Error(`Invalid execution rules or timezone: ${error.message}`);
   }
   const sessionMode = execution.llm
     ? execution.llm.session === "persistent"
       ? "assistant"
       : "isolated"
     : "isolated";
-  if (!SESSION_MODES.has(sessionMode)) throw new Error("请选择有效的会话方式");
+  if (!SESSION_MODES.has(sessionMode)) throw new Error("Choose a valid conversation mode");
   return {
     name,
     // prompt / sessionMode 保留给旧前端与旧数据读取；执行以 command / llm 为准。
@@ -317,7 +317,7 @@ export async function upsertSchedule(project, input) {
   if (clean.llm?.agent && clean.llm.agent !== "assistant") {
     const agentName = String(clean.llm.agent).replace(/^agent:/, "");
     const def = await loadRoleAgentDef(project, agentName);
-    if (!def) throw new Error(`Agent“${agentName}”不存在或未在当前项目启用`);
+    if (!def) throw new Error(`Schedule agent "${agentName}" does not exist or is not enabled in the current project`);
   }
   let schedule = null;
   await updateFamilyDoc(ScheduleStores, project, normalizeStore(), (draft) => {
@@ -337,7 +337,7 @@ export async function upsertSchedule(project, input) {
 
 export async function deleteSchedule(project, id) {
   const store = await loadScheduleStore(project);
-  if (!store.schedules.some((item) => item.id === id)) throw new Error("定时任务不存在");
+  if (!store.schedules.some((item) => item.id === id)) throw new Error("Schedule not found");
   await updateFamilyDoc(ScheduleStores, project, normalizeStore(), (draft) => {
     const current = normalizeStore(plainStore(draft));
     draft.schedules = current.schedules.filter((item) => item.id !== id);
@@ -416,12 +416,12 @@ export async function disableSchedules(project, ids) {
  *（任务不存在时抛错，由路由层转成 404；commit 失败不落盘）。
  */
 export async function setScheduleEnabled(project, id, enabled) {
-  if (typeof enabled !== "boolean") throw new Error("enabled 必须是布尔值");
+  if (typeof enabled !== "boolean") throw new Error("enabled must be a boolean");
   let updated = null;
   await updateFamilyDoc(ScheduleStores, project, normalizeStore(), (draft) => {
     const current = normalizeStore(plainStore(draft));
     const schedule = current.schedules.find((item) => item.id === id);
-    if (!schedule) throw new Error("定时任务不存在");
+    if (!schedule) throw new Error("Schedule not found");
     schedule.enabled = enabled;
     schedule.updatedAt = new Date().toISOString();
     updated = schedule;

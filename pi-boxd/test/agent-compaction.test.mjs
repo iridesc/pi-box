@@ -278,12 +278,12 @@ test("AC-4：自定义百分比（阈值 75 / 起点 50 / 保留 10）在 1M 窗
 test("AC-4：端点 0 / 100 与越界 / 小数 / 非数字 → 保存路径 normalizeCompaction 明确拒绝（区间 1~99，与解析层同口径）", () => {
   for (const key of ["threshold", "backgroundStart", "keepRatio"]) {
     for (const bad of [0, 100, -5, 101, 90.5, "abc", "", "  ", "0x10", "1e2", NaN, Infinity]) {
-      assert.throws(() => normalizeCompaction({ enabled: true, [key]: bad }), /1~99 的整数/, `${key}=${JSON.stringify(bad)}`);
+      assert.throws(() => normalizeCompaction({ enabled: true, [key]: bad }), /an integer between 1 and 99/, `${key}=${JSON.stringify(bad)}`);
     }
   }
-  assert.throws(() => normalizeCompaction({ enabled: "yes" }), /enabled 必须是布尔值/);
-  assert.throws(() => normalizeCompaction({ unknownKey: 1 }), /不认识的字段/);
-  assert.throws(() => normalizeCompaction("nope"), /必须是对象/);
+  assert.throws(() => normalizeCompaction({ enabled: "yes" }), /enabled must be a boolean/);
+  assert.throws(() => normalizeCompaction({ unknownKey: 1 }), /unknown field/);
+  assert.throws(() => normalizeCompaction("nope"), /must be an object/);
   // 合法值（含两个边界 1 / 99）原样通过；undefined / null = 未传（保留旧值语义）
   assert.deepEqual(normalizeCompaction({ enabled: true, threshold: 1, backgroundStart: 99, keepRatio: 50 }),
     { enabled: true, threshold: 1, backgroundStart: 99, keepRatio: 50 });
@@ -304,7 +304,7 @@ test("AC-4：saveAgentFile 对非法压缩配置报错且不改动已有定义",
     () => saveAgentFile(project, "strict", "project", {
       model: "faux/faux-1", tools: ["read"], compaction: { enabled: true, threshold: 101 }, instructions: "bad",
     }),
-    /1~99 的整数/,
+    /an integer between 1 and 99/,
   );
   // 端点 0 / 100 同样是非法值：拒绝且不改文件（返工 F-1：不能落盘后再被解析层静默丢弃）
   for (const bad of [0, 100]) {
@@ -312,7 +312,7 @@ test("AC-4：saveAgentFile 对非法压缩配置报错且不改动已有定义",
       () => saveAgentFile(project, "strict", "project", {
         model: "faux/faux-1", tools: ["read"], compaction: { enabled: true, threshold: bad }, instructions: "bad",
       }),
-      /1~99 的整数/,
+      /an integer between 1 and 99/,
       `threshold=${bad}`,
     );
   }

@@ -156,11 +156,11 @@ test("跨层派发：第一层 Agent 不能直接派给兄弟、孙 Agent 或别
   const tool = makeSubagentTool(() => ({ name: "pi-box" }));
 
   const sibling = await tool.execute({ action: "spawn", title: "干活", name: "ops", message: "x" }, api, {});
-  assert.match(sibling.output[0].text, /未在当前项目启用/);
+  assert.match(sibling.output[0].text, /not enabled in the current project/);
   const grandchild = await tool.execute({ action: "spawn", title: "干活", name: "research/web/seo", message: "x" }, api, {});
-  assert.match(grandchild.output[0].text, /直属 Agent/);
+  assert.match(grandchild.output[0].text, /direct agents/);
   const otherPath = await tool.execute({ action: "spawn", title: "干活", name: "research/ops", message: "x" }, api, {});
-  assert.match(otherPath.output[0].text, /直属 Agent/);
+  assert.match(otherPath.output[0].text, /direct agents/);
 });
 
 test("不存在的直属 Agent 明确报错，不静默失败", async () => {
@@ -173,5 +173,5 @@ test("不存在的直属 Agent 明确报错，不静默失败", async () => {
   const { api } = fakeApi({ cwd, meta });
   const tool = makeSubagentTool(() => ({ name: "pi-box" }));
   const result = await tool.execute({ action: "spawn", title: "干活", name: "ghost", message: "x" }, api, {});
-  assert.match(result.output[0].text, /未在当前项目启用/);
+  assert.match(result.output[0].text, /not enabled in the current project/);
 });

@@ -48,7 +48,7 @@ export const GATE_RECONCILE_MS = 200;
 
 /** 等待被中止时的错误（带稳定 code，调用方据此让中止正常生效）。 */
 function waitAbortedError(key, owner) {
-  const error = new Error(`模型并发闸门：等待额度被中止（${owner} @ ${key}）`);
+  const error = new Error(`Model concurrency gate: wait for quota aborted (${owner} @ ${key})`);
   error.code = WAIT_ABORTED;
   error.key = key;
   error.owner = owner;

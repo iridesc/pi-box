@@ -84,7 +84,7 @@ test("AC-2：spawn 缺 session 报错；session=reuse 沿用当前会话（没�
 
   // 票 #284（AC-2）：缺 session 直接报错，不创建会话、不改状态
   const missing = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "没声明" }, api, {});
-  assert.match(missing.output[0].text, /spawn 必须声明 session/);
+  assert.match(missing.output[0].text, /spawn must declare session/);
   assert.deepEqual(captured.childIds, [], "缺 session 不创建会话");
   assert.deepEqual(captured.tasks, []);
 

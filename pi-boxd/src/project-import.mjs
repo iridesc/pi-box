@@ -46,7 +46,7 @@ export async function readUploadBuffer(req, maxBytes = MAX_IMPORT_ZIP_BYTES) {
   for await (const chunk of req) {
     size += chunk.length;
     if (size > maxBytes) {
-      throw importError(413, `上传内容超过 ${Math.round(maxBytes / 1024 / 1024)}MB 上限`);
+      throw importError(413, `Upload exceeds the ${Math.round(maxBytes / 1024 / 1024)}MB limit`);
     }
     chunks.push(chunk);
   }
@@ -55,18 +55,18 @@ export async function readUploadBuffer(req, maxBytes = MAX_IMPORT_ZIP_BYTES) {
 
 function requireJsonObject(value, what) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw importError(400, `${what} 必须是 JSON 对象`);
+    throw importError(400, `${what} must be a JSON object`);
   }
   return value;
 }
 
 function parseJsonEntry(entries, name) {
   const data = entries.get(name);
-  if (data === undefined) throw importError(400, `项目包缺少 ${name}`);
+  if (data === undefined) throw importError(400, `Project package is missing ${name}`);
   try {
     return JSON.parse(data.toString("utf8"));
   } catch {
-    throw importError(400, `${name} 不是合法 JSON`);
+    throw importError(400, `${name} is not valid JSON`);
   }
 }
 
@@ -74,13 +74,13 @@ function parseJsonEntry(entries, name) {
 function parseProjectSection(doc) {
   const project = requireJsonObject(doc.project, "project.json 的 project");
   if (typeof project.name !== "string" || project.name === "") {
-    throw importError(400, "project.json 的 project.name 必须是非空字符串");
+    throw importError(400, "project.name in project.json must be a non-empty string");
   }
   if (project.icon !== null && typeof project.icon !== "string") {
-    throw importError(400, "project.json 的 project.icon 必须是字符串或 null");
+    throw importError(400, "project.icon in project.json must be a string or null");
   }
   if (typeof project.reportsEnabled !== "boolean") {
-    throw importError(400, "project.json 的 project.reportsEnabled 必须是布尔值");
+    throw importError(400, "project.reportsEnabled in project.json must be a boolean");
   }
   return {
     icon: project.icon,
@@ -91,21 +91,21 @@ function parseProjectSection(doc) {
 
 /** agents.json：数组；每条的 path 必须合法（canonicalAgentPath 口径）且不重复。 */
 function parseAgentsSection(list) {
-  if (!Array.isArray(list)) throw importError(400, "agents.json 必须是数组");
+  if (!Array.isArray(list)) throw importError(400, "agents.json must be an array");
   const seen = new Set();
   for (const [index, agent] of list.entries()) {
     requireJsonObject(agent, `agents.json[${index}]`);
     if (typeof agent.path !== "string" || agent.path === "") {
-      throw importError(400, `agents.json[${index}] 缺少 path`);
+      throw importError(400, `agents.json[${index}] is missing path`);
     }
     let canonical;
     try {
       canonical = canonicalAgentPath(agent.path);
     } catch (error) {
-      throw importError(400, `Agent 路径不合法：${agent.path}（${error.message}）`);
+      throw importError(400, `Invalid agent path: ${agent.path} (${error.message})`);
     }
     if (seen.has(canonical)) {
-      throw importError(400, `Agent 路径重复：${canonical}`);
+      throw importError(400, `Duplicate agent path: ${canonical}`);
     }
     seen.add(canonical);
   }
@@ -117,7 +117,7 @@ const PUBLIC_SLUG_HEX_RE = /^[0-9a-f]{16,64}$/;
 /** report-groups.json：数组；slug / visibility / publicSlug 合法且自洽，
  *  不携带任何报告条目（包内 reports 只允许是空数组或缺省）。 */
 function parseGroupsSection(list) {
-  if (!Array.isArray(list)) throw importError(400, "report-groups.json 必须是数组");
+  if (!Array.isArray(list)) throw importError(400, "report-groups.json must be an array");
   const seen = new Set();
   for (const [index, group] of list.entries()) {
     requireJsonObject(group, `report-groups.json[${index}]`);
@@ -125,33 +125,33 @@ function parseGroupsSection(list) {
     try {
       slug = normalizeGroupSlug(group.slug);
     } catch (error) {
-      throw importError(400, `report-groups.json[${index}] 的 slug 不合法：${error.message}`);
+      throw importError(400, `report-groups.json[${index}] has an invalid slug: ${error.message}`);
     }
     if (seen.has(slug)) {
-      throw importError(400, `报告组 slug 重复：${slug}`);
+      throw importError(400, `Duplicate report group slug: ${slug}`);
     }
     seen.add(slug);
     if (typeof group.name !== "string" || group.name === "") {
-      throw importError(400, `报告组 ${slug} 缺少 name`);
+      throw importError(400, `Report group ${slug} is missing name`);
     }
     if (group.visibility !== "public" && group.visibility !== "private") {
-      throw importError(400, `报告组 ${slug} 的 visibility 必须是 public / private`);
+      throw importError(400, `visibility of report group ${slug} must be public / private`);
     }
     if (group.publicSlug !== null
       && !(typeof group.publicSlug === "string" && PUBLIC_SLUG_HEX_RE.test(group.publicSlug))) {
-      throw importError(400, `报告组 ${slug} 的 publicSlug 非法`);
+      throw importError(400, `publicSlug of report group ${slug} is invalid`);
     }
     if (group.visibility === "public" && group.publicSlug === null) {
-      throw importError(400, `报告组 ${slug} 是 public 但缺少 publicSlug`);
+      throw importError(400, `Report group ${slug} is public but has no publicSlug`);
     }
     if (!Number.isSafeInteger(group.retentionDays) || group.retentionDays < 1) {
-      throw importError(400, `报告组 ${slug} 的 retentionDays 必须是正整数`);
+      throw importError(400, `retentionDays of report group ${slug} must be a positive integer`);
     }
     if (typeof group.createdAt !== "string" || group.createdAt === "") {
-      throw importError(400, `报告组 ${slug} 缺少 createdAt`);
+      throw importError(400, `Report group ${slug} is missing createdAt`);
     }
     if (group.reports !== undefined && (!Array.isArray(group.reports) || group.reports.length > 0)) {
-      throw importError(400, `项目包不允许携带报告条目：${slug}`);
+      throw importError(400, `Project packages must not carry report entries: ${slug}`);
     }
   }
   return [...list];
@@ -165,22 +165,22 @@ function parseExtraFiles(entries, manifest) {
   for (const entry of entries) {
     if (!entry.path.startsWith(FILES_PREFIX)) continue;
     const rel = entry.path.slice(FILES_PREFIX.length);
-    if (!rel) throw importError(400, "额外文件条目的路径为空");
-    if (seen.has(rel)) throw importError(400, `额外文件路径冲突：${rel}`);
+    if (!rel) throw importError(400, "Extra file entry has an empty path");
+    if (seen.has(rel)) throw importError(400, `Extra file path conflict: ${rel}`);
     seen.add(rel);
     files.push({ rel, data: entry.data });
   }
   const bytesByRel = new Map(files.map(({ rel, data }) => [rel, data.length]));
   if (manifest.files.length !== files.length) {
-    throw importError(400, "额外文件数量与 manifest.files 不符");
+    throw importError(400, "Number of extra files does not match manifest.files");
   }
   for (const item of manifest.files) {
     const bytes = bytesByRel.get(item.path);
     if (bytes === undefined) {
-      throw importError(400, `manifest 声明的额外文件不在包内：${item.path}`);
+      throw importError(400, `Extra file declared in manifest is not in the package: ${item.path}`);
     }
     if (bytes !== item.bytes) {
-      throw importError(400, `额外文件 ${item.path} 的字节数与 manifest 不符`);
+      throw importError(400, `Byte size of extra file ${item.path} does not match the manifest`);
     }
   }
   return files;
@@ -204,7 +204,7 @@ export function validateProjectPackage(buffer) {
   const entryMap = new Map(entries.map((entry) => [entry.path, entry.data]));
   for (const path of entryMap.keys()) {
     if (!SECTION_FILES.has(path) && !path.startsWith(FILES_PREFIX)) {
-      throw importError(400, `项目包含有无法识别的条目：${path}`);
+      throw importError(400, `Project package contains unrecognized entries: ${path}`);
     }
   }
   const { icon, reportsEnabled, assistant } = parseProjectSection(parseJsonEntry(entryMap, "project.json"));
@@ -213,13 +213,13 @@ export function validateProjectPackage(buffer) {
   const extraFiles = parseExtraFiles(entries, manifest);
   // manifest 计数与各节实际条数一致（结构自洽）。
   if (manifest.counts.assistant !== 1) {
-    throw importError(400, `manifest.counts.assistant 应为 1，实际 ${manifest.counts.assistant}`);
+    throw importError(400, `manifest.counts.assistant should be 1, got ${manifest.counts.assistant}`);
   }
   if (manifest.counts.agents !== agents.length) {
-    throw importError(400, `manifest.counts.agents（${manifest.counts.agents}）与 agents.json 条数（${agents.length}）不符`);
+    throw importError(400, `manifest.counts.agents (${manifest.counts.agents}) does not match the number of entries in agents.json (${agents.length})`);
   }
   if (manifest.counts.reportGroups !== groups.length) {
-    throw importError(400, `manifest.counts.reportGroups（${manifest.counts.reportGroups}）与 report-groups.json 条数（${groups.length}）不符`);
+    throw importError(400, `manifest.counts.reportGroups (${manifest.counts.reportGroups}) does not match the number of entries in report-groups.json (${groups.length})`);
   }
   return { manifest, icon, reportsEnabled, assistant, agents, groups, extraFiles };
 }
@@ -276,7 +276,7 @@ export async function importProjectPackage({ name, buffer }) {
     throw error;
   });
   if (existing !== null) {
-    throw importError(409, `项目 "${name}" 已存在；导入不会覆盖、合并或改名`);
+    throw importError(409, `Project "${name}" already exists; import never overwrites, merges or renames`);
   }
 
   const createdDefs = []; // 已创建的助理（null）与 Agent 路径，回滚时逐个撤销
@@ -288,7 +288,7 @@ export async function importProjectPackage({ name, buffer }) {
       await mkdir(cwd);
     } catch (error) {
       if (error.code === "EEXIST") {
-        throw importError(409, `项目 "${name}" 已存在；导入不会覆盖、合并或改名`);
+        throw importError(409, `Project "${name}" already exists; import never overwrites, merges or renames`);
       }
       throw error;
     }
@@ -323,7 +323,7 @@ export async function importProjectPackage({ name, buffer }) {
   } catch (error) {
     const rollbackFailure = await rollbackImport({ name, metaStarted, createdDefs, createdPublicSlugs });
     if (rollbackFailure !== null) {
-      throw importError(500, `导入失败且回滚未完成：${error.message}（回滚错误：${rollbackFailure.message}）`);
+      throw importError(500, `Import failed and rollback did not complete: ${error.message} (rollback error: ${rollbackFailure.message})`);
     }
     throw error;
   }

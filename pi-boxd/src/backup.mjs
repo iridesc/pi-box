@@ -174,7 +174,7 @@ export async function pruneBackups({ retentionDays, now = new Date() } = {}) {
  */
 export async function openBackup(name) {
   const path = resolveBackupName(name);
-  if (!path) throw new Error(`非法备份文件名：${name}`);
+  if (!path) throw new Error(`Invalid backup file name: ${name}`);
   const info = await stat(path);
   const db = new DatabaseSync(path, { readOnly: true });
   try {

@@ -65,7 +65,7 @@ test("没绑定报告组时明确拒绝，并告诉怎么绑", async () => {
   await writeAgent("no-binding", "tools: []");
   const result = await tool("report_publish").execute({ content: "# x" }, apiFor("no-binding"), {});
   const text = textOf(result);
-  assert.match(text, /还没有绑定报告组/);
+  assert.match(text, /not bound to a report group/);
   assert.match(text, /reports/);
 });
 
@@ -91,10 +91,10 @@ test("绑定多个组时必须显式传 group，且不能超出白名单", async
   await writeAgent("multi", "reports: [daily-audit, weekly-audit]\ntools: []");
 
   const noGroup = await tool("report_publish").execute({ content: "# x" }, apiFor("multi"), {});
-  assert.match(textOf(noGroup), /绑定了多个报告组/);
+  assert.match(textOf(noGroup), /bound to multiple report groups/);
 
   const bad = await tool("report_publish").execute({ content: "# x", group: "other" }, apiFor("multi"), {});
-  assert.match(textOf(bad), /不在当前角色的白名单里/);
+  assert.match(textOf(bad), /not in the allowlist/);
 
   const ok = await tool("report_publish").execute({ content: "# 周报内容", group: "weekly-audit" }, apiFor("multi"), {});
   assert.match(textOf(ok), /已发布到报告组「周报」/);
@@ -103,7 +103,7 @@ test("绑定多个组时必须显式传 group，且不能超出白名单", async
 test("写到不存在的组会报错（不自动建组）", async () => {
   await writeAgent("ghost", "reports: [ghost-group]\ntools: []");
   const result = await tool("report_publish").execute({ content: "# x" }, apiFor("ghost"), {});
-  assert.match(textOf(result), /报告组不存在/);
+  assert.match(textOf(result), /Report group not found/);
 });
 
 test("html 报告外链会被工具层拒绝", async () => {
@@ -112,16 +112,16 @@ test("html 报告外链会被工具层拒绝", async () => {
     apiFor("auditor"),
     {},
   );
-  assert.match(textOf(result), /自包含/);
+  assert.match(textOf(result), /self-contained/);
 });
 
 test("report_read 返回正文与位置；report_delete 只能删自己的", async () => {
   // 格式非法的编号直接被拒
   const malformed = await tool("report_read").execute({ stamp: "nope" }, apiFor("auditor"), {});
-  assert.match(textOf(malformed), /报告 ID 非法/);
+  assert.match(textOf(malformed), /Invalid report ID/);
   // 格式合法但不存在的编号报「不存在」
   const missing = await tool("report_read").execute({ stamp: "20200101-000000" }, apiFor("auditor"), {});
-  assert.match(textOf(missing), /报告不存在/);
+  assert.match(textOf(missing), /Report not found/);
 
   const listed = await tool("report_list").execute({ group: "daily-audit" }, apiFor("auditor"), {});
   const stamp = /(\d{8}-\d{6}(?:-\d+)?)/.exec(textOf(listed))?.[1];
@@ -133,7 +133,7 @@ test("report_read 返回正文与位置；report_delete 只能删自己的", asy
   // 另一个 agent 删不掉 auditor 的报告
   await writeAgent("intruder", "reports: [daily-audit]\ntools: []");
   const denied = await tool("report_delete").execute({ stamp }, apiFor("intruder"), {});
-  assert.match(textOf(denied), /不能由/);
+  assert.match(textOf(denied), /cannot be deleted by/);
 
   // 本人可以删
   const removed = await tool("report_delete").execute({ stamp }, apiFor("auditor"), {});
@@ -157,7 +157,7 @@ test("助理会话走 assistant 分支（读 assistant.md 的 reports）", async
 test("缺少项目上下文时给出可读错误（不抛异常）", async () => {
   const api = { conversationId: "c", env: {}, snapshot: async () => ({}) };
   const result = await tool("report_publish").execute({ content: "# x" }, api, {});
-  assert.match(textOf(result), /无法确定当前项目/);
+  assert.match(textOf(result), /Cannot determine the current project/);
 });
 
 // ── content 传文件路径（服务端直读）────────────────────────────────────────
@@ -193,7 +193,7 @@ test("content 传路径时：项目外的路径被拒", async () => {
   const outside = join(root, "outside.html");
   await writeFile(outside, "<html>secret</html>", "utf-8");
   const result = await tool("report_publish").execute({ content: outside }, apiFor("auditor"), {});
-  assert.match(textOf(result), /只能发布项目「demo」内的文件/);
+  assert.match(textOf(result), /Only files inside project "demo"/);
 });
 
 test("content 传路径时：用 .. 穿越也被拒", async () => {
@@ -202,20 +202,20 @@ test("content 传路径时：用 .. 穿越也被拒", async () => {
   await writeFile(outside, "<html>secret</html>", "utf-8");
   const sneaky = join(projectDir, "..", "outside.html");
   const result = await tool("report_publish").execute({ content: sneaky }, apiFor("auditor"), {});
-  assert.match(textOf(result), /只能发布项目「demo」内的文件/);
+  assert.match(textOf(result), /Only files inside project "demo"/);
 });
 
 test("content 传路径时：文件不存在要报错，而不是把路径当正文存进去", async () => {
   const missing = join(projectDir, "tools", "reports", "not_there.html");
   const result = await tool("report_publish").execute({ content: missing }, apiFor("auditor"), {});
-  assert.match(textOf(result), /看起来是文件路径，但文件不存在或不可读/);
+  assert.match(textOf(result), /looks like a file path, but the file does not exist or is not readable/);
 });
 
 test("content 传路径时：目录不是普通文件，要报错", async () => {
   const dir = join(projectDir, "tools", "reports.html");
   await mkdir(dir, { recursive: true });
   const result = await tool("report_publish").execute({ content: dir }, apiFor("auditor"), {});
-  assert.match(textOf(result), /不是一个普通文件/);
+  assert.match(textOf(result), /Not a regular file/);
 });
 
 test("content 传 html 路径时：外链检查依然生效（不能绕过去）", async () => {
@@ -223,7 +223,7 @@ test("content 传 html 路径时：外链检查依然生效（不能绕过去）
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, '<script src="https://evil.example.com/x.js"></script>', "utf-8");
   const result = await tool("report_publish").execute({ content: file }, apiFor("auditor"), {});
-  assert.match(textOf(result), /自包含/);
+  assert.match(textOf(result), /self-contained/);
 });
 
 test("content 仍是普通正文时行为不变（回归）", async () => {
@@ -325,8 +325,8 @@ test("票 #452：项目未启用报告时，4 个报告工具调用一律被拒"
   };
   for (const name of ["report_publish", "report_list", "report_read", "report_delete"]) {
     const result = await tool(name).execute({ content: "# x", stamp: "20200101-000000" }, api, {});
-    assert.match(textOf(result), /未启用报告功能/, `${name} 应被拒`);
-    assert.match(textOf(result), /项目设置里开启/, `${name} 应给出开启指引`);
+    assert.match(textOf(result), /does not have reports enabled/, `${name} 应被拒`);
+    assert.match(textOf(result), /enable it in project settings/, `${name} 应给出开启指引`);
   }
 });
 
@@ -346,7 +346,7 @@ test("票 #452：开关切换不删数据，重新开启后原报告仍可见", 
 
   // 关闭 → 工具被拒，但组与报告数据都还在。
   await saveProjectReportsEnabled(KEEP, false);
-  assert.match(textOf(await tool("report_list").execute({}, api, {})), /未启用报告功能/);
+  assert.match(textOf(await tool("report_list").execute({}, api, {})), /does not have reports enabled/);
   const groups = await listGroups(KEEP);
   assert.equal(groups.length, 1, "关闭开关不删报告组");
   const listed = await listReports(KEEP, "keep-group");

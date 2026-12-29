@@ -114,7 +114,7 @@ test("AC-5：hold 到等待上限仍无结论 → 按「等待超时」回流，
   // deadline（投递 + 3s）到点：助理收到「等待超时」，且等的确实是挂单处。
   await waitFor(async () => {
     const text = await readTop();
-    return text.includes("[Agent 挂单处 等待超时（会话 #") ? true : undefined;
+    return text.includes("[Agent 挂单处 wait timed out (conversation #") ? true : undefined;
   }, "等待上限到点后，助理应收到挂单处的等待超时回流（AC-5）", 20_000);
 });
 

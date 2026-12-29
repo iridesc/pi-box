@@ -71,7 +71,7 @@ async function collectExtraFiles(project, extraFileRels) {
   for (const rel of unique) {
     const target = await resolveProjectPath(project, rel);
     if (!target.info.isFile()) {
-      throw fileError(400, `额外文件只能是文件，不是目录：${target.rel}`);
+      throw fileError(400, `Extra entries must be files, not directories: ${target.rel}`);
     }
     files.push({ rel: target.rel, data: await readFile(target.abs) });
   }

@@ -69,7 +69,7 @@ test("目标名字已存在时重命名被拒绝，不覆盖既有定义", async
   await saveAgentFile(project, "taken", "project", { tools: ["read"], instructions: "占位" }, "lead/taken");
   await assert.rejects(
     () => renameAgentDefsSubtree(project, "lead/web2", "lead/taken"),
-    /目标位置已存在 Agent/,
+    /already exists at the target location/,
   );
   // 既有定义没有被覆盖，源也还在
   assert.equal((await getAgentDef(project, "lead/taken")).instructions, "占位");
@@ -79,7 +79,7 @@ test("目标名字已存在时重命名被拒绝，不覆盖既有定义", async
 test("不能把 Agent 移到自己或自己的后代之下", async () => {
   await assert.rejects(
     () => renameAgentDefsSubtree(project, "lead", "lead/web2/seo"),
-    /不能把 Agent 移到自己或自己的后代之下/,
+    /Cannot move an agent under itself or its own descendant/,
   );
 });
 

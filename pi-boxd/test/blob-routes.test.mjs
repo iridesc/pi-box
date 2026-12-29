@@ -148,7 +148,7 @@ test("AC-2：不存在的 id 返回 404 JSON（非空体、非 HTML）", async (
   assert.equal(res.status, 404);
   assert.match(res.headers.get("content-type") ?? "", /application\/json/);
   const data = await res.json();
-  assert.match(data.error, /找不到该 blob/);
+  assert.match(data.error, /Blob not found/);
 });
 
 test("AC-2：非法 id（非 uuid）返回 400 JSON，不落到文件系统", async () => {

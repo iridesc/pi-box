@@ -133,9 +133,9 @@ test("AC-3 POST /api/agents 空数组清空 heredity", async () => {
 
 test("AC-4 POST /api/agents 非法 heredity 被拒绝且不落盘", async () => {
   const cases = [
-    [{ heredity: "不是数组" }, "heredity 必须是短句数组"],
-    [{ heredity: [123] }, "heredity 条目必须是字符串短句"],
-    [{ heredity: ["   "] }, "heredity 条目不能为空"],
+    [{ heredity: "不是数组" }, "heredity must be an array of short strings"],
+    [{ heredity: [123] }, "heredity entries must be short strings"],
+    [{ heredity: ["   "] }, "heredity entry must not be empty"],
   ];
   for (const [body, expected] of cases) {
     const res = await call(routes()["/api/agents"], {
@@ -197,7 +197,7 @@ test("AC-4 POST /api/assistant 非法 heredity 返回 400 + 可读消息", async
       instructions: "非法遗传", heredity: [42] },
   });
   assert.equal(res.status, 400);
-  assert.equal(JSON.parse(res.body).error, "heredity 条目必须是字符串短句");
+  assert.equal(JSON.parse(res.body).error, "heredity entries must be short strings");
 });
 
 // ── AC-5：/api/heredity 系统级读写 ──
@@ -243,8 +243,8 @@ test("AC-5 POST /api/heredity 空数组 / null 清空（文档 entries 置空）
 
 test("AC-5 POST /api/heredity 非法输入 400 + 与 Agent 定义同口径的错误消息", async () => {
   const cases = [
-    [{ heredity: "不是数组" }, "heredity 必须是短句数组"],
-    [{ heredity: [""] }, "heredity 条目不能为空"],
+    [{ heredity: "不是数组" }, "heredity must be an array of short strings"],
+    [{ heredity: [""] }, "heredity entry must not be empty"],
   ];
   for (const [body, expected] of cases) {
     const res = await call(routes()["/api/heredity"], {

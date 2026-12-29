@@ -28,13 +28,13 @@ test("validateModelRef 只接受精确的 provider/modelId 或 group:<组 id>", 
   assert.equal(validateModelRef("openai/gpt-4o"), "openai/gpt-4o");
   // modelId 自身可以带 /（如 OpenRouter）
   assert.equal(validateModelRef("openrouter/anthropic/claude-sonnet-4-5"), "openrouter/anthropic/claude-sonnet-4-5");
-  assert.throws(() => validateModelRef("gpt-4o"), /不支持简写/);
-  assert.throws(() => validateModelRef("openai/"), /不支持简写/);
-  assert.throws(() => validateModelRef("/gpt-4o"), /不支持简写/);
+  assert.throws(() => validateModelRef("gpt-4o"), /shorthand not supported/);
+  assert.throws(() => validateModelRef("openai/"), /shorthand not supported/);
+  assert.throws(() => validateModelRef("/gpt-4o"), /shorthand not supported/);
   // 票 #666 AC-5：模型组引用 group:<组 id>
   assert.equal(validateModelRef("group:main"), "group:main");
-  assert.throws(() => validateModelRef("group:"), /group:<组 id>/);
-  assert.throws(() => validateModelRef("group:   "), /group:<组 id>/);
+  assert.throws(() => validateModelRef("group:"), /group:<group id>/);
+  assert.throws(() => validateModelRef("group:   "), /group:<group id>/);
 });
 
 test("resolveAgentModel 只解析精确引用，简写回退全局模型", async () => {

@@ -155,5 +155,5 @@ test("AC-7 数据分支：会话尚无请求（无系统消息）→ prompt 与 
 test("AC-8：会话不存在 → 404", async () => {
   const { status, data } = await getPrompt(999999999);
   assert.equal(status, 404);
-  assert.equal(data.error, "会话不存在");
+  assert.equal(data.error, "Conversation not found");
 });

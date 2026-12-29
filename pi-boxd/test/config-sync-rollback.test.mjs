@@ -113,7 +113,7 @@ test("配置同步中途失败：先刷新过的会话配置全部恢复，回�
   await assert.rejects(
     () => syncAfterConfigChange(broken, { scope: "project", projectName: "sync-demo", agentName: null }),
     (error) => {
-      assert.match(error.message, /配置同步失败且回滚会话配置未完成/);
+      assert.match(error.message, /rollback of conversation config did not complete/);
       assert.match(error.message, /模拟配置同步失败/);
       return true;
     },

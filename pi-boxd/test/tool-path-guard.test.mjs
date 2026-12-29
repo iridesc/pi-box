@@ -124,7 +124,7 @@ test("realpathDeep 对不存在的路径回落到词法解析结果", async () =
 test("AC-1 业务项目会话读写受保护面一律拒绝，拒绝信息带原因与替代路径", async () => {
   const read = await evaluateToolCall({ tool: "read", args: { path: join(dataDir, "session.sqlite") }, project: "demo", ...opts });
   assert.equal(read.allow, false);
-  assert.match(read.block, /平台数据目录/); // 可读原因
+  assert.match(read.block, /platform data directory/); // 可读原因
   assert.match(read.block, /\/api\/state|API/); // 替代路径建议：改走平台 API
   const write = await evaluateToolCall({ tool: "write", args: { path: join(dataDir, "prefs.json"), content: "{}" }, project: "demo", ...opts });
   assert.equal(write.allow, false);
@@ -140,7 +140,7 @@ test("AC-2 元项目对数据目录读放行（只读语义）、写仍拒绝", 
   assert.equal(read.allow, true);
   const write = await evaluateToolCall({ tool: "write", args: { path: join(dataDir, "prefs.json"), content: "{}" }, project: "meta", ...opts });
   assert.equal(write.allow, false);
-  assert.match(write.block, /任何会话都不得直接写/);
+  assert.match(write.block, /no conversation may write/);
   // 新文件写入数据目录同样拒绝。
   const fresh = await evaluateToolCall({ tool: "write", args: { path: join(dataDir, "branding", "x.png") }, project: "meta", ...opts });
   assert.equal(fresh.allow, false);
@@ -158,7 +158,7 @@ test("AC-3 凭据文件对所有会话（含元项目）默认拒绝读写", asy
   assert.equal(backup.kind, "credential");
   // 凭据拒绝信息可读且指向管理 API。
   const verdict = await evaluateToolCall({ tool: "read", args: { path: join(dataDir, "config.json") }, project: "meta", ...opts });
-  assert.match(verdict.block, /凭据/);
+  assert.match(verdict.block, /credential file/);
   assert.match(verdict.block, /API/);
   // 非受保护工具名不受影响。
   const other = await evaluateToolCall({ tool: "report_publish", args: { slug: "x" }, project: "demo", ...opts });
@@ -213,7 +213,7 @@ test("AC-4 各种命令形态都命中：重定向 / 引号 / --flag= / 管道�
 test("AC-4 元项目命令触碰受保护面同样拒绝（命令按可能写处理）", async () => {
   const verdict = await evaluateToolCall({ tool: "bash", args: { command: `cat ${dataDir}/prefs.json` }, project: "meta", ...opts });
   assert.equal(verdict.allow, false);
-  assert.match(verdict.block, /豁免/); // 拒绝信息告知豁免机制
+  assert.match(verdict.block, /exemption/); // 拒绝信息告知豁免机制
 });
 
 test("extractCommandTokens 切分保守且不吞受保护 token", () => {
@@ -278,7 +278,7 @@ test("F-1 回归：read 豁免不适用于命令类——重定向写/rm/cp 在�
   for (const { project, command } of cases) {
     const verdict = await evaluateToolCall({ tool: "bash", args: { command }, project, ...opts });
     assert.equal(verdict.allow, false, `豁免下命令仍应被拒：${command}`);
-    assert.match(verdict.block, /read 豁免只放宽 read 工具/); // 拒绝信息明确豁免不适用于命令
+    assert.match(verdict.block, /read exemption only relaxes the read tool/); // 拒绝信息明确豁免不适用于命令
     assert.doesNotMatch(verdict.block, /确需命令行只读访问/); // 不再提供「为命令加豁免」的口子
   }
   // 审计痕迹：每次拒绝都落盘，含被拒路径。
@@ -326,7 +326,7 @@ test("AC-6 策略按会话项目归属解析：同一工具调用 demo 拒绝、
   // cwd 完全在数据目录里也不改变判定（不依赖工作目录猜测）。
   const demo = await hookVerdict({ project: "demo", cwd: dataDir, tool: "read", args: { path: target } });
   assert.ok(demo?.block, "demo 会话读 prefs.json 应被 block");
-  assert.match(demo.block, /平台数据目录/);
+  assert.match(demo.block, /platform data directory/);
   const meta = await hookVerdict({ project: "meta", cwd: metaDir, tool: "read", args: { path: target } });
   assert.equal(meta, undefined, "meta 会话读 prefs.json 应放行");
   const noMeta = await hookVerdict({ project: undefined, cwd: projectDir, tool: "read", args: { path: target } });

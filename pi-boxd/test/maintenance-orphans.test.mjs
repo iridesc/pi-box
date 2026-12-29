@@ -156,7 +156,7 @@ test("AC-2 空列表、缺参、非孤儿标识一律拒绝，且不删除任何
   // 非孤儿会话标识（库里存在但项目仍在/或根本不存在的 id）也要拒绝。
   const res = await call("/api/maintenance/orphans", { method: "POST", body: { conversationIds: [999999] } });
   assert.equal(res.status, 400);
-  assert.match(JSON.parse(res.body).error, /不是孤儿会话/);
+  assert.match(JSON.parse(res.body).error, /are not orphans/);
   assert.equal(countRows([mainId, roleId], "conversations"), 2, "拒绝的请求不应删除任何数据");
 });
 
@@ -172,8 +172,8 @@ test("AC-6/#186-AC-4 目标会话仍有未结束任务时拒绝清理（409）",
   const res = await call("/api/maintenance/orphans", { method: "POST", body: { conversationIds: [mainId] } });
   assert.equal(res.status, 409);
   const data = JSON.parse(res.body);
-  assert.match(data.error, /未结束的任务/);
-  assert.deepEqual(data.rejected, [{ conversationId: mainId, reason: "平台有任务正在运行，等空闲后重试" }]);
+  assert.match(data.error, /running tasks/);
+  assert.deepEqual(data.rejected, [{ conversationId: mainId, reason: "Platform has running tasks; retry when idle" }]);
   assert.equal(countRows([mainId, roleId], "conversations"), 2, "409 拒绝不应删除任何数据");
 });
 
@@ -182,7 +182,7 @@ test("#186-AC-4 平台有运行中任务时，孤儿清理整体拒绝：不执�
   // 上一步的 BlockingTask 仍挂在 mainId 上（活任务）；目标是孤儿 roleId。
   const res = await call("/api/maintenance/orphans", { method: "POST", body: { conversationIds: [roleId] } });
   assert.equal(res.status, 409, "平台忙时不得执行清理");
-  assert.match(JSON.parse(res.body).error, /稍后再试|等空闲/);
+  assert.match(JSON.parse(res.body).error, /retry when idle/);
   assert.equal(countRows([roleId], "conversations"), 1, "数据不应被删除");
   assert.ok(countRows([roleId], "documents", "owner_id") >= 1, "角色会话元数据文档应在");
   // 不连带中止：活任务仍在（未被 restartRuntime abort）。

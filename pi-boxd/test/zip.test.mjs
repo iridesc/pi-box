@@ -107,12 +107,12 @@ test("deflate 条目用 inflateRawSync 解回原文", () => {
 
 test("加密条目抛错，不静默跳过", () => {
   const zip = stored("secret.txt", Buffer.from("a"), { flags: 0x0001 });
-  assert.throws(() => readZip(zip), /不支持加密的 zip 条目：secret\.txt/);
+  assert.throws(() => readZip(zip), /Encrypted zip entries are not supported: secret\.txt/);
 });
 
 test("不支持的压缩方法抛错", () => {
   const zip = buildZip([{ name: "lzma.txt", diskData: Buffer.from("a"), method: 14 }]);
-  assert.throws(() => readZip(zip), /不支持的压缩方法 14/);
+  assert.throws(() => readZip(zip), /Unsupported compression method 14/);
 });
 
 // ── AC-3：中央目录解析——条目顺序乱序与数据描述符 ────────────────────────
@@ -156,7 +156,7 @@ test(`条目数超过 ${MAX_ENTRIES} 在解压前抛错`, () => {
     name: `f${i}.txt`,
     diskData: Buffer.alloc(1024 * 1024, 0), // 每条都是潜在炸弹，预检必须先拦住
   }));
-  assert.throws(() => readZip(buildZip(entries)), /条目过多.*最多 65/);
+  assert.throws(() => readZip(buildZip(entries)), /Too many zip entries.*max 65/);
 });
 
 test(`恰好 ${MAX_ENTRIES} 个条目可以通过`, () => {
@@ -170,7 +170,7 @@ test(`恰好 ${MAX_ENTRIES} 个条目可以通过`, () => {
 
 test(`单条目解压后超过 ${MAX_ENTRY_BYTES / 1024}KB 抛错`, () => {
   const zip = stored("big.bin", Buffer.alloc(MAX_ENTRY_BYTES + 1));
-  assert.throws(() => readZip(zip), /big\.bin 解压后超过 256KB 上限/);
+  assert.throws(() => readZip(zip), /big\.bin exceeds 256KB after decompression/);
 });
 
 test("总量超过 1MB 抛错，恰好 1MB 通过", () => {
@@ -178,7 +178,7 @@ test("总量超过 1MB 抛错，恰好 1MB 通过", () => {
   const atLimit = Array.from({ length: 4 }, (_, i) => ({ name: `p${i}.bin`, diskData: part, uncompressedSize: part.length }));
   assert.equal(readZip(buildZip(atLimit)).length, 4);
   const over = [...atLimit, { name: "p4.bin", diskData: Buffer.alloc(1), uncompressedSize: 1 }];
-  assert.throws(() => readZip(buildZip(over)), /总解压量超过 1024KB 上限/);
+  assert.throws(() => readZip(buildZip(over)), /Total zip decompressed size exceeds the 1024KB limit/);
 });
 
 test("中央目录谎报小尺寸时 inflate 阶段被 maxOutputLength 拦下", () => {
@@ -191,19 +191,19 @@ test("中央目录谎报小尺寸时 inflate 阶段被 maxOutputLength 拦下", 
       method: 8,
     },
   ]);
-  assert.throws(() => readZip(zip), /解压失败/);
+  assert.throws(() => readZip(zip), /failed to decompress/);
 });
 
 // ── AC-5：路径安全 ──────────────────────────────────────────────────────
 
 test("路径穿越 / 绝对路径 / 空段 / 非法字符都抛错", () => {
   const bad = [
-    ["../evil.txt", /不能包含/],
-    ["a/../../evil.txt", /不能包含/],
-    ["/etc/passwd", /路径不安全/],
-    ["a//b.txt", /不能包含/],
-    ["a b.txt", /非法字符/],
-    ["中文.txt", /非法字符/],
+    ["../evil.txt", /must not contain/],
+    ["a/../../evil.txt", /must not contain/],
+    ["/etc/passwd", /Unsafe zip entry path/],
+    ["a//b.txt", /must not contain/],
+    ["a b.txt", /invalid characters/],
+    ["中文.txt", /invalid characters/],
   ];
   for (const [name, pattern] of bad) {
     assert.throws(() => readZip(stored(name, Buffer.from("x"))), pattern, `应拒绝：${name}`);
@@ -214,7 +214,7 @@ test("`\\` 先归一化为 `/` 再判定", () => {
   const zip = stored("a\\b.txt", Buffer.from("x"));
   const result = readZip(zip);
   assert.equal(result[0].path, "a/b.txt");
-  assert.throws(() => readZip(stored("sub\\..\\x.txt", Buffer.from("x"))), /不能包含/);
+  assert.throws(() => readZip(stored("sub\\..\\x.txt", Buffer.from("x"))), /must not contain/);
 });
 
 test("目录条目不进入结果，但计入条目数上限", () => {
@@ -229,15 +229,15 @@ test("目录条目不进入结果，但计入条目数上限", () => {
 // ── AC-6：非 zip 字节明确报错 ───────────────────────────────────────────
 
 test("非 zip 字节抛错而不是返回空数组", () => {
-  assert.throws(() => readZip(Buffer.from("hello, this is just text!")), /不是有效的 zip 文件/);
-  assert.throws(() => readZip(Buffer.alloc(0)), /不是有效的 zip 文件/);
+  assert.throws(() => readZip(Buffer.from("hello, this is just text!")), /Not a valid zip file/);
+  assert.throws(() => readZip(Buffer.alloc(0)), /Not a valid zip file/);
   // 只有 local header 签名、没有 EOCD 也不算 zip
   assert.throws(
     () => readZip(Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(64)])),
-    /不是有效的 zip 文件/,
+    /Not a valid zip file/,
   );
 });
 
 test("非 Buffer 输入抛错", () => {
-  assert.throws(() => readZip("PK\u0003\u0004"), /只接受 Buffer/);
+  assert.throws(() => readZip("PK\u0003\u0004"), /only accepts Buffer/);
 });

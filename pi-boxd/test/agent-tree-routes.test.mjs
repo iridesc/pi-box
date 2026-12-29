@@ -131,7 +131,7 @@ test("POST /api/agents 拒绝含 .. 的路径", async () => {
     }),
   });
   assert.equal(res.status, 400);
-  assert.match(res.body, /路径逃逸/);
+  assert.match(res.body, /escape the root/);
 });
 
 test("POST /api/agents 指定不存在的上级时拒绝，不产生孤儿定义", async () => {
@@ -145,7 +145,7 @@ test("POST /api/agents 指定不存在的上级时拒绝，不产生孤儿定义
     }),
   });
   assert.equal(res.status, 400);
-  assert.match(res.body, /上级 Agent/);
+  assert.match(res.body, /Parent agent/);
   const tree = await listAgentTree("demo");
   assert.equal(tree.find((node) => node.path === "ghost/seo"), undefined);
 });
@@ -238,7 +238,7 @@ test("保存校验失败时不迁移子树也不更新会话引用", async () =>
     }),
   });
   assert.equal(res.status, 400);
-  assert.match(res.body, /报告组不存在/);
+  assert.match(res.body, /Report group not found/);
   const tree = await listAgentTree("demo");
   assert.ok(tree.find((node) => node.path === "research/move-src"), "校验失败时源定义应保持原位");
   assert.equal(tree.find((node) => node.path === "research/move-dst"), undefined, "不应产生迁移后的定义");

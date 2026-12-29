@@ -67,7 +67,7 @@ test("命令 + LLM 任务通过校验", () => {
 test("命令与提示词都没有时报错", () => {
   assert.throws(
     () => validateScheduleInput({ name: "x", rule: { type: "interval", every: 5, unit: "minute" } }),
-    /至少配置/,
+    /at least one/,
   );
 });
 

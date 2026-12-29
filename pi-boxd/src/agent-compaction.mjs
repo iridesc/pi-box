@@ -89,7 +89,7 @@ function parsePercentInput(key, raw) {
   }
   if (!Number.isSafeInteger(number) || number < COMPACTION_PERCENT_RANGE.min || number > COMPACTION_PERCENT_RANGE.max) {
     throw new Error(
-      `compaction.${key} 必须是 ${COMPACTION_PERCENT_RANGE.min}~${COMPACTION_PERCENT_RANGE.max} 的整数（百分比），收到：${JSON.stringify(raw)}`
+      `compaction.${key} must be an integer between ${COMPACTION_PERCENT_RANGE.min} and ${COMPACTION_PERCENT_RANGE.max} (percent), got: ${JSON.stringify(raw)}`
     );
   }
   return number;
@@ -106,13 +106,13 @@ export function normalizeCompactionInput(value) {
   if (value === undefined) return undefined;
   if (value === null) return null;
   if (typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("compaction 必须是对象，如 { enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 }（或留空表示不设置）");
+    throw new Error("compaction must be an object like { enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 } (or omit to leave unset)");
   }
   const out = {};
   for (const key of Object.keys(value)) {
     if (key === "enabled") {
       if (typeof value.enabled !== "boolean") {
-        throw new Error(`compaction.enabled 必须是布尔值（true / false），收到：${JSON.stringify(value.enabled)}`);
+        throw new Error(`compaction.enabled must be a boolean (true / false), got: ${JSON.stringify(value.enabled)}`);
       }
       out.enabled = value.enabled;
       continue;
@@ -123,7 +123,7 @@ export function normalizeCompactionInput(value) {
       out[key] = parsePercentInput(key, raw);
       continue;
     }
-    throw new Error(`compaction 不认识的字段：${key}（合法字段：enabled / threshold / backgroundStart / keepRatio）`);
+    throw new Error(`compaction has unknown field: ${key} (valid fields: enabled / threshold / backgroundStart / keepRatio)`);
   }
   return out;
 }
@@ -139,13 +139,13 @@ export function normalizeCompaction(value) {
   if (value === undefined) return undefined;
   if (value === null) return null;
   if (typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("compaction 必须是对象，如 { enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 }（或留空表示不设置）");
+    throw new Error("compaction must be an object like { enabled: true, threshold: 90, backgroundStart: 80, keepRatio: 30 } (or omit to leave unset)");
   }
   const out = {};
   for (const key of Object.keys(value)) {
     if (key === "enabled") {
       if (typeof value.enabled !== "boolean") {
-        throw new Error(`compaction.enabled 必须是布尔值（true / false），收到：${JSON.stringify(value.enabled)}`);
+        throw new Error(`compaction.enabled must be a boolean (true / false), got: ${JSON.stringify(value.enabled)}`);
       }
       out.enabled = value.enabled;
       continue;
@@ -156,7 +156,7 @@ export function normalizeCompaction(value) {
       out[key] = parsePercentInput(key, raw);
       continue;
     }
-    throw new Error(`compaction 不认识的字段：${key}（合法字段：enabled / threshold / backgroundStart / keepRatio）`);
+    throw new Error(`compaction has unknown field: ${key} (valid fields: enabled / threshold / backgroundStart / keepRatio)`);
   }
   return out;
 }
@@ -216,11 +216,11 @@ export function resolveCompactionSettings(def, contextWindow) {
   const config = compactionOf(def);
   if (!config.enabled) return null;
   if (!(Number.isSafeInteger(contextWindow) && contextWindow > 0)) {
-    throw new RangeError(`contextWindow 必须是正整数（token 数），收到：${JSON.stringify(contextWindow)}`);
+    throw new RangeError(`contextWindow must be a positive integer (token count), got: ${JSON.stringify(contextWindow)}`);
   }
   for (const [key, value] of [["threshold", config.threshold], ["backgroundStart", config.backgroundStart], ["keepRatio", config.keepRatio]]) {
     if (!Number.isInteger(value) || value < COMPACTION_PERCENT_RANGE.min || value > COMPACTION_PERCENT_RANGE.max) {
-      throw new RangeError(`compaction.${key} 必须是 ${COMPACTION_PERCENT_RANGE.min}~${COMPACTION_PERCENT_RANGE.max} 的整数（百分比），收到：${JSON.stringify(value)}`);
+      throw new RangeError(`compaction.${key} must be an integer between ${COMPACTION_PERCENT_RANGE.min} and ${COMPACTION_PERCENT_RANGE.max} (percent), got: ${JSON.stringify(value)}`);
     }
   }
   const reserveTokens = Math.round(contextWindow * (1 - config.threshold / 100));

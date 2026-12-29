@@ -87,7 +87,7 @@ test("MCP 目录只含已连接的 server；未连接的带失败原因", async 
   const off = catalog.find((entry) => entry.server === "off");
   assert.equal(off.enabled, false);
   assert.equal(off.connected, false);
-  assert.equal(off.error, "已停用");
+  assert.equal(off.error, "disabled");
 
   // 工具目录只给连上的 server（未连接的没有工具可给）。
   assert.deepEqual(mcpCatalog().map((entry) => entry.server), ["good"]);
@@ -432,17 +432,17 @@ test("#553 AC-2：超时错误文案说明是 pi-box 客户端超时并给出调
     () => tools[0].execute({}, { output() {} }),
     (error) => {
       assert.match(error.message, /timed out after 120000ms/);
-      assert.match(error.message, /pi-box 客户端超时/);
-      assert.match(error.message, /timeout 调大/);
-      assert.match(error.message, /单位秒/);
+      assert.match(error.message, /client-side timeout/);
+      assert.match(error.message, /raise the timeout/);
+      assert.match(error.message, /unit: seconds/);
       return true;
     },
   );
 
   // 连接/测试路径：describeMcpError 同样翻译（状态目录与前端展示的原话）。
   const described = describeMcpError(new McpTimeoutError(60_000), null);
-  assert.match(described, /pi-box 客户端超时/);
-  assert.match(described, /timeout 调大/);
+  assert.match(described, /client-side timeout/);
+  assert.match(described, /raise the timeout/);
 
   // 非超时错误原样返回（不误伤其它错误）。
   const other = new Error("connection refused");

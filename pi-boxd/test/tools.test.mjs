@@ -77,7 +77,7 @@ test("tools 里的扩展工具（report_*）可被选中", () => {
 });
 
 test("tools 写未知名 → 直接报错", () => {
-  assert.throws(() => resolveAgentTools(["read", "nonexist"]), /未知工具：nonexist/);
+  assert.throws(() => resolveAgentTools(["read", "nonexist"]), /Unknown tool: nonexist/);
 });
 
 test("tools 写不存在的 MCP 工具名 → 跳过但不报错（server 可能掉线）", () => {
@@ -139,13 +139,13 @@ test("助理 tools 为空也必须拿到 subagent（平台机制）", () => {
 test("validate: 绑了报告组但没勾 report_publish → 拒绝", () => {
   assert.throws(
     () => validateAgentConfig({ tools: ["read"], reports: ["demo"] }),
-    /绑定了报告组但没有勾选 report_publish/,
+    /Report group is bound but report_publish is not enabled/,
   );
   assert.doesNotThrow(() => validateAgentConfig({ tools: ["read", "report_publish"], reports: ["demo"] }));
 });
 
 test("validate: 启用 skill 但没 read/bash → 拒绝", () => {
-  assert.throws(() => validateAgentConfig({ tools: ["write"], skills: ["x"] }), /没有 read\/bash 工具/);
+  assert.throws(() => validateAgentConfig({ tools: ["write"], skills: ["x"] }), /read\/bash tool is missing/);
   assert.doesNotThrow(() => validateAgentConfig({ tools: ["read"], skills: ["x"] }));
 });
 
@@ -156,7 +156,7 @@ test("validate: 派发工具不再按角色拒绝（由层级自动装配）", (
 });
 
 test("validate: mcps 有未连接的 server → 拒绝", () => {
-  assert.throws(() => validateAgentConfig({ tools: [], mcps: ["gone"] }), /MCP 未连接或不存在/);
+  assert.throws(() => validateAgentConfig({ tools: [], mcps: ["gone"] }), /MCP not connected or not found/);
 });
 
 // ── 序列化往返 ──

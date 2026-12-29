@@ -62,7 +62,7 @@ test("空文件要报错，且不留下半截临时文件", async () => {
   const { saveAttachment, ATTACHMENT_DIR } = await import("../src/attachments.mjs");
   await assert.rejects(
     () => saveAttachment(asRequest(Buffer.alloc(0)), { root: PROJECT, name: "empty.txt" }),
-    /空文件/,
+    /Empty file/,
   );
   const { readdir } = await import("node:fs/promises");
   const left = await readdir(join(PROJECT, ...ATTACHMENT_DIR.split("/"))).catch(() => []);
@@ -73,7 +73,7 @@ test("attachmentAbsolute 挡住跳出 uploads 的路径", async () => {
   await env();
   const { attachmentAbsolute } = await import("../src/attachments.mjs");
   for (const bad of ["../secret", ".pi-box/../../etc/passwd", "/etc/passwd", "other/x.png", ".pi-box/uploads/../x"]) {
-    await assert.rejects(() => attachmentAbsolute(PROJECT, bad), /只能读取|非法/);
+    await assert.rejects(() => attachmentAbsolute(PROJECT, bad), /can be read|Invalid attachment path/);
   }
 });
 
@@ -144,7 +144,7 @@ test("buildAttachmentContent：附件不存在要报 404，不能静默丢掉", 
   const { buildAttachmentContent } = await import("../src/attachments.mjs");
   await assert.rejects(
     () => buildAttachmentContent({ root: PROJECT, text: "x", attachments: [{ path: ".pi-box/uploads/nope.png" }], prepare: async () => undefined }),
-    /附件不存在/,
+    /Attachment not found/,
   );
 });
 

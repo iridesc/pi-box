@@ -52,15 +52,15 @@ export function parseMaxRetries(value, providerId = "<id>") {
   const path = `providers.${providerId}.retry.maxRetries`;
   const show = () => (typeof value === "string" ? JSON.stringify(value) : String(value));
   if (typeof value !== "number" && typeof value !== "string") {
-    throw new TypeError(`${path} 非法：期望 0~${MAX_MAX_RETRIES} 的整数，收到类型 ${value === null ? "null" : typeof value}`);
+    throw new TypeError(`${path} is invalid: expected an integer in 0..${MAX_MAX_RETRIES}, got type ${value === null ? "null" : typeof value}`);
   }
   const text = String(value).trim();
-  if (!text) throw new TypeError(`${path} 非法：值为空`);
+  if (!text) throw new TypeError(`${path} is invalid: value is empty`);
   const n = Number(text);
-  if (!Number.isFinite(n)) throw new RangeError(`${path} 非法：不是有效数字（${show()}）`);
-  if (!Number.isInteger(n)) throw new RangeError(`${path} 非法：必须是整数（${show()}）`);
-  if (n < 0) throw new RangeError(`${path} 非法：不能为负数（${show()}）`);
-  if (n > MAX_MAX_RETRIES) throw new RangeError(`${path} 非法：不能超过 ${MAX_MAX_RETRIES}（${show()}）`);
+  if (!Number.isFinite(n)) throw new RangeError(`${path} is invalid: not a valid number (${show()})`);
+  if (!Number.isInteger(n)) throw new RangeError(`${path} is invalid: must be an integer (${show()})`);
+  if (n < 0) throw new RangeError(`${path} is invalid: must not be negative (${show()})`);
+  if (n > MAX_MAX_RETRIES) throw new RangeError(`${path} is invalid: must not exceed ${MAX_MAX_RETRIES} (${show()})`);
   return n;
 }
 

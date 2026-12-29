@@ -44,13 +44,13 @@ export class ProjectMutationError extends Error {
 export async function createProject(harness, context, rawName) {
   const name = typeof rawName === "string" ? rawName : "";
   if (!name || !NAME_RE.test(name)) {
-    throw new ProjectMutationError("invalid_name", "项目名只能含字母、数字、-、_");
+    throw new ProjectMutationError("invalid_name", "Project name may only contain letters, digits, '-', '_'");
   }
   if (name === META_PROJECT) {
-    throw new ProjectMutationError("reserved_name", `项目名 "${META_PROJECT}" 是保留字（系统元项目）`);
+    throw new ProjectMutationError("reserved_name", `Project name "${META_PROJECT}" is reserved (system meta-project)`);
   }
   if ((await listProjects()).includes(name)) {
-    throw new ProjectMutationError("exists", `项目 "${name}" 已存在`);
+    throw new ProjectMutationError("exists", `Project "${name}" already exists`);
   }
   const cwd = join(PROJECTS_DIR, name);
   await mkdir(cwd, { recursive: true });
@@ -92,14 +92,14 @@ export async function renameProject(harness, context, rawOldName, rawNewName) {
   const oldName = typeof rawOldName === "string" ? rawOldName : "";
   const newName = typeof rawNewName === "string" ? rawNewName : "";
   if (!oldName || !newName || !NAME_RE.test(newName)) {
-    throw new ProjectMutationError("invalid_name", "项目名只能含字母、数字、-、_");
+    throw new ProjectMutationError("invalid_name", "Project name may only contain letters, digits, '-', '_'");
   }
   const projects = await listProjects();
   if (!projects.includes(oldName)) {
-    throw new ProjectMutationError("not_found", `项目 "${oldName}" 不存在`);
+    throw new ProjectMutationError("not_found", `Project "${oldName}" not found`);
   }
   if (oldName !== newName && projects.includes(newName)) {
-    throw new ProjectMutationError("exists", `项目 "${newName}" 已存在`);
+    throw new ProjectMutationError("exists", `Project "${newName}" already exists`);
   }
   if (oldName === newName) {
     return { ok: true, project: newName, updatedConversations: 0 };
@@ -138,28 +138,28 @@ export async function renameProject(harness, context, rawOldName, rawNewName) {
 }
 
 /** 会话改名：校验口径与原 /api/conversation/rename 一致 —— id/标题缺失 → empty_title，
- *  超长 → title_too_long，非数字 id → invalid_id，会话不存在/待销毁 → conversation_not_found；
+ *  超长 → title_too_long，非数字 id → invalid_id，Conversation not found/待销毁 → conversation_not_found；
  *  最后写元数据（只改 title，不刷 lastActivityAt / humanIntervened）。 */
 export async function renameConversationTitle(harness, context, rawId, rawTitle) {
   const id = rawId ? String(rawId) : undefined;
   const value = String(rawTitle ?? "").trim();
   if (!id || !value) {
-    throw new ProjectMutationError("empty_title", "缺少 conversationId 或名称");
+    throw new ProjectMutationError("empty_title", "Missing conversationId or title");
   }
   if (value.length > CONVERSATION_TITLE_MAX) {
-    throw new ProjectMutationError("title_too_long", `名称过长（最多 ${CONVERSATION_TITLE_MAX} 字符）`);
+    throw new ProjectMutationError("title_too_long", `Title too long (max ${CONVERSATION_TITLE_MAX} characters)`);
   }
   // 前端拿到的会话 id 是字符串（/api/conversations 返回 String(conv.id)），
   // 但存储层 document 的 owner 必须是 number —— 传字符串会被 pi-durable
   // 的 ownerId() 判为非法直接抛 TypeError。
   const numericId = Number(id);
   if (!Number.isSafeInteger(numericId) || numericId <= 0) {
-    throw new ProjectMutationError("invalid_id", "conversationId 无效");
+    throw new ProjectMutationError("invalid_id", "Invalid conversationId");
   }
   const conversation = await harness.conversation(numericId, context);
   // ADR 0016（票 #184 AC-3）：待销毁会话不提供任何写入口（无恢复/复活路径）。
   if (!conversation || (await isConversationPendingDestroy(numericId))) {
-    throw new ProjectMutationError("conversation_not_found", "会话不存在");
+    throw new ProjectMutationError("conversation_not_found", "Conversation not found");
   }
   await harness.commit((tx) => setConversationMeta(tx, numericId, { title: value }), context);
   return { ok: true, title: value };

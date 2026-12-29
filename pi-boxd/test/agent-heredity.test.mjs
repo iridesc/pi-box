@@ -115,16 +115,16 @@ test("AC-2：显式传 heredity 写入；传 null 清空", async () => {
 });
 
 test("AC-2：非法取值（非数组 / 空项 / 非字符串条目）保存时明确报错", async () => {
-  assert.throws(() => normalizeHeredity("一句话"), /短句数组/);
-  assert.throws(() => normalizeHeredity(["约定A", "  "]), /不能为空/);
-  assert.throws(() => normalizeHeredity([1]), /字符串短句/);
+  assert.throws(() => normalizeHeredity("一句话"), /array of short strings/);
+  assert.throws(() => normalizeHeredity(["约定A", "  "]), /must not be empty/);
+  assert.throws(() => normalizeHeredity([1]), /short strings/);
   await assert.rejects(
     saveAgentFile(project, "bad", "project", { tools: ["read"], instructions: "x", heredity: "一句话" }),
-    /短句数组/,
+    /array of short strings/,
   );
   await assert.rejects(
     saveAssistantFile(project, { tools: ["read"], instructions: "x", heredity: [""] }),
-    /不能为空/,
+    /must not be empty/,
   );
   // undefined = 未传 → 保留语义，不报错
   assert.equal(normalizeHeredity(undefined), undefined);
@@ -153,8 +153,8 @@ test("AC-3：系统遗传提示词读写往返；清空后为 null；非法值�
   assert.equal(await loadSystemHeredity(), null);
 
   // 非法值与 Agent 定义同规则
-  await assert.rejects(saveSystemHeredity("一句话"), /短句数组/);
-  await assert.rejects(saveSystemHeredity(["", "x"]), /不能为空/);
+  await assert.rejects(saveSystemHeredity("一句话"), /array of short strings/);
+  await assert.rejects(saveSystemHeredity(["", "x"]), /must not be empty/);
 });
 
 

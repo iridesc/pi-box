@@ -44,7 +44,7 @@ export function settingsRoutes({harness, context}) {
           const entry = cfg.providers?.[provider];
           if (!entry) {
             res.writeHead(400, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ error: `未知来源：${provider}` }));
+            res.end(JSON.stringify({ error: `Unknown provider: ${provider}` }));
             return;
           }
           res.writeHead(200, { "Content-Type": "application/json" });
@@ -166,7 +166,7 @@ export function settingsRoutes({harness, context}) {
         if (input.retry !== undefined && input.retry !== null) {
           if (typeof input.retry !== "object" || Array.isArray(input.retry)) {
             res.writeHead(400, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ error: `providers.${id}.retry 非法：期望对象，收到 ${typeof input.retry}` }));
+            return res.end(JSON.stringify({ error: `providers.${id}.retry is invalid: expected an object, got ${typeof input.retry}` }));
           }
           retryInput = { ...input.retry };
           if (retryInput.maxRetries !== undefined) {
@@ -263,7 +263,7 @@ export function settingsRoutes({harness, context}) {
         const old = await loadConfig();
         if (!old.providers?.[provider]) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: `未配置该来源：${provider}` }));
+          return res.end(JSON.stringify({ error: `Provider not configured: ${provider}` }));
         }
         const next = { ...old, defaultModel: modelId ? { provider, modelId: String(modelId) } : null };
         await saveConfig(next);
@@ -281,7 +281,7 @@ export function settingsRoutes({harness, context}) {
         const old = await loadConfig();
         if (!old.providers?.[provider]) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: `未配置过来源：${provider}` }));
+          return res.end(JSON.stringify({ error: `Provider was never configured: ${provider}` }));
         }
         const next = { ...old, providers: { ...(old.providers ?? {}) } };
         delete next.providers[provider];

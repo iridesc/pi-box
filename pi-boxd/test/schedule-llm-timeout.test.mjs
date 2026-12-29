@@ -83,7 +83,7 @@ test("AC-3：until 到点仍未回答 → expired → 按「LLM 等待超时」�
     return record?.state?.status === "terminal" ? record.state : undefined;
   }, "任务应在 until 到点后以 terminal 结束");
   assert.equal(state.outcome.status, "failed", "超时应按失败结算");
-  assert.equal(state.outcome.error.message, "LLM 等待超时：2000ms 内未给出回答");
+  assert.equal(state.outcome.error.message, "LLM wait timed out: no answer within 2000ms");
 });
 
 test.after(async () => {

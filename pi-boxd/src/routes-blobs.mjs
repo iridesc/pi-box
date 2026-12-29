@@ -58,7 +58,7 @@ export function installBlobRoutes(server) {
       id = null;
     }
     try {
-      if (id === null) throw fileError(400, "非法的 blob id");
+      if (id === null) throw fileError(400, "Invalid blob id");
       await sendBlob(req, res, id);
     } catch (error) {
       sendFileError(res, error);

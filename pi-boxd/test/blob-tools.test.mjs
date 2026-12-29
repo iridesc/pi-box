@@ -94,7 +94,7 @@ test("AC-6：put 路径越界被拒（绝对路径 / .. 逃逸 / 子目录穿越
   for (const bad of ["/etc/passwd", "../escape.txt", "a/../../escape.txt"]) {
     await assert.rejects(
       tool("blob_put").execute({ path: bad }, apiFor("conv-put-2", cwd), {}),
-      /路径不能包含 \.\.|只支持项目内相对路径/,
+      /must not contain \.\.|Only project-relative paths/,
       `应拒绝：${bad}`,
     );
   }
@@ -106,7 +106,7 @@ test("AC-6：put 文件不存在给出明确错误", async () => {
   const cwd = await freshCwd();
   await assert.rejects(
     tool("blob_put").execute({ path: "missing.txt" }, apiFor("conv-put-3", cwd), {}),
-    /文件不存在：missing\.txt/,
+    /File not found: missing\.txt/,
   );
 });
 
@@ -146,7 +146,7 @@ test("AC-6：cp 目标已存在默认报错；overwrite:true 才覆盖", async (
 
   await assert.rejects(
     tool("blob_cp").execute({ ref: details.ref, to: "target.txt" }, apiFor("conv-cp-2", cwd), {}),
-    /目标已存在：target\.txt/,
+    /Target already exists: target\.txt/,
   );
   assert.equal((await readFile(join(cwd, "target.txt"), "utf8")), "old content");
 
@@ -164,7 +164,7 @@ test("AC-6：cp 目标路径越界被拒", async () => {
   const { details } = await tool("blob_put").execute({ path: "src.txt" }, apiFor("conv-cp-3", cwd), {});
   await assert.rejects(
     tool("blob_cp").execute({ ref: details.ref, to: "../escaped.txt" }, apiFor("conv-cp-3", cwd), {}),
-    /路径不能包含 \.\./,
+    /must not contain \.\./,
   );
 });
 
@@ -176,7 +176,7 @@ test("AC-6：cp 不存在的 id 报「找不到该 blob」", async () => {
       apiFor("conv-cp-4", cwd),
       {},
     ),
-    /找不到该 blob/,
+    /Blob not found/,
   );
 });
 

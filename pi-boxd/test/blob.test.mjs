@@ -96,7 +96,7 @@ test("AC-2：不存在的 id 抛「找不到该 blob」（404 语义），不造
   const missing = randomUUID();
   await assert.rejects(readBlob(`blob://${missing}`), (error) => {
     assert.equal(error.status, 404);
-    assert.match(error.message, /找不到该 blob/);
+    assert.match(error.message, /Blob not found/);
     return true;
   });
   await assert.rejects(stat(join(paths.BLOBS_DIR, missing)), { code: "ENOENT" });
@@ -151,7 +151,7 @@ test("AC-3：非法引用形式给出明确错误", () => {
   for (const bad of ["", "not-a-uuid", "blob://", "blob://nope", `blob://${"z".repeat(36)}`]) {
     assert.throws(() => resolveBlobRef(bad), (error) => {
       assert.equal(error.status, 400);
-      assert.match(error.message, /非法的 blob 引用/);
+      assert.match(error.message, /Invalid blob reference/);
       return true;
     }, `应拒绝：${JSON.stringify(bad)}`);
   }

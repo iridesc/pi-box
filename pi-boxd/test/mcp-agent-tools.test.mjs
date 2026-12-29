@@ -158,7 +158,7 @@ test("AC-2: get_agent 不带 path 返回项目助理（同一种 AgentDef，key/
 
 test("AC-2: get_agent 路径不存在 → isError 可读错误", async () => {
   const message = await expectError("get_agent", { project: PROJECT, path: "no-such-agent" });
-  assert.match(message, /不存在/);
+  assert.match(message, /not found/);
 });
 
 // ---------- AC-3：save_agent 校验+回滚链；rename_agent 改名 ----------
@@ -170,7 +170,7 @@ test("AC-3: save_agent 非法输入被拒且不留半提交", async () => {
   await expectError("save_agent", { project: PROJECT, fields: { name: "bad name!", instructions: "x" } });
   // 上级不存在的嵌套路径被拒。
   const nested = await expectError("save_agent", { project: PROJECT, path: "no-parent/child", fields: { name: "child", instructions: "x" } });
-  assert.match(nested, /上级 Agent/);
+  assert.match(nested, /Parent agent/);
   // 以上失败都不留痕：树里查无此节点。
   const tree = await call("list_agents", { project: PROJECT });
   const paths = tree.agents.map((node) => node.path);
@@ -240,7 +240,7 @@ test("AC-5: save_assistant 非法模型引用 / 未知报告组 → isError（�
   assert.match(bindMessage, /report_publish/);
   // 勾上报告工具后，才会走到报告组存在性校验。
   const reportMessage = await expectError("save_assistant", { project: PROJECT, fields: { tools: ["report_publish"], reports: ["no-such-group"] } });
-  assert.match(reportMessage, /报告组不存在/);
+  assert.match(reportMessage, /Report group not found/);
 });
 
 test("AC-5: save_assistant 合法保存后 get_agent 可读回（heredity/compaction/thinkingLevel）", async () => {

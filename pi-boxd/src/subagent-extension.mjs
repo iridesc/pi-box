@@ -136,7 +136,7 @@ function reporterTimeoutMs() {
   if (raw === undefined || raw === "") return DEFAULT_REPORTER_TIMEOUT_MS;
   const value = Number(raw);
   if (!Number.isInteger(value) || value <= 0) {
-    throw new Error(`PI_BOX_REPORTER_TIMEOUT_MS 必须是正整数毫秒（当前 ${JSON.stringify(raw)}）`);
+    throw new Error(`PI_BOX_REPORTER_TIMEOUT_MS must be a positive integer number of milliseconds (got ${JSON.stringify(raw)})`);
   }
   return value;
 }
@@ -204,14 +204,14 @@ export const ReporterTask = defineTask({
       await runtime.commit(async (tx) => {
         const next = (report) => ({ status: "running", checkpoint: { phase: "report", report } });
         if (signal?.kind === "expired") {
-          return next(`[Agent ${name} 等待超时（会话 #${conversationId}）]`);
+          return next(`[Agent ${name} wait timed out (conversation #${conversationId})]`);
         }
         if (signal === undefined) {
-          return next(`[Agent ${name} 失败（会话 #${conversationId}）: 等待结果丢失]`);
+          return next(`[Agent ${name} failed (conversation #${conversationId}): wait result lost]`);
         }
         const settled = signal.value;
         if (settled.status === "unanswered") {
-          return next(settled.reason === "aborted" ? undefined : `[Agent ${name} 失败（会话 #${conversationId}）: ${settled.reason}]`);
+          return next(settled.reason === "aborted" ? undefined : `[Agent ${name} failed (conversation #${conversationId}): ${settled.reason}]`);
         }
         if (settled.type !== "input") return next();
         if (hold) {
@@ -240,10 +240,10 @@ export const ReporterTask = defineTask({
       await runtime.commit(async (tx) => {
         const next = (report) => ({ status: "running", checkpoint: { phase: "report", report } });
         if (signal?.kind === "expired") {
-          return next(`[Agent ${name} 等待超时（会话 #${conversationId}）]`);
+          return next(`[Agent ${name} wait timed out (conversation #${conversationId})]`);
         }
         if (signal === undefined) {
-          return next(`[Agent ${name} 失败（会话 #${conversationId}）: 等待结果丢失]`);
+          return next(`[Agent ${name} failed (conversation #${conversationId}): wait result lost]`);
         }
         return next(await answerReport(tx, runtime.conversationId, name, conversationId, signal.value.answer));
       }, ctx);
@@ -429,7 +429,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       if (projectName) {
         const destroyState = await pendingDestroyState();
         if (destroyState.projects.has(projectName) || !(await listProjects()).includes(projectName)) {
-          return reply(`项目“${projectName}”已删除或不存在，派发不可用`);
+          return reply(`Project "${projectName}" has been deleted or does not exist; dispatch unavailable`);
         }
       }
       // 当前会话在 Agent 树里的身份：助理为 null；历史 Agent 会话退回到 actorName（根层）。
@@ -469,11 +469,11 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
           await visit(each, found, 0);
         }
         if (lines.length === 0) {
-          return reply(wanted === undefined ? "（没有直属 Agent）" : `没有会话 #${conversation}`);
+          return reply(wanted === undefined ? "(no direct agents)" : `No conversation #${conversation}`);
         }
         return reply(lines.join("\n"));
       }
-      if (!name) return reply(`${action} 需要 name`);
+      if (!name) return reply(`${action} requires name`);
       // 层级纪律：只能派给自己的直属 Agent。跨层路径在这里就被拒，
       // 不给模型"拼一个 a/b 试试"的机会。
       let directName;
@@ -484,23 +484,23 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
         directName = assertDirectChild(ownPath, candidate);
         childPath = ownPath ? `${ownPath}/${directName}` : directName;
       } catch (error) {
-        return reply(error instanceof AgentPathError ? error.message : `Agent 路径非法：${name}`);
+        return reply(error instanceof AgentPathError ? error.message : `Invalid agent path: ${name}`);
       }
       const enabledDef = action === "spawn" || action === "send"
         ? await loadDirectChildDef(projectName, ownPath, directName)
         : null;
       if ((action === "spawn" || action === "send") && !enabledDef) {
-        return reply(`Agent "${directName}" 未在当前项目启用`);
+        return reply(`Agent "${directName}" is not enabled in the current project`);
       }
       const agent = Object.hasOwn(state.agents, directName) ? state.agents[directName] : undefined;
-      if (action !== "spawn" && agent === undefined) return reply(`没有名为 ${directName} 的直属 Agent`);
+      if (action !== "spawn" && agent === undefined) return reply(`No direct agent named ${directName}`);
 
       // 票 #284（AC-2）：spawn 必须声明 session（new 或 reuse），没有降级回落；
       // send / stop / status 不需要 session。校验在创建会话之前：不满足就报错返回，
       // 不创建会话、不改派发注册表、不改任何状态。
       if (action === "spawn" && session === undefined) {
         return reply(
-          `spawn 必须声明 session（new 或 reuse）：new=新建独立子会话；reuse=沿用该 Agent 当前的会话（没有则新建）。未创建会话、未改动任何状态。`,
+          `spawn must declare session (new or reuse): new = create a fresh independent subconversation; reuse = continue the agent's current conversation (create one if none). No conversation was created and no state was changed.`,
         );
       }
       // 票 #284（AC-3/AC-4）：对照**目标 Agent** 定义上的会话模式声明。
@@ -512,8 +512,8 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
         const forcedBase = forcedSessionModeBase(declared);
         if (forcedBase !== null && session !== forcedBase) {
           return reply(
-            `目标 Agent「${directName}」声明会话模式为 ${declared}（${sessionModeSummary(declared)}）：` +
-            `本次调用声明的 session=${session} 与之冲突，请改用 session=${forcedBase}。未创建会话、未改动任何状态。`,
+            `Target agent "${directName}" declares session mode ${declared} (${sessionModeSummary(declared)}): ` +
+            `the session=${session} declared by this call conflicts with it; use session=${forcedBase} instead. No conversation was created and no state was changed.`,
           );
         }
       }
@@ -521,7 +521,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
       if (action === "spawn" && session === "reuse" && conversation !== undefined && conversation !== null) {
         if (!sessionOf(agent, conversation)) {
           return reply(
-            `Agent ${directName} 名下没有会话 #${conversation}（现有：${sessionIdsHint(agent)}）。未创建会话、未改动任何状态。`,
+            `No conversation #${conversation} under agent ${directName} (existing: ${sessionIdsHint(agent)}). No conversation was created and no state was changed.`,
           );
         }
       }
@@ -544,7 +544,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
         if (conversation !== undefined) {
           const session = sessionOf(agent, conversation);
           if (!session) {
-            return reply(`Agent ${directName} 名下没有会话 #${conversation}（现有：${sessionIdsHint(agent)}）`);
+            return reply(`No conversation #${conversation} under agent ${directName} (existing: ${sessionIdsHint(agent)})`);
           }
           const handle = await api.conversation(session.conversationId, ctx);
           if (handle) await handle.abort(ctx);
@@ -556,22 +556,22 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
         // 口径一致），不再取 sessions 里的第一场（对象键序与语义无关）。
         return reply(`已停止 ${directName}`, currentSessionOf(agent).conversationId);
       }
-      if (!message) return reply(`${action} 需要 message`);
+      if (!message) return reply(`${action} requires message`);
 
       // 票 #69（F-1）：send 携带 session 不再静默丢弃声明（ADR 0008「本次派发所声明的模式」；
       // spec #58「不静默改写调用方的意图」）。明确报错并给出出路：要新建独立会话请用 spawn。
       // 校验在 commit 之前：不发送消息、不创建任务、不改任何状态。
       if (action === "send" && session !== undefined) {
         return reply(
-          `session 仅在 spawn 时有意义，send 不支持声明会话模式（本次携带 session=${session}）。` +
-          `要新建独立会话请改用 spawn（session=${session}）；否则去掉 session 重新 send。未发送消息、未改动任何状态。`,
+          `session is only meaningful for spawn; send does not support declaring a session mode (this call carried session=${session}). ` +
+          `To create a fresh conversation use spawn (session=${session}); otherwise drop session and send again. No message was sent and no state was changed.`,
         );
       }
 
       // 票 #60：send 按会话标识寻址（不传 = 该 Agent 的当前会话）。
       // 这里先校验目标会话存在（不存在就不动状态直接报错，并列出可选会话）。
       if (action === "send" && conversation !== undefined && !sessionOf(agent, conversation)) {
-        return reply(`Agent ${directName} 名下没有会话 #${conversation}（现有：${sessionIdsHint(agent)}）`);
+        return reply(`No conversation #${conversation} under agent ${directName} (existing: ${sessionIdsHint(agent)})`);
       }
       // 本次操作目标会话的标识（commit 内算出，回执与 details 用）。
       let targetConversationId;
@@ -654,7 +654,7 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
               // 显式指名复用目标：commit 前已校验属于该 Agent 名下；若注册表已变
               //（理论上不存在），这里直接抛错中止事务，不会错误地新建会话。
               const target = sessionOf(existing, conversation);
-              if (!target) throw new Error(`Agent ${directName} 名下没有会话 #${conversation}，无法复用`);
+              if (!target) throw new Error(`No conversation #${conversation} under agent ${directName}; cannot reuse`);
               spawnReuseTargetId = target.conversationId;
               reused = true;
             } else if (current) {

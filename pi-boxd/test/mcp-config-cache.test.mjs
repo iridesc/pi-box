@@ -180,7 +180,7 @@ test("AC-4：/api/mcp/status 语义不变，仍返回全部配置过的 server �
   });
   const runtimeCatalog = [
     { server: "good", enabled: true, connected: true, error: null, attempts: 0, at: null, tools: [] },
-    { server: "off", enabled: false, connected: false, error: "已停用", attempts: 0, at: null, tools: [] },
+    { server: "off", enabled: false, connected: false, error: "disabled", attempts: 0, at: null, tools: [] },
   ];
   const routes = buildExtraRoutes(fakeHarness(), {}, fakeMcpBridge({ servers: runtimeCatalog }));
 
@@ -189,7 +189,7 @@ test("AC-4：/api/mcp/status 语义不变，仍返回全部配置过的 server �
   const payload = JSON.parse(status.body);
   assert.deepEqual(payload.servers.map((entry) => entry.server), ["good", "off"]);
   assert.equal(payload.servers.find((entry) => entry.server === "good").connected, true);
-  assert.equal(payload.servers.find((entry) => entry.server === "off").error, "已停用");
+  assert.equal(payload.servers.find((entry) => entry.server === "off").error, "disabled");
 
   // 缓存命中与失效都不影响 status（数据来自 mcpBridge.statusCatalog，不是配置缓存）。
   await call(routes["/api/mcp"], { method: "GET", url: "/api/mcp", headers: { host: "x" } });

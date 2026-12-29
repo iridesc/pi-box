@@ -40,7 +40,7 @@ export async function savePendingDestroy(records) {
 export async function markConversationDestroyed({ conversationId }) {
   const id = Number(conversationId);
   if (!Number.isSafeInteger(id) || id <= 0) {
-    throw new Error(`conversationId 无效：必须为正整数（收到 ${String(conversationId)}）`);
+    throw new Error(`Invalid conversationId: must be a positive integer (got ${String(conversationId)})`);
   }
   const records = (await loadPendingDestroy()).filter(
     (record) => !(record?.kind === "conversation" && Number(record.conversationId) === id),
@@ -195,7 +195,7 @@ export async function cleanDestroyedProjects(records) {
       } catch (error) {
         // 单条失败不拖垮整批：保留该记录，下次维护窗口重试（幂等）。
         failed.push(record);
-        result.error = `清理项目 ${record.project} 失败：${error instanceof Error ? error.message : String(error)}`;
+        result.error = `Failed to clean up project ${record.project}: ${error instanceof Error ? error.message : String(error)}`;
       }
     }
   } catch (error) {

@@ -63,14 +63,14 @@ function crc32(buf) {
  */
 export function assertSafePackagePath(rawPath) {
   if (typeof rawPath !== "string" || rawPath === "") {
-    throw new Error("项目包内路径不能为空");
+    throw new Error("Path inside project package must not be empty");
   }
   const normalized = rawPath.replace(/\\/g, "/");
   if (normalized.startsWith("/")) {
-    throw new Error(`项目包内路径不能是绝对路径：${rawPath}`);
+    throw new Error(`Path inside project package must not be absolute: ${rawPath}`);
   }
   if (normalized.split("/").some((seg) => seg === "" || seg === "." || seg === "..")) {
-    throw new Error(`项目包内路径不能包含 . / .. / 空段：${rawPath}`);
+    throw new Error(`Path inside project package must not contain . / .. / empty segments: ${rawPath}`);
   }
   return normalized;
 }
@@ -83,14 +83,14 @@ export function assertSafePackagePath(rawPath) {
  * 返回完整 zip Buffer：local headers + 中央目录 + EOCD，CRC32 按标准写入。
  */
 export function buildProjectZip(entries) {
-  if (!Array.isArray(entries)) throw new Error("buildProjectZip 只接受条目数组");
+  if (!Array.isArray(entries)) throw new Error("buildProjectZip only accepts an array of entries");
   const chunks = [];
   const central = [];
   let offset = 0;
   for (const [index, entry] of entries.entries()) {
     const name = Buffer.from(assertSafePackagePath(entry?.name), "utf8");
     if (!Buffer.isBuffer(entry?.data)) {
-      throw new Error(`条目 ${index} 的 data 必须是 Buffer：${String(entry?.name)}`);
+      throw new Error(`data of entry ${index} must be a Buffer: ${String(entry?.name)}`);
     }
     const data = entry.data;
     const deflated = deflateRawSync(data);
@@ -98,7 +98,7 @@ export function buildProjectZip(entries) {
     const diskData = useDeflate ? deflated : data;
     const crc = crc32(data);
     if (name.length > ZIP64_LIMIT || data.length > ZIP64_LIMIT) {
-      throw new Error(`条目 ${index} 超出 zip32 上限（本模块不写 zip64）`);
+      throw new Error(`Entry ${index} exceeds the zip32 limit (this module does not write zip64)`);
     }
 
     const local = Buffer.alloc(30);
@@ -118,7 +118,7 @@ export function buildProjectZip(entries) {
     offset += local.length + name.length + diskData.length;
   }
   if (entries.length > 0xffff || offset > ZIP64_LIMIT) {
-    throw new Error("项目包超出 zip32 上限（本模块不写 zip64）");
+    throw new Error("Project package exceeds the zip32 limit (this module does not write zip64)");
   }
 
   const centralStart = offset;
@@ -154,7 +154,7 @@ export function buildProjectZip(entries) {
 // ── ZIP 读取（AC-2 / AC-5） ──────────────────────────────────────────────
 
 function requireBytes(buffer, offset, length, what) {
-  if (offset + length > buffer.length) throw new Error(`zip 损坏：${what} 超出文件边界`);
+  if (offset + length > buffer.length) throw new Error(`Corrupted zip: ${what} exceeds the file bounds`);
 }
 
 /** EOCD 固定在文件尾（22 字节 + 可变 comment），从尾部倒着找第一个 PK\x05\x06。 */
@@ -164,13 +164,13 @@ function findEocd(buffer) {
     const commentLen = buffer.readUInt16LE(p + 20);
     if (p + 22 + commentLen <= buffer.length) return p;
   }
-  throw new Error("不是有效的 zip 文件：找不到 EOCD（PK\\x05\\x06）");
+  throw new Error("Not a valid zip file: EOCD not found (PK\\x05\\x06)");
 }
 
 /** 外部属性高位是 unix mode；0o120000 为符号链接——落盘即逃逸，结构层拒收。 */
 function assertNotSymlink(externalAttrs, path) {
   if (((externalAttrs >>> 16) & 0xf000) === 0xa000) {
-    throw new Error(`不支持 zip 内的符号链接条目：${path}`);
+    throw new Error(`Symlink entries are not supported in zip: ${path}`);
   }
 }
 
@@ -180,25 +180,25 @@ function assertNotSymlink(externalAttrs, path) {
  * 非 zip 输入一律抛可读中文错误，不返回半成品（AC-5）。
  */
 export function readProjectZip(buffer) {
-  if (!Buffer.isBuffer(buffer)) throw new Error("readProjectZip 只接受 Buffer 输入");
+  if (!Buffer.isBuffer(buffer)) throw new Error("readProjectZip only accepts Buffer input");
   const eocd = findEocd(buffer);
   const entryCount = buffer.readUInt16LE(eocd + 10);
   const cdSize = buffer.readUInt32LE(eocd + 12);
   const cdOffset = buffer.readUInt32LE(eocd + 16);
   if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
-    throw new Error("不支持 zip64 项目包");
+    throw new Error("zip64 project packages are not supported");
   }
   // 中央目录尺寸 / 偏移必须与 EOCD 位置自洽：防写入侧尺寸算错、手工包谎报范围
   if (cdOffset + cdSize !== eocd) {
-    throw new Error("zip 损坏：中央目录尺寸 / 偏移与 EOCD 不自洽");
+    throw new Error("Corrupted zip: central directory size / offset inconsistent with EOCD");
   }
 
   const results = [];
   let offset = cdOffset;
   for (let i = 0; i < entryCount; i++) {
-    requireBytes(buffer, offset, 46, `中央目录条目 ${i}`);
+    requireBytes(buffer, offset, 46, `central directory entry ${i}`);
     if (buffer.readUInt32LE(offset) !== SIG_CENTRAL) {
-      throw new Error(`zip 损坏：中央目录条目 ${i} 签名不是 PK\\x01\\x02`);
+      throw new Error(`Corrupted zip: central directory entry ${i} signature is not PK\\x01\\x02`);
     }
     const flags = buffer.readUInt16LE(offset + 8);
     const method = buffer.readUInt16LE(offset + 10);
@@ -210,12 +210,12 @@ export function readProjectZip(buffer) {
     const commentLen = buffer.readUInt16LE(offset + 32);
     const externalAttrs = buffer.readUInt32LE(offset + 38);
     const localHeaderOffset = buffer.readUInt32LE(offset + 42);
-    requireBytes(buffer, offset + 46, nameLen + extraLen + commentLen, `中央目录条目 ${i} 变长字段`);
+    requireBytes(buffer, offset + 46, nameLen + extraLen + commentLen, `variable-length fields of central directory entry ${i}`);
     const rawName = buffer.toString("utf8", offset + 46, offset + 46 + nameLen);
 
-    if (flags & FLAG_ENCRYPTED) throw new Error(`不支持加密的项目包条目：${rawName}`);
+    if (flags & FLAG_ENCRYPTED) throw new Error(`Encrypted project package entries are not supported: ${rawName}`);
     if (method !== METHOD_STORED && method !== METHOD_DEFLATE) {
-      throw new Error(`不支持的压缩方法 ${method}：${rawName}（只支持 0=stored / 8=deflate）`);
+      throw new Error(`Unsupported compression method ${method}: ${rawName} (only 0=stored / 8=deflate supported)`);
     }
 
     // 目录条目（名字以 `/` 结尾）不进入结果：目录结构由文件路径隐式表达
@@ -226,18 +226,18 @@ export function readProjectZip(buffer) {
     if (!isDirectory) {
       requireBytes(buffer, localHeaderOffset, 30, "local file header");
       if (buffer.readUInt32LE(localHeaderOffset) !== SIG_LOCAL) {
-        throw new Error(`zip 损坏：${path} 的 local file header 签名不是 PK\\x03\\x04`);
+        throw new Error(`Corrupted zip: local file header signature of ${path} is not PK\\x03\\x04`);
       }
       const localNameLen = buffer.readUInt16LE(localHeaderOffset + 26);
       const localExtraLen = buffer.readUInt16LE(localHeaderOffset + 28);
       const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-      requireBytes(buffer, dataStart, compressedSize, `${path} 的压缩数据`);
+      requireBytes(buffer, dataStart, compressedSize, `compressed data of ${path}`);
       const raw = buffer.subarray(dataStart, dataStart + compressedSize);
 
       let data;
       if (method === METHOD_STORED) {
         if (compressedSize !== uncompressedSize) {
-          throw new Error(`zip 损坏：${path} stored 条目压缩尺寸与解压尺寸不一致`);
+          throw new Error(`Corrupted zip: stored entry of ${path} has compressed size different from uncompressed size`);
         }
         data = Buffer.from(raw);
       } else {
@@ -245,14 +245,14 @@ export function readProjectZip(buffer) {
         try {
           data = inflateRawSync(raw, { maxOutputLength: uncompressedSize });
         } catch (error) {
-          throw new Error(`zip 条目 ${path} 解压失败：${error.message}`);
+          throw new Error(`zip entry ${path} failed to decompress: ${error.message}`);
         }
         if (data.length !== uncompressedSize) {
-          throw new Error(`zip 损坏：${path} 解压尺寸与中央目录声明不一致`);
+          throw new Error(`Corrupted zip: decompressed size of ${path} differs from the central directory`);
         }
       }
       if (crc32(data) !== crc) {
-        throw new Error(`zip 损坏：${path} 的 CRC32 校验不符`);
+        throw new Error(`Corrupted zip: CRC32 mismatch for ${path}`);
       }
       results.push({ path, data });
     }
@@ -270,44 +270,44 @@ const COUNT_KEYS = ["assistant", "agents", "reportGroups"];
 
 function requireShape(manifest) {
   if (manifest === null || typeof manifest !== "object" || Array.isArray(manifest)) {
-    throw new Error("manifest.json 必须是 JSON 对象");
+    throw new Error("manifest.json must be a JSON object");
   }
   const known = new Set(["format", "version", "exportedAt", "project", "counts", "files"]);
   for (const key of Object.keys(manifest)) {
-    if (!known.has(key)) throw new Error(`manifest.json 含未知字段：${key}`);
+    if (!known.has(key)) throw new Error(`manifest.json has unknown field: ${key}`);
   }
   if (manifest.format !== PACKAGE_FORMAT) {
-    throw new Error(`项目包格式不符：期望 ${PACKAGE_FORMAT}，实际 ${JSON.stringify(manifest.format)}`);
+    throw new Error(`Project package format mismatch: expected ${PACKAGE_FORMAT}, got ${JSON.stringify(manifest.format)}`);
   }
   if (manifest.version !== PACKAGE_VERSION) {
-    throw new Error(`项目包版本不支持：期望 version ${PACKAGE_VERSION}，实际 ${JSON.stringify(manifest.version)}`);
+    throw new Error(`Unsupported project package version: expected version ${PACKAGE_VERSION}, got ${JSON.stringify(manifest.version)}`);
   }
   if (typeof manifest.exportedAt !== "string" || manifest.exportedAt === "") {
-    throw new Error("manifest.json 缺少 exportedAt");
+    throw new Error("manifest.json is missing exportedAt");
   }
   if (typeof manifest.project !== "string" || manifest.project === "") {
-    throw new Error("manifest.json 缺少 project");
+    throw new Error("manifest.json is missing project");
   }
   if (manifest.counts === null || typeof manifest.counts !== "object" || Array.isArray(manifest.counts)) {
-    throw new Error("manifest.json 缺少 counts");
+    throw new Error("manifest.json is missing counts");
   }
   for (const key of COUNT_KEYS) {
     const value = manifest.counts[key];
     if (!Number.isSafeInteger(value) || value < 0) {
-      throw new Error(`manifest.json counts.${key} 必须为非负整数，实际 ${JSON.stringify(value)}`);
+      throw new Error(`manifest.json counts.${key} must be a non-negative integer, got ${JSON.stringify(value)}`);
     }
   }
-  if (!Array.isArray(manifest.files)) throw new Error("manifest.json 缺少 files");
+  if (!Array.isArray(manifest.files)) throw new Error("manifest.json is missing files");
   for (const [index, file] of manifest.files.entries()) {
     if (file === null || typeof file !== "object" || Array.isArray(file)) {
-      throw new Error(`manifest.json files[${index}] 必须是对象`);
+      throw new Error(`manifest.json files[${index}] must be an object`);
     }
     if (Object.keys(file).length !== 2) {
-      throw new Error(`manifest.json files[${index}] 只能含 path 与 bytes 两个字段`);
+      throw new Error(`manifest.json files[${index}] may only contain the fields path and bytes`);
     }
     assertSafePackagePath(file.path);
     if (!Number.isSafeInteger(file.bytes) || file.bytes < 0) {
-      throw new Error(`manifest.json files[${index}].bytes 必须为非负整数`);
+      throw new Error(`manifest.json files[${index}].bytes must be a non-negative integer`);
     }
   }
 }
@@ -324,13 +324,13 @@ export function encodeManifest(manifest) {
  */
 export function decodeManifest(text) {
   if (typeof text !== "string" || text.trim() === "") {
-    throw new Error("项目包缺少 manifest.json");
+    throw new Error("Project package is missing manifest.json");
   }
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error("manifest.json 不是合法 JSON");
+    throw new Error("manifest.json is not valid JSON");
   }
   requireShape(parsed);
   return parsed;
@@ -343,7 +343,7 @@ export function decodeManifest(text) {
 export function readProjectPackage(buffer) {
   const entries = readProjectZip(buffer);
   const manifestEntry = entries.find((entry) => entry.path === MANIFEST_PATH);
-  if (!manifestEntry) throw new Error(`项目包缺少 ${MANIFEST_PATH}`);
+  if (!manifestEntry) throw new Error(`Project package is missing ${MANIFEST_PATH}`);
   const manifest = decodeManifest(manifestEntry.data.toString("utf8"));
   return { manifest, entries: entries.filter((entry) => entry.path !== MANIFEST_PATH) };
 }

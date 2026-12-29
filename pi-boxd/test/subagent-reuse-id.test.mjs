@@ -154,8 +154,8 @@ test("AC-2：spawn session=reuse 且 conversation 指向别的 Agent 名下的�
   const before = JSON.stringify(state);
   const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "串会话", session: "reuse", conversation: 60 }, api, {});
   const text = result.output[0].text;
-  assert.match(text, /没有会话 #60/, "指明该会话不在本 Agent 名下");
-  assert.match(text, /现有：#150、#151/, "列出 web 名下可选会话（不是 ops 的）");
+  assert.match(text, /No conversation #60/, "指明该会话不在本 Agent 名下");
+  assert.match(text, /existing: #150、#151/, "列出 web 名下可选会话（不是 ops 的）");
   assert.deepEqual(captured.tasks, []);
   assert.deepEqual(captured.childIds, []);
   assert.equal(JSON.stringify(state), before, "不改任何状态");
@@ -166,8 +166,8 @@ test("AC-2：spawn session=reuse 且 conversation 指向不存在的会话 → �
   const state = twoSessionState();
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 500 });
   const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "幽灵会话", session: "reuse", conversation: 999 }, api, {});
-  assert.match(result.output[0].text, /没有会话 #999/);
-  assert.match(result.output[0].text, /现有：#150、#151/);
+  assert.match(result.output[0].text, /No conversation #999/);
+  assert.match(result.output[0].text, /existing: #150、#151/);
   assert.deepEqual(captured.childIds, []);
 });
 
@@ -182,7 +182,7 @@ test("AC-3：目标声明 new!（强制新会话）且本次 session=reuse → �
   const text = result.output[0].text;
   assert.match(text, /web/, "写明目标 Agent 名");
   assert.match(text, /new!/, "写明它的声明值");
-  assert.match(text, /请改用 session=new/, "写明应改用的值");
+  assert.match(text, /use session=new instead/, "写明应改用的值");
   assert.deepEqual(captured.childIds, []);
   assert.equal(JSON.stringify(state), before, "不改任何状态");
 });
@@ -193,7 +193,7 @@ test("AC-3：目标声明 reuse! 且本次 session=new → 报错；声明一致
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 650 });
   const conflict = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "冲突", session: "new" }, api, {});
   assert.match(conflict.output[0].text, /reuse!/);
-  assert.match(conflict.output[0].text, /请改用 session=reuse/);
+  assert.match(conflict.output[0].text, /use session=reuse instead/);
   assert.deepEqual(captured.childIds, [], "冲突不创建会话");
 
   // 声明一致：new! + session=new → 新建

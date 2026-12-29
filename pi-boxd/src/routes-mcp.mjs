@@ -21,10 +21,10 @@ export function mcpRoutes({harness, mcpBridge}) {
         const all = await loadMcpConfig();
         if (del) {
           if (!name) {
-            res.writeHead(400); return res.end(JSON.stringify({ error: "缺少 name" }));
+            res.writeHead(400); return res.end(JSON.stringify({ error: "Missing name" }));
           }
           if (!all.mcpServers[name]) {
-            res.writeHead(404); return res.end(JSON.stringify({ error: `不存在 MCP server "${name}"` }));
+            res.writeHead(404); return res.end(JSON.stringify({ error: `MCP server "${name}" not found` }));
           }
           // 票 #703 AC-2：删除的是 pi-box 自身的同义记录（同名或同 url，
           // 可能用了别的名字）时落显式移除标记，下次启动不再强行加回。
@@ -36,7 +36,7 @@ export function mcpRoutes({harness, mcpBridge}) {
           return res.end(JSON.stringify({ ok: true, deleted: name }));
         }
         if (!name || !config) {
-          res.writeHead(400); return res.end(JSON.stringify({ error: "缺少 name 或 config" }));
+          res.writeHead(400); return res.end(JSON.stringify({ error: "Missing name or config" }));
         }
         let validated;
         try {
@@ -84,7 +84,7 @@ export function mcpRoutes({harness, mcpBridge}) {
         const { name } = await readBody(req);
         if (!name) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ ok: false, error: "缺少 MCP 名称" }));
+          return res.end(JSON.stringify({ ok: false, error: "Missing MCP name" }));
         }
         try {
           const tools = await mcpBridge.test(name);

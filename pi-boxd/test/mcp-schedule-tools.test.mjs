@@ -126,7 +126,7 @@ test("AC-1: 非法输入被既有校验拒绝（执行规则 / 时区 / llm.agen
     project: PROJECT,
     fields: { name: "llm-task", llm: { prompt: "生成日报", agent: "no-such-agent" }, rule: { type: "daily", time: "16:00" } },
   });
-  assert.match(missingAgent, /不存在|未在当前项目启用/);
+  assert.match(missingAgent, /not found|not enabled in the current project/);
   // 命令与提示词都没有。
   await expectError("save_schedule", { project: PROJECT, fields: { name: "empty", rule: { type: "daily", time: "16:00" } } });
   // 校验失败不落盘。
@@ -165,12 +165,12 @@ test("AC-2: enabled 非布尔 / 任务不存在 → isError 可读消息（不�
   const id = saved.schedule.id;
 
   const notBoolean = await expectError("set_schedule_enabled", { project: PROJECT, id, enabled: "true" });
-  assert.match(notBoolean, /布尔/);
+  assert.match(notBoolean, /boolean/);
   await expectError("set_schedule_enabled", { project: PROJECT, id, enabled: 1 });
   await expectError("set_schedule_enabled", { project: PROJECT, id });
 
   const missing = await expectError("set_schedule_enabled", { project: PROJECT, id: "no-such-id", enabled: true });
-  assert.match(missing, /定时任务不存在/);
+  assert.match(missing, /Schedule not found/);
   // 失败不改状态。
   const listed = await call("list_schedules", { project: PROJECT });
   assert.equal(listed.schedules.find((item) => item.id === id).enabled, true);

@@ -124,11 +124,11 @@ test("store 条目数据被改动一个字节时 CRC32 校验报错", () => {
   const data = randomBytes(64);
   const zip = buildProjectZip([{ name: "x.bin", data }]);
   zip[30 + "x.bin".length] ^= 0xff; // 单条目布局确定：30 字节 local header + 文件名后即数据
-  assert.throws(() => readProjectZip(zip), /CRC32 校验不符/);
+  assert.throws(() => readProjectZip(zip), /CRC32 mismatch/);
 });
 
 test("目录条目被写入侧拒绝：目录结构只能由文件路径表达", () => {
-  assert.throws(() => buildProjectZip([{ name: "docs/", data: Buffer.alloc(0) }]), /空段/);
+  assert.throws(() => buildProjectZip([{ name: "docs/", data: Buffer.alloc(0) }]), /empty segments/);
 });
 
 test("EOCD 中央目录尺寸与偏移不自洽时抛错（回归：写入侧 cdSize 算错）", () => {
@@ -136,7 +136,7 @@ test("EOCD 中央目录尺寸与偏移不自洽时抛错（回归：写入侧 cd
   // 找到 EOCD，篡改中央目录尺寸（offset 12）
   const eocdPos = zip.length - 22;
   zip.writeUInt32LE(zip.readUInt32LE(eocdPos + 12) + 1, eocdPos + 12);
-  assert.throws(() => readProjectZip(zip), /不自洽/);
+  assert.throws(() => readProjectZip(zip), /inconsistent/);
 });
 
 test("读取侧跳过手造 zip 里的目录条目（不计入结果）", () => {
@@ -174,15 +174,15 @@ test("整包往返：manifest 与文件条目一起保真", () => {
 
 test("拒绝绝对路径、.. / . / 空段与符号链接逃逸的词法通道", () => {
   const bad = [
-    ["/etc/passwd", /绝对路径/],
-    ["../evil.txt", /不能包含/],
-    ["a/../b.txt", /不能包含/],
-    ["files/../../etc/shadow", /不能包含/], // 符号链接逃逸的词法通道之一
-    ["a/./b.txt", /不能包含/],
-    ["a//b.txt", /空段/],
-    ["", /不能为空/],
-    [null, /不能为空/],
-    [42, /不能为空/],
+    ["/etc/passwd", /must not be absolute/],
+    ["../evil.txt", /must not contain/],
+    ["a/../b.txt", /must not contain/],
+    ["files/../../etc/shadow", /must not contain/], // 符号链接逃逸的词法通道之一
+    ["a/./b.txt", /must not contain/],
+    ["a//b.txt", /empty segments/],
+    ["", /must not be empty/],
+    [null, /must not be empty/],
+    [42, /must not be empty/],
   ];
   for (const [input, pattern] of bad) {
     assert.throws(() => assertSafePackagePath(input), pattern, `应拒绝：${String(input)}`);
@@ -193,7 +193,7 @@ test("反斜杠先归一化为 / 再判定；合法相对路径原样通过", ()
   assert.equal(assertSafePackagePath("a\\b.txt"), "a/b.txt");
   assert.equal(assertSafePackagePath("docs/design.md"), "docs/design.md");
   assert.equal(assertSafePackagePath("文档/说明.txt"), "文档/说明.txt");
-  assert.throws(() => assertSafePackagePath("sub\\..\\x.txt"), /不能包含/);
+  assert.throws(() => assertSafePackagePath("sub\\..\\x.txt"), /must not contain/);
 });
 
 test("读取侧拒收 zip 内声明为符号链接的条目", () => {
@@ -202,7 +202,7 @@ test("读取侧拒收 zip 内声明为符号链接的条目", () => {
     data: Buffer.from("target"),
     externalAttrs: (0o120777 << 16) >>> 0,
   });
-  assert.throws(() => readProjectZip(zip), /符号链接条目：link\.txt/);
+  assert.throws(() => readProjectZip(zip), /Symlink entries are not supported in zip: link\.txt/);
 });
 
 // ── AC-5：版本闸门与结构错误 ─────────────────────────────────────────────
@@ -210,46 +210,46 @@ test("读取侧拒收 zip 内声明为符号链接的条目", () => {
 test("version 不是 1 / format 不对 / 缺字段都抛可读中文错误", () => {
   assert.throws(
     () => decodeManifest(JSON.stringify({ ...VALID_MANIFEST, version: 2 })),
-    /版本不支持：期望 version 1，实际 2/,
+    /Unsupported project package version: expected version 1, got 2/,
   );
   assert.throws(
     () => decodeManifest(JSON.stringify({ ...VALID_MANIFEST, format: "other-format" })),
-    /格式不符：期望 pi-box-project/,
+    /format mismatch: expected pi-box-project/,
   );
-  assert.throws(() => decodeManifest(JSON.stringify({ ...VALID_MANIFEST, project: undefined })), /缺少 project/);
+  assert.throws(() => decodeManifest(JSON.stringify({ ...VALID_MANIFEST, project: undefined })), /is missing project/);
   assert.throws(
     () => decodeManifest(JSON.stringify({ ...VALID_MANIFEST, counts: { assistant: 1 } })),
-    /counts\.agents 必须为非负整数/,
+    /counts\.agents must be a non-negative integer/,
   );
 });
 
 test("manifest 缺失 / 非法 JSON / 空输入抛错，不返回半成品", () => {
-  assert.throws(() => decodeManifest(""), /缺少 manifest\.json/);
-  assert.throws(() => decodeManifest(null), /缺少 manifest\.json/);
-  assert.throws(() => decodeManifest("{ not json"), /不是合法 JSON/);
+  assert.throws(() => decodeManifest(""), /is missing manifest\.json/);
+  assert.throws(() => decodeManifest(null), /is missing manifest\.json/);
+  assert.throws(() => decodeManifest("{ not json"), /not valid JSON/);
 });
 
 test("包里缺 manifest.json 时 readProjectPackage 抛错", () => {
   const zip = buildProjectZip([{ name: "project.json", data: Buffer.from("{}") }]);
-  assert.throws(() => readProjectPackage(zip), /缺少 manifest\.json/);
+  assert.throws(() => readProjectPackage(zip), /is missing manifest\.json/);
 });
 
 test("ZIP 结构错误（非 zip / 坏签名 / 加密 / zip64）抛可读中文错误", () => {
-  assert.throws(() => readProjectZip(Buffer.from("not a zip at all")), /不是有效的 zip 文件/);
-  assert.throws(() => readProjectZip(Buffer.alloc(0)), /不是有效的 zip 文件/);
-  assert.throws(() => readProjectZip("PK\u0003\u0004"), /只接受 Buffer/);
+  assert.throws(() => readProjectZip(Buffer.from("not a zip at all")), /Not a valid zip file/);
+  assert.throws(() => readProjectZip(Buffer.alloc(0)), /Not a valid zip file/);
+  assert.throws(() => readProjectZip("PK\u0003\u0004"), /only accepts Buffer/);
   assert.throws(
     () => readProjectZip(buildHandmadeZip({ name: "secret.txt", data: Buffer.from("a"), flags: 0x0001 })),
-    /不支持加密的项目包条目/,
+    /Encrypted project package entries are not supported/,
   );
   const eocdOnly = Buffer.alloc(22);
   eocdOnly.writeUInt32LE(0x06054b50, 0);
   eocdOnly.writeUInt16LE(0xffff, 10);
-  assert.throws(() => readProjectZip(eocdOnly), /不支持 zip64/);
+  assert.throws(() => readProjectZip(eocdOnly), /zip64 project packages are not supported/);
 });
 
 test("manifest 含未知字段时编解码都拒绝（version 1 schema 冻结）", () => {
   const dirty = { ...VALID_MANIFEST, sessions: 42 };
-  assert.throws(() => encodeManifest(dirty), /未知字段：sessions/);
-  assert.throws(() => decodeManifest(JSON.stringify(dirty)), /未知字段：sessions/);
+  assert.throws(() => encodeManifest(dirty), /unknown field: sessions/);
+  assert.throws(() => decodeManifest(JSON.stringify(dirty)), /unknown field: sessions/);
 });

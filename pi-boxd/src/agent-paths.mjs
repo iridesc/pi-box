@@ -35,30 +35,30 @@ export class AgentPathError extends Error {
  */
 export function normalizeAgentPath(input, { allowNested = true } = {}) {
   if (input === undefined || input === null) {
-    throw new AgentPathError("缺少 Agent 路径");
+    throw new AgentPathError("Missing agent path");
   }
   const raw = String(input).trim();
   if (!raw) {
-    throw new AgentPathError("缺少 Agent 路径");
+    throw new AgentPathError("Missing agent path");
   }
   if (raw.startsWith("/") || raw.startsWith("\\") || /^[a-zA-Z]:[\\/]/.test(raw)) {
-    throw new AgentPathError(`Agent 路径必须是相对路径，不接受绝对路径：${raw}`);
+    throw new AgentPathError(`Agent path must be relative; absolute paths are not allowed: ${raw}`);
   }
   const segments = raw.split("/");
   for (const segment of segments) {
     if (segment === "..") {
-      throw new AgentPathError(`Agent 路径不允许路径逃逸（不允许 ".."）：${raw}`);
+      throw new AgentPathError(`Agent path must not escape the root (".." is not allowed): ${raw}`);
     }
     if (!segment) {
-      throw new AgentPathError(`Agent 路径不允许空段：${raw}`);
+      throw new AgentPathError(`Agent path must not contain empty segments: ${raw}`);
     }
     if (!AGENT_SEGMENT_RE.test(segment)) {
-      throw new AgentPathError(`Agent 路径片段非法（只允许中文、字母、数字、-、_）：${raw}`);
+      throw new AgentPathError(`Invalid agent path segment (only letters (any language), digits, '-', '_' allowed): ${raw}`);
     }
   }
   if (!allowNested && segments.length !== 1) {
     throw new AgentPathError(
-      `Agent 路径只能是直属 Agent 的名字（不允许跨层）：${raw}`,
+      `Agent path must be the name of a direct agent (no cross-level paths): ${raw}`,
     );
   }
   return segments;
@@ -81,19 +81,19 @@ export function assertDirectChild(parentPath, childPath) {
   if (parent === null) {
     // 助理的直属 Agent = 根层单段路径。
     if (child.includes("/")) {
-      throw new AgentPathError(`只能派发给助理的直属 Agent，不接受跨层路径：${child}`);
+      throw new AgentPathError(`Dispatch is only allowed to direct agents of the assistant; cross-level paths are not allowed: ${child}`);
     }
     return child;
   }
   const prefix = `${parent}/`;
   if (!child.startsWith(prefix)) {
     throw new AgentPathError(
-      `只能派发给自己的直属 Agent，不能跨层或指向上级：${child}`,
+      `Can only dispatch to your own direct agents; no cross-level or upward paths: ${child}`,
     );
   }
   const rest = child.slice(prefix.length);
   if (!rest || rest.includes("/")) {
-    throw new AgentPathError(`只能派发给自己的直属 Agent，不接受跨层路径：${child}`);
+    throw new AgentPathError(`Can only dispatch to your own direct agents; cross-level paths are not allowed: ${child}`);
   }
   return rest;
 }

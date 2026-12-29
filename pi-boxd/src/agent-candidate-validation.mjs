@@ -22,10 +22,10 @@ export function validateAgentConfig({ tools, mcps, mcpTools, reports, skills, ro
   const has = (name) => picked.includes(name);
 
   if (Array.isArray(reports) && reports.length > 0 && !has("report_publish")) {
-    throw new Error("绑定了报告组但没有勾选 report_publish：请在工具里勾上报告工具，或解除报告组绑定");
+    throw new Error("Report group is bound but report_publish is not enabled: enable the report tool, or unbind the report group");
   }
   if (Array.isArray(skills) && skills.length > 0 && !has("read") && !has("bash")) {
-    throw new Error("启用了 Skill 但没有 read/bash 工具：Skill 正文只能靠 read 读取");
+    throw new Error("Skill is enabled but read/bash tool is missing: Skill content can only be read via read");
   }
   const connected = connectedMcpServers();
   if (Array.isArray(mcpTools) && mcpTools.length > 0) {
@@ -36,7 +36,7 @@ export function validateAgentConfig({ tools, mcps, mcpTools, reports, skills, ro
   }
   if (Array.isArray(mcps) && mcps.length > 0) {
     const missing = mcps.filter((name) => !connected.has(name));
-    if (missing.length > 0) throw new Error(`MCP 未连接或不存在：${missing.join(", ")}`);
+    if (missing.length > 0) throw new Error(`MCP not connected or not found: ${missing.join(", ")}`);
   }
 }
 
@@ -77,14 +77,14 @@ export async function validateAgentCandidate(raw) {
 
   // 名字：单段，字符集与路径片段同一处定义（agent-paths.mjs）。
   if (!name || !AGENT_SEGMENT_RE.test(name)) {
-    throw new Error("Agent 名只能含中文或其他语言的字母、数字、-、_");
+    throw new Error("Agent name may only contain letters (any language), digits, '-', '_'");
   }
   // 路径合法性统一走 agent-paths.mjs（与读/写/派发同一处实现）。
   if (agentPath !== undefined && agentPath !== null) {
     normalizeAgentPath(agentPath);
   }
   if (scope === "project" && !project) {
-    throw new Error("项目级 agent 需要 project 参数");
+    throw new Error("Project-level agent requires the project parameter");
   }
   // 上级必须真实存在：定义 key 的路径是层级的唯一事实来源，写进一个不存在的上级
   // 只会造出孤儿定义（树会标 parentMissing）。新建嵌套 Agent 时当场拒绝。
@@ -94,11 +94,11 @@ export async function validateAgentCandidate(raw) {
     const tree = await listAgentTree(project);
     const parent = tree.find((node) => node.path === parentPath);
     if (!parent || parent.parentMissing) {
-      throw new Error(`上级 Agent “${parentPath}”不存在；请先创建它，或选择其它上级`);
+      throw new Error(`Parent agent "${parentPath}" does not exist; create it first or choose another parent`);
     }
   }
   if (!instructions?.trim()) {
-    throw new Error("提示词不能为空");
+    throw new Error("Prompt must not be empty");
   }
 
   // 模型引用 / 工具与角色匹配 / 配置一致性 / 会话模式 / 压缩配置。
@@ -124,16 +124,16 @@ export async function validateAgentCandidate(raw) {
   );
   const invalidMcps = Array.isArray(mcps) ? mcps.filter((mcp) => !availableMcps.has(mcp)) : [];
   if (invalidMcps.length > 0) {
-    throw new Error(`MCP 不存在或已停用：${invalidMcps.join(", ")}`);
+    throw new Error(`MCP not found or disabled: ${invalidMcps.join(", ")}`);
   }
 
   // skill 必须先解析成功；引用了不存在的定义直接拒绝，避免角色静默失效。
   const { skills: resolvedSkills, missing, invalid } = await resolveSkills(skills, project);
   if (missing.length > 0) {
-    throw new Error(`未知 Skill：${missing.join(", ")}（请先在系统设置 → Skills 中上传）`);
+    throw new Error(`Unknown skill: ${missing.join(", ")} (upload it in Settings → Skills first)`);
   }
   if (invalid.length > 0) {
-    throw new Error(`Skill 定义非法：${invalid.map((item) => `${item.name}（${item.error}）`).join("; ")}`);
+    throw new Error(`Invalid skill definition: ${invalid.map((item) => `${item.name} (${item.error})`).join("; ")}`);
   }
   ensureSkillReadTool(
     resolveAgentTools(tools, Array.isArray(mcps) ? mcps : [], mcpTools, { role: "agent" }),
@@ -146,7 +146,7 @@ export async function validateAgentCandidate(raw) {
     const known = new Set((await listReportGroups(project)).map((group) => group.slug));
     const unknown = reports.filter((slug) => !known.has(slug));
     if (unknown.length > 0) {
-      throw new Error(`报告组不存在：${unknown.join(", ")}（请先在左栏「报告」里创建）`);
+      throw new Error(`Report group not found: ${unknown.join(", ")} (create it under "Reports" in the sidebar first)`);
     }
     resolvedReports = reports;
   }

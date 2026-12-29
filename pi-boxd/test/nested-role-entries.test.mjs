@@ -75,7 +75,7 @@ test("AC-1：嵌套 Agent 可作为会话角色创建 manual 会话，meta 层�
 test("AC-1：不存在的 Agent 仍被拒绝", async () => {
   await assert.rejects(
     () => createRoleConversation(harness, project, "agent", "research/nope"),
-    /不存在或未在当前项目启用/,
+    /does not exist or is not enabled in the current project/,
   );
 });
 
@@ -102,7 +102,7 @@ test("AC-2：定时任务角色可用嵌套 Agent（创建与更新同口径）"
       name: "坏角色", rule: { type: "daily", time: "09:30" }, timezone: "Asia/Shanghai",
       llm: { prompt: "x", agent: "agent:research/nope", session: "ephemeral" },
     }),
-    /不存在或未在当前项目启用/,
+    /does not exist or is not enabled in the current project/,
   );
   await deleteSchedule(project, created.id);
 });
@@ -119,7 +119,7 @@ test("AC-3：resolveScheduleRole 接受嵌套 Agent 并按定义解析", async (
 
 test("AC-4：层级纪律不变——派发仍只认直属子 Agent", async () => {
   assert.equal(assertDirectChild("research", "research/web"), "web");
-  assert.throws(() => assertDirectChild("research", "research/web/seo"), /跨层/);
+  assert.throws(() => assertDirectChild("research", "research/web/seo"), /cross-level/);
   assert.equal((await loadDirectChildDef(project, "research", "web"))?.path, "research/web");
   assert.equal(await loadDirectChildDef(project, "research", "research/web"), null);
   // 角色口径与派发口径分离：嵌套 Agent 能当角色，但不是助理的直属。

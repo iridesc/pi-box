@@ -93,8 +93,8 @@ test("normalizeThinkingLevel：合法 / 非法 / 未传 / null / 空串", () => 
   assert.equal(normalizeThinkingLevel(null), null);           // null = 清除
   assert.equal(normalizeThinkingLevel(""), null);             // 空串 = 清除
   assert.equal(normalizeThinkingLevel("   "), null);
-  assert.throws(() => normalizeThinkingLevel("bogus"), /合法取值/);
-  assert.throws(() => normalizeThinkingLevel(42), /合法取值/);
+  assert.throws(() => normalizeThinkingLevel("bogus"), /Valid values/);
+  assert.throws(() => normalizeThinkingLevel(42), /Valid values/);
   // 报错正文列出全部合法取值。
   assert.throws(() => normalizeThinkingLevel("bogus"), (error) => {
     for (const level of THINKING_LEVELS) assert.match(error.message, new RegExp(level));
@@ -188,7 +188,7 @@ test("POST /api/agents 接收 thinkingLevel：合法落值、非法 400、未传
   // 非法值 400 + 列出合法取值。
   const bad = await post({ project: "demo", name: "writer", tools: ["read"], instructions: "写手", thinkingLevel: "bogus" });
   assert.equal(bad.status, 400);
-  assert.match(bad.body, /合法取值/);
+  assert.match(bad.body, /Valid values/);
 
   // 未传（undefined）= 保留原值。
   assert.equal((await post({ project: "demo", name: "writer", tools: ["read"], instructions: "写手" })).status, 200);
@@ -214,7 +214,7 @@ test("POST /api/assistant 接收 thinkingLevel：合法落值、非法 400、GET
 
   const bad = await post({ project: "demo", tools: ["read"], instructions: "你好", thinkingLevel: "bogus" });
   assert.equal(bad.status, 400);
-  assert.match(bad.body, /合法取值/);
+  assert.match(bad.body, /Valid values/);
 
   // 未传保留原值；null 清除。
   assert.equal((await post({ project: "demo", tools: ["read"], instructions: "你好" })).status, 200);
@@ -245,14 +245,14 @@ test("GET /api/settings 带出模型 thinkingLevel 与可用等级列表，POST 
     body: { id: "local-test", baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", models: [{ id: "thinker", reasoning: true, thinkingLevel: "bogus" }] },
   });
   assert.equal(badModel.status, 400);
-  assert.match(badModel.body, /合法取值/);
+  assert.match(badModel.body, /Valid values/);
 
   const badTable = await callRoutes("/api/settings", {
     method: "POST", headers: { host: "x" },
     body: { id: "local-test", modelThinkingLevels: { thinker: "bogus" } },
   });
   assert.equal(badTable.status, 400);
-  assert.match(badTable.body, /合法取值/);
+  assert.match(badTable.body, /Valid values/);
 });
 
 // ── 返工回归（#307 test-failed）：内置来源二次保存不丢值 ────────────────

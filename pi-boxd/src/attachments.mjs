@@ -38,7 +38,7 @@ function attachError(status, message) {
 /** 附件目录的绝对路径；不存在就建。
  *  用 cwd（会话的工作目录）而不是项目名：元项目、临时会话都能落在自己的目录里。 */
 async function attachmentRoot(root) {
-  if (typeof root !== "string" || !root) throw attachError(400, "缺少工作目录");
+  if (typeof root !== "string" || !root) throw attachError(400, "Missing working directory");
   const dir = join(root, ...ATTACHMENT_DIR.split("/"));
   await mkdir(dir, { recursive: true, mode: 0o755 });
   return dir;
@@ -70,7 +70,7 @@ export async function saveAttachment(req, { root, name }) {
 
   const declared = Number(req.headers["content-length"] ?? 0);
   if (declared > ATTACHMENT_MAX_BYTES) {
-    throw attachError(413, `超过单附件上限 ${Math.round(ATTACHMENT_MAX_BYTES / 1024 / 1024)}MB`);
+    throw attachError(413, `Attachment exceeds the ${Math.round(ATTACHMENT_MAX_BYTES / 1024 / 1024)}MB limit`);
   }
 
   // 边写边算 sha256：图片去重按内容哈希，落盘时就有一个可以比对的键。
@@ -84,7 +84,7 @@ export async function saveAttachment(req, { root, name }) {
         for await (const chunk of source) {
           size += chunk.length;
           if (size > ATTACHMENT_MAX_BYTES) {
-            throw attachError(413, `超过单附件上限 ${Math.round(ATTACHMENT_MAX_BYTES / 1024 / 1024)}MB`);
+            throw attachError(413, `Attachment exceeds the ${Math.round(ATTACHMENT_MAX_BYTES / 1024 / 1024)}MB limit`);
           }
           hash.update(chunk);
           yield chunk;
@@ -92,7 +92,7 @@ export async function saveAttachment(req, { root, name }) {
       },
       createWriteStream(temp, { flags: "wx", mode: 0o644 }),
     );
-    if (size === 0) throw attachError(400, "空文件");
+    if (size === 0) throw attachError(400, "Empty file");
     await rename(temp, abs);
   } catch (error) {
     await unlink(temp).catch(() => {
@@ -133,10 +133,10 @@ async function readAttachmentBytes(root, rel, limit) {
 export async function attachmentAbsolute(root, rel) {
   const normalized = String(rel ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
   if (!normalized.startsWith(`${ATTACHMENT_DIR}/`)) {
-    throw attachError(400, `只能读取 ${ATTACHMENT_DIR}/ 下的附件`);
+    throw attachError(400, `Only attachments under ${ATTACHMENT_DIR}/ can be read`);
   }
   if (normalized.split("/").some((part) => part === ".." || part === "")) {
-    throw attachError(400, "附件路径非法");
+    throw attachError(400, "Invalid attachment path");
   }
   return join(root, ...normalized.split("/"));
 }
@@ -145,8 +145,8 @@ export async function attachmentAbsolute(root, rel) {
 export async function readAttachment(root, rel) {
   const abs = await attachmentAbsolute(root, rel);
   const info = await stat(abs).catch(() => null);
-  if (!info || !info.isFile()) throw attachError(404, `附件不存在：${rel}`);
-  if (info.size > ATTACHMENT_MAX_BYTES) throw attachError(413, "附件过大");
+  if (!info || !info.isFile()) throw attachError(404, `Attachment not found: ${rel}`);
+  if (info.size > ATTACHMENT_MAX_BYTES) throw attachError(413, "Attachment too large");
   return { bytes: await readFile(abs), size: info.size };
 }
 
@@ -175,9 +175,9 @@ export async function buildAttachmentContent({ root, text, attachments, prepare 
     const rel = typeof item === "string" ? item : item?.path;
     if (typeof rel !== "string" || !rel) continue;
     const abs = await attachmentAbsolute(root, rel).catch(() => undefined);
-    if (abs === undefined) throw attachError(400, `附件路径非法：${rel}`);
+    if (abs === undefined) throw attachError(400, `Invalid attachment path: ${rel}`);
     const info = await stat(abs).catch(() => null);
-    if (!info || !info.isFile()) throw attachError(404, `附件不存在：${rel}`);
+    if (!info || !info.isFile()) throw attachError(404, `Attachment not found: ${rel}`);
     files.push({
       path: rel,
       name: basename(rel),
@@ -187,7 +187,7 @@ export async function buildAttachmentContent({ root, text, attachments, prepare 
   }
 
   if (files.length > ATTACHMENT_MAX_COUNT) {
-    throw attachError(400, `一次最多 ${ATTACHMENT_MAX_COUNT} 个附件`);
+    throw attachError(400, `At most ${ATTACHMENT_MAX_COUNT} attachments per request`);
   }
 
   const blocks = [];
@@ -212,7 +212,7 @@ export async function buildAttachmentContent({ root, text, attachments, prepare 
   }
 
   if (images.length > ATTACHMENT_MAX_IMAGES) {
-    throw attachError(400, `一次最多 ${ATTACHMENT_MAX_IMAGES} 张图片`);
+    throw attachError(400, `At most ${ATTACHMENT_MAX_IMAGES} images per request`);
   }
 
   for (const image of images) {

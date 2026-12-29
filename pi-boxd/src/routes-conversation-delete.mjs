@@ -23,25 +23,25 @@ export function conversationDeleteRoute({harness, context}) {
         const rawId = input?.conversationId;
         const numericId = typeof rawId === "string" && rawId.trim() !== "" ? Number(rawId) : rawId;
         if (typeof numericId !== "number" || !Number.isSafeInteger(numericId) || numericId <= 0) {
-          return sendJson(res, 400, { error: "conversationId 无效：必须为正整数" });
+          return sendJson(res, 400, { error: "Invalid conversationId: must be a positive integer" });
         }
         try {
           // 已记账待销毁的会话对用户侧即「不存在」（AC-3：不提供恢复入口；重复删除也不报错）。
           if (await isConversationPendingDestroy(numericId)) {
-            return sendJson(res, 404, { error: `会话不存在：${numericId}` });
+            return sendJson(res, 404, { error: `Conversation not found: ${numericId}` });
           }
           // 库里不存在该会话 → 404（沿用 harness.conversation 存在性口径；主会话/角色会话一视同仁）。
           const conversation = await harness.conversation(numericId, context);
           if (!conversation) {
-            return sendJson(res, 404, { error: `会话不存在：${numericId}` });
+            return sendJson(res, 404, { error: `Conversation not found: ${numericId}` });
           }
           // AC-7：忙碌拒绝只看目标会话自身（沿用 findBusyConversationIds 口径）——
           // 不自动 abort，不检查也不影响其它会话的运行状态。
           const busy = await findBusyConversationIds(harness, context, [numericId]);
           if (busy.includes(numericId)) {
             return sendJson(res, 409, {
-              error: "目标会话仍有未结束的任务，已拒绝删除",
-              rejected: [{ conversationId: numericId, reason: "仍有未结束的任务" }],
+              error: "Target conversation still has unfinished tasks; deletion refused",
+              rejected: [{ conversationId: numericId, reason: "Still has unfinished tasks" }],
             });
           }
           // AC-4：先记账后隐藏——记账写入失败时抛出（→ 500），会话保持可见，

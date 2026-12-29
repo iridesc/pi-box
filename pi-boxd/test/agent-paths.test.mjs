@@ -38,29 +38,29 @@ test.after(async () => {
 test("含 .. 的路径被拒绝，并说明是路径逃逸", () => {
   assert.throws(() => normalizeAgentPath("../escape"), (error) => {
     assert.ok(error instanceof AgentPathError);
-    assert.match(error.message, /路径逃逸/);
+    assert.match(error.message, /escape the root/);
     return true;
   });
-  assert.throws(() => normalizeAgentPath("a/../b"), /路径逃逸/);
+  assert.throws(() => normalizeAgentPath("a/../b"), /escape the root/);
 });
 
 test("绝对路径被拒绝，并说明只接受相对路径", () => {
   assert.throws(() => normalizeAgentPath("/etc/passwd"), (error) => {
-    assert.match(error.message, /相对路径/);
+    assert.match(error.message, /must be relative/);
     return true;
   });
-  assert.throws(() => normalizeAgentPath("C:\\Windows\\x"), /相对路径/);
+  assert.throws(() => normalizeAgentPath("C:\\Windows\\x"), /must be relative/);
 });
 
 test("空段被拒绝", () => {
-  assert.throws(() => normalizeAgentPath("a//b"), /空段/);
-  assert.throws(() => normalizeAgentPath("/"), /相对路径/);
+  assert.throws(() => normalizeAgentPath("a//b"), /empty segments/);
+  assert.throws(() => normalizeAgentPath("/"), /must be relative/);
 });
 
 test("非法字符的段被拒绝", () => {
-  assert.throws(() => normalizeAgentPath("a b"), /片段非法/);
-  assert.throws(() => normalizeAgentPath("a/../b"), /路径逃逸/);
-  assert.throws(() => normalizeAgentPath("a;b"), /片段非法/);
+  assert.throws(() => normalizeAgentPath("a b"), /Invalid agent path segment/);
+  assert.throws(() => normalizeAgentPath("a/../b"), /escape the root/);
+  assert.throws(() => normalizeAgentPath("a;b"), /Invalid agent path segment/);
 });
 
 test("合法路径原样通过（含中文名与多层）", () => {
@@ -76,17 +76,17 @@ test("合法路径原样通过（含中文名与多层）", () => {
 test("助理只能指派根层单段路径，跨层被拒", () => {
   assert.equal(assertDirectChild(null, "research"), "research");
   assert.throws(() => assertDirectChild(null, "research/web"), (error) => {
-    assert.match(error.message, /跨层/);
+    assert.match(error.message, /cross-level/);
     return true;
   });
 });
 
 test("上级只能指派自己的直属 Agent，兄弟与祖先都被拒", () => {
   assert.equal(assertDirectChild("research", "research/web"), "web");
-  assert.throws(() => assertDirectChild("research", "other/web"), /不能跨层或指向上级/);
-  assert.throws(() => assertDirectChild("research", "research/web/seo"), /跨层/);
-  assert.throws(() => assertDirectChild("research", "research"), /不能跨层或指向上级/);
-  assert.throws(() => assertDirectChild("research", "sibling"), /不能跨层或指向上级/);
+  assert.throws(() => assertDirectChild("research", "other/web"), /no cross-level or upward paths/);
+  assert.throws(() => assertDirectChild("research", "research/web/seo"), /cross-level/);
+  assert.throws(() => assertDirectChild("research", "research"), /no cross-level or upward paths/);
+  assert.throws(() => assertDirectChild("research", "sibling"), /no cross-level or upward paths/);
 });
 
 // ── 三条路径同一实现 ─────────────────────────────────────────────────────
@@ -97,12 +97,12 @@ test("读 / 写 / 派发查找用同一个解析器：非法路径三处都报�
   // 写
   await assert.rejects(
     () => saveAgentFile(project, "x", "project", { tools: ["read"], instructions: "x" }, "../escape"),
-    /路径逃逸/,
+    /escape the root/,
   );
   // 读
-  await assert.rejects(() => loadAgentDef(project, "../escape"), /路径逃逸/);
+  await assert.rejects(() => loadAgentDef(project, "../escape"), /escape the root/);
   // 路径解析本身（票 #157：文件层 agentFilePath 已删，规则入口是 agent-paths.mjs）
-  assert.throws(() => normalizeAgentPath("../escape"), /路径逃逸/);
+  assert.throws(() => normalizeAgentPath("../escape"), /escape the root/);
 });
 
 test("合法路径在读 / 写 / 派发查找上一致", async () => {

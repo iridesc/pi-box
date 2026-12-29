@@ -35,13 +35,13 @@ export function normalizeHeredity(value) {
   if (value === undefined) return undefined;
   if (value === null) return null;
   if (!Array.isArray(value)) {
-    throw new Error("heredity 必须是短句数组，如 heredity: [约定A, 约定B]");
+    throw new Error("heredity must be an array of short strings, e.g. heredity: [rule A, rule B]");
   }
   const out = [];
   for (const item of value) {
-    if (typeof item !== "string") throw new Error("heredity 条目必须是字符串短句");
+    if (typeof item !== "string") throw new Error("heredity entries must be short strings");
     const text = item.trim();
-    if (!text) throw new Error("heredity 条目不能为空");
+    if (!text) throw new Error("heredity entry must not be empty");
     out.push(text);
   }
   return out.length > 0 ? out : null;

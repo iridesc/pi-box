@@ -39,7 +39,7 @@ export function conversationRoutes({harness, context}) {
         const pendingDestroy = id != null && (await isConversationPendingDestroy(Number(id)));
         if (!conversation || pendingDestroy) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "会话不存在" }));
+          return res.end(JSON.stringify({ error: "Conversation not found" }));
         }
         const { before, after } = parseDetailCursor(url.searchParams);
         const detail = await loadConversationDetail(harness, id, context, { before, after });
@@ -72,7 +72,7 @@ export function conversationRoutes({harness, context}) {
         const conversation = id ? await harness.conversation(id, context) : undefined;
         if (!conversation) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "会话不存在" }));
+          return res.end(JSON.stringify({ error: "Conversation not found" }));
         }
         const summary = await conversationContextSummary(harness, conversation);
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -91,7 +91,7 @@ export function conversationRoutes({harness, context}) {
         const conversation = id ? await harness.conversation(id, context) : undefined;
         if (!conversation) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "会话不存在" }));
+          return res.end(JSON.stringify({ error: "Conversation not found" }));
         }
         const view = await conversation.context(context);
         const messages = view.messages ?? [];
@@ -120,7 +120,7 @@ export function conversationRoutes({harness, context}) {
         const conversation = conversationId ? await harness.conversation(String(conversationId), context) : undefined;
         if (!conversation) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "会话不存在" }));
+          return res.end(JSON.stringify({ error: "Conversation not found" }));
         }
         const focus = typeof instructions === "string" && instructions.trim() ? instructions.trim() : undefined;
         // 上下文本来就比「保留的最近上下文」还短时，压缩不会产出摘要——先说清楚，别让用户点了没反应。
@@ -155,7 +155,7 @@ export function conversationRoutes({harness, context}) {
         const conversation = conversationId ? await harness.conversation(String(conversationId), context) : undefined;
         if (!conversation) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "会话不存在" }));
+          return res.end(JSON.stringify({ error: "Conversation not found" }));
         }
         const text = String(content ?? "");
         let payload = text;
@@ -165,7 +165,7 @@ export function conversationRoutes({harness, context}) {
           const cwd = conversationDoc?.cwd;
           if (!cwd) {
             res.writeHead(400, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ error: "这个会话没有工作目录，无法接收附件" }));
+            return res.end(JSON.stringify({ error: "This conversation has no working directory and cannot receive attachments" }));
           }
           try {
             const built = await buildAttachmentContent({
@@ -185,7 +185,7 @@ export function conversationRoutes({harness, context}) {
         }
         if (!text.trim() && !entry) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "内容为空" }));
+          return res.end(JSON.stringify({ error: "Content is empty" }));
         }
         // whenBusy 归一口径：票 #658——「等待人工」的会话 park 后永远给不出
         // final boundary，followUp 会卡在 pi.inbox 等不到 place；人的消息是新输入，
@@ -269,13 +269,13 @@ export function conversationRoutes({harness, context}) {
         // 入口严格校验：两个字段都必须是字符串，缺任一直接 400，不往下走。
         if (typeof requestId !== "string" || requestId === "" || typeof choice !== "string") {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "requestId 与 choice 必填且为字符串" }));
+          return res.end(JSON.stringify({ error: "requestId and choice are required and must be strings" }));
         }
         const slot = await findAwaitingSlot(harness, context, { requestId });
         if (slot === null) {
           // AC-3：槽位已不在（或从未存在）→ 明确报，不假装成功。
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "等待人工的槽位已不存在", result: "not_found" }));
+          return res.end(JSON.stringify({ error: "The awaiting-human slot no longer exists", result: "not_found" }));
         }
         // AC-4：不预判槽是否已睡，直接投——上游 signal() 把值存进任务 memo，
         // 睡上该 key 即醒；duplicate（重复答/已存值）同样不是错误。
@@ -289,7 +289,7 @@ export function conversationRoutes({harness, context}) {
         // AC-3：投递失败不假装成功——把上游结果原样报出（not_found/closed/invalid）。
         const status = result === "not_found" ? 404 : result === "closed" ? 409 : 400;
         res.writeHead(status, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: `答案未被接受：${result}`, result }));
+        res.end(JSON.stringify({ error: `Answer was not accepted: ${result}`, result }));
       },
     },
     // 附件上传：请求体就是文件裸流（同 /api/files/upload 的口径）。
@@ -305,12 +305,12 @@ export function conversationRoutes({harness, context}) {
           const conversation = conversationId ? await harness.conversation(conversationId, context) : undefined;
           if (!conversation) {
             res.writeHead(404, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ error: "会话不存在" }));
+            return res.end(JSON.stringify({ error: "Conversation not found" }));
           }
           const doc = await harness.snapshot(AgentDoc, conversation.id, context).catch(() => undefined);
           if (!doc?.cwd) {
             res.writeHead(400, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ error: "这个会话没有工作目录" }));
+            return res.end(JSON.stringify({ error: "This conversation has no working directory" }));
           }
           const saved = await saveAttachment(req, { root: doc.cwd, name: params.get("name") });
           sendJson(res, 200, { ok: true, ...saved });
@@ -333,7 +333,7 @@ export function conversationRoutes({harness, context}) {
           const doc = conversation ? await harness.snapshot(AgentDoc, conversation.id, context).catch(() => undefined) : undefined;
           if (!doc?.cwd) {
             res.writeHead(404, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ error: "会话不存在" }));
+            return res.end(JSON.stringify({ error: "Conversation not found" }));
           }
           const { bytes } = await readAttachment(doc.cwd, params.get("path"));
           const mime = detectImageMime(bytes) ?? "application/octet-stream";
@@ -355,7 +355,7 @@ export function conversationRoutes({harness, context}) {
           const doc = conversation ? await harness.snapshot(AgentDoc, conversation.id, context).catch(() => undefined) : undefined;
           if (!doc?.cwd) {
             res.writeHead(404, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ error: "会话不存在" }));
+            return res.end(JSON.stringify({ error: "Conversation not found" }));
           }
           await deleteAttachment(doc.cwd, path);
           sendJson(res, 200, { ok: true });
@@ -366,7 +366,7 @@ export function conversationRoutes({harness, context}) {
       },
     },
     // 队列只读接口（票 #312 AC-1/AC-2，票 #624 扩展双队列）：按会话返回
-    // steer / followUp 队列，按 submissionId 升序（即发送顺序）；会话不存在 → 404。
+    // steer / followUp 队列，按 submissionId 升序（即发送顺序）；Conversation not found → 404。
     "/api/steering-queue": {
       method: "GET",
       async handler(req, res) {
@@ -375,7 +375,7 @@ export function conversationRoutes({harness, context}) {
         const conversation = conversationId ? await harness.conversation(String(conversationId), context) : undefined;
         if (!conversation) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "会话不存在" }));
+          return res.end(JSON.stringify({ error: "Conversation not found" }));
         }
         const queue = await steeringQueueOf(harness, context, Number(conversation.id));
         sendJson(res, 200, { ok: true, queue });
@@ -391,13 +391,13 @@ export function conversationRoutes({harness, context}) {
         const id = Number(submissionId);
         if (!Number.isSafeInteger(id) || id <= 0) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "缺少或非法的 submissionId" }));
+          return res.end(JSON.stringify({ error: "Missing or invalid submissionId" }));
         }
         const numericConversationId =
           conversationId == null || conversationId === "" ? undefined : Number(conversationId);
         if (numericConversationId !== undefined && (!Number.isSafeInteger(numericConversationId) || numericConversationId <= 0)) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "conversationId 无效" }));
+          return res.end(JSON.stringify({ error: "Invalid conversationId" }));
         }
         const result = await harness.abortSubmission(id, context, numericConversationId);
         if (result === "aborted") forgetSubmission(id);
@@ -412,7 +412,7 @@ export function conversationRoutes({harness, context}) {
         const conversation = conversationId ? await harness.conversation(String(conversationId), context) : undefined;
         if (!conversation) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "会话不存在" }));
+          return res.end(JSON.stringify({ error: "Conversation not found" }));
         }
         await conversation.abort(context, { background: true }).catch(() => {
           // 判据：会话已处终态/已被并发 abort 时 abort 会抛——对调用方而言
@@ -459,7 +459,7 @@ export function conversationRoutes({harness, context}) {
       method: "POST",
       async handler(req, res) {
         // 票 #593：链路上提到 project-mutations.mjs，与 MCP 工具 rename_conversation
-        // 同一份实现；状态码映射保持原口径：会话不存在 → 404，其余校验失败 → 400。
+        // 同一份实现；状态码映射保持原口径：Conversation not found → 404，其余校验失败 → 400。
         const { conversationId, title } = await readBody(req);
         try {
           const result = await renameConversationTitle(harness, context, conversationId, title);
@@ -467,7 +467,7 @@ export function conversationRoutes({harness, context}) {
           res.end(JSON.stringify(result));
         } catch (error) {
           // 与原实现同口径：非领域校验错误照常上抛（guardErrors 兜底 500）；
-          // 会话不存在 → 404，其余校验失败 → 400。
+          // Conversation not found → 404，其余校验失败 → 400。
           if (!(error instanceof ProjectMutationError)) throw error;
           const status = error.code === "conversation_not_found" ? 404 : 400;
           res.writeHead(status, { "Content-Type": "application/json" });
@@ -482,7 +482,7 @@ export function conversationRoutes({harness, context}) {
         const { project, actorType, actorName } = await readBody(req);
         if (!project || !(await listProjects()).includes(project)) {
           res.writeHead(404, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "项目不存在" }));
+          return res.end(JSON.stringify({ error: "Project not found" }));
         }
         try {
           const conversationId = await createRoleConversation(harness, project, actorType, actorName);

@@ -70,7 +70,7 @@ test("格式非法（非 dataURL）：抛 400", async () => {
   await assertThrows(
     () => saveBrandingIcon("not-a-data-url"),
     400,
-    "图标格式不正确，需要 base64 编码的 dataURL",
+    "Invalid icon format: a base64-encoded dataURL is required",
   );
 });
 
@@ -78,7 +78,7 @@ test("类型不支持（image/gif）：抛 400", async () => {
   await assertThrows(
     () => saveBrandingIcon("data:image/gif;base64,R0lGODdh"),
     400,
-    "不支持的图标类型：image/gif（支持 png / jpeg / webp / svg / ico）",
+    "Unsupported icon type: image/gif (supported: png / jpeg / webp / svg / ico)",
   );
 });
 
@@ -86,7 +86,7 @@ test("内容为空（base64 解码为 0 字节）：抛 400", async () => {
   await assertThrows(
     () => saveBrandingIcon("data:image/png;base64,===="),
     400,
-    "图标内容为空",
+    "Icon content is empty",
   );
 });
 
@@ -95,7 +95,7 @@ test("超过 512KB 上限：抛 413", async () => {
   await assertThrows(
     () => saveBrandingIcon(`data:image/png;base64,${oversized.toString("base64")}`),
     413,
-    "图标不能超过 512KB",
+    "Icon must not exceed 512KB",
   );
 });
 

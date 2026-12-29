@@ -106,7 +106,7 @@ test("Content-Type: application/json 的旧形态一律 400", async () => {
     headers: { "content-type": "application/json" },
   });
   assert.equal(res.status, 400);
-  assert.match(JSON.parse(res.body).error, /接口已改为直接上传文件/);
+  assert.match(JSON.parse(res.body).error, /now accepts raw file uploads/);
 });
 
 test("body 能 JSON.parse 成对象 → 400（即使 Content-Type 不是 JSON）", async () => {
@@ -114,7 +114,7 @@ test("body 能 JSON.parse 成对象 → 400（即使 Content-Type 不是 JSON）
     headers: { "content-type": "text/plain" },
   });
   assert.equal(res.status, 400);
-  assert.match(JSON.parse(res.body).error, /接口已改为直接上传文件/);
+  assert.match(JSON.parse(res.body).error, /now accepts raw file uploads/);
 });
 
 // ── AC-3：形态按字节判定，不看文件名 / Content-Type ─────────────────────
@@ -137,13 +137,13 @@ test("zip 字节 + text/plain Content-Type 仍按 zip 处理", async () => {
 test("md 缺 frontmatter name → 400", async () => {
   const res = await upload("---\ndescription: 描述。\n---\n\n正文\n");
   assert.equal(res.status, 400);
-  assert.match(JSON.parse(res.body).error, /不能为空/);
+  assert.match(JSON.parse(res.body).error, /must not be empty/);
 });
 
 test("md 的 name 非法（大写/下划线）→ 400", async () => {
   const res = await upload("---\nname: Bad_Name\ndescription: 描述。\n---\n\n正文\n");
   assert.equal(res.status, 400);
-  assert.match(JSON.parse(res.body).error, /小写字母/);
+  assert.match(JSON.parse(res.body).error, /lowercase letters/);
 });
 
 test("md 成功：内容作为 SKILL.md 落盘，响应 { ok, skill }（AC-10）", async () => {
@@ -182,7 +182,7 @@ test("zip 找不到 SKILL.md → 400", async () => {
   const zip = buildZip([{ path: "README.txt", data: "x" }]);
   const res = await upload(zip);
   assert.equal(res.status, 400);
-  assert.match(JSON.parse(res.body).error, /找不到 SKILL\.md/);
+  assert.match(JSON.parse(res.body).error, /SKILL\.md not found/);
 });
 
 test("zip 多个 SKILL.md → 400", async () => {
@@ -192,7 +192,7 @@ test("zip 多个 SKILL.md → 400", async () => {
   ]);
   const res = await upload(zip);
   assert.equal(res.status, 400);
-  assert.match(JSON.parse(res.body).error, /只允许一个/);
+  assert.match(JSON.parse(res.body).error, /only one is allowed/);
 });
 
 test("zip 超过一层包装（a/b/SKILL.md）→ 400", async () => {
@@ -202,7 +202,7 @@ test("zip 超过一层包装（a/b/SKILL.md）→ 400", async () => {
   ]);
   const res = await upload(zip);
   assert.equal(res.status, 400);
-  assert.match(JSON.parse(res.body).error, /包装目录最多一层/);
+  assert.match(JSON.parse(res.body).error, /wrapper directory may have at most one level/);
 });
 
 test("包装目录 SKILL.md 之外还有条目 → 400", async () => {
@@ -212,7 +212,7 @@ test("包装目录 SKILL.md 之外还有条目 → 400", async () => {
   ]);
   const res = await upload(zip);
   assert.equal(res.status, 400);
-  assert.match(JSON.parse(res.body).error, /不在包装目录/);
+  assert.match(JSON.parse(res.body).error, /outside the wrapper directory/);
 });
 
 // ── AC-6：非 SKILL.md 条目必须是文本 ────────────────────────────────────
@@ -224,7 +224,7 @@ test("zip 内条目含 NUL → 整包 400「skill 只支持文本文件」", asy
   ]);
   const res = await upload(zip);
   assert.equal(res.status, 400);
-  assert.match(JSON.parse(res.body).error, /skill 只支持文本文件/);
+  assert.match(JSON.parse(res.body).error, /only support text files/);
 });
 
 test("zip 内条目非法 UTF-8 字节 → 整包 400", async () => {
@@ -234,7 +234,7 @@ test("zip 内条目非法 UTF-8 字节 → 整包 400", async () => {
   ]);
   const res = await upload(zip);
   assert.equal(res.status, 400);
-  assert.match(JSON.parse(res.body).error, /skill 只支持文本文件/);
+  assert.match(JSON.parse(res.body).error, /only support text files/);
 });
 
 // ── AC-9：同名冲突与 overwrite ──────────────────────────────────────────
@@ -246,7 +246,7 @@ test("同名已存在且未勾 overwrite → 400「已存在」；勾了 → 200
   const v2 = skillMd("overwrite-demo").replace("正文", "正文v2");
   const second = await upload(v2);
   assert.equal(second.status, 400);
-  assert.match(JSON.parse(second.body).error, /已存在/);
+  assert.match(JSON.parse(second.body).error, /already exists/);
 
   const replaced = await upload(v2, { url: "/api/skills/upload?overwrite=1" });
   assert.equal(replaced.status, 200);
@@ -264,10 +264,10 @@ test("内置库同名 → 覆盖被拒（只读），overwrite 也救不了", as
   const body = skillMd("builtin-demo");
   const denied = await upload(body);
   assert.equal(denied.status, 400);
-  assert.match(JSON.parse(denied.body).error, /已存在|只读/);
+  assert.match(JSON.parse(denied.body).error, /already exists|read-only/);
   const forced = await upload(body, { url: "/api/skills/upload?overwrite=1" });
   assert.equal(forced.status, 400);
-  assert.match(JSON.parse(forced.body).error, /只读/);
+  assert.match(JSON.parse(forced.body).error, /read-only/);
   // 内置库的 SKILL.md 原封未动，用户库没有冒出同名目录
   assert.equal(await readFile(join(BUILTIN_SKILLS_DIR, "builtin-demo", "SKILL.md"), "utf8").then((t) => t.includes("内置技能")), true);
   assert.ok(!(await listUserSkills()).includes("builtin-demo"));

@@ -130,7 +130,7 @@ test("AC-1：send 指定的会话不存在 → 明确报错并列出可选的会
 
   const result = await tool.execute({ action: "send", name: "web", message: "x", conversation: 999 }, api, {});
   const text = result.output[0].text;
-  assert.match(text, /没有会话 #999/);
+  assert.match(text, /No conversation #999/);
   assert.match(text, /#500/, "报错里列出可选会话");
   assert.match(text, /#501/);
   assert.deepEqual(captured.tasks, [], "没找到会话不得创建任何任务");
@@ -146,7 +146,7 @@ test("AC-1：send 的会话标识必须是该 Agent 名下的（别的 Agent 的
   };
   const { api, captured } = fakeApi({ state });
   const result = await tool.execute({ action: "send", name: "web", message: "x", conversation: 700 }, api, {});
-  assert.match(result.output[0].text, /没有会话 #700/);
+  assert.match(result.output[0].text, /No conversation #700/);
   assert.deepEqual(captured.tasks, []);
 });
 
@@ -185,7 +185,7 @@ test("AC-2：stop 传的会话不存在 → 明确报错，不中止任何会话
   const state = twoSessionState();
   const { api, captured } = fakeApi({ state, live: { 500: { run: { id: 1 } } } });
   const result = await tool.execute({ action: "stop", name: "web", conversation: 999 }, api, {});
-  assert.match(result.output[0].text, /没有会话 #999/);
+  assert.match(result.output[0].text, /No conversation #999/);
   assert.deepEqual(captured.aborted, [], "没找到会话不得中止任何东西");
 });
 
@@ -213,7 +213,7 @@ test("AC-3：status 传 conversation → 只看那一场会话", async () => {
   const result = await tool.execute({ action: "status", name: "web", conversation: 500 }, api, {});
   assert.equal(result.output[0].text.trim(), "web: 工作中（会话 #500）");
   const unknown = await tool.execute({ action: "status", name: "web", conversation: 999 }, api, {});
-  assert.match(unknown.output[0].text, /没有会话 #999/);
+  assert.match(unknown.output[0].text, /No conversation #999/);
 });
 
 // ── AC-4 / AC-5：回流文本带会话标识、去重按会话 ────────────────────────────
@@ -348,11 +348,11 @@ test("AC-4：醒来的三种情况都有出路——expired → 等待超时，u
   // expired（睡到 until 上限仍无回答；上游醒来时会把没值的 key 标 expired）→ 超时回流。
   const expired = await deliverFor(700, undefined, state, 21, async () => ({ kind: "expired" }));
   assert.equal(expired.outcome.status, "running", "expired 后进入 report phase，不挂死");
-  assert.match(expired.outcome.checkpoint.report, /\[Agent web 等待超时（会话 #700）\]/);
+  assert.match(expired.outcome.checkpoint.report, /\[Agent web wait timed out \(conversation #700\)\]/);
   // undefined（既没值也没过期的兜底）→ 明确按失败回流，不静默丢。
   const lost = await deliverFor(701, undefined, state, 22, async () => undefined);
   assert.equal(lost.outcome.status, "running");
-  assert.match(lost.outcome.checkpoint.report, /\[Agent web 失败（会话 #701）: 等待结果丢失\]/);
+  assert.match(lost.outcome.checkpoint.report, /\[Agent web failed \(conversation #701\): wait result lost\]/);
 });
 
 // ── 票 #658：回流投递统一走 steer ──────────────────────────────────────────

@@ -120,9 +120,9 @@ test("AC-2: show_conversation_tree 以任意会话为根列完整子树；不存
   assert.deepEqual(ids(flatten([sub.tree])).sort(), ["2", "3"]);
   // 不存在 → 可读错误（isError 语义由 executePiBoxTool 统一，这里断言 throw）。
   await assert.rejects(() => callers.show_conversation_tree({ conversationId: 999 }),
-    /会话不存在：999/);
+    /Conversation not found: 999/);
   // 非法 id 同样报错。
-  await assert.rejects(() => callers.show_conversation_tree({}), /conversationId 无效/);
+  await assert.rejects(() => callers.show_conversation_tree({}), /Invalid conversationId/);
 });
 
 // ── AC-3：abort 后序递归（含孙会话）、已 idle 幂等 no-op、failed 清单 ──
@@ -154,7 +154,7 @@ test("AC-3: 中止失败的会话进 failed（不阻断其余子孙），无子�
   assert.deepEqual(abortCalls.map((c) => c.id), ["3"]);
   assert.deepEqual(leaf, { aborted: ["3"], failed: [] });
   // 不存在的根 → 可读错误。
-  await assert.rejects(() => callers.abort_conversation({ conversationId: 999 }), /会话不存在：999/);
+  await assert.rejects(() => callers.abort_conversation({ conversationId: 999 }), /Conversation not found: 999/);
 });
 
 // ── AC-6：缓存语义（查询走缓存，abort 不吃缓存）────────────────────────

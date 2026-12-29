@@ -11,9 +11,9 @@ export const NAME_RE = /^[a-zA-Z0-9_-]+$/;
 /** 报告功能的总开关（票 #452）：未启用时 /api/reports/* 一律 403。
  *  数据不动，只拒请求；重新开启后立即恢复。 */
 export async function requireReportsEnabled(project) {
-  if (!project) throw reportError(400, "缺少 project 参数");
+  if (!project) throw reportError(400, "Missing project parameter");
   if (!(await loadProjectReportsEnabled(project))) {
-    throw reportError(403, `项目「${project}」未启用报告功能，请在项目设置里开启`);
+    throw reportError(403, `Project "${project}" does not have reports enabled; enable it in project settings`);
   }
 }
 

@@ -126,14 +126,14 @@ test("AC-2/AC-3/AC-6：false→true 只改 enabled，并恢复算出下次执行
 
 test("AC-2：不存在的 id 抛明确中文错误（路由层转 404）", async () => {
   await seedStore();
-  await assert.rejects(() => setScheduleEnabled(PROJECT, "nope", false), /定时任务不存在/);
+  await assert.rejects(() => setScheduleEnabled(PROJECT, "nope", false), /Schedule not found/);
   const store = await readStore();
   assert.equal(store.schedules.length, 2, "失败的调用不应改动任何任务");
 });
 
 test("AC-2：enabled 不是布尔值 → 入口直接报错，不隐式兜底", async () => {
   await seedStore();
-  await assert.rejects(() => setScheduleEnabled(PROJECT, "s-on", "yes"), /enabled 必须是布尔值/);
+  await assert.rejects(() => setScheduleEnabled(PROJECT, "s-on", "yes"), /enabled must be a boolean/);
 });
 
 // ── AC-2：HTTP 端点 ────────────────────────────────────────────────
@@ -176,7 +176,7 @@ test("AC-2：不存在的 id → 404 + 中文错误", async () => {
   await seedStore();
   const res = await call("/api/schedules/enabled", { project: PROJECT, id: "nope", enabled: true });
   assert.equal(res.status, 404);
-  assert.match(JSON.parse(res.body).error, /定时任务不存在/);
+  assert.match(JSON.parse(res.body).error, /Schedule not found/);
 });
 
 test("AC-2：enabled 不是布尔值 → 400；项目不存在 → 404", async () => {

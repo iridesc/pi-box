@@ -81,8 +81,8 @@ test("normalizeIcon 校验长度并剥离换行（防 frontmatter 注入）", ()
   assert.equal(normalizeIcon(undefined), null);
   // 换行被剥离后不会产生新的 frontmatter 行（短注入能过长度校验但换行已消失）
   assert.equal(normalizeIcon("🎯\nm"), "🎯m");
-  assert.throws(() => normalizeIcon("🎯\nmodel: evil"), /最多 8 个字符/);
-  assert.throws(() => normalizeIcon("abcdefghij"), /最多 8 个字符/);
+  assert.throws(() => normalizeIcon("🎯\nmodel: evil"), /must not exceed 8 characters/);
+  assert.throws(() => normalizeIcon("abcdefghij"), /must not exceed 8 characters/);
 });
 
 test("项目图标存元信息文档；恢复默认只删 icon 字段", async () => {
@@ -151,7 +151,7 @@ test("只改其它字段不会把已自定义图标冲回默认（票 #330 AC-4�
 });
 
 test("元项目：项目图标仍固定，助理/Agent 图标可改（票 #156）", async () => {
-  await assert.rejects(saveProjectIcon("meta", "🎯"), /元项目/);
+  await assert.rejects(saveProjectIcon("meta", "🎯"), /Meta-project/);
   assert.equal(await loadProjectIcon("meta"), null);
 
   await saveAgentFile("meta", "meta-icon-agent", "meta", { instructions: "x" });

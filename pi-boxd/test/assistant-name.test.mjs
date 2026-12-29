@@ -126,9 +126,9 @@ test("AC-4：合法名字（中日韩/数字/空格/常见标点）保存成功�
 });
 
 test("AC-5：非法名字被拒绝并返回可读错误", async () => {
-  await assert.rejects(() => renameAssistant("name-proj", "一".repeat(33)), /不能超过 32 字符/);
-  await assert.rejects(() => renameAssistant("name-proj", "   "), /纯空白/);
-  await assert.rejects(() => renameAssistant("name-proj", "小帮\n二号"), /控制字符/);
+  await assert.rejects(() => renameAssistant("name-proj", "一".repeat(33)), /must not exceed 32 characters/);
+  await assert.rejects(() => renameAssistant("name-proj", "   "), /must not be blank/);
+  await assert.rejects(() => renameAssistant("name-proj", "小帮\n二号"), /control characters/);
   // 32 字符边界合法。
   assert.equal(normalizeAssistantName("一".repeat(32)).length, 32);
   assert.equal((await loadAssistant("name-proj")).name, "小帮", "被拒绝的改名不生效");
@@ -139,7 +139,7 @@ test("AC-6：与项目内 Agent 重名被拒绝并说明与谁冲突（根层与
   await saveAgentFile("name-proj", "web", "project", { tools: ["read"], instructions: "网页" }, "research/web");
   await assert.rejects(
     () => renameAssistant("name-proj", "研究员"),
-    (error) => /研究员/.test(error.message) && /重名/.test(error.message),
+    (error) => /研究员/.test(error.message) && /clashes/.test(error.message),
     "根层 Agent 冲突要说明与谁冲突",
   );
   await assert.rejects(
@@ -204,8 +204,8 @@ test("AC-10：元项目助理可改名，且受同样的校验与唯一性约束
     /管理员/,
     "元项目助理同样受唯一性约束",
   );
-  await assert.rejects(() => renameAssistant("meta", "  "), /纯空白/);
-  await assert.rejects(() => renameAssistant("meta", "一".repeat(33)), /32 字符/);
+  await assert.rejects(() => renameAssistant("meta", "  "), /must not be blank/);
+  await assert.rejects(() => renameAssistant("meta", "一".repeat(33)), /32 characters/);
   await renameAssistant("meta", "元管家");
   const metaAssistant = await loadAssistant("meta");
   assert.equal(metaAssistant.name, "元管家");
