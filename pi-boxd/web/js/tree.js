@@ -66,7 +66,9 @@ export function renderTree() {
       });
     }, isMeta ? "entity-icon-fixed" : "entity-icon-project");
     row.appendChild(projIcon);
-    row.appendChild(el("span", "tree-label", isMeta ? `${proj}（元项目）` : proj));
+    // 票 #704：元项目行的标签只显示项目名本身（元项目身份由
+    // tree-project-meta class 与固定图标区分），不再拼接元项目后缀。
+    row.appendChild(el("span", "tree-label", proj));
     if (!isMeta) {
       const projectSettings = el("button", "tree-settings", "⚙");
       projectSettings.type = "button";
