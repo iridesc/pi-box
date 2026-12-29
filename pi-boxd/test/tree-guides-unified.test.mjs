@@ -192,14 +192,21 @@ test("AC-4：文件树根目录条目从层级 2 起（appendFileRows 传 2，�
 
 // ── AC-6：折叠三角统一盒模型 ─────────────────────────────────────────────────
 
-test("AC-6：.tree-arrow 与 .file-arrow 共用一条统一规则（同字号/同宽度/同居中）", () => {
+test("AC-6 + 票 #738 AC-2/AC-3：.tree-arrow 与 .file-arrow 共用一条统一规则（同字号/同宽度/同居中，箭头弱化为纯指示）", () => {
   const m = /\.tree-arrow,\s*\.file-arrow\s*\{([^}]*)\}/.exec(css);
   assert.ok(m, "存在 .tree-arrow, .file-arrow 合并规则");
   const block = m[1];
   assert.match(block, /width:\s*14px/, "同宽度");
-  assert.match(block, /font-size:\s*12px/, "同字号");
-  assert.match(block, /text-align:\s*center/, "三角居中（▶/▼ 切换不跳动）");
+  assert.match(block, /font-size:\s*11px/, "同字号（票 #738：11px）");
+  assert.match(block, /display:\s*inline-flex/, "票 #738 AC-3b：inline-flex 居中");
+  assert.match(block, /align-items:\s*center/, "AC-3b：垂直居中");
+  assert.match(block, /justify-content:\s*center/, "AC-3b：水平居中（取代 text-align）");
   assert.match(block, /line-height:\s*1/, "固定行高（切换时行高不跳动）");
+  assert.match(block, /color:\s*#6e7681/, "票 #738：颜色弱化");
+  assert.match(block, /pointer-events:\s*none/, "票 #738 AC-2：箭头纯视觉指示");
+  assert.doesNotMatch(block, /text-align/, "AC-3b：不再用 text-align 居中");
+  assert.match(css, /\.tree-project:hover \.tree-arrow, \.tree-item:hover \.tree-arrow\s*\{\s*color:\s*#58a6ff;\s*\}/,
+    "hover 仍亮 #58a6ff（由所属行悬停驱动）");
   // 不再有各自独立的 .file-arrow 盒模型规则。
   assert.doesNotMatch(css, /\.file-arrow\s*\{[^}]*font-size:\s*10px/, "旧的 10px 独立规则已删除");
 });
@@ -220,4 +227,80 @@ test("AC-1/AC-2：引导线构件样式 —— 1px #30363d 绝对定位；横线
   assert.match(css, /\.tree-guide-root\s*\{[^}]*width:\s*1px[^}]*background:\s*#30363d/s, "根竖段 1px #30363d");
   assert.match(css, /\.tree-guide-elbow\s*\{[^}]*width:\s*10px[^}]*height:\s*1px[^}]*background:\s*#30363d/s, "横线 10px 宽 1px 高 #30363d");
   assert.match(css, /\.tree-files, \.tree-assistant\s*\{\s*position:\s*relative;\s*\}/, "根行是引导线定位锚点");
+});
+
+// ── 票 #738：三行整行可点 + 箭头弱化 ›/⌄ + Agent 层级可折叠（持久化） ────────
+
+test("#738 AC-1：项目行整行可点 toggle；三处箭头不再单独绑 click", () => {
+  assert.match(treeSrc, /row\.onclick = \(event\) => \{/, "项目行有 row.onclick");
+  // 项目行切换落在 row.onclick 内（整行可点）。
+  assert.match(treeSrc, /row\.onclick[\s\S]*?expandedProjects\.add\(proj\);[\s\S]*?saveExpandedProjects\(\);/, "整行点击切 expandedProjects 并持久化");
+  assert.doesNotMatch(treeSrc, /arrow\.onclick/, "箭头不再单独绑 click（AC-2）");
+  assert.match(treeSrc, /if \(event\?\.target\?\.closest\?\.\("button, a, input, \.file-op"\)\) return;\n      if \(open\) expandedProjects\.delete\(proj\);/, "行内交互元素不触发切换");
+  // 文件 / 报告行仍整行可点。
+  assert.match(treeSrc, /filesNode\.onclick = \(event\) => \{/, "🗄️ 文件行整行可点");
+  assert.match(treeSrc, /reportsNode\.onclick = \(event\) => \{/, "📊 报告行整行可点");
+});
+
+test("#738 AC-3：三行 + agent 行箭头都用 ⌄（展开）/›（折叠），不再用 ▶/▼", () => {
+  assert.doesNotMatch(treeSrc, /"▶"|"▼"/, "tree.js 不再用 ▶/▼ 字符");
+  // 三行是 `展开态 ? "⌄" : "›"`；agent 行是 `isAgentCollapsed(a) ? "›" : "⌄"`（条件反向）。
+  const pairs = (treeSrc.match(/"⌄" : "›"/g) ?? []).length
+    + (treeSrc.match(/"›" : "⌄"/g) ?? []).length;
+  assert.equal(pairs, 4, "四处：项目行 / 文件行 / 报告行 / agent 行");
+});
+
+test("#738 AC-5：折叠状态持久化读写（localStorage 新 key，默认全展开）", () => {
+  const store = new Map();
+  const fakeLocalStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const makeModule = new Function("localStorage", `
+    ${constDecl("COLLAPSED_AGENTS_STORAGE_KEY")}
+    ${sliceFunction(source, "loadCollapsedAgents")}
+    ${sliceFunction(source, "saveCollapsedAgents")}
+    const collapsedAgents = loadCollapsedAgents();
+    return { collapsedAgents, loadCollapsedAgents, saveCollapsedAgents, KEY: COLLAPSED_AGENTS_STORAGE_KEY };
+  `);
+  const mod = makeModule(fakeLocalStorage);
+  assert.equal(mod.KEY, "pi-box.collapsed-agents.v1", "新 key 与 expandedProjects 并列");
+  assert.equal(mod.loadCollapsedAgents().size, 0, "默认全部展开（空集）");
+  mod.collapsedAgents.add("demo/a/b");
+  mod.saveCollapsedAgents();
+  assert.equal(JSON.parse(store.get(mod.KEY)).join(","), "demo/a/b", "存 project/path 集合");
+  const reloaded = makeModule(fakeLocalStorage);
+  assert.ok(reloaded.collapsedAgents.has("demo/a/b"), "刷新后保持折叠状态");
+});
+
+test("#738 AC-4/AC-6：折叠行后代不渲染、引导线按可见行重算；叶子行无箭头", () => {
+  const { agentTreeVisibleFlat } = new Function(`
+    ${sliceFunction(source, "agentTreeVisibleFlat")}
+    return { agentTreeVisibleFlat };
+  `)();
+  const agents = [
+    { path: "a", depth: 1, parentPath: null, children: ["a/b"] },
+    { path: "a/b", depth: 2, parentPath: "a", children: ["a/b/c"] },
+    { path: "a/b/c", depth: 3, parentPath: "a/b", children: [] },
+    { path: "leaf", depth: 1, parentPath: null, children: [] },
+  ];
+  const byPath = new Map(agents.map((a) => [a.path, a]));
+  const all = agentTreeVisibleFlat(agents, byPath, () => false);
+  assert.deepEqual(all.map((r) => r.path), ["a", "a/b", "a/b/c", "leaf"], "默认全展开：DFS 全量");
+  // 折叠深层嵌套行 a/b：a/b/c（含更深层）不进入可见序列。
+  const collapsed = agentTreeVisibleFlat(agents, byPath, (a) => a.path === "a/b");
+  assert.deepEqual(collapsed.map((r) => r.path), ["a", "a/b", "leaf"], "折叠后后代不渲染");
+  // 下一行深度按可见行重算：折叠的 a/b 后面是同层 leaf（depth 2）。
+  const nextDepth = new Map();
+  for (let i = 0; i < collapsed.length; i += 1) {
+    nextDepth.set(collapsed[i].path, i + 1 < collapsed.length ? collapsed[i + 1].depth : null);
+  }
+  assert.equal(nextDepth.get("a/b"), 2, "折叠行自身按可见序列算引导线（下一行 = leaf）");
+  assert.equal(nextDepth.get("a"), 3, "a 的下一行是折叠的 a/b（其子层深度仍按 DFS 计）");
+  // 源码接线：DFS 扁平序走 agentTreeVisibleFlat；叶子行不渲染箭头。
+  assert.match(treeSrc, /agentTreeVisibleFlat\(agents, agentsByPath, isAgentCollapsed\)/, "扁平序按可见行重算");
+  assert.match(treeSrc, /const collapsible = childPaths\.length > 0;/, "可折叠 = 有可渲染子节点");
+  assert.match(treeSrc, /if \(collapsible\) n\.appendChild\(el\("span", "tree-arrow", isAgentCollapsed\(a\) \? "›" : "⌄"\)\)/, "叶子行不渲染箭头、不留占位");
+  // 点击语义（方案 X）：带子节点 = 选中 + 切换折叠；叶子行仅选中。
+  assert.match(treeSrc, /if \(collapsible\) \{[\s\S]*?collapsedAgents\.add\(key\);[\s\S]*?saveCollapsedAgents\(\);/, "折叠切换落在 row 点击内且持久化");
 });

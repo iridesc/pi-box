@@ -185,20 +185,25 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .tree-level-1 { padding-left: 28px; }
 .tree-level-2 { padding-left: 44px; }
 .tree-section { color: #c9d1d9; margin-top: 2px; }
-/* 票 #491 AC-6：可展开行的折叠三角统一盒模型 —— 同字号/同宽度/同居中，
-   固定宽度 + text-align 让 ▶/▼ 切换时行高与缩进不跳动。 */
+/* 票 #491 AC-6 + 票 #738 AC-2/AC-3：可展开行的折叠箭头统一盒模型 ——
+   同字号/同宽度/同居中；inline-flex 居中让 ›/⌄ 字形在 14px 盒子里
+   视觉居中（AC-3b）；字号 11px、颜色弱化 #6e7681，切换时行高与
+   缩进不跳动；pointer-events: none：箭头纯视觉指示，整行点击承担切换。 */
 .tree-arrow, .file-arrow {
   flex: 0 0 auto;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 14px;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1;
-  text-align: center;
-  color: #8b949e;
-  cursor: pointer;
+  color: #6e7681;
+  pointer-events: none;
   user-select: none;
 }
-.tree-arrow:hover, .file-arrow:hover { color: #58a6ff; }
+/* 箭头 hover 仍亮 #58a6ff：pointer-events: none 后箭头自身收不到
+   hover，改由所属行悬停驱动（票 #738 AC-2/AC-3）。 */
+.tree-project:hover .tree-arrow, .tree-item:hover .tree-arrow { color: #58a6ff; }
 .tree-label { font-weight: 500; }
 .tree-settings {
   flex: 0 0 auto; margin-left: auto; padding: 1px 4px;

@@ -61,6 +61,13 @@ const runtimeSource = `
   ${sliceFunction(source, "iconOf")}
   ${sliceFunction(source, "flattenConversationTrees")}
   ${sliceFunction(source, "actorStatusFromTree")}
+  ${sliceConst("COLLAPSED_AGENTS_STORAGE_KEY")}
+  ${sliceFunction(source, "loadCollapsedAgents")}
+  ${sliceFunction(source, "saveCollapsedAgents")}
+  ${sliceFunction(source, "collapsedAgentKey")}
+  ${sliceFunction(source, "agentTreeVisibleFlat")}
+  const localStorage = { getItem: () => null, setItem: () => {} };
+  const collapsedAgents = loadCollapsedAgents();
   ${sliceFunction(source, "renderTree")}
   const ensureConversationTree = async () => false;
   const conversationTreeIndex = () => null;
