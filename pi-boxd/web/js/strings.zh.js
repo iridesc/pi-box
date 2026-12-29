@@ -171,6 +171,17 @@ export const STRINGS_ZH = {
   "backup.verify": "校验",
   "backup.verifyingName": "正在校验 {name}…",
   "backup.withSystemMaintenanceTimeReadOnly": "随系统维护（{time}，只读）",
+  // ── blobs（票 #765：Blob 审计页签）──
+  "blobs.colCreated": "创建时间",
+  "blobs.colKind": "Kind",
+  "blobs.colName": "名称",
+  "blobs.colOwner": "归属",
+  "blobs.colSize": "大小",
+  "blobs.empty": "Blob 库为空。",
+  "blobs.readFailedMessage": "读取 Blob 列表失败：{message}",
+  "blobs.title": "🗄 Blob 审计",
+  "blobs.truncatedNotice": "已截断，只显示前 {count} 条。",
+  "blobs.unattributed": "—",
   // ── body ──
   "body.agentReply": "Agent 回传",
   "body.agentReply2": "Agent 回复",
