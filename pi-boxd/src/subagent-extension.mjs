@@ -27,6 +27,9 @@ import { ConversationMeta, setConversationMeta, refreshLastActivity } from "./co
 import { pendingDestroyState } from "./project-destroy.mjs";
 import { projectFromCwd } from "./paths.mjs";
 
+// 票 #736：spawn 必传的会话标题长度上限（按 String.prototype.length，trim 后判定）。
+const SPAWN_TITLE_MAX_LENGTH = 30;
+
 // 每个会话用 document 记录“直属 Agent 名 → 会话”的派发注册表（同一会话的直属名互不重复）。
 //
 // v2（票 #59 / 一名多会话）：
@@ -393,14 +396,32 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
         description: "会话模式（spawn 必填；send 携带 session 会报错——它仅在 spawn 时有意义；stop / status 不需要）：new=新建独立子会话（不排队、立即开工，可与既有会话并发）；reuse=沿用该 Agent 当前的会话（没有则新建）。目标 Agent 定义上的声明（见层级段）：强制声明（new! / reuse!）冲突时报错；倾向声明（new / reuse）冲突时放行，应先读声明再决定传什么。",
       })),
       conversation: opt(int({ description: "会话标识（数字，即回执/status/回流里的 #id）。spawn：仅在 session=reuse 时可选，指明复用哪一场会话（须为该 Agent 名下的既有会话；不传则用当前会话）；send：不传=该 Agent 的当前会话；stop：不传=级联停止该 Agent 名下全部会话及后代，传了只停这一场会话；status：不传=列出全部会话，传了只看这一场。" })),
+      // 票 #736：spawn 必传的会话标题；其它 action 携带报错（校验在 execute 入口）。
+      title: opt(str({ description: `会话标题，几个字概括本次会话要做什么（例如「修复构建」「调研登录」）。spawn 必传；send / stop / status 携带会报错。长度上限 ${SPAWN_TITLE_MAX_LENGTH} 字符。` })),
     }),
     replay: "unsafe",
     execute: async (args, api, ctx) => {
-      const { action, name, message, followUp, session, conversation } = args;
+      const { action, name, message, followUp, session, conversation, title } = args;
       const reply = (text, conversationId) => ({
         output: [{ type: "text", text }],
         ...(conversationId === undefined || name === undefined ? {} : { details: { name, conversationId } }),
       });
+      // 票 #736（AC-3/AC-4/AC-5/AC-6）：title 校验在任何 action 执行、任何状态改动之前：
+      // 非 spawn 携带 title 直接报错；spawn 缺省 / 空 / 纯空白 / 超长（trim 后）都报错，
+      // 不创建会话、不执行该 action、不改任何状态。
+      if (action !== "spawn" && title !== undefined) {
+        return reply(`title 仅在 spawn 时可用（本次 action=${action} 携带了 title）。未执行该 action、未改动任何状态。`);
+      }
+      // spawn 的新建子会话统一用 trim 后的标题（新建才写；reuse 沿用既有会话不改 title）。
+      const spawnTitle = action === "spawn" ? String(title ?? "").trim() : undefined;
+      if (action === "spawn") {
+        if (spawnTitle === "") {
+          return reply(`spawn 必须传 title：几个字概括本次会话要做什么的会话标题（${SPAWN_TITLE_MAX_LENGTH} 字符内，例如「修复构建」）。未创建会话、未改动任何状态。`);
+        }
+        if (spawnTitle.length > SPAWN_TITLE_MAX_LENGTH) {
+          return reply(`title 长度上限 ${SPAWN_TITLE_MAX_LENGTH} 字符（当前 ${spawnTitle.length}）。未创建会话、未改动任何状态。`);
+        }
+      }
       const state = (await api.snapshot(Subagents, api.conversationId, ctx)) ?? { agents: {} };
       const cwd = api.env?.cwd;
       const projectName = projectFromCwd(cwd);
@@ -592,7 +613,9 @@ export function makeSubagentTool(getPiBoxExtension = () => null) {
             agentPath: childPath,
             agentDepth: depth,
             source: "subagent",
-            title: childPath,
+            // 票 #736：标题写 spawn 传入的 title（trim 后）；只有新建路径会写，
+            // reuse 沿用既有会话不经过这里，既有会话 title 不受影响（AC-7）。
+            title: spawnTitle,
             parentConversationId: String(api.conversationId),
             parentAgentPath: ownPath,
             createdAt: new Date().toISOString(),

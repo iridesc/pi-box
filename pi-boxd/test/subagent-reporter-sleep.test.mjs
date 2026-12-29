@@ -74,7 +74,7 @@ faux.appendResponses(
     const spawnCount = (all.match(/"action":"spawn"/g) ?? []).length;
     if (spawnCount === 0) {
       return fauxAssistantMessage(
-        [fauxToolCall("subagent", { action: "spawn", name: "worker", message: "派任务-524", session: "reuse" })],
+        [fauxToolCall("subagent", { action: "spawn", title: "干活", name: "worker", message: "派任务-524", session: "reuse" })],
         { stopReason: "toolUse" },
       );
     }

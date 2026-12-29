@@ -118,7 +118,7 @@ test("AC-1：目标声明 reuse!（强制复用）且 spawn session=reuse 不带
   const state = twoSessionState();
   const fresh = fakeApi({ cwd, meta, state, firstChildId: 200 });
 
-  const result = await tool.execute({ action: "spawn", name: "web", message: "接着干", session: "reuse" }, fresh.api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "接着干", session: "reuse" }, fresh.api, {});
   assert.match(result.output[0].text, /已复用 web 的会话 #151 并发送任务/, "沿用当前会话（current=151）");
   assert.deepEqual(fresh.captured.childIds, [], "不创建会话");
   assert.equal(state.agents.web.current, 151);
@@ -128,7 +128,7 @@ test("AC-1：声明 reuse! 但名下还没有任何会话 → 新建（没有可
   await setSessionMode("lead/web", "reuse!");
   const state = { agents: {}, reporters: {} };
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 250 });
-  const result = await tool.execute({ action: "spawn", name: "web", message: "开工", session: "reuse" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "开工", session: "reuse" }, api, {});
   assert.match(result.output[0].text, /已启动 web（新会话 #250）/, "没有可复用会话时新建");
   assert.deepEqual(captured.childIds, [250]);
 });
@@ -137,7 +137,7 @@ test("AC-1：spawn session=reuse 且 conversation 指向名下非当前会话 �
   await setSessionMode("lead/web", "reuse"); // 倾向复用
   const state = twoSessionState(); // current=151；显式复用 150
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 300 });
-  const result = await tool.execute({ action: "spawn", name: "web", message: "回到旧会话", session: "reuse", conversation: 150 }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "回到旧会话", session: "reuse", conversation: 150 }, api, {});
   assert.match(result.output[0].text, /已复用 web 的会话 #150 并发送任务/, "复用目标会话而非当前会话");
   assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 150, message: "回到旧会话", followUp: true });
   assert.deepEqual(captured.childIds, [], "不创建会话");
@@ -152,7 +152,7 @@ test("AC-2：spawn session=reuse 且 conversation 指向别的 Agent 名下的�
   const state = twoSessionState(); // 60 是 ops 名下的会话
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 400 });
   const before = JSON.stringify(state);
-  const result = await tool.execute({ action: "spawn", name: "web", message: "串会话", session: "reuse", conversation: 60 }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "串会话", session: "reuse", conversation: 60 }, api, {});
   const text = result.output[0].text;
   assert.match(text, /没有会话 #60/, "指明该会话不在本 Agent 名下");
   assert.match(text, /现有：#150、#151/, "列出 web 名下可选会话（不是 ops 的）");
@@ -165,7 +165,7 @@ test("AC-2：spawn session=reuse 且 conversation 指向不存在的会话 → �
   await setSessionMode("lead/web", "reuse");
   const state = twoSessionState();
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 500 });
-  const result = await tool.execute({ action: "spawn", name: "web", message: "幽灵会话", session: "reuse", conversation: 999 }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "幽灵会话", session: "reuse", conversation: 999 }, api, {});
   assert.match(result.output[0].text, /没有会话 #999/);
   assert.match(result.output[0].text, /现有：#150、#151/);
   assert.deepEqual(captured.childIds, []);
@@ -178,7 +178,7 @@ test("AC-3：目标声明 new!（强制新会话）且本次 session=reuse → �
   const state = twoSessionState();
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 600 });
   const before = JSON.stringify(state);
-  const result = await tool.execute({ action: "spawn", name: "web", message: "冲突", session: "reuse" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "冲突", session: "reuse" }, api, {});
   const text = result.output[0].text;
   assert.match(text, /web/, "写明目标 Agent 名");
   assert.match(text, /new!/, "写明它的声明值");
@@ -191,14 +191,14 @@ test("AC-3：目标声明 reuse! 且本次 session=new → 报错；声明一致
   await setSessionMode("lead/web", "reuse!");
   const state = { agents: {}, reporters: {} };
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 650 });
-  const conflict = await tool.execute({ action: "spawn", name: "web", message: "冲突", session: "new" }, api, {});
+  const conflict = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "冲突", session: "new" }, api, {});
   assert.match(conflict.output[0].text, /reuse!/);
   assert.match(conflict.output[0].text, /请改用 session=reuse/);
   assert.deepEqual(captured.childIds, [], "冲突不创建会话");
 
   // 声明一致：new! + session=new → 新建
   await setSessionMode("lead/web", "new!");
-  const same = await tool.execute({ action: "spawn", name: "web", message: "一致放行", session: "new" }, api, {});
+  const same = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "一致放行", session: "new" }, api, {});
   assert.match(same.output[0].text, /已启动 web（新会话 #650）/);
 });
 
@@ -208,9 +208,9 @@ test("AC-4：目标未指定声明时，session=new 新建、session=reuse 沿�
   await setSessionMode("lead/web", null);
   const state = { agents: {}, reporters: {} };
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 800 });
-  const first = await tool.execute({ action: "spawn", name: "web", message: "第一件事", session: "new" }, api, {});
+  const first = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "第一件事", session: "new" }, api, {});
   assert.match(first.output[0].text, /已启动 web（新会话 #800）/, "session=new → 新建");
-  const second = await tool.execute({ action: "spawn", name: "web", message: "第二件事", session: "reuse" }, api, {});
+  const second = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "第二件事", session: "reuse" }, api, {});
   assert.match(second.output[0].text, /已复用 web 的会话 #800 并发送任务/, "session=reuse → 沿用当前");
   assert.deepEqual(captured.childIds, [800]);
 });

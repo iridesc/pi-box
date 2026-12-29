@@ -289,7 +289,7 @@ test("AC-8 配置同步不刷新旧会话；对旧主会话的派发被拒绝", 
   const { getFaux } = await import("../src/model.mjs");
   const faux = getFaux();
   faux.appendResponses([
-    () => fauxAssistantMessage([fauxToolCall("subagent", { action: "spawn", name: "ghost", message: "干活" })], { stopReason: "toolUse" }),
+    () => fauxAssistantMessage([fauxToolCall("subagent", { action: "spawn", title: "干活", name: "ghost", message: "干活" })], { stopReason: "toolUse" }),
     () => fauxAssistantMessage("派发被拒绝后的收尾"),
   ]);
   const oldHandle = await harness.conversation(Number(oldMainId), context);

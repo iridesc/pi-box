@@ -62,7 +62,7 @@ faux.appendResponses(
     if (who === "lead") {
       if (spawned || lastTool.includes("已停止")) return fauxAssistantMessage("已派发给 worker，等待结果。");
       return fauxAssistantMessage(
-        [fauxToolCall("subagent", { action: "spawn", name: "worker", message: "请干第二层的活", session: "new" })],
+        [fauxToolCall("subagent", { action: "spawn", title: "干活", name: "worker", message: "请干第二层的活", session: "new" })],
         { stopReason: "toolUse" },
       );
     }
@@ -76,7 +76,7 @@ faux.appendResponses(
     }
     if (spawned) return fauxAssistantMessage("已派发给 lead，等待结果。");
     return fauxAssistantMessage(
-      [fauxToolCall("subagent", { action: "spawn", name: "lead", message: "请安排工作", session: "reuse" })],
+      [fauxToolCall("subagent", { action: "spawn", title: "干活", name: "lead", message: "请安排工作", session: "reuse" })],
       { stopReason: "toolUse" },
     );
   }),

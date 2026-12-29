@@ -89,14 +89,14 @@ test("第一层 Agent 派发给自己的直属 Agent：子会话落 agentPath/ag
   const meta = { project, actorType: "agent", actorName: "research", agentPath: "research", agentDepth: 1 };
   const { api, captured } = fakeApi({ cwd, meta, state });
   const tool = makeSubagentTool(() => ({ name: "pi-box" }));
-  const result = await tool.execute({ action: "spawn", name: "web", message: "抓取网页", session: "new" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "抓取网页", session: "new" }, api, {});
   assert.equal(result.output[0].text, "已启动 web（新会话 #77）");
   assert.equal(state.agents.web.path, "research/web");
   // 子会话的层级身份
   assert.equal(captured.childMeta.agentPath, "research/web");
   assert.equal(captured.childMeta.agentDepth, 2);
   assert.equal(captured.childMeta.actorName, "web");
-  assert.equal(captured.childMeta.title, "research/web");
+  assert.equal(captured.childMeta.title, "干活");
   // 只移除 pi-box 主扩展：派发扩展 pi-box-subagent 不在移除列表里
   assert.deepEqual(captured.childAgent.extensions?.remove, ["pi-box"]);
   // 子会话的工具：web 无下级 → 不带 subagent
@@ -114,7 +114,7 @@ test("第二层 Agent 的会话也拿到 subagent 工具（当它有直属 Agent
   const meta = { project, actorType: "agent", actorName: "research", agentPath: "research", agentDepth: 1 };
   const { api, captured } = fakeApi({ cwd, meta });
   const tool = makeSubagentTool(() => ({ name: "pi-box" }));
-  const result = await tool.execute({ action: "spawn", name: "web", message: "抓取网页", session: "new" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "抓取网页", session: "new" }, api, {});
   assert.equal(result.output[0].text, "已启动 web（新会话 #77）");
   // web 有直属 seo → 工具装配里有 subagent（否则第二层无法再派发）
   assert.deepEqual(captured.childAgent.tools, ["read", "subagent"]);
@@ -123,7 +123,7 @@ test("第二层 Agent 的会话也拿到 subagent 工具（当它有直属 Agent
   const state2 = { agents: {}, reporters: {} };
   const meta2 = { project, actorType: "agent", actorName: "web", agentPath: "research/web", agentDepth: 2 };
   const { api: api2, captured: captured2 } = fakeApi({ cwd, meta: meta2, state: state2 });
-  const result2 = await tool.execute({ action: "spawn", name: "seo", message: "做 SEO", session: "new" }, api2, {});
+  const result2 = await tool.execute({ action: "spawn", title: "干活", name: "seo", message: "做 SEO", session: "new" }, api2, {});
   assert.equal(result2.output[0].text, "已启动 seo（新会话 #77）");
   assert.equal(captured2.childMeta.agentPath, "research/web/seo");
   assert.equal(captured2.childMeta.agentDepth, 3);
@@ -155,11 +155,11 @@ test("跨层派发：第一层 Agent 不能直接派给兄弟、孙 Agent 或别
   const { api } = fakeApi({ cwd, meta });
   const tool = makeSubagentTool(() => ({ name: "pi-box" }));
 
-  const sibling = await tool.execute({ action: "spawn", name: "ops", message: "x" }, api, {});
+  const sibling = await tool.execute({ action: "spawn", title: "干活", name: "ops", message: "x" }, api, {});
   assert.match(sibling.output[0].text, /未在当前项目启用/);
-  const grandchild = await tool.execute({ action: "spawn", name: "research/web/seo", message: "x" }, api, {});
+  const grandchild = await tool.execute({ action: "spawn", title: "干活", name: "research/web/seo", message: "x" }, api, {});
   assert.match(grandchild.output[0].text, /直属 Agent/);
-  const otherPath = await tool.execute({ action: "spawn", name: "research/ops", message: "x" }, api, {});
+  const otherPath = await tool.execute({ action: "spawn", title: "干活", name: "research/ops", message: "x" }, api, {});
   assert.match(otherPath.output[0].text, /直属 Agent/);
 });
 
@@ -172,6 +172,6 @@ test("不存在的直属 Agent 明确报错，不静默失败", async () => {
   const meta = { project, actorType: "agent", actorName: "research", agentPath: "research", agentDepth: 1 };
   const { api } = fakeApi({ cwd, meta });
   const tool = makeSubagentTool(() => ({ name: "pi-box" }));
-  const result = await tool.execute({ action: "spawn", name: "ghost", message: "x" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "ghost", message: "x" }, api, {});
   assert.match(result.output[0].text, /未在当前项目启用/);
 });

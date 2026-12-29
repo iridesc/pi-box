@@ -61,14 +61,14 @@ faux.appendResponses(
     }
     if (sys.includes("你的身份：挂单处\n")) {
       if (!all.includes('"action":"spawn"')) {
-        return fauxAssistantMessage([fauxToolCall("subagent", { action: "spawn", name: "长工", message: "盯着", session: "reuse" })], { stopReason: "toolUse" });
+        return fauxAssistantMessage([fauxToolCall("subagent", { action: "spawn", title: "干活", name: "长工", message: "盯着", session: "reuse" })], { stopReason: "toolUse" });
       }
       // 只答「已派发」回执；上层压住后不再有新输入，deadline 兜底。
       return fauxAssistantMessage("已派给长工，等回流。");
     }
     if (sys.includes("助理PROMPT")) {
       if (!all.includes('"action":"spawn"')) {
-        return fauxAssistantMessage([fauxToolCall("subagent", { action: "spawn", name: "挂单处", message: "接单", session: "reuse" })], { stopReason: "toolUse" });
+        return fauxAssistantMessage([fauxToolCall("subagent", { action: "spawn", title: "干活", name: "挂单处", message: "接单", session: "reuse" })], { stopReason: "toolUse" });
       }
       return fauxAssistantMessage("已派给挂单处，等回流。");
     }

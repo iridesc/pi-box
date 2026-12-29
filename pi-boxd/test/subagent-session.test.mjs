@@ -83,19 +83,19 @@ test("AC-2：spawn 缺 session 报错；session=reuse 沿用当前会话（没�
   const { api, captured } = fakeApi({ cwd, meta, state });
 
   // 票 #284（AC-2）：缺 session 直接报错，不创建会话、不改状态
-  const missing = await tool.execute({ action: "spawn", name: "web", message: "没声明" }, api, {});
+  const missing = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "没声明" }, api, {});
   assert.match(missing.output[0].text, /spawn 必须声明 session/);
   assert.deepEqual(captured.childIds, [], "缺 session 不创建会话");
   assert.deepEqual(captured.tasks, []);
 
   // 第一次 spawn（session=reuse）：没有既有会话 → 新建
-  const first = await tool.execute({ action: "spawn", name: "web", message: "第一件事", session: "reuse" }, api, {});
+  const first = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "第一件事", session: "reuse" }, api, {});
   assert.equal(first.output[0].text, "已启动 web（新会话 #100）");
   assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 100, message: "第一件事", followUp: false });
   assert.equal(state.agents.web.current, 100);
 
   // 第二次 spawn（session=reuse）：复用当前会话并排队
-  const second = await tool.execute({ action: "spawn", name: "web", message: "第二件事", session: "reuse" }, api, {});
+  const second = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "第二件事", session: "reuse" }, api, {});
   assert.equal(second.output[0].text, "已复用 web 的会话 #100 并发送任务");
   assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 100, message: "第二件事", followUp: true });
   assert.deepEqual(captured.childIds, [100], "reuse 路径不应再建新会话");
@@ -107,17 +107,17 @@ test("AC-2/AC-3/AC-4：session=new 每次新建独立会话，立即开工（ste
   const state = { agents: {}, reporters: {} };
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 200 });
 
-  await tool.execute({ action: "spawn", name: "web", message: "旧任务", session: "reuse" }, api, {});
+  await tool.execute({ action: "spawn", title: "干活", name: "web", message: "旧任务", session: "reuse" }, api, {});
   assert.equal(state.agents.web.current, 200);
 
   // session=reuse：沿用当前会话
-  const reuse = await tool.execute({ action: "spawn", name: "web", message: "重复任务", session: "reuse" }, api, {});
+  const reuse = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "重复任务", session: "reuse" }, api, {});
   assert.equal(reuse.output[0].text, "已复用 web 的会话 #200 并发送任务");
   assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 200, message: "重复任务", followUp: true });
   assert.equal(state.agents.web.current, 200);
 
   // session=new：新建 #201，不排队（followUp:false → steer 立即开工），成为新的当前会话
-  const fresh = await tool.execute({ action: "spawn", name: "web", message: "并发任务", session: "new" }, api, {});
+  const fresh = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "并发任务", session: "new" }, api, {});
   assert.equal(fresh.output[0].text, "已启动 web（新会话 #201）");
   assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 201, message: "并发任务", followUp: false });
   assert.equal(state.agents.web.current, 201);
@@ -133,7 +133,7 @@ test("AC-2/AC-3/AC-4：session=new 每次新建独立会话，立即开工（ste
   assert.equal(captured.childMeta.get(200).agentPath, "lead/web", "既有会话的元数据不受新会话影响");
 
   // 再 new 一次：又建一个新会话 #202，当前指针再推进
-  const fresh2 = await tool.execute({ action: "spawn", name: "web", message: "第三个任务", session: "new" }, api, {});
+  const fresh2 = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "第三个任务", session: "new" }, api, {});
   assert.equal(fresh2.output[0].text, "已启动 web（新会话 #202）");
   assert.equal(state.agents.web.current, 202);
   assert.deepEqual(Object.keys(state.agents.web.sessions).sort(), ["200", "201", "202"]);
@@ -143,7 +143,7 @@ test("AC-2/AC-3/AC-4：session=new 每次新建独立会话，立即开工（ste
   assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 202, message: "跟进", followUp: false });
 
   // 再 spawn session=reuse：沿用当前会话 #202（不是最早那个）
-  const afterNew = await tool.execute({ action: "spawn", name: "web", message: "回到当前", session: "reuse" }, api, {});
+  const afterNew = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "回到当前", session: "reuse" }, api, {});
   assert.equal(afterNew.output[0].text, "已复用 web 的会话 #202 并发送任务");
   assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 202, message: "回到当前", followUp: true });
 });
@@ -158,7 +158,7 @@ test("AC-3：session=new 只影响该 Agent 名下会话，不干扰其它 Agent
   };
   await saveAgentFile(project, "ops", "project", { tools: ["read"], instructions: "运维" }, "lead/ops");
   const { api } = fakeApi({ cwd, meta, state, firstChildId: 300 });
-  const result = await tool.execute({ action: "spawn", name: "web", message: "新会话", session: "new" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "新会话", session: "new" }, api, {});
   assert.equal(result.output[0].text, "已启动 web（新会话 #300）");
   assert.equal(state.agents.web.current, 300);
   assert.equal(state.agents.ops.current, 60);
@@ -181,10 +181,10 @@ test("AC-5/AC-6：v1 注册表（一名一会话）升级后语义不变，新�
   // 升级后的数据接着用：reuse 命中旧会话（带旧去重记录），new 建新会话，旧会话与去重记录不丢
   const state = structuredClone(migrated);
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 400 });
-  const reuse = await tool.execute({ action: "spawn", name: "web", message: "接着干", session: "reuse" }, api, {});
+  const reuse = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "接着干", session: "reuse" }, api, {});
   assert.equal(reuse.output[0].text, "已复用 web 的会话 #58 并发送任务");
   assert.deepEqual(captured.tasks.at(-1).input, { name: "web", conversationId: 58, message: "接着干", followUp: true });
-  const fresh = await tool.execute({ action: "spawn", name: "web", message: "新分支", session: "new" }, api, {});
+  const fresh = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "新分支", session: "new" }, api, {});
   assert.equal(fresh.output[0].text, "已启动 web（新会话 #400）");
   assert.equal(state.agents.web.current, 400);
   assert.deepEqual(Object.keys(state.agents.web.sessions).sort(), ["400", "58"]);
@@ -196,7 +196,7 @@ test("AC-6：v1 形态的注册项直接进写路径也不丢旧会话归属", a
   // 未经 durable 迁移的 v1 形态（防御路径）：直接 spawn session=new 时应把旧会话收进 sessions。
   const state = { agents: { web: { conversationId: 58, reported: ["旧答案"], path: "lead/web" } }, reporters: {} };
   const { api } = fakeApi({ cwd, meta, state, firstChildId: 500 });
-  const result = await tool.execute({ action: "spawn", name: "web", message: "新会话", session: "new" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "新会话", session: "new" }, api, {});
   assert.equal(result.output[0].text, "已启动 web（新会话 #500）");
   assert.equal(state.agents.web.current, 500);
   assert.deepEqual(Object.keys(state.agents.web.sessions).sort(), ["500", "58"]);
@@ -206,9 +206,9 @@ test("AC-6：v1 形态的注册项直接进写路径也不丢旧会话归属", a
 test("AC-4：reuse 回执正文也带会话标识（send 之外两种路径都让模型可引用会话）", async () => {
   const state = { agents: {}, reporters: {} };
   const { api } = fakeApi({ cwd, meta, state, firstChildId: 600 });
-  const created = await tool.execute({ action: "spawn", name: "web", message: "开工", session: "new" }, api, {});
+  const created = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "开工", session: "new" }, api, {});
   assert.match(created.output[0].text, /#600/);
-  const reused = await tool.execute({ action: "spawn", name: "web", message: "继续", session: "reuse" }, api, {});
+  const reused = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "继续", session: "reuse" }, api, {});
   assert.match(reused.output[0].text, /#600/);
   // details 仍带会话 id（结构化字段保留，但不是唯一途径）
   assert.deepEqual(created.details, { name: "web", conversationId: 600 });

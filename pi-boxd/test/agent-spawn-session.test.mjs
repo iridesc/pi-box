@@ -214,7 +214,7 @@ test("AC-2：spawn 缺 session → 报错含「spawn 必须声明 session」，�
   const before = JSON.stringify(state);
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 200 });
 
-  const result = await tool.execute({ action: "spawn", name: "web", message: "干活" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "干活" }, api, {});
   const text = result.output[0].text;
   assert.match(text, /spawn 必须声明 session/);
   assert.equal(result.details, undefined, "报错路径不返回会话 details");
@@ -243,7 +243,7 @@ test("AC-3：目标声明 new!（强制新会话）而本次 session=reuse → �
   const before = JSON.stringify(state);
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 400 });
 
-  const result = await tool.execute({ action: "spawn", name: "web", message: "干活", session: "reuse" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "干活", session: "reuse" }, api, {});
   const text = result.output[0].text;
   assert.match(text, /web/, "错误正文写明目标 Agent 名");
   assert.match(text, /new!/, "错误正文写明它的声明值");
@@ -260,7 +260,7 @@ test("AC-3：目标声明 reuse!（强制复用）而本次 session=new → 同�
   const before = JSON.stringify(state);
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 450 });
 
-  const result = await tool.execute({ action: "spawn", name: "web", message: "干活", session: "new" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "干活", session: "new" }, api, {});
   const text = result.output[0].text;
   assert.match(text, /web/);
   assert.match(text, /reuse!/);
@@ -276,7 +276,7 @@ test("AC-4：倾向声明（new）与本次 session=reuse 相反 → 放行，�
   const state = webState();
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 500 });
 
-  const result = await tool.execute({ action: "spawn", name: "web", message: "回旧会话干", session: "reuse" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "回旧会话干", session: "reuse" }, api, {});
   assert.match(result.output[0].text, /已复用 web 的会话 #50 并发送任务/, "违背倾向声明放行：按本次声明执行");
   assert.deepEqual(captured.childIds, [], "复用不新建");
 });
@@ -286,7 +286,7 @@ test("AC-4：倾向声明（reuse）与本次 session=new 相反 → 放行，�
   const state = webState();
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 550 });
 
-  const result = await tool.execute({ action: "spawn", name: "web", message: "新起一场", session: "new" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "新起一场", session: "new" }, api, {});
   assert.match(result.output[0].text, /已启动 web（新会话 #550）/, "违背倾向声明放行：按本次声明新建");
   assert.deepEqual(captured.childIds, [550]);
 });
@@ -297,7 +297,7 @@ test("AC-4：声明一致 → 放行；目标未指定 → 放行", async () => 
   {
     const state = webState();
     const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 600 });
-    const result = await tool.execute({ action: "spawn", name: "web", message: "新起一场", session: "new" }, api, {});
+    const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "新起一场", session: "new" }, api, {});
     assert.match(result.output[0].text, /已启动 web（新会话 #600）/);
     assert.deepEqual(captured.childIds, [600]);
   }
@@ -306,16 +306,16 @@ test("AC-4：声明一致 → 放行；目标未指定 → 放行", async () => 
   {
     const state = webState();
     const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 650 });
-    const fresh = await tool.execute({ action: "spawn", name: "web", message: "新起一场", session: "new" }, api, {});
+    const fresh = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "新起一场", session: "new" }, api, {});
     assert.match(fresh.output[0].text, /已启动 web（新会话 #650）/);
-    const reuse = await tool.execute({ action: "spawn", name: "web", message: "回当前", session: "reuse" }, api, {});
+    const reuse = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "回当前", session: "reuse" }, api, {});
     assert.match(reuse.output[0].text, /已复用 web 的会话 #650 并发送任务/);
     assert.deepEqual(captured.childIds, [650]);
   }
   // reuse 且名下没有会话 → 新建（没有可复用的）
   {
     const { api, captured } = fakeApi({ cwd, meta, state: { agents: {}, reporters: {} }, firstChildId: 680 });
-    const first = await tool.execute({ action: "spawn", name: "web", message: "第一件事", session: "reuse" }, api, {});
+    const first = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "第一件事", session: "reuse" }, api, {});
     assert.match(first.output[0].text, /已启动 web（新会话 #680）/, "没有当前会话时 reuse 新建");
     assert.deepEqual(captured.childIds, [680]);
   }
@@ -330,7 +330,7 @@ test("AC-4（spawn+reuse 的 conversation 寻址）：显式指名复用非当�
   // 指名复用 #150（非当前会话）
   {
     const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 700 });
-    const result = await tool.execute({ action: "spawn", name: "web", message: "回到旧会话", session: "reuse", conversation: 150 }, api, {});
+    const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "回到旧会话", session: "reuse", conversation: 150 }, api, {});
     assert.match(result.output[0].text, /已复用 web 的会话 #150 并发送任务/);
     assert.equal(state.agents.web.current, 151, "当前会话指针不动");
     assert.deepEqual(captured.childIds, []);
@@ -339,7 +339,7 @@ test("AC-4（spawn+reuse 的 conversation 寻址）：显式指名复用非当�
   {
     const before = JSON.stringify(state);
     const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 750 });
-    const result = await tool.execute({ action: "spawn", name: "web", message: "幽灵会话", session: "reuse", conversation: 999 }, api, {});
+    const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "幽灵会话", session: "reuse", conversation: 999 }, api, {});
     assert.match(result.output[0].text, /没有会话 #999/);
     assert.match(result.output[0].text, /现有：#150、#151/);
     assert.deepEqual(captured.childIds, []);
@@ -355,7 +355,7 @@ test("AC-4（防御）：存储里被写入非法 sessionMode 值（绕过保存
 
   const state = webState();
   const { api, captured } = fakeApi({ cwd, meta, state, firstChildId: 800 });
-  const result = await tool.execute({ action: "spawn", name: "web", message: "干活", session: "new" }, api, {});
+  const result = await tool.execute({ action: "spawn", title: "干活", name: "web", message: "干活", session: "new" }, api, {});
   assert.match(result.output[0].text, /已启动 web（新会话 #800）/, "非法声明不生效：按未指定放行");
   await setSessionMode("lead/web", null); // 收尾：清回未指定
 });
