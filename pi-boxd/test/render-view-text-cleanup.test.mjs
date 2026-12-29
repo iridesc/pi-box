@@ -315,3 +315,20 @@ test("AC-3：同一会话刷新时 preserve 的 body 不摘下重挂、composer 
   assertNoTextNodeResidue(view, "同会话刷新后");
   assertConvStructure(view);
 });
+// ── 票 #710 AC-1：头部标题只有「图标 + 会话名称」，view-sub 整条移除 ────────
+
+test("#710 AC-1/AC-5：标题无「Agent · 」前缀、无「（#id）」后缀，view-sub 移除，✎ 保留，按钮文案「终止」", () => {
+  const { api, view } = buildRuntime();
+  api.setSelected(CONV);
+  api.renderView();
+  const head = view.querySelector(".view-head");
+  const title = head.querySelector(".view-title");
+  assert.ok(title, "view-head 应含 view-title");
+  const text = title.textContent;
+  assert.ok(text.includes("会话一"), `标题应含会话名称，实际：${JSON.stringify(text)}`);
+  assert.ok(!text.includes("Agent ·"), "标题不应再有「Agent · 」前缀");
+  assert.ok(!text.includes("（#"), "标题不应再拼（#id）");
+  assert.equal(head.querySelector(".view-sub"), null, "view-sub 行应整条移除");
+  assert.ok(title.querySelector(".view-rename"), "✎ 重命名按钮应保留");
+  assert.equal(view.querySelector(".view-stop").textContent, "终止", "终止按钮文案缩短（AC-5）");
+});

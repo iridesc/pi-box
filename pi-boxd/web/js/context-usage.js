@@ -1,7 +1,7 @@
 import { selected } from "../app.js";
-import { formatBytes } from "./format-bytes.js";
 import { el } from "./snapshot.js";
 import { helpTip } from "./help-tip.js";
+import { claimModal, releaseModal } from "./modal-guard.js";
 import { refreshConversationDetail } from "./sse.js";
 import { renderView } from "./views.js";
 
@@ -22,6 +22,14 @@ function formatTokens(value) {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1).replace(/\.0$/, "")}M`;
   if (value >= 1000) return `${(value / 1000).toFixed(value >= 10_000 ? 0 : 1).replace(/\.0$/, "")}k`;
   return String(Math.round(value));
+}
+
+/** 票 #710（AC-3）：上下文条静态文本 —— 占比%[上限]，如 `5.7%[1M]`。
+ *  已用量 / 图片 / 消息条数不再平铺，移入上下文详情弹窗（AC-4）。
+ *  占比/上限缺失时对应位置给 `?` 占位，不渲染出空文本。 */
+function contextBarPercentText(ratio, contextWindow) {
+  const pct = ratio === null ? "?" : `${(ratio * 100).toFixed(ratio < 0.1 ? 1 : 0)}%`;
+  return `${pct}[${formatTokens(contextWindow)}]`;
 }
 
 // 票 #114：上下文占用的颜色/按钮判定（纯函数，便于单测）。
@@ -70,7 +78,8 @@ function contextUsageState(summary) {
   return { ratio, level, suggest, warnAt, dangerAt, compactionOn };
 }
 
-/** 占用条：一行文字 + 压缩按钮。数据没到就显示「正在计算」。 */
+/** 占用条：一行 占比%[上限] 文本 + 压缩按钮。数据没到就显示「正在计算」。
+ *  票 #710（AC-3/AC-4）：点占比文本弹上下文详情弹窗；已用/图片/消息条数不再平铺。 */
 export function renderContextBar(conv) {
   const key = String(conv.id);
   const wrap = el("div", "view-context");
@@ -83,26 +92,15 @@ export function renderContextBar(conv) {
     return wrap;
   }
 
-  const tokens = summary.tokens ?? {};
-  const used = Number.isFinite(tokens.measured) ? tokens.measured : tokens.estimated;
   const window = summary.contextWindow;
   const state = contextUsageState(summary);
   const ratio = state.ratio;
-  const parts = [];
-  parts.push(ratio === null ? `上下文 ${formatTokens(used)}` : `上下文 ${(ratio * 100).toFixed(ratio < 0.1 ? 1 : 0)}%`);
-  parts.push(ratio === null ? "上限未知" : `${formatTokens(used)} / ${formatTokens(window)}`);
-  if (summary.images?.count > 0) {
-    const stored = formatBytes(summary.images.bytes);
-    const sending = summary.images.sending?.bytes;
-    // 存量 vs 本轮实际发送：请求级预算会把老图换成占位，两者可能差一个数量级。
-    const trimmed = Number.isFinite(sending) && sending < summary.images.bytes - 1024;
-    parts.push(`图 ${summary.images.count} 张 ${stored}${trimmed ? ` → 本轮 ${formatBytes(sending)}` : ""}`);
-  }
-  parts.push(`${summary.messages} 条消息`);
-
   const busy = (summary.compactions ?? []).length > 0;
+  const parts = [contextBarPercentText(ratio, window)];
   if (busy) parts.push("压缩中…");
-  const text = el("span", `view-context-text${busy ? " busy" : ""}`, parts.join(" · "));
+  const text = el("span", `view-context-text clickable${busy ? " busy" : ""}`, parts.join(" · "));
+  // 票 #710（AC-4）：点占比文本弹上下文详情弹窗（复用同一份 summary，不新拉接口）。
+  text.onclick = () => openContextDetailModal(summary);
   // #568：token 口径说明是静态长解释，不再塞超长 title，改挂帮助提示。
   if (summary.failure?.error) {
     text.classList.add("failed");
@@ -118,7 +116,7 @@ export function renderContextBar(conv) {
   const compactBtn = el(
     "button",
     `btn view-context-compact${nearLimit && !busy ? " suggest" : ""}`,
-    busy ? "压缩中…" : nearLimit ? "压缩上下文（建议）" : "压缩上下文",
+    busy ? "压缩中…" : nearLimit ? "压缩（建议）" : "压缩",
   );
   compactBtn.type = "button";
   compactBtn.disabled = busy;
@@ -151,14 +149,14 @@ export function renderContextBar(conv) {
       if (data.skipped) {
         alert(data.skipped);
         compactBtn.disabled = false;
-        compactBtn.textContent = "压缩上下文";
+        compactBtn.textContent = "压缩";
         return;
       }
       pollContextUntilIdle(key);
     } catch (error) {
       alert(error.message);
       compactBtn.disabled = false;
-      compactBtn.textContent = "压缩上下文";
+      compactBtn.textContent = "压缩";
     }
   };
   wrap.appendChild(compactBtn);
@@ -186,6 +184,60 @@ function pollContextUntilIdle(id, attempt = 0) {
     }
   };
   setTimeout(tick, 800);
+}
+
+/** 票 #710（AC-4）：上下文详情弹窗 —— 上限 / 当前大小 / 占比 / 图片数量 / 消息条数。
+ *  数据复用 renderContextBar 传入的同一份 summary（不新拉接口，全程无 fetch）；
+ *  关闭方式对齐 prompt-modal.js：关闭按钮 / 点遮罩 / Esc；claim/release 幂等防重入。 */
+function openContextDetailModal(summary) {
+  const key = "context-detail-modal";
+  if (!claimModal(key)) return;
+  const overlay = el("div", "drawer-submodal-backdrop");
+  const modal = el("div", "drawer-submodal context-detail-modal");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.tabIndex = -1;
+  modal.appendChild(el("h3", "", "上下文详情"));
+
+  // 已用 token 口径同 contextUsageState：measured 优先，回落 estimated。
+  const tokens = summary.tokens ?? {};
+  const used = Number.isFinite(tokens.measured) ? tokens.measured : tokens.estimated;
+  const state = contextUsageState(summary);
+  const ratio = state.ratio;
+  const rows = [
+    ["上下文最大大小", formatTokens(summary.contextWindow)],
+    ["当前大小", `${formatTokens(used)} token`],
+    ["上下文占比", ratio === null ? "?" : `${(ratio * 100).toFixed(ratio < 0.1 ? 1 : 0)}%`],
+    ["图片数量", String(summary.images.count)],
+    ["消息条数", String(summary.messages)],
+  ];
+  for (const [label, value] of rows) {
+    const row = el("div", "form-row");
+    row.appendChild(el("label", "", label));
+    row.appendChild(el("span", "", value));
+    modal.appendChild(row);
+  }
+
+  const actions = el("div", "form-actions");
+  const closeBtn = el("button", "btn-primary", "关闭");
+  closeBtn.type = "button";
+  actions.appendChild(closeBtn);
+  modal.appendChild(actions);
+
+  const onKeydown = (event) => {
+    if (event.key !== "Escape") return;
+    close();
+  };
+  const close = () => {
+    releaseModal(key);
+    overlay.remove();
+    document.removeEventListener("keydown", onKeydown);
+  };
+  closeBtn.onclick = close;
+  overlay.onclick = (event) => { if (event.target === overlay) close(); };
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+  document.addEventListener("keydown", onKeydown);
 }
 
 export async function loadContextSummary(id, { force = false } = {}) {

@@ -11,7 +11,7 @@
 //         自动压缩没开 / 旧会话没有 compaction 字段 → 沿用原有提醒语义 0.8 黄 / 0.95 红。
 // - AC-3：阈值取自该会话的压缩配置（summary.compaction，与后端 #111/#112 换算同一份 token 数）：
 //         占用 ratio 变化到跨越阈值时 level 随之变化（none → warn → danger）；换一套百分比阈值也变。
-// - AC-4：手动「压缩上下文」按钮的「建议」状态（suggest）：
+// - AC-4：手动「压缩」按钮（票 #710 前叫「压缩上下文」）的「建议」状态（suggest）：
 //         压缩失败 → 建议；占用达 warn/danger 阈值 → 建议；自动压缩开着时不再以硬编码 95% 为唯一判据。
 //
 // 沿用既有 seam（同 active-sessions-modal.test.mjs）：从 web/app.js 源文件按函数名切出真实实现
@@ -276,4 +276,50 @@ test("AC-4：渲染层按钮标签 / suggest class / 提示文案依据 contextU
   // 不再出现硬编码 0.95 / 0.8 判定
   assert.doesNotMatch(bar, /ratio >= 0\.95/, "上下文占用条里不应再硬编码 0.95");
   assert.doesNotMatch(bar, /ratio >= 0\.8\b/, "上下文占用条里不应再硬编码 0.8");
+});
+
+// ── 票 #710：上下文条精简（AC-3 只留 占比%[上限]）与按钮文案缩短（AC-5）──────
+
+test("#710 AC-3：contextBarPercentText 只输出 占比%[上限] —— 5.7%[1M]", () => {
+  const runtimeSource = `
+    ${sliceFunction("formatTokens")}
+    ${sliceFunction("contextBarPercentText")}
+    return { formatTokens, contextBarPercentText };
+  `;
+  // eslint-disable-next-line no-new-func
+  const { formatTokens, contextBarPercentText } = new Function(runtimeSource)();
+  assert.equal(formatTokens(1_000_000), "1M");
+  // 57k / 1M → 5.7%[1M]（<10% 保留 1 位小数，与占用条原口径一致）
+  assert.equal(contextBarPercentText(57_000 / 1_000_000, 1_000_000), "5.7%[1M]");
+  assert.equal(contextBarPercentText(0.57, 200_000), "57%[200k]");
+  // 退化形状（占比/上限缺失）→ `?` 占位，不渲染出空文本。
+  assert.equal(contextBarPercentText(null, 1_000_000), "?[1M]");
+  assert.equal(contextBarPercentText(0.5, undefined), "50%[?]");
+  assert.equal(contextBarPercentText(null, null), "?[?]");
+});
+
+test("#710 AC-3/AC-4/AC-5：占用条不再平铺已用/图片/消息条数；运行态与失败态仍平铺；按钮文案缩短", () => {
+  const bar = source.slice(source.indexOf("function renderContextBar("), source.indexOf("function pollContextUntilIdle("));
+  assert.match(bar, /parts = \[contextBarPercentText\(ratio, window\)\]/, "静态文本只剩 占比%[上限]");
+  assert.doesNotMatch(bar, /messages\} 条消息/, "消息条数不再平铺");
+  assert.doesNotMatch(bar, /images\.count/, "图片数量不再平铺");
+  assert.doesNotMatch(bar, /formatTokens\(used\)/, "已用量不再平铺");
+  assert.match(bar, /"压缩中…"/, "运行态压缩中仍平铺");
+  assert.match(bar, /上次压缩失败/, "压缩失败原因仍平铺");
+  assert.match(bar, /"上下文：正在计算…"/, "summary 未到的加载文案保留");
+  assert.match(bar, /text\.onclick = \(\) => openContextDetailModal\(summary\);/, "点占比文本打开详情弹窗（复用同一份 summary）");
+  assert.match(bar, /busy \? "压缩中…" : nearLimit \? "压缩（建议）" : "压缩"/, "按钮文案缩短为「压缩」");
+  assert.doesNotMatch(bar, /压缩上下文/, "不再出现旧文案「压缩上下文」");
+});
+
+test("#710 AC-4：上下文详情弹窗实现不发请求（数据复用同一份 summary）", () => {
+  // openContextDetailModal 位于 pollContextUntilIdle 之后、loadContextSummary 之前；函数体内不得出现 fetch。
+  const modal = source.slice(
+    source.indexOf("function openContextDetailModal("),
+    source.indexOf("export async function loadContextSummary("),
+  );
+  assert.ok(modal.length > 0, "应能找到 openContextDetailModal");
+  assert.doesNotMatch(modal, /fetch\(/, "详情弹窗不新拉接口");
+  assert.match(modal, /claimModal\(key\)/);
+  assert.match(modal, /releaseModal\(key\)/);
 });

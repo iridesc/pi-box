@@ -246,16 +246,16 @@ body.mode-files #session-context, body.mode-reports #session-context { display: 
   display: flex; align-items: baseline; gap: 10px;
   padding: 10px 14px; border-bottom: 1px solid #21262d; background: #161b22;
 }
-.view-title { font-weight: 600; color: #c9d1d9; }
+.view-title { font-weight: 600; color: #c9d1d9; cursor: pointer; } /* 票 #710：点标题开会话信息弹窗 */
 .view-rename {
   background: transparent; border: none; color: #8b949e; cursor: pointer;
   font-size: 12px; padding: 2px 4px; margin-left: 4px;
 }
 .view-rename:hover { color: #58a6ff; }
-.view-sub { color: #8b949e; font-size: 11px; }
 /* 上下文占用：一行统计 + 压缩按钮，紧跟在会话标题下面 */
 .view-context { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: #8b949e; }
 .view-context-text { white-space: nowrap; color: #8b949e; }
+.view-context-text.clickable { cursor: pointer; } /* 票 #710：点占比文本开上下文详情弹窗 */
 .view-context-text.busy { color: #3fb950; }
 .view-context-text.failed { color: #f85149; }
 .view-context.warn .view-context-text { color: var(--warn-fg); }
