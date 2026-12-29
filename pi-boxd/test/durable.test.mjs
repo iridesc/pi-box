@@ -24,7 +24,6 @@ const {
   loadAssistant,
   listAgents,
   listAgentCatalog,
-  loadEnabledAgentDef,
 } = await import("../src/agents.mjs");
 const {
   installSkill,

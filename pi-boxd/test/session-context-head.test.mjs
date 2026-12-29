@@ -156,7 +156,7 @@ test("AC-4/AC-8：有 actor 时身份条 patch 内容（图标+名字/项目名/
   assert.equal(nestedTexts[0], "🤖 web", "Agent 显示名");
   // 票 #568：平铺只剩身份标注，长说明收进帮助提示节点。
   assert.equal(nestedTexts[2], "嵌套 Agent", "嵌套时平铺只留身份标注");
-  assert.match(nestedTexts[3], /只能由上级派发，不能直接建会话/, "说明文本改挂帮助提示");
+  assert.match(nestedTexts[3], /派发时只能由直属上级派发；也可在这里手动新建独立会话/, "说明文本改挂帮助提示（票 #708 新口径）");
   assert.equal(nestedRt.contextBar.children[3].className, "help-tip", "第 4 项是 help-tip 节点");
 });
 

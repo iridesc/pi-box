@@ -88,19 +88,15 @@ export async function listAgentCatalog(projectName) {
   return { project: await listAgentTree(projectName), global: [] };
 }
 
-/** 后端派发时再次检查授权，避免仅靠前端隐藏全局 Agent。
- * 业务项目永远不能加载 meta 目录下的 agent；元项目只能加载自己目录下的 Agent。
- *
- * 入参是**路径**（根层就是名字）。只允许助理的直属 Agent —— 嵌套 Agent
- * 由它自己的上级去派（跨层派发由 assertDirectChild 拒绝）。 */
-export async function loadEnabledAgentDef(projectName, agentPath) {
+/** 按「角色」口径加载定义：会话角色（人工新建会话）/ 定时任务角色 / extension 角色。
+ *  树内存在的任意 Agent 都能当角色，含嵌套 Agent（票 #708）——「只能派直属子 Agent」
+ *  是派发纪律，由 assertDirectChild / loadDirectChildDef 承担，与能否当角色无关。
+ *  孤儿定义（上级已删）与 loadActorAgentDef 同口径拒绝：没有能派发它的上级。 */
+export async function loadRoleAgentDef(projectName, agentPath) {
   const canonical = canonicalAgentPath(agentPath);
   const tree = await listAgentTree(projectName);
   const node = tree.find((item) => item.path === canonical);
-  if (!node) return null;
-  // 元项目与业务项目统一：可直接作为会话/定时任务角色的只有助理直属 Agent。
-  // 全局库已废除（票 #156）：不再有「全局 Agent 需助理显式启用」检查。
-  if (node.parentPath !== null) return null;
+  if (!node || node.parentMissing) return null;
   return node;
 }
 

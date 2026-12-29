@@ -120,7 +120,9 @@ test("AC-4 禁用点 5/6（F-1）：#new-conversation 禁用态全程带原因 t
     "index.html 的新建会话按钮初始 disabled 时应带 title 说明原因");
   // 禁用/启用切换收敛到唯一入口 syncNewConversationButton，禁用分支都有原因文案。
   assert.match(appSrc, /export function syncNewConversationButton\(\)/, "app.js 应有唯一的禁用态+title 入口");
-  assert.ok(appSrc.includes("嵌套 Agent 不能直接新建会话"), "嵌套 Agent 禁用应有原因 title");
+  // 票 #708：嵌套 Agent 不再禁用新建会话，禁用态只剩「未选中角色」。
+  assert.ok(!appSrc.includes("嵌套 Agent 不能直接新建会话"), "嵌套 Agent 不应再被禁用新建会话");
+  assert.match(appSrc, /createButton\.disabled = !actor;/, "新建会话禁用态应只取决于是否选中角色");
   // app-wiring 不再自行写 disabled，恢复时也走同一入口（title 不丢）。
   assert.ok(!/button\.disabled = !actorFromSelection\(\)/.test(appWiringSrc),
     "app-wiring 不应再绕过入口自写 disabled");
