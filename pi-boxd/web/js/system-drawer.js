@@ -2,6 +2,7 @@ import { parseHeredityLines } from "./agent-editor.js";
 import { APP_ICON_MODES, DEFAULT_APP_TITLE, appIconHref, applyBranding, savePrefsPatch } from "./branding.js";
 import { ensureConversationTree } from "./conversation-tree.js";
 import { helpTip } from "./help-tip.js";
+import { setLocale, t } from "./i18n.js";
 import { appendCompletionReminderSwitches } from "./settings.js";
 import { el } from "./snapshot.js";
 import { renderTree } from "./tree.js";
@@ -82,6 +83,25 @@ export async function renderDrawerSystem(panel) {
   });
   themeRow.appendChild(themeSel);
   sec4.appendChild(themeRow);
+
+  // 票 #732（AC-4）：界面语言下拉。保存经 savePrefsPatch（/api/prefs，跨端同步），
+  // setLocale 后由 app.js 订阅者统一 applyLocale + 重绘当前视图；
+  // 不读浏览器语言，无偏好时服务端默认 "en"。
+  const langRow = el("div", "form-row");
+  langRow.appendChild(el("label", "", t("settings.language")));
+  const langSel = selectField({
+    options: [
+      { value: "en", text: t("settings.language.en") },
+      { value: "zh", text: t("settings.language.zh") },
+    ],
+    value: prefs.uiLanguage,
+    onChange: async () => {
+      await savePrefsPatch({ uiLanguage: langSel.value });
+      setLocale(langSel.value);
+    },
+  });
+  langRow.appendChild(langSel);
+  sec4.appendChild(langRow);
 
   // 票 #558 AC-3：会话活跃窗口（分钟）——会话树种子窗口
   // conversationWindowMinutes（#556，默认 60）。保存经 /api/prefs，

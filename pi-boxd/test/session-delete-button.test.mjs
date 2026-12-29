@@ -20,6 +20,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import vm from "node:vm";
 import { loadFrontendSource } from "./frontend-source.mjs";
+// 票 #732：切出的真实 sessionSourceLabel 引用 t()，沙箱里注入真实实现（避免夹具改成 subagent 时 ReferenceError）。
+import { t } from "../web/js/i18n.js";
 
 const _srcDir = dirname(fileURLToPath(import.meta.url));
 const APP_JS = join(dirname(_srcDir), "web", "app.js");
@@ -227,6 +229,7 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
     setSelected: (v) => { context.selected = v; },
     state: { conversations: [] },
     console,
+    t,
   };
   const api = vm.runInNewContext(runtime, context);
   api.appPrefs = context.appPrefs;

@@ -9,6 +9,7 @@ import { openProjectSettings } from "./project-form.js";
 import { actorStatusFromTree, conversationTreeIndex, ensureConversationTree } from "./conversation-tree.js";
 import { actorStatusDotPresentation, unreadConversations } from "./unread.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
+import { t } from "./i18n.js";
 import { agentsCache, el, state } from "./snapshot.js";
 
 // 票 #444 返工（F-5）：左栏两棵内联树互斥 —— 展开其中一棵就收起另一棵。
@@ -40,7 +41,7 @@ export function renderTree() {
   root.innerHTML = "";
   const projects = state?.projects ?? [];
   if (projects.length === 0) {
-    root.appendChild(el("div", "tree-empty", "（还没有项目，点右上角 +新建项目）"));
+    root.appendChild(el("div", "tree-empty", t("tree.noProjects")));
     return;
   }
   for (const proj of projects) {

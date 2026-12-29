@@ -18,6 +18,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #732：renderConversation 的「终止」按钮改走 t("view.stop")；
+// 本文件的断言口径仍是中文，统一切到 zh locale（node --test 每文件独立进程，不串其它测试）。
+setLocale("zh");
 
 const source = await loadFrontendSource();
 
@@ -200,7 +205,7 @@ function buildRuntime() {
     };
   })()
   `;
-  const context = { document: dom.document, console };
+  const context = { document: dom.document, console, t };
   const api = vm.runInNewContext(template, context);
   return { api, view: dom.view };
 }

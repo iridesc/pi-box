@@ -9,6 +9,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { loadFrontendSource, sliceFunction } from "./frontend-source.mjs";
 import { claimModal, releaseModal } from "../web/js/modal-guard.js";
+import { setLocale, t } from "../web/js/i18n.js";
+
+// 票 #732：sessionSourceLabel 的 subagent 文案改走 t()；
+// 本文件断言口径仍是中文，统一切到 zh locale（每测试文件独立进程）。
+setLocale("zh");
 
 const source = await loadFrontendSource();
 
@@ -130,7 +135,7 @@ function makeRuntime({ summaries = new Map(), loadImpl, snapshot = new Map(), re
   const renameCalls = [];
   const defaultRename = async (conv) => { renameCalls.push(conv.id); };
   const api = new Function(
-    "document", "navigator", "claimModal", "releaseModal",
+    "document", "navigator", "claimModal", "releaseModal", "t",
     "getContextSummary", "loadContextSummary", "renameConversation", "findConversationById",
     `
     ${sliceFunction(source, "el")}
@@ -145,7 +150,7 @@ function makeRuntime({ summaries = new Map(), loadImpl, snapshot = new Map(), re
     return { openConversationInfoModal };
     `,
   )(
-    document, navigator, claimModal, releaseModal,
+    document, navigator, claimModal, releaseModal, t,
     (id) => cache.get(String(id)),
     loadImpl ?? ((id) => { loadCalls.push(String(id)); return Promise.resolve(null); }),
     renameImpl ?? defaultRename,

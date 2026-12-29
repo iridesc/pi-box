@@ -7,6 +7,7 @@ import { createPromptViewButton } from "./prompt-modal.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { findConversationById, sessionSourceLabel } from "./session-list.js";
 import { el, state } from "./snapshot.js";
+import { t } from "./i18n.js";
 import { noteConversationDetailLoaded } from "./sse.js";
 import { syncSteerQueue } from "./steer-queue.js";
 import { actorIcon } from "./tree.js";
@@ -115,7 +116,7 @@ function renderConversation(view) {
   head.appendChild(renderContextBar(conv));
   head.appendChild(createPromptViewButton(conv));
   // 票 #726（AC-2/AC-3）：终止按钮统一用 .view-context-compact 基样式 + 红框（CSS .view-stop）。
-  const stopBtn = el("button", "view-context-compact view-stop", "终止");
+  const stopBtn = el("button", "view-context-compact view-stop", t("view.stop"));
   stopBtn.type = "button";
   stopBtn.title = "终止当前会话正在进行的任务";
   stopBtn.disabled = !conversationBusy(conv);
