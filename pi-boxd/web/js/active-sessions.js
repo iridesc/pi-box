@@ -1,4 +1,4 @@
-import { assistantDisplayNameFor, conversationDisplayTitle, expandedProjects, selectConversation } from "../app.js";
+import { assistantDisplayNameFor, conversationDisplayTitle, selectConversation } from "../app.js";
 import { appendTreeGuides, treeRowPadding } from "./files.js";
 import { conversationTreeForest, ensureConversationTree } from "./conversation-tree.js";
 import { deriveProxyRouteList, deriveProxyRoutesStrip, ensureProxyRoutes, proxyRoutesList } from "./proxy-routes.js";
@@ -648,12 +648,11 @@ export function closeActiveSessionsModal() {
 
 /** 活跃会话弹窗气泡里的会话 id → 跳转到对应会话（票 #340 AC-5，
  *  沿用票 #277 的既有跳转路径；会话已不在快照里的情况不报错）；
- *  选中走统一入口（票 #317 AC-3）。 */
+ *  选中走统一入口，项目展开由 selectConversation 强制（票 #709 AC-3）。 */
 function jumpToActiveSessionRow(conversationId, project) {
   if (conversationId == null) return;
   const conv = (state?.conversations ?? []).find((c) => String(c.id) === String(conversationId));
   if (!conv) return;
-  expandedProjects.add(conv.project ?? project ?? "");
   closeActiveSessionsModal();
   selectConversation(conv.project ?? project ?? "", conv);
 }

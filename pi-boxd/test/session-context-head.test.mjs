@@ -1,4 +1,5 @@
-// 票 #264：会话栏身份条挪进 panel-head（不放在会话列表里）。
+// 票 #264（历史）：身份条曾挪进 panel-head。票 #709 改形：身份条仅移动端
+// 可见（CSS 默认隐藏，≤760px 显示图标+角色名一行），桌面端不显示。
 // 静态结构断言（index.html / style.css）+ renderSessions 行为断言
 // （切片求值 + 最小 DOM 垫片，同 conversation-time-buckets 的 seam 写法）。
 import test from "node:test";
@@ -81,8 +82,6 @@ function makeRuntime({ actor = null, nested = false, conversations = [] } = {}) 
     "convSnapshotIncomplete", "state",
     // 票 #558：renderSessions 开头触发会话树刷新（TTL 门控），这里给不重绘的桩。
     "ensureConversationTree",
-    // 票 #568：嵌套提示改挂 helpTip，这里给「节点带文案」的桩。
-    "helpTip",
     // 切片源码必须和 return 语句拼成同一个 body（new Function 只把最后一个参数当 body）。
     // 票 #567 返工 F-1：renderSessions 的禁用态+title 收敛到 syncNewConversationButton，
     // 两个切片拼进同一 body 一起求值（共用已注入的 document / actor 参数，无需新增桩）。
@@ -103,22 +102,16 @@ function makeRuntime({ actor = null, nested = false, conversations = [] } = {}) 
     // 快照视为完整子集（不触发补拉路径），state 仅作为 convSnapshotIncomplete 的入参占位。
     () => false, null,
     () => Promise.resolve(false),
-    // #568 桩：helpTip(说明文本) → 带文案的 help-tip 节点（textContent = 说明文本）。
-    (text) => {
-      const node = makeNode("span", "help-tip");
-      node.textContent = text;
-      return node;
-    },
   );
   return { renderSessions: fn, sessionList, createButton, contextBar };
 }
 
 // ── 静态结构（AC-1/AC-2/AC-6/AC-7） ──────────────────────────────────────
 
-test("AC-1/AC-2：身份条节点在 panel-sessions 的 panel-head 内，不在 #session-list 也不在 h2 内", () => {
+test("AC-1：身份条节点仍在 panel-head 内（仅移动端可见），不在 #session-list 也不在 h2 内", () => {
   const section = html.slice(html.indexOf('<section id="panel-sessions">'), html.indexOf("</section>", html.indexOf('<section id="panel-sessions">')));
   const head = section.slice(section.indexOf('<div class="panel-head">'), section.indexOf('<div id="session-list"'));
-  assert.match(head, /<div id="session-context" class="session-context"/, "身份条在栏头内");
+  assert.match(head, /<div id="session-context" class="session-context"/, "身份条节点在栏头内（移动端消费）");
   const list = section.slice(section.indexOf('<div id="session-list"'));
   assert.doesNotMatch(list, /session-context/, "#session-list 内没有身份条节点");
   const h2 = head.slice(head.indexOf("<h2"), head.indexOf("</h2>"));
@@ -126,10 +119,13 @@ test("AC-1/AC-2：身份条节点在 panel-sessions 的 panel-head 内，不在 
   assert.match(h2, />会话$/, "h2 文本仍是「会话」");
 });
 
-test("AC-6：文件/报告模式隐藏身份条用 CSS 驱动（不删节点）", () => {
-  assert.match(css, /body\.mode-files #session-context[^}]*display:\s*none/);
-  assert.match(css, /body\.mode-reports #session-context[^}]*display:\s*none/);
-  assert.match(css, /\.session-context\[hidden\] \{ display: none; \}/, "hidden 属性有对应 display:none 规则");
+test("AC-1/AC-4：桌面端默认隐藏；显示规则只在移动端断点内，旧桌面态规则已删除", () => {
+  assert.match(css, /\.session-context \{ display: none; \}/, "默认隐藏（桌面端不显示）");
+  assert.match(css, /@media \(max-width: 760px\) \{\s*\.session-context:not\(\[hidden\]\) \{\s*display: flex/,
+    "移动端断点内显示极简身份条");
+  assert.doesNotMatch(css, /body\.mode-files #session-context/, "mode-files 桌面态规则已删除");
+  assert.doesNotMatch(css, /body\.mode-reports #session-context/, "mode-reports 桌面态规则已删除");
+  assert.doesNotMatch(css, /\.panel-head \.session-context/, "栏头内旧桌面规则已删除");
 });
 
 test("AC-7：sessions-collapsed 隐藏整个 panel-head（身份条随之隐藏）；竖条标题读 h2 不受污染", () => {
@@ -137,30 +133,29 @@ test("AC-7：sessions-collapsed 隐藏整个 panel-head（身份条随之隐藏�
   assert.match(appSource, /#panel-\$\{id\} \.panel-head h2/, "竖条标题仍从 .panel-head h2 读取（身份条不在 h2 内）");
 });
 
-// ── 行为（AC-3/AC-4/AC-5/AC-8） ──────────────────────────────────────────
+// ── 行为（票 #709 AC-2/AC-6） ──────────────────────────────────────────
 
-test("AC-4/AC-8：有 actor 时身份条 patch 内容（图标+名字/项目名/嵌套灰字），列表内不出现身份条", () => {
+test("AC-2：有 actor 时身份条只 patch 极简一行（图标+角色名），不含项目名，列表内不出现身份条", () => {
   const rt = makeRuntime({ actor: { project: "demo", actorType: "assistant" }, nested: false });
   rt.renderSessions();
   assert.equal(rt.contextBar.hidden, false);
   const texts = rt.contextBar.children.map((child) => child.textContent);
-  assert.equal(texts[0], "🤖 助理名", "第一行：图标 + 名字");
-  assert.equal(texts[1], "demo", "第二项：项目名");
-  assert.equal(rt.contextBar.children.length, 2, "非嵌套没有灰字");
+  assert.deepEqual(texts, ["🤖 助理名"], "唯一一行：图标 + 角色名（不再有项目名）");
   assert.equal(rt.sessionList.children.some((child) => child.className?.includes("session-context")), false,
     "#session-list 内没有身份条");
-
-  const nestedRt = makeRuntime({ actor: { project: "demo", actorType: "agent", actorName: "web" }, nested: true });
-  nestedRt.renderSessions();
-  const nestedTexts = nestedRt.contextBar.children.map((child) => child.textContent);
-  assert.equal(nestedTexts[0], "🤖 web", "Agent 显示名");
-  // 票 #568：平铺只剩身份标注，长说明收进帮助提示节点。
-  assert.equal(nestedTexts[2], "嵌套 Agent", "嵌套时平铺只留身份标注");
-  assert.match(nestedTexts[3], /派发时只能由直属上级派发；也可在这里手动新建独立会话/, "说明文本改挂帮助提示（票 #708 新口径）");
-  assert.equal(nestedRt.contextBar.children[3].className, "help-tip", "第 4 项是 help-tip 节点");
 });
 
-test("AC-5：未选中 actor 时身份条隐藏，列表显示原有空提示", () => {
+test("AC-2/AC-6：嵌套 Agent 身份条也只有图标+角色名；新建按钮不因嵌套禁用（票 #708 口径）", () => {
+  const rt = makeRuntime({ actor: { project: "demo", actorType: "agent", actorName: "web" }, nested: true });
+  rt.renderSessions();
+  assert.deepEqual(rt.contextBar.children.map((child) => child.textContent), ["🤖 web"],
+    "嵌套 Agent 不再追加灰字/帮助提示");
+  // 票 #708 已放开嵌套限制（issue #709 范围声明：若 #708 先合入，AC-6 前提按当时状态对齐）。
+  assert.equal(rt.createButton.disabled, false, "票 #708：嵌套 Agent 新建按钮不再禁用");
+  assert.match(rt.createButton.title, /为 Agent web新建独立会话/, "title 说明按钮用途");
+});
+
+test("AC-2：未选中 actor 时身份条隐藏，列表显示原有空提示", () => {
   const rt = makeRuntime({ actor: null });
   rt.renderSessions();
   assert.equal(rt.contextBar.hidden, true, "身份条隐藏（不删节点）");

@@ -1,4 +1,4 @@
-import { assistantDisplayNameFor, expandedProjects, selectConversation } from "../app.js";
+import { assistantDisplayNameFor, selectConversation } from "../app.js";
 import { DEFAULT_APP_TITLE, appIconHref } from "./branding.js";
 import { conversationDetailCache, messageText } from "./conversation-body.js";
 import { unreadConversations } from "./unread.js";
@@ -140,9 +140,8 @@ export async function notifyConversationFinished(conv) {
   }
 }
 
-/** 点通知回到该会话：项目要展开，并走统一选中入口（票 #317 AC-3）。 */
+/** 点通知回到该会话：展开由统一入口 selectConversation 强制（票 #709 AC-3）。 */
 function openConversationFromNotification(conv) {
   if (!conv?.project) return;
-  expandedProjects.add(conv.project);
   selectConversation(conv.project, conv);
 }

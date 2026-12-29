@@ -136,6 +136,8 @@ function makeRuntime({ server }) {
   const runtime = new Function(
     "document", "fetch", "state", "convHistoryCache", "expandedProjects", "selected",
     "render", "renderView", "loadContextSummary", "closeActiveSessionsModal", "setMobilePanel",
+    // 票 #709 AC-3：selectConversation 统一强制展开后需持久化，这里给不写盘的桩。
+    "saveExpandedProjects",
     `
     const DETAIL_PROTOCOL_VERSION = 2;
     const conversationDetailCache = new Map();
@@ -158,6 +160,7 @@ function makeRuntime({ server }) {
     () => {},
     () => {},
     async () => {},
+    () => {},
     () => {},
     () => {},
   );

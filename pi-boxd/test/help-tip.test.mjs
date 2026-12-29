@@ -233,8 +233,10 @@ test("#568 AC-1：图标不再是 ❓ emoji，样式小号低对比度、hover �
 });
 
 test("#568 AC-3/AC-5：app.js 说明性长句改挂 helpTip，原文本不再平铺", () => {
-  // ① 嵌套 Agent 提示（票 #708 改口径）：可手动建会话，提示不再说「不能直接建会话」。
-  assert.match(appSrc, /helpTip\("派发时只能由直属上级派发；也可在这里手动新建独立会话"\)/);
+  // ① 嵌套 Agent 提示：票 #708 改口径（可手动建会话），票 #709 又移除身份条——
+  // 提示节点整体随 renderSessions 删除，app.js 里两代口径都不再出现。
+  assert.doesNotMatch(appSrc, /helpTip\("派发时只能由直属上级派发；也可在这里手动新建独立会话"\)/);
+  assert.doesNotMatch(appSrc, /helpTip\("只能由上级派发，不能直接建会话"\)/);
   assert.doesNotMatch(appSrc, /嵌套 Agent 不能直接新建会话/);
   // ② 保存后重命名工作区说明：收进项目名称标签，不再是平铺 .muted 段落。
   assert.match(appSrc, /nameRow\.firstChild\.appendChild\(helpTip\("保存后会同时重命名工作区目录/);

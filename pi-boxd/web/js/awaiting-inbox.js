@@ -8,7 +8,7 @@
 // 票 #705 AC-4/AC-5：无已阅概念——未读数 = 条目数（消息在就亮），
 // 只有条目真的被处理掉（槽 done）才熄灭；本地已阅账本已删除，不留死状态。
 
-import { conversationDisplayTitle, expandedProjects, selectConversation } from "../app.js";
+import { conversationDisplayTitle, selectConversation } from "../app.js";
 import { el, state } from "./snapshot.js";
 // 票 #662 AC-3：正文 MD 渲染复用会话正文的既有管线（markdownBlock），不自写解析。
 import { markdownBlock } from "./conversation-body.js";
@@ -190,7 +190,6 @@ async function answerAwaiting(requestId, choice, btn) {
 function openAwaitingConversation(item) {
   const conv = (state?.conversations ?? []).find((c) => String(c.id) === item.conversationId);
   if (!conv) return; // 会话已不在快照里：无处可跳（条目下一帧快照自然消失）。
-  expandedProjects.add(conv.project ?? item.project);
   closeAwaitingInboxModal();
   selectConversation(conv.project ?? item.project, conv);
 }
