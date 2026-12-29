@@ -1740,9 +1740,9 @@ body.mode-reports #file-upload-btn { display: none; }
 }
 .active-agent-badge {
   position: absolute; top: -1px; right: -1px;
-  min-width: 13px; height: 13px; padding: 0 2px; box-sizing: border-box;
-  border-radius: 7px; background: #1f6feb; color: #fff;
-  font-size: 9px; line-height: 13px; text-align: center;
+  min-width: 11px; height: 11px; padding: 0 1px; box-sizing: border-box;
+  border-radius: 6px; background: #1f6feb; color: #fff;
+  font-size: 8px; line-height: 11px; text-align: center;
 }
 .active-agent-more {
   flex: 0 0 auto;
