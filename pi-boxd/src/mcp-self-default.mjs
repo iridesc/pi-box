@@ -14,18 +14,26 @@ import { INTERNAL_PI_BOX_URL, isInternalPiBoxServer } from "./mcp-bridge.mjs";
 import { META_PROJECT } from "./paths.mjs";
 import { isAgentDefStoreBound, getAgentDef, updateAgentDef } from "./agent-def-store.mjs";
 
-/** pi-box 自身 MCP server 的默认名（NAME_RE 合法；前端「整组」分组即以此命名）。 */
-export const PI_BOX_SELF_MCP_NAME = "pi-box";
+/** pi-box 自身 MCP server 的默认名（票 #760：从 `pi-box` 改名为 `pibox-manage`，
+ *  NAME_RE 合法；前端「整组」分组即以此命名）。工具名前缀经 normalizePart
+ *  归一后为 `mcp__pibox_manage__<tool>`（连字符→下划线）。 */
+export const PI_BOX_SELF_MCP_NAME = "pibox-manage";
+
+/** 旧默认名（票 #703 时代的 `pi-box`）：同义判定仍认它（AC-2），
+ *  已有实例配过旧名记录时不重复添加，也不做自动迁移。 */
+const LEGACY_PI_BOX_SELF_MCP_NAME = "pi-box";
 
 /** mcp.json 顶层的显式移除标记 key：删除 pi-box 自身的同义记录时落
  *  `{ removed: true }`，启动补齐看到它就不再添加。只放顶层，不碰 mcpServers
  *  里的任何条目（GET /api/mcp 的前端只消费 mcpServers，顶层多余 key 原样保留）。 */
 const SELF_REMOVED_KEY = "piBoxSelfMcp";
 
-/** 同义记录判定（AC-2）：同名，或 url 是内部保留标记——用户手工配过任一种，
- *  都视为「已经配过 pi-box 自己」，不重复添加。 */
+/** 同义记录判定（AC-2，票 #760）：名字是新默认名 `pibox-manage` 或旧默认名
+ *  `pi-box`，或 url 是内部保留标记——用户手工配过任一种，都视为
+ *  「已经配过 pi-box 自己」，不重复添加（url 判定为准，名字不单独作唯一判据）。 */
 export function isPiBoxSelfRecord(name, record) {
-  return name === PI_BOX_SELF_MCP_NAME || isInternalPiBoxServer(record);
+  return name === PI_BOX_SELF_MCP_NAME || name === LEGACY_PI_BOX_SELF_MCP_NAME
+    || isInternalPiBoxServer(record);
 }
 
 /** 默认记录：内部直连 + 显式启用（不写 enabled:false）。不带 token、不走 HTTP

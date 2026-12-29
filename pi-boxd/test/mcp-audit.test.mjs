@@ -19,7 +19,7 @@ assert.ok(!process.env.PI_BOXD_DATA_DIR.includes("/home/agent/.pi-boxd"));
 
 // 内部 server 配置（internal://pi-box）：必须在 import src/* 之前写入隔离的 mcp.json，
 // createHarness 才会像生产一样把内部直连工具装进 bridge。
-await writeFile(process.env.PI_BOX_MCP_CONFIG, JSON.stringify({ mcpServers: { pibox: { url: "internal://pi-box" } } }, null, 2));
+await writeFile(process.env.PI_BOX_MCP_CONFIG, JSON.stringify({ mcpServers: { "pibox-manage": { url: "internal://pi-box" } } }, null, 2));
 
 const { initProvider } = await import("../src/model.mjs");
 await initProvider();
@@ -147,8 +147,8 @@ test("AC-6: 审计文件全文不含 token 明文", async () => {
 // ---------- AC-1 / AC-2：内部直连路径 ----------
 
 test("AC-1/AC-2: 内部直连调用 → caller 为 { kind: internal, agentPath }", async () => {
-  const tools = mcpBridge.toolsByServer.get("pibox");
-  const listProjects = tools.find((tool) => tool.name === "mcp__pibox__list_projects");
+  const tools = mcpBridge.toolsByServer.get("pibox-manage");
+  const listProjects = tools.find((tool) => tool.name === "mcp__pibox_manage__list_projects");
   const result = await listProjects.execute({}, { output() {}, conversationId: agentConversationId });
   assert.ok(!result.isError);
 
@@ -159,7 +159,7 @@ test("AC-1/AC-2: 内部直连调用 → caller 为 { kind: internal, agentPath }
   assert.equal(entry.ok, true);
 
   // 内部失败路径同样记一行 ok=false + error。
-  const getConversation = tools.find((tool) => tool.name === "mcp__pibox__get_conversation");
+  const getConversation = tools.find((tool) => tool.name === "mcp__pibox_manage__get_conversation");
   const failed = await getConversation.execute({}, { output() {}, conversationId: agentConversationId });
   assert.ok(failed.isError);
   const failedEntry = (await readAuditLines()).at(-1);
@@ -180,8 +180,8 @@ test("AC-4: 审计只写日志文件——模块无 sqlite/harness/SSE 依赖，
     `审计模块不得 import harness/sqlite/sse：${importLines.join(" | ")}`);
 
   // 动态核对：读取该 Agent 会话的转录，审计行不会出现在里面（durableTool 包装后字段是 output）。
-  const tools = mcpBridge.toolsByServer.get("pibox");
-  const getConversation = tools.find((tool) => tool.name === "mcp__pibox__get_conversation");
+  const tools = mcpBridge.toolsByServer.get("pibox-manage");
+  const getConversation = tools.find((tool) => tool.name === "mcp__pibox_manage__get_conversation");
   const result = await getConversation.execute(
     { conversationId: agentConversationId },
     { output() {}, conversationId: agentConversationId },
