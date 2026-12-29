@@ -71,23 +71,30 @@ test.after(async () => {
 test("AC-1/AC-3/AC-4：全新部署（种子态）启动后，自身记录默认启用且元项目助理已接线", async () => {
   await boot();
 
-  // AC-1：mcp.json 已被补齐，pi-box 自身记录存在且为启用状态。
+  // AC-1：mcp.json 已被补齐，自身记录以新默认名 pibox-manage 写入且为启用状态。
+  assert.equal(PI_BOX_SELF_MCP_NAME, "pibox-manage", "默认名必须是 pibox-manage（票 #760）");
   const cfg = await readMcpFile();
-  const self = cfg.mcpServers[PI_BOX_SELF_MCP_NAME];
-  assert.ok(self, "全新部署启动后 mcp.json 应出现 pi-box 自身记录");
+  const self = cfg.mcpServers["pibox-manage"];
+  assert.ok(self, "全新部署启动后 mcp.json 应出现 pibox-manage 自身记录");
   assert.equal(self.url, INTERNAL_PI_BOX_URL);
   assert.notEqual(self.enabled, false, "自身记录必须是启用状态");
+  assert.equal(cfg.mcpServers["pi-box"], undefined, "不得再写入旧默认名 pi-box");
 
-  // AC-4：工具目录出现 pi-box 整组，工具数与内外同源清单一致（#506 AC-6）。
-  const entry = mcpCatalog().find((item) => item.server === PI_BOX_SELF_MCP_NAME);
-  assert.ok(entry, "MCP 目录应包含 pi-box 自身 server");
+  // AC-4：工具目录出现 pibox-manage 整组，工具数与内外同源清单一致（#506 AC-6）。
+  const entry = mcpCatalog().find((item) => item.server === "pibox-manage");
+  assert.ok(entry, "MCP 目录应包含 pibox-manage 自身 server");
   assert.equal(entry.tools.length, PI_BOX_MCP_TOOL_DEFINITIONS.length);
+  // 工具 ID 是实际产出形态：normalizePart 把连字符归一为下划线（AC-4）。
+  assert.ok(entry.tools.every((tool) => tool.name.startsWith("mcp__pibox_manage__")),
+    `工具前缀应为 mcp__pibox_manage__<tool>，实际：${entry.tools.map((t) => t.name).join(", ")}`);
+  assert.ok(entry.tools.some((tool) => tool.name === "mcp__pibox_manage__list_projects"),
+    "应包含 mcp__pibox_manage__list_projects");
 
-  // AC-3：元项目助理定义已包含 mcps 接线（种子文件导入 + 启动补齐）。
+  // AC-3：元项目助理定义已包含 mcps 接线（种子文件导入 + 启动补齐），写入新默认名。
   const def = await getAgentDef("meta", null);
-  assert.deepEqual(def.mcps, [PI_BOX_SELF_MCP_NAME]);
+  assert.deepEqual(def.mcps, ["pibox-manage"]);
   const asst = await loadAssistant("meta");
-  assert.deepEqual(asst.mcps, [PI_BOX_SELF_MCP_NAME]);
+  assert.deepEqual(asst.mcps, ["pibox-manage"]);
   // 元项目助理强制工具不受影响。
   for (const tool of ["read", "write", "edit", "bash"]) {
     assert.ok(asst.tools.includes(tool), `元项目助理应保留强制工具 ${tool}`);
@@ -108,7 +115,7 @@ test("AC-2/AC-3：升级路径补齐不覆盖已有配置；用户取消勾选�
   // 补齐：其它 server 记录原样保留（不覆盖、不删除、不改字段），自身记录补上。
   const cfg = await readMcpFile();
   assert.deepEqual(cfg.mcpServers.demo, userServer, "已有 server 记录的任何字段都不得被改动");
-  assert.equal(cfg.mcpServers[PI_BOX_SELF_MCP_NAME].url, INTERNAL_PI_BOX_URL);
+  assert.equal(cfg.mcpServers["pibox-manage"].url, INTERNAL_PI_BOX_URL);
 
   // AC-3：用户取消勾选过（空数组 = 显式配置）→ 不强行改回。
   const def = await getAgentDef("meta", null);
@@ -133,36 +140,46 @@ test("AC-2：显式删除（UI 路径）后，下次启动不再强行加回", a
     const res = await fetch(`${base}/api/mcp`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: PI_BOX_SELF_MCP_NAME, delete: true }),
+      body: JSON.stringify({ name: "pibox-manage", delete: true }),
     });
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { ok: true, deleted: PI_BOX_SELF_MCP_NAME });
+    assert.deepEqual(await res.json(), { ok: true, deleted: "pibox-manage" });
 
     // 删除落了显式移除标记，其它记录不动。
     const cfg = await readMcpFile();
-    assert.equal(cfg.mcpServers[PI_BOX_SELF_MCP_NAME], undefined, "记录应已被删除");
+    assert.equal(cfg.mcpServers["pibox-manage"], undefined, "记录应已被删除");
     assert.equal(cfg.piBoxSelfMcp?.removed, true, "删除自身记录应落显式移除标记");
     assert.ok(cfg.mcpServers.demo, "其它 server 记录不受影响");
 
     // 再次启动补齐：尊重删除决定，不加回。
     assert.equal(await ensurePiBoxSelfMcpRecord(), false, "用户删除过 → 启动补齐必须跳过");
     const after = await readMcpFile();
-    assert.equal(after.mcpServers[PI_BOX_SELF_MCP_NAME], undefined, "不得强行加回");
+    assert.equal(after.mcpServers["pibox-manage"], undefined, "不得强行加回");
   } finally {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
   }
 });
 
-test("AC-2：同义记录（同名或同 url）不重复添加；移除标记存在时跳过", async () => {
+test("AC-2：同义记录（新/旧同名或同 url）不重复添加；移除标记存在时跳过", async () => {
   // 同 url 不同名：视为已配过，不添加。
   const synonym = { mcpServers: { pibox: { url: INTERNAL_PI_BOX_URL } } };
   await writeFile(mcpPath, JSON.stringify(synonym, null, 2));
   assert.equal(await ensurePiBoxSelfMcpRecord(), false);
   assert.deepEqual(await readMcpFile(), synonym, "已有同义记录时配置文件一字不动");
 
+  // 旧默认名 pi-box 的同名记录（url 是内部标记或普通 http 都算）：不重复添加。
+  for (const legacy of [
+    { mcpServers: { "pi-box": { url: INTERNAL_PI_BOX_URL } } },
+    { mcpServers: { "pi-box": { url: "http://example.test/mcp" } } },
+  ]) {
+    await writeFile(mcpPath, JSON.stringify(legacy, null, 2));
+    assert.equal(await ensurePiBoxSelfMcpRecord(), false, "旧默认名 pi-box 记录应视为同义");
+    assert.deepEqual(await readMcpFile(), legacy, "已有同义记录时配置文件一字不动");
+  }
+
   // 同名（哪怕 url 不是内部标记）：视为已配过，不添加。
-  const sameName = { mcpServers: { [PI_BOX_SELF_MCP_NAME]: { url: "http://example.test/mcp" } } };
+  const sameName = { mcpServers: { "pibox-manage": { url: "http://example.test/mcp" } } };
   await writeFile(mcpPath, JSON.stringify(sameName, null, 2));
   assert.equal(await ensurePiBoxSelfMcpRecord(), false);
   assert.deepEqual(await readMcpFile(), sameName);
