@@ -71,3 +71,15 @@ spec #628 在此基础上增加**切分规则**：
 - **原因**：手动新建的助理会话会把 `parentConversationId` 写成主会话 id，按父会话链直接画树会出现两层助理；切分规则把这类节点提为独立树根，消除该层级。
 
 本注记只补充弹窗侧的切分规则，不改 `parentConversationId` 写入、`/api/conversation-tree` 与 `show_conversation_tree` / `abort_conversation` 等按父子链的接口语义，也不改上文任何既有决策与注记。
+
+## 修订注记（票 #711：森林树根直接按项目挂分区，取消提根与树间分隔线）
+
+**会话树形态（票 #340 / spec #628 注记的会话树部分）保持不变**：节点=会话、父子取 `parentConversationId`、只画活跃会话及其祖先链、骨架祖先弱化占位，全部照旧。
+
+票 #711（PR #718）取代上一条「spec #628 切分规则」：
+
+- 项目分区不再切分为「多棵独立会话树」：`/api/conversation-tree` 的森林树根直接按自身 `project` 挂到项目分区，树根节点排在分区头下，**树间分隔线移除**；
+- **删除助理提根**（`promoteAssistants`，票 #629 AC-2 的切分逻辑）：`actorType === "assistant"` 的会话节点不再一律自成树根，可以挂在另一个助理会话下，弹窗中可能出现「助理 → 助理」层级；
+- 保留不变的确定性口径：分区按项目名排序、分区内森林根按根会话 id 升序、子树独立 DFS；引导线只在森林树根的子树内收集，在树根处自然断开。
+
+本注记不改 `parentConversationId` 写入、`/api/conversation-tree` 与 `show_conversation_tree` / `abort_conversation` 等按父子链的接口语义；`GLOSSARY.md` 「活跃会话弹窗」「层级引导线」词条已随票 #711 同步更新。
