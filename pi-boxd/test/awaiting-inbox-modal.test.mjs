@@ -38,9 +38,9 @@ test("#662 AC-2/AC-3：左列一行一条（question + 哪个 Agent）、选中�
   assert.match(source, /awaiting-inbox-nav-meta/, "左列 meta = 项目 · Agent");
   assert.match(css, /\.awaiting-inbox-nav-title \{[\s\S]*?text-overflow: ellipsis/,
     "question 过长由 CSS 截断");
-  assert.match(css, /\.awaiting-inbox-nav-dot/, "未读圆点是信箱专属样式");
-  assert.match(css, /:not\(\.awaiting-inbox-item-read\) \.awaiting-inbox-nav-title \{ font-weight: 700/,
-    "未读条目加粗（已阅降级沿用 .awaiting-inbox-item-read）");
+  assert.match(css, /\.awaiting-inbox-nav-dot/, "红点是信箱专属样式");
+  assert.match(css, /\.awaiting-inbox-nav-title \{ font-weight: 700; \}/,
+    "票 #705 AC-6：无已阅降级，标题加粗对所有条目生效");
   // 右列：正文与 context 走既有 markdownBlock 管线；context 为 null 不留空壳。
   assert.match(source, /import \{ markdownBlock \} from "\.\/conversation-body\.js"/,
     "MD 渲染复用会话正文管线（不自写解析）");
@@ -59,10 +59,10 @@ test("#662 AC-6：窄屏（≤760px）回退堆叠单列，不溢出", () => {
   assert.match(ruleBlock, /max-height/, "左列限高可滚，避免撑破弹窗");
 });
 
-test("#662 AC-4/AC-5：选项 signal 与打开会话的接线不回归", () => {
+test("#662 AC-4 / 票 #705 AC-7：选项 signal 与打开会话的接线不回归", () => {
   assert.match(source, /fetch\("\/api\/awaiting\/answer"/, "点选项仍投既有回答路由（signal，不改）");
   assert.match(source, /selectConversation\(conv\.project \?\? item\.project, conv\)/,
     "打开会话仍走 selectConversation 跳转");
-  assert.match(source, /awaitingReadRequestIds\.add\(item\.requestId\)/,
-    "打开会话仍本地记已阅（localStorage，按 requestId）");
+  assert.ok(!/awaitingReadRequestIds/.test(source),
+    "票 #705 AC-5：已阅账本已删除，打开会话不再记已阅");
 });
