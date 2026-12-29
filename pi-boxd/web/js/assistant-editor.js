@@ -11,6 +11,7 @@ import { selectField } from "./select-field.js";
 import { openSectionedModal } from "./sectioned-modal.js";
 import { appendAgentCheckboxGroup, appendCompactionSection, appendToolGroups, appendUpstreamHeredityBox, assistantModelScopeTip } from "./settings.js";
 import { el, state } from "./snapshot.js";
+import { iconOf, openIconPicker, saveEntityIcon } from "./tree.js";
 
 /**
  * 项目助理编辑器：与Agent 编辑器同一套两栏弹窗（左侧模块导航 + 右侧内容）。
@@ -85,6 +86,25 @@ async function buildAssistantEditor(proj, host) {
         nameInput.placeholder = "留空 = 默认名";
         container.appendChild(formRow("名称", nameInput));
         container.appendChild(formRow("存放位置", el("div", "fixed-field", `项目专属（${proj}，不可移动或删除）`)));
+        // 票 #737 AC-3：改助理图标入口从左栏助理行搬进本弹窗（与 Agent 编辑器同款交互）；
+        // 保存走 /api/entities/icon，不碰其它助理字段（/api/assistant 未传 icon 即保留现有值）。
+        const iconPreview = el("span", "entity-icon", iconOf("assistant", proj));
+        const iconRowControl = el("div", "agent-icon-row", "");
+        iconRowControl.appendChild(iconPreview);
+        const changeIcon = el("button", "btn-secondary", "修改图标…");
+        changeIcon.type = "button";
+        changeIcon.onclick = () => {
+          openIconPicker({
+            title: `助理图标 · ${proj}`,
+            current: state?.assistantByProject?.[proj]?.icon ?? null,
+            onPick: async (icon) => {
+              await saveEntityIcon({ kind: "assistant", project: proj, icon });
+              iconPreview.textContent = iconOf("assistant", proj);
+            },
+          });
+        };
+        iconRowControl.appendChild(changeIcon);
+        container.appendChild(formRow("图标", iconRowControl));
         const modelRow = formRow("模型", modelSelect);
         modelRow.firstChild.appendChild(assistantModelScopeTip());
         // 票 #668 AC-3②/AC-4：选中项（具体模型或组）里不可用成员的红色标指示位。

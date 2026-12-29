@@ -63,9 +63,36 @@ test("AC-2：renderAgentNode 的头像不再以 openIconPicker 为点击动作�
   // 票 #713：不再拼作用域 class，只带中性 agent-avatar。
   assert.match(agentNodeSrc, /el\("span", "agent-avatar", avatarText\)/, "头像是纯展示 span，只带中性 agent-avatar class");
   assert.doesNotMatch(agentNodeSrc, /agent-avatar-/, "不再拼 agent-avatar-<scope> 作用域 class");
-  // 左栏项目 / 助理的图标入口不在本票范围内，保持不变。
-  assert.match(treeSrc, /openIconPicker\(\{[\s\S]*?title: `项目图标/, "项目图标入口保留在左栏");
-  assert.match(treeSrc, /openIconPicker\(\{[\s\S]*?title: `助理图标/, "助理图标入口保留在左栏");
+  // 票 #737：项目 / 助理图标入口也已从左栏搬进各自配置弹窗，左栏不再有可点图标。
+  assert.doesNotMatch(treeSrc, /openIconPicker\(\{[\s\S]*?title: `项目图标/, "项目图标入口不再在左栏");
+  assert.doesNotMatch(treeSrc, /openIconPicker\(\{[\s\S]*?title: `助理图标/, "助理图标入口不再在左栏");
+  assert.doesNotMatch(treeSrc, /点击修改图标/, "左栏不再有「点击修改图标」文案");
+  assert.doesNotMatch(treeSrc, /iconButton/, "iconButton 已从 tree.js 删除");
+});
+
+test("票 #737 AC-2：项目设置弹窗（buildProjectNameForm）提供图标编辑入口", () => {
+  const formSrc = sliceFunction(source, "buildProjectNameForm");
+  assert.match(formSrc, /if \(oldName !== state\.metaProject\)/, "元项目不提供修改入口");
+  assert.match(formSrc, /formRow\("图标", iconRowControl\)/, "基本信息区渲染「图标」行");
+  assert.match(formSrc, /openIconPicker\(\{[\s\S]*?title: `项目图标 · /, "图标行打开既有 emoji 选择器");
+  assert.match(
+    formSrc,
+    /saveEntityIcon\(\{ kind: "project", project: oldName, icon \}\)/,
+    "保存走既有 saveEntityIcon（POST /api/entities/icon，kind=project）",
+  );
+  assert.match(formSrc, /iconPreview\.textContent = iconOf\("project", oldName\)/, "保存后弹窗内预览立即更新");
+});
+
+test("票 #737 AC-3：助理编辑弹窗（buildAssistantEditor）提供图标编辑入口", () => {
+  const editorSrc = sliceFunction(source, "buildAssistantEditor");
+  assert.match(editorSrc, /formRow\("图标", iconRowControl\)/, "基本信息区渲染「图标」行");
+  assert.match(editorSrc, /openIconPicker\(\{[\s\S]*?title: `助理图标 · /, "图标行打开既有 emoji 选择器");
+  assert.match(
+    editorSrc,
+    /saveEntityIcon\(\{ kind: "assistant", project: proj, icon \}\)/,
+    "保存走既有 saveEntityIcon（POST /api/entities/icon，kind=assistant）",
+  );
+  assert.match(editorSrc, /iconPreview\.textContent = iconOf\("assistant", proj\)/, "保存后弹窗内预览立即更新");
 });
 
 test("票 #713 AC-3：头像不再写 scope title（pathHint 属于 label，保留）", () => {

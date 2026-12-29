@@ -410,15 +410,17 @@ test("AC-3：第三栏仍是单列 view-form project-settings-form，内容与�
   assert.equal(view.childNodes.length, 1, "第三栏容器里只有一个 form");
   const form = view.childNodes[0];
   assert.ok(String(form.className).split(" ").includes("project-settings-form"), "form class 不变");
-  // 单列堆叠顺序：项目名称行 → hint → 操作条（保存/删除）→ 报告开关行 → hint → 定时任务区块。
+  // 单列堆叠顺序：项目名称行 → hint → 图标行（票 #737）→ 操作条（保存/删除）→ 报告开关行 → hint → 定时任务区块。
   const rows = findAll(form, "form-row");
-  assert.equal(rows.length, 2, "仍是两个 form-row（项目名称 / 报告功能）");
+  assert.equal(rows.length, 3, "三个 form-row（项目名称 / 图标（票 #737）/ 报告功能）");
   // 票 #568：helpTip 挂在 label 内（label 尾部追加图标节点），
   // label 自身的文本节点不变，逐字断言改取其首个文本子节点。
   assert.equal(rows[0].querySelectorAll("label")[0].childNodes[0].textContent, "项目名称");
-  assert.equal(rows[1].querySelectorAll("label")[0].childNodes[0].textContent, "启用报告功能");
+  assert.equal(rows[1].querySelectorAll("label")[0].childNodes[0].textContent, "图标");
+  assert.equal(rows[2].querySelectorAll("label")[0].childNodes[0].textContent, "启用报告功能");
   const buttons = findByTag(form, "BUTTON").map((b) => b.textContent);
   assert.ok(buttons.includes("保存项目名称") && buttons.includes("删除项目"), "保存 / 删除按钮仍在 form 内");
+  assert.ok(buttons.includes("修改图标…"), "图标行有「修改图标…」入口（票 #737）");
   // 票 #490（人决策 seq=3 豁免 DETAILS 断言）：定时任务区块不再是 details，常驻第三栏。
   assert.equal(findByTag(form, "DETAILS").length, 0, "定时任务区块不再使用 details");
   assert.equal(findAll(form, "project-schedules").length, 1, "定时任务区块仍在第三栏里");

@@ -1124,25 +1124,8 @@ header h1.sse-reconnecting {
   padding: 22px 26px; width: 640px; max-width: min(94vw, 640px); max-height: 92vh;
   overflow-y: auto;
 }
-/* ── 实体图标（emoji，可点击修改） ─────────────────────────────────────── */
-/* 图标现在是 button，需抹掉浏览器默认按钮外观，让它看起来仍像一枚普通 emoji。 */
-.entity-icon {
-  background: none; border: none; padding: 0 2px; margin: 0;
-  font: inherit; line-height: 1; color: inherit; cursor: pointer;
-  border-radius: 4px; flex: 0 0 auto;
-  transition: background .12s ease, transform .12s ease;
-}
-.entity-icon:hover { background: rgba(88,166,255,.18); transform: scale(1.12); }
-.entity-icon:focus-visible { outline: 2px solid #58a6ff; outline-offset: 1px; }
-.entity-icon-fixed { cursor: default; }
-.entity-icon-fixed:hover { background: none; transform: none; }
-/* 圆形头像形态：保留原有底色与描边，只是可点击。 */
-.entity-icon-avatar {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 22px; border-radius: 50%; font-size: 13px; padding: 0;
-}
-.entity-icon-avatar:hover { transform: none; box-shadow: inset 0 0 0 1px #58a6ff; background-color: rgba(88,166,255,.16); }
-.tree-item.selected .entity-icon:hover, .tree-project.selected .entity-icon:hover { background: rgba(255,255,255,.22); }
+/* ── 实体图标（emoji，纯展示；票 #737：编辑入口在各自配置弹窗内） ─── */
+.entity-icon { padding: 0 2px; line-height: 1; flex: 0 0 auto; }
 
 /* ── emoji 图标选择器 ─────────────────────────────────────────────────── */
 .icon-picker-modal { width: 470px; max-height: min(720px, calc(100vh - 40px)); }
