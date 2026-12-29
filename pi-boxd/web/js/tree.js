@@ -376,8 +376,12 @@ export function renderTree() {
         render();
       };
       root.appendChild(n);
-      for (const childPath of childPaths) {
-        renderAgentNode(agentsByPath.get(childPath), depth + 1);
+      // 票 #738 AC-6：折叠行不递归渲染后代 —— 被隐藏的子树不出现在 DOM 里，
+      // 引导线已由 agentNextDepth（可见行序列）重算，不留竖线段。
+      if (!isAgentCollapsed(a)) {
+        for (const childPath of childPaths) {
+          renderAgentNode(agentsByPath.get(childPath), depth + 1);
+        }
       }
     };
     // depth 从 2 起：depth=1 是助理根（上方 aNode），Agent 树从根的下一层开始。

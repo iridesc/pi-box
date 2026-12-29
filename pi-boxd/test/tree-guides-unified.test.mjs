@@ -301,6 +301,8 @@ test("#738 AC-4/AC-6：折叠行后代不渲染、引导线按可见行重算；
   assert.match(treeSrc, /agentTreeVisibleFlat\(agents, agentsByPath, isAgentCollapsed\)/, "扁平序按可见行重算");
   assert.match(treeSrc, /const collapsible = childPaths\.length > 0;/, "可折叠 = 有可渲染子节点");
   assert.match(treeSrc, /if \(collapsible\) n\.appendChild\(el\("span", "tree-arrow", isAgentCollapsed\(a\) \? "›" : "⌄"\)\)/, "叶子行不渲染箭头、不留占位");
+  // 票 #738 F-1 接线：renderAgentNode 递归处有折叠门控，折叠节点不递归渲染子级。
+  assert.match(treeSrc, /if \(!isAgentCollapsed\(a\)\) \{\s*\n\s*for \(const childPath of childPaths\) \{\s*\n\s*renderAgentNode\(agentsByPath\.get\(childPath\), depth \+ 1\);/, "renderAgentNode 递归有折叠门控（AC-6）");
   // 点击语义（方案 X）：带子节点 = 选中 + 切换折叠；叶子行仅选中。
   assert.match(treeSrc, /if \(collapsible\) \{[\s\S]*?collapsedAgents\.add\(key\);[\s\S]*?saveCollapsedAgents\(\);/, "折叠切换落在 row 点击内且持久化");
 });
