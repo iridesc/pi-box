@@ -30,9 +30,10 @@ export const ATTACH_MAX_COUNT = 10;
 // pending 是还没插的更早轮次（票 #55：首帧只画最后一个轮次，其余在空闲时段分片前插）。
 export const conversationRenderCache = new Map();
 
-// 乐观发送层（票 #474）：convKey -> [{ text, attachments, baselineMaxId, nodes }]。
-// 独立于 conversationDetailCache（AC-4 要求不混进详情缓存）：发送时同步插入
-// 「用户气泡 + 正在等待响应」占位，详情把真实消息带回来后整条作废。
+// 乐观发送层（票 #474，票 #790 收缩）：convKey -> [{ text, attachments, baselineMaxId, nodes }]。
+// 独立于 conversationDetailCache（#474 AC-4 要求不混进详情缓存）。只覆盖
+// 「点发送 → 服务器回显」瞬时窗口：发送时同步插入「用户气泡 + 正在等待响应」占位；
+// 真实消息回显后整条作废，等待指示由轮次渲染接管（见 shouldRenderTurnWaiting）。
 export const optimisticSends = new Map();
 
 // Markdown 渲染缓存：原始文本 -> DOM 模板（用 cloneNode 复用，避免重复解析）。
@@ -661,7 +662,30 @@ function syncProcessFollowButton(list) {
   if (btn) btn.hidden = list.dataset.stick !== "0";
 }
 
-function renderConversationTurn(turn, convKey = "") {
+/**
+ * 「正在等待响应…」块：轮次等待区（票 #790 AC-1）与乐观占位（票 #474 AC-1）
+ * 共用同一视觉（agent-response-wrap > section.agent-response-running）。
+ */
+function buildWaitingResponseBlock() {
+  const responseWrap = el("div", "agent-response-wrap");
+  const group = el("section", "agent-response agent-response-running");
+  group.appendChild(el("div", "agent-response-title", t("body.waitingForAResponse")));
+  responseWrap.appendChild(group);
+  return responseWrap;
+}
+
+/**
+ * 该轮是否渲染等待区（票 #790 AC-1/AC-2）：三条件同时成立——
+ * 轮次含真实用户消息、无任何 assistant entry（items 为空）、会话 busy
+ * （复用既有 busy 口径 running / waiting-tool / queued / stuck）。
+ * 非 busy（含运行失败 / 中止、无 answer 的终局，#562）一律不亮（宁可不亮，不误亮）。
+ * 「是否最后一个已渲染轮次」由调用方判定：只有最后一个已渲染轮次才可能是等待区。
+ */
+function shouldRenderTurnWaiting(turn, busy) {
+  return Boolean(busy) && turn.users.length > 0 && turn.items.length === 0;
+}
+
+function renderConversationTurn(turn, convKey = "", { waiting = false } = {}) {
   const fragment = document.createDocumentFragment();
   let attachmentsDrawn = false;
   for (const msg of turn.users) {
@@ -678,6 +702,9 @@ function renderConversationTurn(turn, convKey = "") {
     if (timestamp) wrap.appendChild(el("div", "conversation-message-time conversation-message-time-user", timestamp));
     fragment.appendChild(wrap);
   }
+  // 等待区归轮次渲染（票 #790）：紧跟该轮用户气泡之后，不再由乐观层悬浮挂载。
+  // waiting 由调用方经 shouldRenderTurnWaiting 判定（含 busy 与末轮条件）。
+  if (waiting) fragment.appendChild(buildWaitingResponseBlock());
   if (turn.items.length === 0) return fragment;
   let finalIndex = -1;
   turn.items.forEach(({ msg }, index) => { if (isFinalAssistant(msg)) finalIndex = index; });
@@ -834,7 +861,8 @@ async function loadOlderIntoView(convKey) {
   if (!next) return true;
   // 只做增量前插（renderConversationBody 的对齐路径），不调 renderView 整段重建：
   // 重建会把滚动位置打回原位。新到的更早轮次进 pending，空闲时段分片前插。
-  renderConversationBody(convKey, next);
+  // busy 取渲染缓存里最近一次已知的会话状态：运行中前插更早页时等待区不被误撤（#790 AC-4）。
+  renderConversationBody(convKey, next, { busy: Boolean(conversationRenderCache.get(convKey)?.busy) });
   return true;
 }
 
@@ -913,14 +941,15 @@ function conversationTurnAnchor(body) {
   return anchor ?? null;
 }
 
-/** 把一个 turn 渲染成节点，前插到已渲染内容之前（或追加到末尾），并登记进缓存。 */
-function insertConversationTurn(entry, turn, { prepend = false } = {}) {
+/** 把一个 turn 渲染成节点，前插到已渲染内容之前（或追加到末尾），并登记进缓存。
+ * waiting=true 时该轮带等待区（票 #790）；waiting 记进 record，参与后续增量比对。 */
+function insertConversationTurn(entry, turn, { prepend = false, waiting = false } = {}) {
   const id = turnIdentity(turn);
-  const node = renderConversationTurn(turn, entry.body?.dataset?.convId ?? "");
+  const node = renderConversationTurn(turn, entry.body?.dataset?.convId ?? "", { waiting });
   // 必须在 appendChild 之前取 childNodes：fragment 被追加后就被清空了。
   const nodes = [...node.childNodes];
   const anchor = prepend ? conversationTurnAnchor(entry.body) : null;
-  const record = { key: id.key, count: id.count, sig: id.sig, nodes };
+  const record = { key: id.key, count: id.count, sig: id.sig, waiting, nodes };
   if (anchor) {
     for (const one of nodes) entry.body.insertBefore(one, anchor);
     entry.turns.unshift(record);
@@ -969,10 +998,15 @@ function prepareConversationBody(convKey, detail) {
   return body;
 }
 
-/** 首帧：只渲染最后一个对话轮次；更早的轮次进 pending，等空闲分片前插（AC-1）。 */
-function startConversationBody(entry, turns) {
+/** 首帧：只渲染最后一个对话轮次；更早的轮次进 pending，等空闲分片前插（AC-1）。
+ * busy 时最后一轮满足等待条件则带等待区（票 #790 AC-1）。 */
+function startConversationBody(entry, turns, busy = false) {
   entry.turns = [];
-  if (turns.length > 0) insertConversationTurn(entry, turns[turns.length - 1]);
+  entry.busy = Boolean(busy);
+  if (turns.length > 0) {
+    const last = turns[turns.length - 1];
+    insertConversationTurn(entry, last, { waiting: shouldRenderTurnWaiting(last, busy) });
+  }
   entry.pending = turns.slice(0, Math.max(0, turns.length - 1));
   entry.backfillScheduled = false;
   entry.backfillHalted = false;
@@ -1104,7 +1138,7 @@ function optimisticBaseline(detail) {
   return maxId;
 }
 
-/** 乐观占位的节点（票 #474 AC-1）：复用真实渲染的用户气泡与 agent-response-running 视觉。 */
+/** 乐观占位的节点（票 #474 AC-1）：复用真实渲染的用户气泡与等待区视觉（#790 起同源）。 */
 function buildOptimisticSendNodes(convKey, record) {
   const wrap = el("div", "conversation-user-wrap");
   const bubble = el("div", "conversation-user");
@@ -1113,11 +1147,7 @@ function buildOptimisticSendNodes(convKey, record) {
     bubble.appendChild(renderAttachmentList(record.attachments, convKey));
   }
   wrap.appendChild(bubble);
-  const responseWrap = el("div", "agent-response-wrap");
-  const group = el("section", "agent-response agent-response-running");
-  group.appendChild(el("div", "agent-response-title", t("body.waitingForAResponse")));
-  responseWrap.appendChild(group);
-  return [wrap, responseWrap];
+  return [wrap, buildWaitingResponseBlock()];
 }
 
 /**
@@ -1169,54 +1199,26 @@ function optimisticEntryMatches(entry, record) {
 }
 
 /**
- * 乐观条目的状态（以基线之后的服务端 entry 判定）：
- * - pending：自己的消息还没回来；
- * - user-rendered：消息已渲染（真实气泡已出，乐观气泡该撤）；
- * - done：本轮回复区（agent-response-running 或最终回复）已可渲染，
- *   真实渲染会替换占位，整条作废。
+ * 详情渲染后对齐乐观层（票 #790 AC-3，自票 #474 收缩）：
+ * 服务器已回显用户消息（基线之后的 entry 命中）时，乐观气泡与乐观占位**一起**移除——
+ * 等待指示由轮次渲染接管（见 shouldRenderTurnWaiting），乐观层只覆盖
+ * 「点发送 → 服务器回显」窗口。发送失败撤销（dropOptimisticSend，#474 AC-3）不变。
  */
-function optimisticSendState(detail, record) {
-  const entries = (detail?.entries ?? []).filter((entry) => (Number(entry.id) || 0) > record.baselineMaxId);
-  for (let i = 0; i < entries.length; i += 1) {
-    if (!optimisticEntryMatches(entries[i], record)) continue;
-    for (let j = i + 1; j < entries.length; j += 1) {
-      const msgs = entries[j].model ?? [];
-      if (msgs.some((msg) => msg.role === "assistant" && messageText(msg).trim())) return "done";
-      // 下一条真实用户消息开始新一轮：本轮到此为止，回复区还不会渲染。
-      // 合成消息（[Agent … 回复]）不算新一轮，不能提前截断扫描。
-      if (msgs.some((msg) => msg.role === "user" && !isSyntheticUserMsg(msg) && messageText(msg).trim())) break;
-    }
-    return "user-rendered";
-  }
-  return "pending";
-}
-
-/**
- * 详情渲染后对齐乐观层（票 #474 AC-2/AC-4）：
- * - 真实用户气泡已渲染的，撤掉乐观气泡（不重复），占位保留到回复区可渲染；
- * - 回复区已可渲染的，整条作废（真实渲染替换占位，不并列、不闪失）；
- * - 整段重建会把未作废的占位节点一起清掉，这里重新挂回正文尾部（继续盖住等待窗口）。
- */
-function syncOptimisticSends(convKey, detail, body) {
+function syncOptimisticSends(convKey, detail) {
   const records = optimisticSends.get(convKey);
   if (!records || records.length === 0) return;
   const remaining = [];
   for (const record of records) {
-    const state = optimisticSendState(detail, record);
-    if (state === "done") {
+    const echoed = (detail?.entries ?? []).some((entry) => (Number(entry.id) || 0) > record.baselineMaxId
+      && optimisticEntryMatches(entry, record));
+    if (echoed) {
       for (const node of record.nodes) node.remove();
-      continue;
+    } else {
+      remaining.push(record);
     }
-    if (state === "user-rendered") { record.nodes[0].remove(); record.bubbleDrawn = true; }
-    remaining.push(record);
   }
-  if (remaining.length === 0) { optimisticSends.delete(convKey); return; }
-  optimisticSends.set(convKey, remaining);
-  for (const record of remaining) {
-    if (record.nodes[1].parentNode === body) continue;
-    if (!record.bubbleDrawn) body.appendChild(record.nodes[0]);
-    body.appendChild(record.nodes[1]);
-  }
+  if (remaining.length === 0) optimisticSends.delete(convKey);
+  else optimisticSends.set(convKey, remaining);
 }
 
 /**
@@ -1224,7 +1226,7 @@ function syncOptimisticSends(convKey, detail, body) {
  * 返回 { body, rebuilt }：rebuilt=true 表示整体重建，需要恢复滚动位置；
  * rebuilt=false 表示在已有 DOM 上做了增量 patch，滚动位置天然保持。
  */
-export function renderConversationBody(convKey, detail) {
+export function renderConversationBody(convKey, detail, { busy = false } = {}) {
   const turns = conversationTurns(detail.entries ?? []);
   const view = document.getElementById("view");
   const mounted = view.querySelector(".view-body");
@@ -1235,29 +1237,31 @@ export function renderConversationBody(convKey, detail) {
   if (!cache || mounted !== cache.body || mounted.dataset.convId !== convKey) {
     const body = prepareConversationBody(convKey, detail);
     const entry = { body, turns: [], pending: [], backfillScheduled: false, backfillHalted: false, backfillStopAt: BACKFILL_ONDEMAND_MIN_TURNS };
-    startConversationBody(entry, turns);
+    startConversationBody(entry, turns, busy);
     conversationRenderCache.set(convKey, entry);
     pruneConversationRenderCache(convKey);
     conversationPerfMark("conversation-render:first-frame");
     conversationPerfMeasure("conversation-render:first-frame", "conversation-render:start", "conversation-render:first-frame");
     if (entry.pending.length > 0) scheduleConversationBackfill(convKey);
-    syncOptimisticSends(convKey, detail, body);
+    syncOptimisticSends(convKey, detail);
     return { body, rebuilt: true };
   }
 
   const { body, turns: cached } = cache;
+  // 最近一次已知的会话 busy 状态（loadOlderIntoView 前插时沿用，避免误撤等待区）。
+  cache.busy = Boolean(busy);
   // 对齐：已渲染的轮次是 turns 的一个连续片段（前面可能还有没插完的更早轮次，后面可能追加了新轮次）。
   const anchor = locateRenderedTurns(turns, cached);
   if (!anchor) {
     // 结构变了（入口被替换 / 减少）：复用同一个 body 节点整段重建（节点还挂在视图里），
     // 首帧同样只画最后一个轮次。
     body.replaceChildren();
-    startConversationBody(cache, turns);
+    startConversationBody(cache, turns, busy);
     mountOlderEntryButton(body, convKey, Boolean(detail.hasOlder));
     conversationPerfMark("conversation-render:first-frame");
     conversationPerfMeasure("conversation-render:first-frame", "conversation-render:start", "conversation-render:first-frame");
     if (cache.pending.length > 0) scheduleConversationBackfill(convKey);
-    syncOptimisticSends(convKey, detail, body);
+    syncOptimisticSends(convKey, detail);
     return { body, rebuilt: true };
   }
   const { lastIdx, matched } = anchor;
@@ -1279,8 +1283,13 @@ export function renderConversationBody(convKey, detail) {
   const cachedLast = cached.length - 1;
   if (cachedLast >= 0) {
     const lastTurn = turns[lastIdx];
+    // 只有 turns 的最后一轮才可能是「最后一个已渲染轮次」（#790 AC-4）：
+    // 其后又追加了新轮次时，旧末轮的等待区要撤掉。
+    const waiting = lastIdx === turns.length - 1 && shouldRenderTurnWaiting(lastTurn, busy);
     const id = turnIdentity(lastTurn);
-    if (cached[cachedLast].sig !== id.sig) {
+    // 等待区可见性参与比对：busy 跃迁（如运行失败 / 中止、无 answer 的终局，#562）
+    // 时轮次内容没变，也要重画——该亮的亮、该撤的撤，不误亮也不残留。
+    if (cached[cachedLast].sig !== id.sig || Boolean(cached[cachedLast].waiting) !== waiting) {
       // 一个 turn 可能产出多个兄弟节点（用户气泡 + 回复区），
       // replaceChild 不能直接传 DocumentFragment，否则会错位。
       const oldNodes = cached[cachedLast].nodes;
@@ -1288,7 +1297,7 @@ export function renderConversationBody(convKey, detail) {
       const stickState = firstProcessList(oldNodes)?.dataset.stick;
       // convKey 传进渲染（#272）：展开状态按「会话 id + entry id + 步骤序号」记忆，
       // 重建后的节点从 processOpenMemory 恢复开合状态。
-      const fragment = renderConversationTurn(lastTurn, convKey);
+      const fragment = renderConversationTurn(lastTurn, convKey, { waiting });
       const newNodes = [...fragment.childNodes];
       const parent = oldNodes[0]?.parentNode;
       if (parent) {
@@ -1302,15 +1311,16 @@ export function renderConversationBody(convKey, detail) {
       syncProcessFollowButton(newList);
       cached[cachedLast].nodes = newNodes;
       cached[cachedLast].sig = id.sig;
+      cached[cachedLast].waiting = waiting;
     }
   }
   // 追加新增的 turn（已渲染片段的末尾之后都是新的）。
   for (let i = lastIdx + 1; i < turns.length; i += 1) {
-    insertConversationTurn(cache, turns[i]);
+    insertConversationTurn(cache, turns[i], { waiting: i === turns.length - 1 && shouldRenderTurnWaiting(turns[i], busy) });
   }
   mountOlderEntryButton(body, convKey, Boolean(detail.hasOlder));
   if (cache.pending.length > 0) scheduleConversationBackfill(convKey);
-  syncOptimisticSends(convKey, detail, body);
+  syncOptimisticSends(convKey, detail);
   return { body, rebuilt: false };
 }
 

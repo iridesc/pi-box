@@ -165,7 +165,8 @@ function renderConversation(view) {
     return;
   }
 
-  const { body, rebuilt } = renderConversationBody(String(conv.id), detail);
+  // busy 接线（票 #790）：轮次渲染据会话状态决定末轮等待区亮/灭（复用 conversationBusy 口径）。
+  const { body, rebuilt } = renderConversationBody(String(conv.id), detail, { busy: conversationBusy(conv) });
   // 增量路径下 body 已经在视图里，不要再挂载（摘下再挂回会丢滚动位置）。
   if (body.parentElement !== view) mount(body);
   // 运行中回复区的估算 token 速率徽章（#273）：每次渲染重新采样，

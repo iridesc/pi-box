@@ -1,12 +1,16 @@
-// 票 #474：发送消息后的乐观用户消息 + 「正在等待响应」占位。
+// 票 #474：发送消息后的乐观用户消息 + 「正在等待响应」占位；票 #790：等待指示归轮次渲染。
 //
-// 覆盖面（AC-1/AC-2/AC-3/AC-4/AC-5）：
-// - AC-1：addOptimisticSend 同步插入用户气泡 + agent-response-running 占位（不触网、不等 SSE）；
-// - AC-2：真实气泡先到时撤乐观气泡（不重复）、回复区可渲染时占位被替换（不闪失）；
-// - AC-3：dropOptimisticSend 精确撤销本次条目（发送失败路径），不动其它未到达条目；
-// - AC-4：非当前会话不插；乐观层不写进 conversationDetailCache；删除会话时清理；
-// - AC-5：不发送时无占位；send() 的接线（队列通道排除 / catch 撤占位 / 请求体不变）源码级核对；
-//   票 #626 AC-4：执行中的 followUp 与 steer 一样属于队列通道，同样不插乐观条目。
+// 覆盖面（#474 AC-1~AC-5 + #790 AC-1~AC-6）：
+// - #474 AC-1：addOptimisticSend 同步插入用户气泡 + 等待占位（不触网、不等 SSE）；
+// - #474 AC-2 / #790 AC-3：真实消息回显时乐观气泡与占位**一起**移除，等待指示由轮次渲染接管，
+//   不重复、不闪失、不悬空（bubbleDrawn 分裂态与重挂补丁已删）；
+// - #474 AC-3：dropOptimisticSend 精确撤销本次条目（发送失败路径），不动其它未到达条目；
+// - #474 AC-4：非当前会话不插；乐观层不写进 conversationDetailCache；删除会话时清理；
+// - #474 AC-5：不发送时无占位；send() 的接线源码级核对（队列通道排除 / catch 撤占位 / 请求体不变）；
+// - #790 AC-1：轮次渲染等待指示三条件（含真实用户消息 / 无 assistant entry / 末轮 / busy）；
+// - #790 AC-2：非 busy 终局（运行失败/中止、无 answer，#562）不渲染等待指示；
+// - #790 AC-4：点发送到首条 assistant 输出全程，等待指示有且仅一个、始终位于用户气泡之后；
+// - #790 AC-5：刷新 / 切回会话（仅服务端数据）时等待指示由轮次渲染正常显示。
 //
 // 沿用既有 seam：从前端源码按函数名切片真实实现 + 最小 DOM 垫片
 // （与 conversation-shard-render.test.mjs 同一套路，无浏览器可用）。
@@ -289,7 +293,7 @@ const SLICED_CONSTS = [
   "BACKFILL_ONDEMAND_MIN_TURNS",
   "BACKFILL_INTERACTION",
 ];
-// 票 #474 新增的乐观发送层函数。
+// 票 #474 乐观发送层函数（票 #790 删除了 optimisticSendState / bubbleDrawn 分裂态）。
 const OPTIMISTIC_FUNCTIONS = [
   "optimisticBaseline",
   "buildOptimisticSendNodes",
@@ -297,8 +301,10 @@ const OPTIMISTIC_FUNCTIONS = [
   "dropOptimisticSend",
   "optimisticEntryMatches",
   "isSyntheticUserMsg",
-  "optimisticSendState",
   "syncOptimisticSends",
+  // 票 #790：等待指示归轮次渲染的新增函数。
+  "buildWaitingResponseBlock",
+  "shouldRenderTurnWaiting",
 ];
 
 const runtimeSource = `
@@ -307,7 +313,7 @@ const runtimeSource = `
   return {
     conversationRenderCache, conversationDetailCache, optimisticSends,
     renderConversationBody,
-    addOptimisticSend, dropOptimisticSend, optimisticSendState, syncOptimisticSends,
+    addOptimisticSend, dropOptimisticSend, syncOptimisticSends,
   };
 `;
 
@@ -396,69 +402,75 @@ test("AC-4：非当前会话不插乐观条目（正文没挂载）", () => {
   assert.equal(rt.optimisticSends.size, 0);
 });
 
-test("AC-4：乐观条目不写进 conversationDetailCache，到达后整条作废", () => {
+test("AC-4：乐观条目不写进 conversationDetailCache，回显后整条作废", () => {
   const { rt, body, detail } = mountedConversation();
   const before = JSON.stringify(detail.entries);
   rt.addOptimisticSend("7", { text: "刚发的消息", attachments: [] });
   assert.equal(JSON.stringify(rt.conversationDetailCache.get("7").entries), before, "详情缓存不得被乐观条目污染");
 
-  // 详情带回真实消息（id > 基线，文本一致）：乐观气泡撤掉、占位保留到回复区可渲染。
+  // 详情带回真实消息（id > 基线，文本一致）：回显即整条作废（票 #790 AC-3：
+  // 乐观气泡与占位一起移除，等待指示由轮次渲染接管）。
   const arrived = { ...detail, entries: [...detail.entries, userEntry(21, "刚发的消息")] };
-  rt.renderConversationBody("7", arrived);
-  assert.equal(rt.optimisticSends.size, 1, "回复区未渲染前乐观条目保留（占位继续盖住等待）");
+  rt.renderConversationBody("7", arrived, { busy: true });
+  assert.equal(rt.optimisticSends.size, 0, "回显后乐观层整条作废（两节点一起移除）");
+  assert.equal(countText(body, "正在等待响应…"), 1, "等待指示由轮次渲染接管，不闪失不重复");
   const finished = { ...arrived, entries: [...arrived.entries, assistantEntry(22, "回答")] };
-  rt.renderConversationBody("7", finished);
-  assert.equal(rt.optimisticSends.size, 0, "回复区可渲染后乐观层整条作废");
+  rt.renderConversationBody("7", finished, { busy: true });
+  assert.equal(rt.optimisticSends.size, 0, "回复区可渲染后乐观层保持作废");
   assert.equal(JSON.stringify(rt.conversationDetailCache.get("7").entries), before, "渲染乐观占位不改变详情缓存");
   void body;
 });
 
 // ── AC-2：详情回来后无缝替换，不重复、不闪失 ────────────────────────────────
 
-test("AC-2：详情带回真实消息后无缝替换，消息只出现一次", () => {
+test("AC-2：详情带回真实消息后无缝替换，消息只出现一次（等待指示由轮次接管）", () => {
   const { rt, body, detail } = mountedConversation();
   rt.addOptimisticSend("7", { text: "刚发的消息", attachments: [] });
-  // 真实用户气泡先到（回复区还没内容）：乐观气泡撤掉不重复，占位继续盖住等待窗口。
+  // 真实用户气泡先到（busy）：乐观层整条作废，轮次渲染接管等待区。
   const arrived = { ...detail, entries: [...detail.entries, userEntry(21, "刚发的消息")] };
-  rt.renderConversationBody("7", arrived);
+  rt.renderConversationBody("7", arrived, { busy: true });
   assert.equal(countText(body, "刚发的消息"), 1, "不得出现乐观气泡 + 真实气泡并列");
-  assert.equal(countText(body, "正在等待响应…"), 1, "回复区未渲染前占位不闪失");
-  // 回复区可渲染（运行中）后：占位被真实渲染替换。
+  assert.equal(countText(body, "正在等待响应…"), 1, "等待指示不闪失、不重复（轮次等待区唯一一个）");
+  // 回复区可渲染（运行中）后：等待区退场，换成真实回复区。
   const running = { ...arrived, entries: [...arrived.entries, { ...assistantEntry(22, "思考中"), model: [{ role: "assistant", content: [{ type: "text", text: "思考中" }], stopReason: "toolUse", timestamp: 22 }] }] };
-  rt.renderConversationBody("7", running);
-  assert.equal(countText(body, "正在等待响应…"), 0, "回复区渲染后占位必须被替换");
+  rt.renderConversationBody("7", running, { busy: true });
+  assert.equal(countText(body, "正在等待响应…"), 0, "回复区渲染后等待区退场");
   assert.equal(countText(body, "刚发的消息"), 1, "替换后仍不重复");
   // 最终回复到达后同样不重复。
   const finished = { ...running, entries: [...running.entries, assistantEntry(23, "最终回答")] };
-  rt.renderConversationBody("7", finished);
+  rt.renderConversationBody("7", finished, { busy: true });
   assert.equal(countText(body, "刚发的消息"), 1);
   assert.equal(rt.optimisticSends.size, 0);
 });
 
-test("AC-2：消息未到达时，增量/重建渲染都不丢占位（不闪失）", () => {
+test("AC-2：消息未到达时，增量渲染不丢占位；整段重建后占位不再重挂正文尾部（悬空补丁已删）", () => {
   const { rt, body, detail } = mountedConversation();
   rt.addOptimisticSend("7", { text: "刚发的消息", attachments: [] });
   // 增量渲染（详情还没有这条消息）：占位保留。
   rt.renderConversationBody("7", detail);
   assert.equal(countText(body, "正在等待响应…"), 1, "未到达时占位必须保留");
-  // 整段重建（结构变了、正文被清空重画）：占位重新挂回，不能凭空消失。
+  // 整段重建（结构变了、正文被清空重画）：占位节点随重建移除，不再重挂到正文尾部（#790 AC-3）。
   const changed = { entries: [userEntry(50, "换了结构")], hasOlder: false, olderCursor: null, afterCursor: "after:50", latestId: "50" };
   const out = rt.renderConversationBody("7", changed);
   assert.equal(out.rebuilt, true, "前置条件：这次渲染确实走了整段重建");
-  assert.equal(countText(out.body, "正在等待响应…"), 1, "重建后占位必须重新挂回正文");
+  assert.equal(countText(out.body, "正在等待响应…"), 0, "重建后占位不再重挂正文尾部（不悬空）");
+  // 乐观条目回显后整条作废，不留残余。
+  const echoed = { ...changed, entries: [...changed.entries, userEntry(51, "刚发的消息")] };
+  rt.renderConversationBody("7", echoed);
+  assert.equal(rt.optimisticSends.size, 0, "回显后乐观层整条作废");
 });
 
-test("AC-2：附件消息按附件 path 命中（纯附件发送也算），回复区渲染后作废", () => {
+test("AC-2：附件消息按附件 path 命中（纯附件发送也算），回显后乐观层整条作废", () => {
   const { rt, body, detail } = mountedConversation();
   const attachments = [{ path: "uploads/a.png", name: "a.png", size: 10, inline: true, mimeType: "image/png" }];
   rt.addOptimisticSend("7", { text: "", attachments });
   const entry = { id: "30", conversationId: "7", kind: "pi.user", data: { attachments: [{ path: "uploads/a.png" }] }, model: [{ role: "user", content: [{ type: "text", text: "" }], timestamp: 30 }] };
   const withUser = { ...detail, entries: [...detail.entries, entry] };
-  rt.renderConversationBody("7", withUser);
-  assert.equal(rt.optimisticSends.size, 1, "附件 path 命中后气泡撤掉、占位保留");
+  rt.renderConversationBody("7", withUser, { busy: true });
+  assert.equal(rt.optimisticSends.size, 0, "附件 path 命中即回显：乐观层整条作废（两节点一起移除）");
   const withReply = { ...withUser, entries: [...withUser.entries, assistantEntry(31, "收到附件")] };
-  rt.renderConversationBody("7", withReply);
-  assert.equal(countText(body, "正在等待响应…"), 0, "回复区渲染后占位作废");
+  rt.renderConversationBody("7", withReply, { busy: true });
+  assert.equal(countText(body, "正在等待响应…"), 0, "回复区渲染后等待区退场");
   assert.equal(rt.optimisticSends.size, 0);
 });
 
@@ -489,6 +501,114 @@ test("AC-3：dropOptimisticSend 只撤本次条目，不影响其它未到达条
   rt.dropOptimisticSend("7", second);
   assert.equal(rt.optimisticSends.size, 0);
   assert.equal(countText(body, "第二条"), 0);
+});
+
+// ── 票 #790：等待指示归轮次渲染 ────────────────────────────────────────
+
+/** 断言正文最后一个子节点是等待区，且紧跟在用户气泡之后。 */
+function assertWaitingAfterLastUserBubble(body) {
+  const kids = body.children;
+  assert.ok(kids.at(-1)?.className?.includes("agent-response-wrap"), "正文末尾应是等待区 wrap");
+  assert.ok(kids.at(-1).querySelector(".agent-response-running"), "等待区复用 agent-response-running 视觉");
+  assert.ok(kids.at(-2)?.className?.includes("conversation-user-wrap"), "等待区必须紧跟用户气泡之后（不悬空在其上方）");
+}
+
+test("#790 AC-1：末轮含真实用户消息、无 assistant entry、busy → 等待区紧跟用户气泡之后", () => {
+  const rt = makeRuntime();
+  const detail = { entries: [userEntry(1, "天气怎么样")], hasOlder: false, olderCursor: null };
+  rt.conversationDetailCache.set("7", detail);
+  const { body } = rt.renderConversationBody("7", detail, { busy: true });
+  rt.view.appendChild(body);
+  assert.equal(countText(body, "正在等待响应…"), 1, "三条件齐备必须渲染等待区");
+  assertWaitingAfterLastUserBubble(body);
+});
+
+test("#790 AC-2：非 busy 终局（运行失败/中止、无 answer，#562）→ 不渲染等待区", () => {
+  const rt = makeRuntime();
+  const detail = { entries: [userEntry(1, "跑一下")], hasOlder: false, olderCursor: null };
+  rt.conversationDetailCache.set("7", detail);
+  const { body } = rt.renderConversationBody("7", detail, { busy: false });
+  rt.view.appendChild(body);
+  assert.equal(countText(body, "正在等待响应…"), 0, "终局宁可不亮，不误亮");
+});
+
+test("#790 AC-1/AC-6：轮次已有 assistant entry 时，busy 也不渲染等待区", () => {
+  const rt = makeRuntime();
+  const entries = [userEntry(1, "跑一下"), { ...assistantEntry(2, "思考中"), model: [{ role: "assistant", content: [{ type: "text", text: "思考中" }], stopReason: "toolUse", timestamp: 2 }] }];
+  const detail = { entries, hasOlder: false, olderCursor: null };
+  const { body } = rt.renderConversationBody("7", detail, { busy: true });
+  rt.view.appendChild(body);
+  assert.equal(countText(body, "正在等待响应…"), 0, "有 assistant entry 就不亮等待区");
+  assert.ok(body.querySelectorAll(".agent-response").length > 0, "真实回复区照常渲染");
+});
+
+test("#790 AC-2：会话 busy → 空闲（内容不变）时重渲染撤掉等待区，再 busy 再亮", () => {
+  const rt = makeRuntime();
+  const detail = { entries: [userEntry(1, "跑一下")], hasOlder: false, olderCursor: null };
+  rt.conversationDetailCache.set("7", detail);
+  const { body } = rt.renderConversationBody("7", detail, { busy: true });
+  rt.view.appendChild(body);
+  assert.equal(countText(body, "正在等待响应…"), 1, "前置：busy 时等待区已亮");
+  // 运行结束但无任何 answer（终局）：条目不变，等待区也必须撤掉。
+  rt.renderConversationBody("7", detail, { busy: false });
+  assert.equal(countText(body, "正在等待响应…"), 0, "busy 跃迁后等待区被撤掉（不残留）");
+  rt.renderConversationBody("7", detail, { busy: true });
+  assert.equal(countText(body, "正在等待响应…"), 1, "重新 busy 后再亮");
+});
+
+test("#790 AC-3：乐观条目回显时，乐观气泡与乐观占位一起移除（不悬空）", () => {
+  const { rt, body, detail } = mountedConversation();
+  const record = rt.addOptimisticSend("7", { text: "刚发的消息", attachments: [] });
+  const echoed = { ...detail, entries: [...detail.entries, userEntry(21, "刚发的消息")] };
+  rt.renderConversationBody("7", echoed, { busy: false });
+  assert.equal(record.nodes[0].parentNode, null, "乐观气泡必须移除");
+  assert.equal(record.nodes[1].parentNode, null, "乐观占位必须一起移除（不再有悬空分裂态）");
+  assert.equal(countText(body, "刚发的消息"), 1, "真实气泡是唯一一份");
+  assert.equal(countText(body, "正在等待响应…"), 0, "非 busy：不渲染等待区（AC-2）");
+  assert.equal(rt.optimisticSends.size, 0, "乐观层整条作废");
+});
+
+test("#790 AC-4：从点发送到首条 assistant 输出，等待指示有且仅一个且位于用户气泡之后", () => {
+  const { rt, body, detail } = mountedConversation();
+  rt.addOptimisticSend("7", { text: "刚发的消息", attachments: [] });
+  assert.equal(countText(body, "正在等待响应…"), 1, "点发送时刻：乐观占位唯一一个");
+  // 回显到达：同一次渲染内乐观层作废、轮次渲染接管等待区，不并存不重复。
+  const echoed = { ...detail, entries: [...detail.entries, userEntry(21, "刚发的消息")] };
+  rt.renderConversationBody("7", echoed, { busy: true });
+  assert.equal(rt.optimisticSends.size, 0, "回显后乐观层整条作废");
+  assert.equal(countText(body, "正在等待响应…"), 1, "回显后：轮次等待区唯一一个");
+  assertWaitingAfterLastUserBubble(body);
+  // 首条 assistant 输出到达：等待区退场，换成真实回复区。
+  const firstOutput = { ...echoed, entries: [...echoed.entries, { ...assistantEntry(22, "思考中"), model: [{ role: "assistant", content: [{ type: "text", text: "思考中" }], stopReason: "toolUse", timestamp: 22 }] }] };
+  rt.renderConversationBody("7", firstOutput, { busy: true });
+  assert.equal(countText(body, "正在等待响应…"), 0, "首条输出到达后等待区退场");
+});
+
+test("#790 AC-4：busy 中又发一条（新轮次追加），旧末轮等待区撤掉、正文仍只有一个", () => {
+  const rt = makeRuntime();
+  const entries = [userEntry(1, "第一条")];
+  const detail = { entries, hasOlder: false, olderCursor: null };
+  rt.conversationDetailCache.set("7", detail);
+  const { body } = rt.renderConversationBody("7", detail, { busy: true });
+  rt.view.appendChild(body);
+  assert.equal(countText(body, "正在等待响应…"), 1, "前置：末轮等待区已亮");
+  // busy 中再发一条：新轮次追加后，旧末轮不再是末轮，等待区必须跟到新轮次。
+  const next = { ...detail, entries: [...entries, userEntry(2, "第二条")] };
+  rt.renderConversationBody("7", next, { busy: true });
+  assert.equal(countText(body, "正在等待响应…"), 1, "正文中有且仅有一个等待指示");
+  assertWaitingAfterLastUserBubble(body);
+});
+
+test("#790 AC-5：运行中刷新（全新运行时，仅服务端数据）→ 等待指示正常显示", () => {
+  // 全新 makeRuntime：无乐观层、无渲染缓存，等价于刷新页面后的首渲染。
+  const rt = makeRuntime();
+  const entries = [userEntry(1, "问题 1"), assistantEntry(2, "回答 1"), userEntry(3, "追问")];
+  const detail = { entries, hasOlder: false, olderCursor: null };
+  rt.conversationDetailCache.set("7", detail);
+  const { body } = rt.renderConversationBody("7", detail, { busy: true });
+  rt.view.appendChild(body);
+  assert.equal(countText(body, "正在等待响应…"), 1, "刷新后等待指示由服务端数据推导，正常显示");
+  assertWaitingAfterLastUserBubble(body);
 });
 
 // ── AC-5：send() 接线（源码级核对，send 是 getComposer 内闭包无法直接切片运行） ──
