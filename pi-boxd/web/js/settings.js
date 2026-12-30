@@ -60,13 +60,13 @@ export function appendCompactionSection(container, { compaction, readOnly = fals
       if (String(input.value ?? "").trim() === "") return { value: fallback };
       return readCompactionPercent(input.value, label);
     };
-    const t = read(thresholdInput, t("settings.compactionThreshold2"), COMPACTION_DEFAULTS.threshold);
-    if (t.error) return { error: t.error };
+    const th = read(thresholdInput, t("settings.compactionThreshold2"), COMPACTION_DEFAULTS.threshold);
+    if (th.error) return { error: th.error };
     const b = read(backgroundInput, t("settings.backgroundCompactionStart2"), COMPACTION_DEFAULTS.backgroundStart);
     if (b.error) return { error: b.error };
     const k = read(keepInput, t("settings.compactionKeepRatio2"), COMPACTION_DEFAULTS.keepRatio);
     if (k.error) return { error: k.error };
-    return { compaction: { enabled: enabledInput.checked, threshold: t.value, backgroundStart: b.value, keepRatio: k.value } };
+    return { compaction: { enabled: enabledInput.checked, threshold: th.value, backgroundStart: b.value, keepRatio: k.value } };
   }
   return { section, collect, initial };
 }
