@@ -1,4 +1,5 @@
 // 票 #785（父 spec #783）：顶栏「工件库」弹窗（前端侧）。
+// 票 #793（父 spec #783）：预览改为浮层（AC-1…AC-5 按 #793 口径重验）。
 //
 // 覆盖（逐条对应 issue AC）：
 // - AC-1：顶栏 #open-blobs 按钮 + #blobs-modal 弹窗外壳；ESC / 点遮罩外关闭接线；
@@ -9,8 +10,9 @@
 // - AC-3：kind 下拉（全部 + 6 枚举）、project 下拉（全部 + 接口 projects）、
 //   会话 id 精确搜索；任一条件变化回到第 1 页；无结果显示空态文案。
 // - AC-4：每页 50 条；分页条首/末页对应按钮禁用。
-// - AC-5：点名称内联预览（image/audio/video/pdf/text）；text >1 MB 不内联；
-//   binary 走原生新标签页下载；预览区带「在新标签页打开」。
+// - #793 AC-1…AC-5：点名称弹预览浮层（覆盖列表之上的居中面板）；
+//   × / 点遮罩 / Esc 三种方式关闭且不误关主弹窗，关闭后筛选/页码不变；
+//   text >1 MB 不内联；binary 不打开浮层；旧列表下预览区已移除。
 // - AC-6：旧「Blob 审计」设置页签彻底移除（按钮 / 接线 / 容器 / 旧模块 / 旧 key）。
 // - AC-8：新前端模块进 frontend-source.mjs 清单。
 //
@@ -44,9 +46,12 @@ class FakeNode {
     this.className = "";
     this.dataset = {};
     this.disabled = false;
+    this.parentNode = null;
+    this.attrs = {};
     this._classes = new Set();
     this._text = "";
   }
+  setAttribute(name, value) { this.attrs[name] = String(value); }
   get classList() {
     const classes = this._classes;
     return {
@@ -63,8 +68,16 @@ class FakeNode {
   }
   get innerHTML() { return this._text; }
   set innerHTML(value) { this.childNodes = []; this._text = String(value ?? ""); }
-  appendChild(node) { this.childNodes.push(node); return node; }
+  appendChild(node) { node.parentNode = this; this.childNodes.push(node); return node; }
   replaceChildren(...nodes) { this.childNodes = nodes.slice(); this._text = ""; }
+  // 票 #793：浮层关闭靠 remove()；父节点引用由 appendChild 维护。
+  remove() {
+    if (!this.parentNode) return;
+    const siblings = this.parentNode.childNodes;
+    const index = siblings.indexOf(this);
+    if (index >= 0) siblings.splice(index, 1);
+    this.parentNode = null;
+  }
 }
 
 /** 收集子树里满足条件的节点（不含自身）。 */
@@ -104,12 +117,26 @@ const knownNodes = new Map([
   ["close-blobs", new FakeNode("button")],
 ]);
 
+// 票 #793：document 级 keydown 监听要捕获下来，才能测 Esc 关浮层/关主弹窗。
+const keydownListeners = [];
 const documentShim = {
   createElement: (tag) => new FakeNode(tag),
   // 弹窗内容里由本模块创建的节点（筛选栏建完就有了）按 id 现查。
   getElementById: (id) => findById(body, id) ?? knownNodes.get(id) ?? null,
-  addEventListener: () => {},
+  addEventListener: (type, fn) => {
+    if (type === "keydown") keydownListeners.push(fn);
+  },
 };
+
+/** 模拟按 Esc（逐个触发已注册的 keydown 监听）。 */
+function pressEscape() {
+  for (const fn of keydownListeners) fn({ key: "Escape" });
+}
+
+/** 当前预览浮层节点（不在则 null）。 */
+function previewOverlay() {
+  return findById(body, "blobs-preview-overlay");
+}
 
 const sandbox = {
   t,
@@ -385,9 +412,9 @@ test("AC-4：总页数至少 1（空结果显示 1/1，不是 1/0）", () => {
   assert.equal(sandbox.blobPageCount(51), 2);
 });
 
-// ── AC-5：内联预览 ─────────────────────────────────────────────────────
+// ── 票 #793 AC-1…AC-5：预览浮层 ────────────────────────────────────────
 
-test("AC-5：binary 名称不接预览处理器（原生新标签页下载）", async () => {
+test("#793 AC-5：binary 名称不接预览处理器（原生新标签页下载，不打开浮层）", async () => {
   await openWith({
     entries: [{
       id: "b1", name: "archive.zip", size: 10, kind: "binary",
@@ -399,10 +426,10 @@ test("AC-5：binary 名称不接预览处理器（原生新标签页下载）", 
   assert.equal(link.onclick, undefined, "binary 不挂预览处理器");
   assert.equal(link.target, "_blank");
   assert.equal(link.rel, "noopener noreferrer");
-  assert.equal(link.href, "/api/blobs/b1");
+  assert.equal(previewOverlay(), null, "binary 不产生浮层节点");
 });
 
-test("AC-5：可预览 kind 的名称挂预览处理器（阻止默认跳转）", async () => {
+test("#793 AC-1：点可预览 kind 名称弹出浮层（阻止默认跳转，挂在弹窗内）", async () => {
   await openWith(LIST);
   const link = collect(body, (n) => n.tagName === "A")[0];
   assert.equal(typeof link.onclick, "function", "text 类型挂预览处理器");
@@ -412,50 +439,112 @@ test("AC-5：可预览 kind 的名称挂预览处理器（阻止默认跳转）"
   await new Promise((resolve) => setImmediate(resolve));
   assert.ok(prevented, "预览在弹窗内完成，阻止新标签页跳转");
   assert.match(fetchUrls.at(-1), /\/api\/blobs\//, "点名称后取该 blob 的预览内容");
+  const overlay = previewOverlay();
+  assert.ok(overlay, "浮层节点已建");
+  assert.ok(overlay.parentNode === body, "浮层挂在 #blobs-body 内（工件库弹窗内）");
+  assert.ok(overlay.className.includes("blobs-preview-backdrop"), "遮罩类");
+  assert.equal(collect(overlay, (n) => n.className === "blobs-preview-panel").length, 1,
+    "居中面板在遮罩内");
+  assert.ok(overlay.textContent.includes("old.txt"), "浮层内显示工件名称");
 });
 
-test("AC-5：image → <img>；audio/video → 原生播放器；pdf → iframe", async () => {
+test("#793 AC-3：image → <img>；audio/video → 原生播放器（带 controls）；pdf → iframe", async () => {
   await openWith(LIST);
-  const preview = findById(body, "blobs-preview");
   for (const [kind, tagName] of [["image", "IMG"], ["audio", "AUDIO"], ["video", "VIDEO"], ["pdf", "IFRAME"]]) {
-    preview.innerHTML = "";
     sandbox.showBlobPreview({ id: "x1", name: `f.${kind}`, size: 1, kind });
-    const media = collect(preview, (n) => n.tagName === tagName)[0];
+    const overlay = previewOverlay();
+    const media = collect(overlay, (n) => n.tagName === tagName)[0];
     assert.ok(media, `${kind} 渲染出 <${tagName.toLowerCase()}>`);
     assert.equal(media.src, "/api/blobs/x1");
     if (tagName === "AUDIO" || tagName === "VIDEO") {
       assert.equal(media.controls, true, `${kind} 播放器带 controls`);
     }
+    sandbox.closeBlobPreview();
   }
 });
 
-test("AC-5：预览区提供「在新标签页打开」（target=_blank rel=noopener noreferrer）", async () => {
+test("#793 AC-3：浮层提供「在新标签页打开」（target=_blank rel=noopener noreferrer）", async () => {
   await openWith(LIST);
-  const preview = findById(body, "blobs-preview");
   sandbox.showBlobPreview({ id: "x1", name: "a.png", size: 1, kind: "image" });
-  const link = collect(preview, (n) => n.tagName === "A")[0];
+  const overlay = previewOverlay();
+  const link = collect(overlay, (n) => n.tagName === "A")[0];
   assert.equal(link.textContent, t("blobs.openInNewTab"));
   assert.equal(link.href, "/api/blobs/x1");
   assert.equal(link.target, "_blank");
   assert.equal(link.rel, "noopener noreferrer");
 });
 
-test("AC-5：text ≤1 MB 取正文显示在 <pre>", async () => {
+test("#793 AC-2：× / 点遮罩 / Esc 三种方式关闭浮层，且都不误关主弹窗", async () => {
   await openWith(LIST);
-  const preview = findById(body, "blobs-preview");
+  fetchImpl = async () => ({ ok: true, status: 200, text: async () => "" });
+
+  const openPreview = () => {
+    sandbox.showBlobPreview({ id: "x1", name: "a.png", size: 1, kind: "image" });
+    assert.ok(previewOverlay(), "前置：浮层已打开");
+    assert.ok(!modal.classList.contains("hidden"), "前置：主弹窗打开中");
+  };
+
+  // 方式 1：× 按钮。
+  openPreview();
+  const closeBtn = collect(previewOverlay(), (n) => n.tagName === "BUTTON")[0];
+  assert.ok(closeBtn, "浮层内有 × 按钮");
+  closeBtn.onclick();
+  assert.equal(previewOverlay(), null, "× 关闭浮层");
+  assert.ok(!modal.classList.contains("hidden"), "× 只关浮层，不关主弹窗");
+
+  // 方式 2：点遮罩（target 是遮罩本身）；点面板内部不关。
+  openPreview();
+  const backdrop = previewOverlay();
+  const panel = collect(backdrop, (n) => n.className === "blobs-preview-panel")[0];
+  backdrop.onclick({ target: panel });
+  assert.ok(previewOverlay(), "点面板内容不关闭");
+  backdrop.onclick({ target: backdrop });
+  assert.equal(previewOverlay(), null, "点遮罩关闭浮层");
+  assert.ok(!modal.classList.contains("hidden"), "点遮罩只关浮层，不关主弹窗");
+
+  // 方式 3：Esc。
+  openPreview();
+  pressEscape();
+  assert.equal(previewOverlay(), null, "Esc 关闭浮层");
+  assert.ok(!modal.classList.contains("hidden"), "Esc 只关浮层，不关主弹窗");
+
+  // 浮层不在时 Esc 才关主弹窗（既有口径不回归）。
+  pressEscape();
+  assert.ok(modal.classList.contains("hidden"), "浮层关闭后 Esc 关主弹窗");
+});
+
+test("#793 AC-2：关闭浮层后筛选 / 页码状态不变（不重拉列表）", async () => {
+  await openWith(LIST);
+  sandbox.applyBlobsView({ kind: "image", page: 2 });
+  await new Promise((resolve) => setImmediate(resolve));
+  fetchUrls = [];
+  sandbox.showBlobPreview({ id: "x1", name: "a.png", size: 1, kind: "image" });
+  sandbox.closeBlobPreview();
+  assert.deepEqual(fetchUrls, [], "开 / 关浮层都不触发列表重拉");
+  assert.ok(collect(body, (n) => n.tagName === "TABLE").length > 0, "列表 DOM 未被重建");
+});
+
+test("#793 AC-5：旧列表下预览区已移除（无 #blobs-preview，源码 / 样式无残留）", async () => {
+  await openWith(LIST);
+  assert.equal(findById(body, "blobs-preview"), null, "弹窗内不再建预览区容器");
+  assert.ok(!blobsSrc.includes('"blobs-preview"'), "模块源码不再引用旧预览区 id");
+  assert.ok(!css.includes("#blobs-preview"), "样式无旧预览区 id 残留");
+});
+
+test("#793 AC-3：text ≤1 MB 取正文显示在浮层 <pre>", async () => {
+  await openWith(LIST);
   fetchUrls = [];
   fetchImpl = async () => ({ ok: true, status: 200, text: async () => "hello artifacts" });
   sandbox.showBlobPreview({ id: "x1", name: "a.txt", size: 5, kind: "text" });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(fetchUrls, ["/api/blobs/x1"], "text 预览取正文");
-  const pre = collect(preview, (n) => n.tagName === "PRE")[0];
-  assert.ok(pre, "正文显示在 <pre>");
+  const pre = collect(previewOverlay(), (n) => n.tagName === "PRE")[0];
+  assert.ok(pre, "正文显示在浮层 <pre>");
   assert.equal(pre.textContent, "hello artifacts");
 });
 
-test("AC-5：text >1 MB 不内联，提示仅下载", async () => {
+test("#793 AC-3：text >1 MB 不内联，浮层只留体积提示与下载入口", async () => {
   await openWith(LIST);
-  const preview = findById(body, "blobs-preview");
   fetchUrls = [];
   fetchImpl = async () => { throw new Error("不该取正文"); };
   sandbox.showBlobPreview({
@@ -463,19 +552,21 @@ test("AC-5：text >1 MB 不内联，提示仅下载", async () => {
   });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(fetchUrls, [], "超限不 fetch 正文");
-  assert.ok(preview.textContent.includes(t("blobs.textTooLargeNotice", { size: formatBytes(1024 * 1024 + 1) })),
-    `提示仅下载：${preview.textContent}`);
-  assert.equal(collect(preview, (n) => n.tagName === "PRE").length, 0, "不渲染空 <pre>");
+  const overlay = previewOverlay();
+  assert.ok(overlay.textContent.includes(t("blobs.textTooLargeNotice", { size: formatBytes(1024 * 1024 + 1) })),
+    `提示仅下载：${overlay.textContent}`);
+  assert.equal(collect(overlay, (n) => n.tagName === "PRE").length, 0, "不渲染空 <pre>");
+  assert.ok(collect(overlay, (n) => n.tagName === "A").length > 0, "下载入口仍在");
 });
 
-test("AC-5：预览正文取失败时显示失败原因（不静默）", async () => {
+test("#793 AC-3：预览正文取失败时显示失败原因（不静默）", async () => {
   await openWith(LIST);
-  const preview = findById(body, "blobs-preview");
   fetchImpl = async () => ({ ok: false, status: 404 });
   sandbox.showBlobPreview({ id: "x1", name: "a.txt", size: 5, kind: "text" });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(preview.textContent.includes(t("blobs.previewFailedMessage", { status: 404 })),
-    `展示失败原因：${preview.textContent}`);
+  const overlay = previewOverlay();
+  assert.ok(overlay.textContent.includes(t("blobs.previewFailedMessage", { status: 404 })),
+    `展示失败原因：${overlay.textContent}`);
 });
 
 // ── AC-6：旧「Blob 审计」页签移除 ───────────────────────────────────────
