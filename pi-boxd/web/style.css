@@ -368,9 +368,9 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .view-input button.view-steer { background: #21262d; border-color: var(--warn-fg); color: var(--warn-fg); }
 .view-input button.view-steer:hover:not(:disabled) { background: var(--warn-bg-hover); border-color: var(--warn-fg-strong); color: var(--warn-fg-strong); }
 
-/* ── 票 #314：悬浮引导队列（贴输入区上沿；非 modal，插在会话正文与输入区之间，不遮输入区） ── */
+/* ── 票 #314/#775：悬浮引导队列（双卡片：引导卡在上 / 后续卡在下） ── */
 .steer-queue {
-  display: flex; flex-direction: column; gap: 6px;
+  display: flex; flex-direction: column; gap: 8px;
   padding: 8px 10px;
   background: #161b22;
   border-top: 1px solid var(--warn-border);
@@ -378,38 +378,50 @@ body:not(.mode-files) #panel-view { border-right: none; }
 }
 /* display 覆盖 [hidden] 的 UA 默认，需自己补隐藏规则（同 .agent-process-follow）。 */
 .steer-queue[hidden] { display: none; }
-/* 票 #626 AC-5：双队列分组容器（引导组恒在后续组之上）；空组无节点，不需样式。 */
-.steer-queue-group { display: flex; flex-direction: column; gap: 6px; }
-.steer-item {
-  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 8px;
-  background: #0d1117;
-  border: 1px solid var(--warn-border); border-radius: 6px;
+/* 票 #775 AC-1/AC-2：两张独立卡片；引导卡 warn 系、后续卡 followup 系；
+   空卡由 JS 整张移除，无需空态样式。 */
+.steer-card {
+  display: flex; flex-direction: column; gap: 6px;
   padding: 6px 8px;
+  border: 1px solid var(--warn-border); border-radius: 8px;
 }
-/* AC-1：每条带明确的「引导」标识。 */
-.steer-item-badge {
+.steer-card-title { font-size: 11px; font-weight: 600; color: var(--warn-fg); }
+.steer-card-followup { border-color: var(--followup-border); }
+.steer-card-followup .steer-card-title { color: var(--followup-fg); }
+/* 票 #775 AC-2：卡内每行是独立圆角高亮条目（浅色底 + 同色系描边，全走 token）。 */
+.steer-item {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border); border-radius: 6px;
+  padding: 4px 8px;
+}
+.steer-card-followup .steer-item {
+  background: var(--followup-bg); border-color: var(--followup-border);
+}
+/* 票 #775 AC-4：来源徽标（人 / 定时任务 / Agent / 未知来源）。 */
+.steer-item-source {
   flex-shrink: 0; font-size: 11px; line-height: 1.6;
-  color: var(--warn-fg); background: var(--warn-bg);
+  color: var(--warn-fg);
   border: 1px solid var(--warn-border); border-radius: 999px; padding: 0 8px;
 }
+.steer-card-followup .steer-item-source {
+  color: var(--followup-fg); border-color: var(--followup-border);
+}
+/* 票 #775 AC-7：文本单行截断，全文经 hover title 查看。 */
 .steer-item-text {
   flex: 1; min-width: 0;
-  white-space: pre-wrap; word-break: break-word;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   font-size: 12px; color: #c9d1d9;
 }
+/* 票 #775 AC-8：排队时长小字。 */
+.steer-item-elapsed { flex-shrink: 0; font-size: 11px; color: #8b949e; }
 .steer-item-abort {
   flex-shrink: 0; font-family: inherit; font-size: 11px;
   background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
   border-radius: 4px; padding: 2px 10px; cursor: pointer;
 }
 .steer-item-abort:hover:not(:disabled) { border-color: var(--warn-fg); color: var(--warn-fg); }
-/* 票 #626 AC-5/AC-7：后续条目用 followup token 配色，与引导的 warn 色可区分。 */
-.steer-item-followup { border-color: var(--followup-border); }
-.steer-item-followup .steer-item-badge {
-  color: var(--followup-fg); background: var(--followup-bg);
-  border-color: var(--followup-border);
-}
-.steer-item-followup .steer-item-abort:hover:not(:disabled) { border-color: var(--followup-fg); color: var(--followup-fg); }
+.steer-card-followup .steer-item-abort:hover:not(:disabled) { border-color: var(--followup-fg); color: var(--followup-fg); }
 /* AC-4：撤回失败的可见错误，显示在悬浮条目内部。 */
 .steer-item-error { flex-basis: 100%; font-size: 11px; color: #f85149; }
 /* AC-3：placed 时的「插入会话流」过渡：上移淡出，结束后节点由 JS 摘除。 */

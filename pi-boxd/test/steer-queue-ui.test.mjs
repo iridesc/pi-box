@@ -1,5 +1,7 @@
 // 悬浮引导队列 + 设置页合并开关（票 #314 / 父 spec #311）前端单测；
 // 票 #626 扩展：执行中回车默认引导、主按钮「后续」、引导/后续双队列分组渲染。
+// 票 #775 扩展：双卡片（引导卡在上/后续卡在下）+ 行内来源徽标 + 排队时长，
+// 仅 human 来源可撤回（见文末「票 #775」段落）。
 //
 // 沿用既有前端单测 seam：从 web/app.js / web/js/settings.js 拼接源码按函数名
 // 切出真实实现（逐字，不打桩逻辑），配最小 DOM 垫片 + fetch 垫片验证行为；
@@ -65,10 +67,13 @@ const steerSource = [
   sliceFunction("steerQueueRowView"),
   sliceFunction("steerAbortOutcome"),
   sliceFunction("steerRefillText"),
+  sliceFunction("steerSourceLabel"),
+  sliceFunction("steerElapsedText"),
+  sliceFunction("steerElapsedLabel"),
   sliceFunction("showSteerItemError"),
   sliceFunction("updateSteerBoxVisibility"),
-  sliceFunction("steerGroupEl"),
-  sliceFunction("pruneSteerGroups"),
+  sliceFunction("steerCardEl"),
+  sliceFunction("pruneSteerCards"),
   sliceFunction("createSteerItemEl"),
   sliceFunction("abortSteerItem"),
   sliceFunction("startSteerPlacing"),
@@ -213,6 +218,7 @@ function setupSteerEnv({ fetchImpl, composer = null } = {}) {
     `${steerSource}\n`
     + "let steerBoxEl = null; let steerBoxConvKey = null;\n"
     + "const steerQueueCache = new Map(); const steerRendered = new Map(); const steerAnimating = new Set();\n"
+    + "const steerFirstSeenAt = new Map();\n"
     + "return { syncSteerQueue, steerQueueBox, steerAnimating, get steerBoxConvKey() { return steerBoxConvKey; } };",
   );
   const api = factory(document, fetchImpl, composerCache, loadConversationDetail, renderView, selected);
@@ -224,30 +230,58 @@ function setupSteerEnv({ fetchImpl, composer = null } = {}) {
 }
 
 const queueRow = (id, text, status = "queued", extra = {}) => ({
-  submissionId: id, text, status, ...extra,
+  // 票 #774/#775：服务端条目带来源；默认模拟人类提交，
+  // 非人类/未知来源的用例显式传 source: "schedule" / "agent" / undefined。
+  submissionId: id, text, status, source: "human", ...extra,
 });
 
-/** 悬浮框里某一组容器（票 #626：引导组 / 后续组；没有该组返回 null）。 */
-const steerGroup = (box, kind = "steer") =>
-  box.querySelector(kind === "followUp" ? ".steer-queue-group-followup" : ".steer-queue-group-steer");
-/** 某一组里的条目节点（组不存在时为空数组）。 */
-const steerGroupItems = (box, kind = "steer") => steerGroup(box, kind)?.childNodes ?? [];
+/** 悬浮框里某一张卡片（票 #775：引导卡 / 后续卡；没有该卡返回 null）。 */
+const steerCard = (box, kind = "steer") =>
+  box.querySelector(kind === "followUp" ? ".steer-card-followup" : ".steer-card-steer");
+/** 某张卡片里的条目节点（过滤掉卡片小标题；卡不存在时为空数组）。 */
+const steerCardItems = (box, kind = "steer") =>
+  (steerCard(box, kind)?.childNodes ?? []).filter((n) => n.classList.contains("steer-item"));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ── 纯函数：行视图模型 / 撤回结果映射 / 回填文本 ─────────────────────────────
 
-test("steerQueueRowView：queued/placed 判定与撤回按钮门控（AC-1/AC-4）", () => {
+test("steerQueueRowView：queued/placed 判定与撤回按钮门控（AC-1/AC-4，票 #775 收紧到 human）", () => {
   const runtime = new Function(`${sliceFunction("steerQueueRowView")}; return steerQueueRowView;`)();
   assert.deepEqual(runtime(queueRow("11", "补充文本")), {
-    submissionId: "11", text: "补充文本", status: "queued", kind: "steer", canAbort: true,
+    submissionId: "11", text: "补充文本", status: "queued", kind: "steer",
+    source: "human", canAbort: true,
   });
   const placed = runtime({ ...queueRow("12", "已插入", "placed"), entryId: "e1" });
   assert.equal(placed.status, "placed");
   assert.equal(placed.canAbort, false, "placed 条目不再有撤回按钮");
   const follow = runtime(queueRow("13", "排队后续", "queued", { kind: "followUp" }));
   assert.equal(follow.kind, "followUp", "票 #626：kind 透传，缺 kind 按 steer 兜底");
+  // 票 #775 AC-5：非 human / 未知来源一律不可撤回。
+  assert.equal(runtime(queueRow("14", "定时", "queued", { source: "schedule" })).canAbort, false);
+  assert.equal(runtime(queueRow("15", "代理", "queued", { source: "agent" })).canAbort, false);
+  assert.equal(runtime(queueRow("16", "未知", "queued", { source: undefined })).canAbort, false,
+    "来源缺省按不可撤回处理");
   assert.equal(runtime(null).status, "queued", "缺行不炸，按 queued 兜底");
+});
+
+test("票 #775：steerSourceLabel 来源→徽标文案，未知来源绝不显示成「人」", () => {
+  const runtime = new Function(`${sliceFunction("steerSourceLabel")}; return steerSourceLabel;`)();
+  assert.equal(runtime("human"), "人");
+  assert.equal(runtime("schedule"), "定时任务");
+  assert.equal(runtime("agent"), "Agent");
+  assert.equal(runtime(undefined), "未知来源", "来源缺省按未知展示");
+  assert.equal(runtime("robot"), "未知来源", "未知枚举值同样按未知展示");
+});
+
+test("票 #775：steerElapsedText 时长三档（s / m / h+m）", () => {
+  const runtime = new Function(`${sliceFunction("steerElapsedText")}; return steerElapsedText;`)();
+  assert.equal(runtime(0), "0s");
+  assert.equal(runtime(59_999), "59s");
+  assert.equal(runtime(60_000), "1m");
+  assert.equal(runtime(3_599_999), "59m");
+  assert.equal(runtime(3_600_000), "1h0m");
+  assert.equal(runtime(3_725_000), "1h2m");
 });
 
 test("steerAbortOutcome：aborted/already_placed/settled/not_found/失败 的映射（AC-4）", () => {
@@ -286,14 +320,16 @@ test("AC-1：忙碌时引导进入悬浮框——插在输入区之前、带「�
     "悬浮框须位于输入区上方（不遮住输入区）");
   assert.equal(api.steerQueueBox().hidden, false, "有排队引导时悬浮框可见");
 
-  // 票 #626：引导条目挂在引导组容器里（组容器才是悬浮框直接子节点）。
-  const steerG = steerGroup(api.steerQueueBox());
-  assert.ok(steerG, "应有引导组容器");
-  const item = steerG.childNodes[0];
+  // 票 #775：引导条目挂在引导卡片里（卡片才是悬浮框直接子节点）。
+  const steerG = steerCard(api.steerQueueBox());
+  assert.ok(steerG, "应有引导卡片");
+  const item = steerCardItems(api.steerQueueBox())[0];
   assert.ok(item.className.includes("steer-item"), "应有悬浮条目");
-  assert.equal(item.querySelector(".steer-item-badge").textContent, "引导", "每条带「引导」标识");
+  // 票 #775 AC-3/AC-4：行内不再有「引导/后续」标签，改带来源徽标。
+  assert.equal(item.querySelector(".steer-item-badge"), null, "行内无引导/后续标签");
+  assert.equal(item.querySelector(".steer-item-source").textContent, "人", "每条带来源徽标");
   assert.equal(item.querySelector(".steer-item-text").textContent, "补充：日志里也有线索");
-  assert.ok(item.querySelector(".steer-item-abort"), "queued 条目带撤回按钮");
+  assert.ok(item.querySelector(".steer-item-abort"), "human 来源 queued 条目带撤回按钮");
   // 队列内容确实来自服务端只读接口。
   assert.equal(fetchImpl.calls.length, 1);
   assert.equal(fetchImpl.calls[0].url, "/api/steering-queue?conversationId=7");
@@ -311,15 +347,15 @@ test("AC-2：多条引导按发送顺序自上而下叠放，各有自己的撤�
   await api.syncSteerQueue("7", view, form);
 
   const box = api.steerQueueBox();
-  assert.equal(box.childNodes.length, 1, "两组中只有一组非空：只渲染一个组容器");
-  const steerG = steerGroup(box);
-  assert.equal(steerG.childNodes.length, 2);
-  assert.equal(steerG.childNodes[0].querySelector(".steer-item-text").textContent, "第一条");
-  assert.equal(steerG.childNodes[1].querySelector(".steer-item-text").textContent, "第二条");
-  assert.ok(steerG.childNodes[0].querySelector(".steer-item-abort"));
-  assert.ok(steerG.childNodes[1].querySelector(".steer-item-abort"));
-  assert.notEqual(steerG.childNodes[0].querySelector(".steer-item-abort"),
-    steerG.childNodes[1].querySelector(".steer-item-abort"), "撤回按钮各归各条");
+  assert.equal(box.childNodes.length, 1, "两张卡中只有一张非空：只渲染一张卡片");
+  const items = steerCardItems(box);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].querySelector(".steer-item-text").textContent, "第一条");
+  assert.equal(items[1].querySelector(".steer-item-text").textContent, "第二条");
+  assert.ok(items[0].querySelector(".steer-item-abort"));
+  assert.ok(items[1].querySelector(".steer-item-abort"));
+  assert.notEqual(items[0].querySelector(".steer-item-abort"),
+    items[1].querySelector(".steer-item-abort"), "撤回按钮各归各条");
 });
 
 test("AC-2：刷新页面（全新环境重拉服务端队列）后悬浮队列仍一致；节流不重复打接口", async () => {
@@ -339,7 +375,7 @@ test("AC-2：刷新页面（全新环境重拉服务端队列）后悬浮队列�
   // 模拟刷新页面：新环境（内存全清）重新从服务端拉取。
   const fresh = build();
   await fresh.api.syncSteerQueue("7", fresh.view, fresh.form);
-  const texts = (box) => steerGroupItems(box).map((n) => n.querySelector(".steer-item-text").textContent);
+  const texts = (box) => steerCardItems(box).map((n) => n.querySelector(".steer-item-text").textContent);
   assert.deepEqual(texts(fresh.api.steerQueueBox()), texts(first.api.steerQueueBox()));
 });
 
@@ -353,7 +389,7 @@ test("AC-3：queued → placed 播插入动画，animationend 后节点摘除、
   const { api, view, form, detailCalls } = setupSteerEnv({ fetchImpl });
   await api.syncSteerQueue("7", view, form);
 
-  const item = steerGroupItems(api.steerQueueBox())[0];
+  const item = steerCardItems(api.steerQueueBox())[0];
   status = "placed";
   fetchImpl.calls.length = 0; // 缓存还新鲜，手动过期：直接再同步一次前先等节流窗口
   await sleep(2600); // 越过 STEER_QUEUE_STALE_MS（2500）触发重拉
@@ -376,7 +412,7 @@ test("AC-3：animationend 不触发时兜底定时器摘除节点，不残留浮
     () => jsonResponse({ ok: true, queue: [queueRow("11", "引导", status)] }));
   const { api, view, form } = setupSteerEnv({ fetchImpl });
   await api.syncSteerQueue("7", view, form);
-  const item = steerGroupItems(api.steerQueueBox())[0];
+  const item = steerCardItems(api.steerQueueBox())[0];
   status = "placed";
   await sleep(2600);
   await api.syncSteerQueue("7", view, form);
@@ -407,7 +443,7 @@ test("AC-4：撤回成功 → 悬浮项消失、文本回填输入框，不自�
   const { api, view, form } = setupSteerEnv({ fetchImpl, composer });
   await api.syncSteerQueue("7", view, form);
 
-  const item = steerGroupItems(api.steerQueueBox())[0];
+  const item = steerCardItems(api.steerQueueBox())[0];
   await item.querySelector(".steer-item-abort").onclick();
 
   assert.equal(item.parentNode, null, "撤回成功后悬浮项消失");
@@ -438,7 +474,7 @@ test("AC-4：撤回返回 already_placed → 按 AC-3 播插入动画", async ()
   fetchImpl.on((url) => url === "/api/steering-queue/abort", () => jsonResponse({ ok: true, result: "already_placed" }));
   const { api, view, form, detailCalls } = setupSteerEnv({ fetchImpl });
   await api.syncSteerQueue("7", view, form);
-  const item = steerGroupItems(api.steerQueueBox())[0];
+  const item = steerCardItems(api.steerQueueBox())[0];
   await item.querySelector(".steer-item-abort").onclick();
   assert.ok(item.classList.contains("steer-item-placing"), "already_placed 应播插入动画");
   assert.equal(detailCalls.length, 1, "并强刷会话详情");
@@ -455,7 +491,7 @@ test("AC-4：撤回 already_placed 后缓存新鲜期内 syncSteerQueue 不复�
   fetchImpl.on((url) => url === "/api/steering-queue/abort", () => jsonResponse({ ok: true, result: "already_placed" }));
   const { api, view, form } = setupSteerEnv({ fetchImpl });
   await api.syncSteerQueue("7", view, form);
-  const item = steerGroupItems(api.steerQueueBox())[0];
+  const item = steerCardItems(api.steerQueueBox())[0];
   await item.querySelector(".steer-item-abort").onclick();
   item.dispatch("animationend"); // 动画结束：节点摘除，steerRendered 同步清空
   assert.equal(item.parentNode, null);
@@ -477,13 +513,13 @@ test("AC-4：撤回失败（settled / 网络错误）→ 可见错误且悬浮�
   fetchImpl.on((url) => url === "/api/steering-queue/abort", () => jsonResponse({ ok: true, result }));
   const { api, view, form } = setupSteerEnv({ fetchImpl });
   await api.syncSteerQueue("7", view, form);
-  const steerG = steerGroup(api.steerQueueBox());
-  const item = steerG.childNodes[0];
+  const steerG = steerCard(api.steerQueueBox());
+  const item = steerCardItems(api.steerQueueBox())[0];
   await item.querySelector(".steer-item-abort").onclick();
   const errorEl = item.querySelector(".steer-item-error");
   assert.equal(errorEl.hidden, false, "错误可见");
   assert.match(errorEl.textContent, /已被会话处理/);
-  assert.equal(item.parentNode, steerG, "悬浮项不丢（仍在组容器里）");
+  assert.equal(item.parentNode, steerG, "悬浮项不丢（仍在卡片里）");
   assert.equal(item.querySelector(".steer-item-abort").disabled, false, "按钮恢复可用");
 
   // 网络错误：同样可见错误、条目保留。
@@ -493,7 +529,7 @@ test("AC-4：撤回失败（settled / 网络错误）→ 可见错误且悬浮�
   netFetch.on((url) => url === "/api/steering-queue/abort", () => { throw new Error("网络错误"); });
   const env2 = setupSteerEnv({ fetchImpl: netFetch });
   await env2.api.syncSteerQueue("7", env2.view, env2.form);
-  const item2 = steerGroupItems(env2.api.steerQueueBox())[0];
+  const item2 = steerCardItems(env2.api.steerQueueBox())[0];
   await item2.querySelector(".steer-item-abort").onclick();
   assert.equal(item2.parentNode?.parentNode, env2.api.steerQueueBox(), "网络失败时悬浮项不丢");
   assert.match(item2.querySelector(".steer-item-error").textContent, /网络错误/);
@@ -538,7 +574,7 @@ test("AC-6：会话切换时悬浮队列跟随所选会话", async () => {
   fetchImpl.on((url) => url.includes("conversationId=8"), () => jsonResponse({ ok: true, queue: [] }));
   const { api, view, form } = setupSteerEnv({ fetchImpl });
   await api.syncSteerQueue("7", view, form);
-  assert.equal(steerGroupItems(api.steerQueueBox()).length, 1);
+  assert.equal(steerCardItems(api.steerQueueBox()).length, 1);
   assert.equal(api.steerBoxConvKey, "7");
 
   // 切到会话 8（空队列）：旧会话的悬浮条目被清掉，不再显示。
@@ -567,15 +603,15 @@ test("AC-7：忙碌态引导按钮门控与发送路径保持原状", async () =
 test("AC-1/AC-3：style.css 悬浮队列与插入动画齐备，[hidden] 兜底，时长与 JS 一致", () => {
   assert.ok(styleCss.includes(".steer-queue"), "应有悬浮队列容器样式");
   assert.match(styleCss, /\.steer-queue\[hidden\] \{ display: none; \}/, "display 覆盖需自带 hidden 隐藏规则");
-  assert.match(styleCss, /\.steer-item-badge/, "应有引导标识样式");
+  assert.match(styleCss, /\.steer-item-source/, "应有来源徽标样式");
   assert.match(styleCss, /\.steer-item-error/, "应有撤回失败错误样式");
   const rule = styleCss.match(/\.steer-item-placing \{\s*animation: steer-insert ([.\d]+)s/);
   assert.ok(rule, "placed 条目应有插入动画");
   const jsMs = Number(sliceConst("STEER_PLACING_MS").match(/= (\d+);/)[1]);
   assert.equal(Math.round(Number(rule[1]) * 1000), jsMs, "CSS 动画时长须与 STEER_PLACING_MS 一致");
   assert.match(styleCss, /@keyframes steer-insert/);
-  // 引导标识沿用现有告警色变量（不引入新配色体系）。
-  assert.match(styleCss, /\.steer-item-badge \{[^}]*var\(--warn-fg\)/);
+  // 来源徽标沿用现有告警色变量（不引入新配色体系）。
+  assert.match(styleCss, /\.steer-item-source \{[^}]*var\(--warn-fg\)/);
 });
 // ═══ 票 #626：执行中回车默认引导 + 主按钮「后续」+ 引导/后续双队列 ═══════════
 
@@ -621,18 +657,20 @@ test("#626 AC-5：双队列按 kind 分组渲染——引导组恒在后续组�
   await api.syncSteerQueue("7", view, form);
 
   const box = api.steerQueueBox();
-  assert.equal(box.hidden, false, "任一组非空整体可见");
-  assert.equal(box.childNodes.length, 2, "两组非空 → 两个组容器");
-  const steerG = steerGroup(box);
-  const followG = steerGroup(box, "followUp");
-  assert.ok(box.childNodes.indexOf(steerG) < box.childNodes.indexOf(followG), "引导组恒在后续组之上");
-  assert.deepEqual(steerGroupItems(box).map((n) => n.querySelector(".steer-item-text").textContent),
-    ["引导一", "引导二"], "引导组内按发送顺序");
-  assert.equal(followG.childNodes.length, 1);
-  const fItem = followG.childNodes[0];
-  assert.ok(fItem.className.includes("steer-item-followup"), "后续条目带另一套配色 class");
-  assert.equal(steerG.childNodes[0].querySelector(".steer-item-badge").textContent, "引导");
-  assert.equal(fItem.querySelector(".steer-item-badge").textContent, "后续");
+  assert.equal(box.hidden, false, "任一张卡非空整体可见");
+  assert.equal(box.childNodes.length, 2, "两张卡非空 → 两张卡片");
+  const steerG = steerCard(box);
+  const followG = steerCard(box, "followUp");
+  assert.ok(box.childNodes.indexOf(steerG) < box.childNodes.indexOf(followG), "引导卡恒在后续卡之上");
+  assert.deepEqual(steerCardItems(box).map((n) => n.querySelector(".steer-item-text").textContent),
+    ["引导一", "引导二"], "引导卡内按发送顺序");
+  assert.equal(steerCardItems(box, "followUp").length, 1);
+  // 票 #775 AC-2：语义由卡片小标题表达；行内无引导/后续标签。
+  assert.equal(steerG.querySelector(".steer-card-title").textContent, "引导");
+  assert.equal(followG.querySelector(".steer-card-title").textContent, "后续");
+  for (const item of [...steerCardItems(box), ...steerCardItems(box, "followUp")]) {
+    assert.equal(item.querySelector(".steer-item-badge"), null, "行内不重复显示引导/后续标签");
+  }
 });
 
 test("#626 AC-5：后续条目先到时，引导组仍插在后续组之上", async () => {
@@ -647,7 +685,7 @@ test("#626 AC-5：后续条目先到时，引导组仍插在后续组之上", as
   const { api, view, form } = setupSteerEnv({ fetchImpl });
   await api.syncSteerQueue("7", view, form);
   const box = api.steerQueueBox();
-  assert.ok(box.childNodes.indexOf(steerGroup(box)) < box.childNodes.indexOf(steerGroup(box, "followUp")),
+  assert.ok(box.childNodes.indexOf(steerCard(box)) < box.childNodes.indexOf(steerCard(box, "followUp")),
     "引导组位置与条目到达顺序无关");
 });
 
@@ -661,7 +699,7 @@ test("#626 AC-5/AC-7：空组不渲染不占位——只有后续非空时无引
   await api.syncSteerQueue("7", view, form);
   const box = api.steerQueueBox();
   assert.equal(box.childNodes.length, 1, "只渲染后续一个组容器");
-  assert.equal(steerGroup(box), null, "空的引导组不渲染");
+  assert.equal(steerCard(box), null, "空的引导组不渲染");
   assert.equal(box.hidden, false, "后续组非空整体可见");
 });
 
@@ -676,7 +714,7 @@ test("#626 AC-6：后续条目撤回 → 条目消失、文本回填输入框、
   const { api, view, form } = setupSteerEnv({ fetchImpl, composer });
   await api.syncSteerQueue("7", view, form);
 
-  const item = steerGroupItems(api.steerQueueBox(), "followUp")[0];
+  const item = steerCardItems(api.steerQueueBox(), "followUp")[0];
   assert.ok(item.querySelector(".steer-item-abort"), "queued 后续条目同样带撤回按钮");
   await item.querySelector(".steer-item-abort").onclick();
 
@@ -684,7 +722,7 @@ test("#626 AC-6：后续条目撤回 → 条目消失、文本回填输入框、
   assert.equal(composer.input.value, "排队后续\n已有草稿", "文本回填（置前、换行分隔）");
   assert.equal(fetchImpl.calls.some((c) => c.url === "/api/send"), false, "不自动重发");
   assert.equal(api.steerQueueBox().hidden, true, "组空后整体隐藏");
-  assert.equal(steerGroup(api.steerQueueBox(), "followUp"), null, "空的后续组不占位");
+  assert.equal(steerCard(api.steerQueueBox(), "followUp"), null, "空的后续组不占位");
 });
 
 test("#626 AC-6：后续条目 queued → placed 播插入动画，动画后从队列消失", async () => {
@@ -697,7 +735,7 @@ test("#626 AC-6：后续条目 queued → placed 播插入动画，动画后从�
   const { api, view, form, detailCalls } = setupSteerEnv({ fetchImpl });
   await api.syncSteerQueue("7", view, form);
 
-  const item = steerGroupItems(api.steerQueueBox(), "followUp")[0];
+  const item = steerCardItems(api.steerQueueBox(), "followUp")[0];
   status = "placed";
   await sleep(2600); // 越过缓存 TTL 触发重拉
   await api.syncSteerQueue("7", view, form);
@@ -718,7 +756,7 @@ test("#626 AC-6：会话切换清空后续条目；刷新页面（新环境重�
   fetchImpl.on((url) => url.includes("conversationId=8"), () => jsonResponse({ ok: true, queue: [] }));
   const { api, view, form } = setupSteerEnv({ fetchImpl });
   await api.syncSteerQueue("7", view, form);
-  assert.equal(steerGroupItems(api.steerQueueBox(), "followUp").length, 1);
+  assert.equal(steerCardItems(api.steerQueueBox(), "followUp").length, 1);
 
   // 切到空队列会话：后续/引导条目都不跟随。
   await api.syncSteerQueue("8", view, form);
@@ -732,18 +770,167 @@ test("#626 AC-6：会话切换清空后续条目；刷新页面（新环境重�
   await fresh.api.syncSteerQueue("7", fresh.view, fresh.form);
   await fresh.api.syncSteerQueue("7", fresh.view, fresh.form);
   assert.equal(freshFetch.calls.length, 1, "缓存 TTL 节流不重复打接口");
-  assert.equal(steerGroupItems(fresh.api.steerQueueBox()).length, 1);
-  assert.equal(steerGroupItems(fresh.api.steerQueueBox(), "followUp")[0]
+  assert.equal(steerCardItems(fresh.api.steerQueueBox()).length, 1);
+  assert.equal(steerCardItems(fresh.api.steerQueueBox(), "followUp")[0]
     .querySelector(".steer-item-text").textContent, "后续一");
 });
 
-test("#626 AC-5/AC-7：style.css 后续配色 token 化，双队列组容器样式齐备", () => {
+test("#626 AC-5/AC-7：style.css 后续配色 token 化，双卡片样式齐备（票 #775 改卡片口径）", () => {
   assert.match(styleCss, /--followup-fg:\s*#/, "后续前景色 token 定义在 :root");
   assert.match(styleCss, /--followup-border:\s*(#|rgba\()/, "后续边框色 token");
   assert.match(styleCss, /--followup-bg:\s*(#|rgba\()/, "后续背景色 token");
-  assert.match(styleCss, /\.steer-queue-group \{/, "双队列组容器样式");
-  assert.match(styleCss, /\.steer-item-followup \{[^}]*var\(--followup-border\)/, "后续条目边框走 token");
-  assert.match(styleCss, /\.steer-item-followup \.steer-item-badge \{[^}]*var\(--followup-fg\)/, "后续徽标前景/背景走 token");
-  // 引导徽标沿用既有 warn token（两套配色可区分）。
-  assert.match(styleCss, /\.steer-item-badge \{[^}]*var\(--warn-fg\)/);
+  assert.match(styleCss, /\.steer-card \{/, "双卡片容器样式");
+  assert.match(styleCss, /\.steer-card-followup \{[^}]*var\(--followup-border\)/, "后续卡片描边走 token");
+  assert.match(styleCss, /\.steer-card-followup \.steer-item \{[^}]*var\(--followup-bg\)/, "后续条目浅色底走 token");
+  // 引导条目/徽标沿用既有 warn token（两套配色可区分）。
+  assert.match(styleCss, /\.steer-item \{[^}]*var\(--warn-bg\)/, "引导条目浅色底走 token");
+  assert.match(styleCss, /\.steer-item-source \{[^}]*var\(--warn-fg\)/);
+});
+
+// ═══ 票 #775：双卡片 + 行内来源徽标 + 排队时长（仅人类可撤回） ═══════════
+
+test("#775 AC-1/AC-2：双卡片渲染——引导卡（warn 系）恒在上、后续卡（followup 系）恒在下，各带小标题", async () => {
+  let queue = [
+    queueRow("11", "引导条目", "queued", { kind: "steer" }),
+    queueRow("12", "后续条目", "queued", { kind: "followUp" }),
+  ];
+  const fetchImpl = makeFetch();
+  fetchImpl.on((url) => url.startsWith("/api/steering-queue?"), () => jsonResponse({ ok: true, queue }));
+  const { api, view, form } = setupSteerEnv({ fetchImpl });
+  await api.syncSteerQueue("7", view, form);
+  const box = api.steerQueueBox();
+  assert.equal(box.childNodes.length, 2, "两张卡片");
+  const steerG = steerCard(box);
+  const followG = steerCard(box, "followUp");
+  assert.ok(box.childNodes.indexOf(steerG) < box.childNodes.indexOf(followG), "引导卡恒在上");
+  assert.ok(steerG.className.includes("steer-card-steer"), "引导卡 steer 卡片 class");
+  assert.ok(followG.className.includes("steer-card-followup"), "后续卡 followup 卡片 class");
+  // AC-2：小标题 = 卡内首个子节点。
+  assert.equal(steerG.childNodes[0].className, "steer-card-title");
+  assert.equal(steerG.childNodes[0].textContent, "引导");
+  assert.equal(followG.childNodes[0].textContent, "后续");
+  // AC-1：位置固定不互相挤动——后续条目先到时引导卡仍插在其上。
+  queue = [
+    queueRow("21", "后续先到", "queued", { kind: "followUp" }),
+    queueRow("22", "引导后到", "queued", { kind: "steer" }),
+  ];
+  const env2 = setupSteerEnv({ fetchImpl });
+  await env2.api.syncSteerQueue("9", env2.view, env2.form);
+  const box2 = env2.api.steerQueueBox();
+  assert.ok(box2.childNodes.indexOf(steerCard(box2)) < box2.childNodes.indexOf(steerCard(box2, "followUp")),
+    "两卡叠放次序与条目到达顺序无关");
+});
+
+test("#775 AC-3/AC-4：行内来源徽标——human/schedule/agent 各有文案，未知来源按未知展示", async () => {
+  const fetchImpl = makeFetch();
+  fetchImpl.on((url) => url.startsWith("/api/steering-queue?"), () => jsonResponse({
+    ok: true,
+    queue: [
+      queueRow("11", "人的引导", "queued", { source: "human" }),
+      queueRow("12", "定时任务引导", "queued", { source: "schedule" }),
+      queueRow("13", "agent 后续", "queued", { kind: "followUp", source: "agent" }),
+      queueRow("14", "来源不明", "queued", { kind: "followUp", source: undefined }),
+    ],
+  }));
+  const { api, view, form } = setupSteerEnv({ fetchImpl });
+  await api.syncSteerQueue("7", view, form);
+  const box = api.steerQueueBox();
+  const badge = (item) => item.querySelector(".steer-item-source").textContent;
+  assert.equal(badge(steerCardItems(box)[0]), "人");
+  assert.equal(badge(steerCardItems(box)[1]), "定时任务");
+  assert.equal(badge(steerCardItems(box, "followUp")[0]), "Agent");
+  assert.equal(badge(steerCardItems(box, "followUp")[1]), "未知来源", "未知来源不得显示成「人」");
+  // AC-3：任何行内都不得再出现「引导」/「后续」行首标签。
+  for (const item of [...steerCardItems(box), ...steerCardItems(box, "followUp")]) {
+    assert.equal(item.querySelector(".steer-item-badge"), null);
+  }
+});
+
+test("#775 AC-5：撤回按钮只在 human 来源的 queued 行显示；schedule/agent/未知一律没有", async () => {
+  const fetchImpl = makeFetch();
+  fetchImpl.on((url) => url.startsWith("/api/steering-queue?"), () => jsonResponse({
+    ok: true,
+    queue: [
+      queueRow("11", "human", "queued", { source: "human" }),
+      queueRow("12", "schedule", "queued", { source: "schedule" }),
+      queueRow("13", "unknown", "queued", { source: undefined }),
+      queueRow("14", "agent follow-up", "queued", { kind: "followUp", source: "agent" }),
+    ],
+  }));
+  const { api, view, form } = setupSteerEnv({ fetchImpl });
+  await api.syncSteerQueue("7", view, form);
+  const box = api.steerQueueBox();
+  const steerItems = steerCardItems(box);
+  assert.ok(steerItems[0].querySelector(".steer-item-abort"), "human queued 有撤回按钮");
+  assert.equal(steerItems[1].querySelector(".steer-item-abort"), null, "定时任务行无撤回按钮");
+  assert.equal(steerItems[2].querySelector(".steer-item-abort"), null, "未知来源行无撤回按钮");
+  assert.equal(steerCardItems(box, "followUp")[0].querySelector(".steer-item-abort"), null,
+    "Agent 行无撤回按钮");
+});
+
+test("#775 AC-7：行文本单行截断——CSS ellipsis；title 保留全文原始内容（含 [定时任务 …] 前缀）", async () => {
+  assert.match(styleCss, /\.steer-item-text \{[^}]*text-overflow: ellipsis/, "文本单行截断走 ellipsis");
+  assert.match(styleCss, /\.steer-item-text \{[^}]*white-space: nowrap/, "不折行才能单行截断");
+  const longText = `[定时任务 daily-check] ${"很长的排队内容，".repeat(30)}`;
+  const fetchImpl = makeFetch();
+  fetchImpl.on((url) => url.startsWith("/api/steering-queue?"),
+    () => jsonResponse({ ok: true, queue: [queueRow("11", longText, "queued")] }));
+  const { api, view, form } = setupSteerEnv({ fetchImpl });
+  await api.syncSteerQueue("7", view, form);
+  const textEl = steerCardItems(api.steerQueueBox())[0].querySelector(".steer-item-text");
+  assert.equal(textEl.textContent, longText, "文本内容不裁剪");
+  assert.equal(textEl.title, longText, "hover title 可看全文，含 [定时任务 …] 前缀");
+});
+
+test("#775 AC-8：排队时长随 SSE tick 渲染现算——不新起定时器、不为刷新时长额外打接口", async () => {
+  const realNow = Date.now;
+  try {
+    const base = 1_700_000_000_000;
+    Date.now = () => base;
+    const fetchImpl = makeFetch();
+    fetchImpl.on((url) => url.startsWith("/api/steering-queue?"),
+      () => jsonResponse({ ok: true, queue: [queueRow("11", "引导", "queued")] }));
+    const { api, view, form } = setupSteerEnv({ fetchImpl });
+    await api.syncSteerQueue("7", view, form);
+    const item = steerCardItems(api.steerQueueBox())[0];
+    assert.equal(item.querySelector(".steer-item-elapsed").textContent, "排队 0s");
+
+    // 时间走过 2 秒（缓存仍新鲜）：再次 sync（SSE tick 路径）即刷新时长，不打接口。
+    Date.now = () => base + 2_000;
+    await api.syncSteerQueue("7", view, form);
+    assert.equal(fetchImpl.calls.length, 1, "刷新时长不触发额外请求（不新起定时器）");
+    assert.equal(item.querySelector(".steer-item-elapsed").textContent, "排队 2s");
+
+    // 跨过缓存 TTL 后重拉同一队列：时长继续现算（分档）。
+    Date.now = () => base + 125_000;
+    await api.syncSteerQueue("7", view, form);
+    assert.equal(item.querySelector(".steer-item-elapsed").textContent, "排队 2m");
+
+    Date.now = () => base + 3_725_000;
+    await api.syncSteerQueue("7", view, form);
+    assert.equal(item.querySelector(".steer-item-elapsed").textContent, "排队 1h2m");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("#775 AC-9：撤回 human 条目后其空卡整张移除，另一张卡保留且整体仍可见", async () => {
+  const composer = makeComposer("");
+  const fetchImpl = makeFetch();
+  fetchImpl.on((url) => url.startsWith("/api/steering-queue?"), () => jsonResponse({
+    ok: true,
+    queue: [
+      queueRow("11", "human 引导", "queued", { kind: "steer", source: "human" }),
+      queueRow("12", "agent 后续", "queued", { kind: "followUp", source: "agent" }),
+    ],
+  }));
+  fetchImpl.on((url) => url === "/api/steering-queue/abort", () => jsonResponse({ ok: true, result: "aborted" }));
+  const { api, view, form } = setupSteerEnv({ fetchImpl, composer });
+  await api.syncSteerQueue("7", view, form);
+  const box = api.steerQueueBox();
+  assert.equal(box.childNodes.length, 2);
+  await steerCardItems(box)[0].querySelector(".steer-item-abort").onclick();
+  assert.equal(steerCard(box), null, "引导卡条目清空后整张移除、不占位");
+  assert.ok(steerCard(box, "followUp"), "后续卡保留");
+  assert.equal(box.hidden, false, "仍有可见条目，整体不隐藏");
 });

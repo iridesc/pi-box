@@ -876,6 +876,12 @@ export const STRINGS_EN = {
   "sse.sseIsReconnectingReasonClickTo": "SSE is reconnecting{reason}; click to reconnect now",
   // ── steer ──
   "steer.failedToLoadTheSteerQueue": "Failed to load the steer queue (HTTP {status})",
+  // Ticket #775: inline source badge and queued-for duration.
+  "steer.queuedFor": "queued {time}",
+  "steer.sourceAgent": "Agent",
+  "steer.sourceHuman": "Human",
+  "steer.sourceSchedule": "Schedule",
+  "steer.sourceUnknown": "Unknown source",
   "steer.withdraw": "Withdraw",
   "steer.withdrawFailedHttpStatus": "Withdraw failed (HTTP {status})",
   "steer.withdrawFailedTheServerDidNot": "Withdraw failed: the server did not return success",
