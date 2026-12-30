@@ -3,7 +3,7 @@ import { t } from "./i18n.js";
 import { el } from "./snapshot.js";
 import { refreshConversationDetail } from "./sse.js";
 import { openConversationInfoModal, renderView } from "./views.js";
-import { uiConfirm } from "./ui-dialog.js";
+import { uiAlert, uiConfirm } from "./ui-dialog.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
 
@@ -143,14 +143,15 @@ export function renderContextBar(conv) {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || t("context.compactionFailed"));
       if (data.skipped) {
-        alert(data.skipped);
+        // 票 #751 AC-3：压缩跳过 / 失败属一次性操作结果，手动压缩按钮行无就地状态位，走 uiAlert。
+        await uiAlert({ message: data.skipped });
         compactBtn.disabled = false;
         compactBtn.textContent = t("view.compact");
         return;
       }
       pollContextUntilIdle(key);
     } catch (error) {
-      alert(error.message);
+      await uiAlert({ message: error.message });
       compactBtn.disabled = false;
       compactBtn.textContent = t("view.compact");
     }

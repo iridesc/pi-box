@@ -301,6 +301,12 @@ body:not(.mode-files) #panel-view { border-right: none; }
 }
 .view-attach:hover:not(:disabled) { border-color: #58a6ff !important; color: #58a6ff !important; }
 
+/* 票 #751 AC-2/AC-4：输入区上方就地提示条（原 alert 收口，仅错误场景），沿用 .file-notice.err 视觉规范 */
+.composer-notice {
+  margin: 0 0 6px; padding: 6px 8px; border-radius: 5px;
+  background: rgba(248, 81, 73, .12); color: #f85149; font-size: 11px; white-space: normal;
+}
+
 /* 附件 chips：发送前挂在这里，发送后清空 */
 .attach-bar {
   display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 2px;

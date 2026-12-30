@@ -169,7 +169,7 @@ function setup(state) {
   const sandbox = { t,
     document: makeDocument(),
     fetch: async () => ({ ok: true, json: async () => ({}) }),
-    alert: () => {},
+    uiAlert: async () => {},
     confirm: () => true,
     cfgSettings: {},
     cfgSources: [],

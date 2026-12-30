@@ -5,7 +5,7 @@ import { refresh } from "./render-pipeline.js";
 import { convHistoryCache, dropConversationFromHistoryCaches } from "./session-list.js";
 import { steerQueueCache, steerRendered } from "./steer-queue.js";
 import { previousConvStatus, saveUnread, unreadConversations } from "./unread.js";
-import { uiConfirm } from "./ui-dialog.js";
+import { uiAlert, uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
@@ -60,7 +60,8 @@ export async function deleteConversation(conversation, button) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       // 409 / 404 / 503 / 400 等：提示服务端文案，界面状态保持不变（AC-3）。
-      alert(data.error || t("conv.deleteFailedHttpStatus", { status: response.status }));
+      // 票 #751 AC-3：会话行无就地状态位，删除失败走 uiAlert。
+      await uiAlert({ message: data.error || t("conv.deleteFailedHttpStatus", { status: response.status }) });
       return;
     }
     forgetDeletedConversation(id);
@@ -76,10 +77,10 @@ export async function deleteConversation(conversation, button) {
       if (disableFailures.length > 0) {
         parts.push(t("conv.failedToDisableCountSchedulesThey", { count: disableFailures.length, names: disableFailures.map((s) => s.name).join("、") }));
       }
-      alert(parts.join("；"));
+      await uiAlert({ message: parts.join("；") });
     }
   } catch (error) {
-    alert(error?.message ?? String(error));
+    await uiAlert({ message: error?.message ?? String(error) });
   } finally {
     deletingConversations.delete(id);
     if (button) button.disabled = false;
@@ -121,8 +122,8 @@ export function agentStatusLabel(status) {
   }[status] ?? status;
 }
 
-/** 未启动 agent 节点的轻量提示，不占用任何 modal。 */
-function flashHint(node, msg) {
+/** 未启动 agent 节点的轻量提示，不占用任何 modal。（票 #751 AC-2：会话视图终止失败的就地状态位复用本函数。） */
+export function flashHint(node, msg) {
   const old = node.style.boxShadow;
   node.style.transition = "box-shadow 0.2s";
   node.style.boxShadow = "inset 3px 0 0 #d29922";

@@ -5,7 +5,7 @@ import { markdownBlock } from "./conversation-body.js";
 import { appendTreeGuides, treeRowPadding } from "./files.js";
 import { el, state } from "./snapshot.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
-import { uiConfirm } from "./ui-dialog.js";
+import { uiAlert, uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 // 展开左栏内联树时的互斥回调（票 #444 返工 F-5）：与 files.js 同形，注册方在 tree.js。
@@ -601,7 +601,8 @@ export function bootReportView(route) {
         report = await res.json();
         if (!res.ok) throw new Error(report.error ?? t("reports.scanFailed"));
       } catch (error) {
-        alert(t("reports.cannotCompleteTheSensitiveInformationScan", { message: error.message }));
+        // 票 #751 AC-3：扫描失败 / 已公开链接等一次性结果走 uiAlert（链接文本可选可复制）。
+        await uiAlert({ message: t("reports.cannotCompleteTheSensitiveInformationScan", { message: error.message }) });
         return;
       }
       const lines = report.items.length
@@ -623,10 +624,10 @@ export function bootReportView(route) {
       payload.group = { ...payload.group, visibility: data.group.visibility, publicSlug: data.group.publicSlug };
       renderReport();
       if (target === "public" && data.group.publicSlug) {
-        alert(t("reports.publishedLink", { url: `${location.origin}/r/${data.group.publicSlug}` }));
+        await uiAlert({ message: t("reports.publishedLink", { url: `${location.origin}/r/${data.group.publicSlug}` }) });
       }
     } catch (error) {
-      alert(t("reports.operationFailedMessage", { message: error.message }));
+      await uiAlert({ message: t("reports.operationFailedMessage", { message: error.message }) });
     }
   }
 
@@ -847,7 +848,7 @@ function openReportGroupEditor({ project, group = null }) {
         close();
         render();
         if (target === "public" && data.group.publicSlug) {
-          alert(t("reports.publishedLink", { url: `${location.origin}/r/${data.group.publicSlug}` }));
+          await uiAlert({ message: t("reports.publishedLink", { url: `${location.origin}/r/${data.group.publicSlug}` }) });
         }
       } catch (error) {
         status.textContent = error.message;

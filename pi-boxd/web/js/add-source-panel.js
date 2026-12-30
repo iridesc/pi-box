@@ -4,7 +4,7 @@ import { refresh } from "./render-pipeline.js";
 import { reloadModelSettings, sourceFormPayload } from "./settings.js";
 import { selectField } from "./select-field.js";
 import { el } from "./snapshot.js";
-import { uiConfirm } from "./ui-dialog.js";
+import { uiAlert, uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
@@ -30,7 +30,8 @@ function renderAddSourcePanel() {
       });
       const data = await r.json();
       if (!r.ok) {
-        alert(data.error || t("addsource.addFailed"));
+        // 票 #751 AC-3：添加面板无就地状态位，内置来源添加失败走 uiAlert。
+        await uiAlert({ message: data.error || t("addsource.addFailed") });
         return;
       }
       panel.classList.add("hidden");
@@ -70,7 +71,7 @@ function renderAddSourcePanel() {
   create.onclick = async () => {
     const id = idInput.value.trim();
     if (!id) {
-      alert(t("addsource.enterAProviderIdMustStart"));
+      await uiAlert({ message: t("addsource.enterAProviderIdMustStart") });
       return;
     }
     // 票 #440：允许先建空壳提供商（模型可空），之后再往里面加模型。
@@ -88,7 +89,7 @@ function renderAddSourcePanel() {
     });
     const data = await r.json();
     if (!r.ok) {
-      alert(data.error || t("common.createFailed"));
+      await uiAlert({ message: data.error || t("common.createFailed") });
       return;
     }
     panel.classList.add("hidden");
@@ -187,7 +188,7 @@ document.getElementById("source-delete").onclick = async () => {
   });
   const data = await r.json();
   if (!r.ok) {
-    alert(data.error || t("common.deleteFailed"));
+    await uiAlert({ message: data.error || t("common.deleteFailed") });
     return;
   }
   await reloadModelSettings();

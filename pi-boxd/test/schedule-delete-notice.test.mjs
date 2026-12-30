@@ -1,6 +1,6 @@
 // 票 #187 前端提示：删除会话成功后按回传清单提示「已停用 N 个定时任务」（AC-2）、
 // 停用失败时如实提示（AC-4）；停用任务的失败运行原因在定时任务卡片可见（AC-5）。
-// 做法沿用 #123：从 web/app.js 逐字切出真实实现，注入假 fetch / alert，不起网络。
+// 做法沿用 #123：从 web/app.js 逐字切出真实实现，注入假 fetch / uiAlert（票 #751），不起网络。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -59,7 +59,8 @@ function buildDeleteConversation(response, alerts) {
     const forgetDeletedConversation = () => {};
     const refresh = async () => {};
     const fetch = arguments[0];
-    const alert = (message) => { arguments[1].push(message); };
+    // 票 #751 AC-3/AC-6：停用清单/删除失败提示改走 uiAlert，注入异步 stub（断言口径不变）。
+    const uiAlert = async (opts) => { arguments[1].push(String(opts?.message ?? "")); };
     ${sliceFunction(source, "deleteConversation")}
     return deleteConversation;
   `;

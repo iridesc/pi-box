@@ -239,7 +239,13 @@ export async function renderDrawerMaintenance(panel, flash) {
   }
   panel.appendChild(sec1);
 
+  // 票 #751 AC-2：维护项保存失败的 .form-status.err 就地状态位（原 alert 收口）。
+  const saveStatus = el("div", "form-status");
+  panel.appendChild(saveStatus);
+
   const save = async (patch, hint) => {
+    saveStatus.textContent = "";
+    saveStatus.className = "form-status";
     const response = await fetch("/api/maintenance/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -247,7 +253,8 @@ export async function renderDrawerMaintenance(panel, flash) {
     });
     const result = await response.json();
     if (!response.ok) {
-      alert(t("settings.saveFailedError", { error: result.error || t("common.unknownError") }));
+      saveStatus.className = "form-status err";
+      saveStatus.textContent = t("settings.saveFailedError", { error: result.error || t("common.unknownError") });
       return;
     }
     if (hint) hint(result.config);
