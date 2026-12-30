@@ -308,8 +308,8 @@ function assistantText(msg) {
 /** 消息时间戳 → 毫秒数；缺失或不可解析返回 null（调用方据此不显示耗时）。 */
 function timestampMs(value) {
   if (value === undefined || value === null) return null;
-  const t = new Date(value).getTime();
-  return Number.isFinite(t) ? t : null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
 }
 
 /**
@@ -321,10 +321,10 @@ function turnElapsedMs(turn) {
   let start = null;
   let end = null;
   for (const msg of msgs) {
-    const t = timestampMs(msg?.timestamp);
-    if (t === null) continue;
-    if (start === null) start = t;
-    end = t;
+    const stamp = timestampMs(msg?.timestamp);
+    if (stamp === null) continue;
+    if (start === null) start = stamp;
+    end = stamp;
   }
   if (start === null || end === null || end < start) return null;
   return end - start;
@@ -402,8 +402,8 @@ function currentTurnStreamText(turn) {
   const parts = [];
   for (const item of turn?.items ?? []) {
     if (item?.msg?.role === "assistant") {
-      const t = assistantText(item.msg);
-      if (t) parts.push(t);
+      const text = assistantText(item.msg);
+      if (text) parts.push(text);
     }
   }
   return parts.join("\n");
