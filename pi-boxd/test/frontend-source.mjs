@@ -36,7 +36,7 @@ export const FRONTEND_SCRIPT_FILES = [
   "js/assistant-editor.js",
   "js/awaiting-inbox.js",
   "js/backup-section.js",
-  "js/blobs-drawer.js",
+  "js/blobs-modal.js",
   "js/branding.js",
   "js/column-resize.js",
   "js/conversation-tree.js",

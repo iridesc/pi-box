@@ -50,9 +50,10 @@ test("AC-1：header 为定位锚点，strip 绝对定位整行居中；h1 在左
   assert.ok(!insideNarrowMedia(strip.start), "strip 主规则应是全局规则（桌面与窄屏共用同一居中定位）");
 
   // h1 在左、⚙ 设置在右：定位方案不得动 h1 规则；
-  // 票 #705 AC-1：信箱入口回居中（绝对定位，脱离文档流），唯一的靠右推手
-  // 回到 #open-settings（只能有一个推手，两个 auto 会把元素顶到半路）。
-  assert.match(css, /#open-settings \{[^}]*margin-left: auto/, "右侧靠右推手在 #open-settings（票 #705）");
+  // 票 #705 AC-1：信箱入口回居中（绝对定位，脱离文档流）；票 #785 AC-1：
+  // 唯一的靠右推手改在 #open-blobs（工件库入口紧挨 ⚙ 设置左侧，两按钮一起
+  // 贴右缘；只能有一个推手，两个 auto 会把元素顶到半路）。
+  assert.match(css, /#open-blobs \{[^}]*margin-left: auto/, "右侧靠右推手在 #open-blobs（票 #785）");
   const entryRule = css.match(/#awaiting-inbox-entry \{[^}]*\}/);
   assert.ok(entryRule && !/margin-left/.test(entryRule[0]),
     "信箱入口不再带 margin-left 推手（票 #705 回居中）");

@@ -375,25 +375,28 @@ function layoutProxyRoutesStrip(zone, placeRightOfStrip) {
  *  头像条整行居中（left:50%）、限宽 calc(100% − reserve)：半宽 ≤ (100% − reserve)/2，
  *  故头像条任一侧到 header 边缘的距离 ≥ reserve/2 = max(占用) + 余量，
  *  左右都不会盖住 h1 或设置按钮；不依赖写死的像素值。
- *  票 #705：右侧占用从 ⚙ 设置按钮左缘起算（信箱已脱离文档流），
+ *  票 #705：右侧占用从右缘按钮组左缘起算（信箱已脱离文档流）；
+ *  票 #785：该起点改为「工件库」按钮左缘（唯一靠右推手，⚙ 设置 在其右侧），
  *  组合额外宽另由 syncActiveStripSideReserve 加进预留量。 */
 function deriveActiveStripSideReserve(leftUsedPx, rightUsedPx, slackPx) {
   return 2 * (Math.max(leftUsedPx, rightUsedPx) + slackPx);
 }
 
-/** 实测写入 header 的 --active-strip-side-reserve（票 #659 AC-7；票 #705 改口径）：
- *  CSS 里的 200px/150px 只是 JS 跑起来前的兜底；右侧占用按 ⚙ 设置按钮实测，
+/** 实测写入 header 的 --active-strip-side-reserve（票 #659 AC-7；票 #705 改口径；
+ *  票 #785 起点改为「工件库」按钮）：
+ *  CSS 里的 200px/150px 只是 JS 跑起来前的兜底；右侧占用按「工件库」按钮
+ *  （header 内唯一 margin-left:auto 推手、右缘按钮组的最左元素）实测，
  *  另加「头像条 | 竖线 | 信箱」的组合额外宽（竖线 + 双间距 + 信箱实测宽），
- *  否则头像条限宽到上限时组合会挤到 h1 / 设置；断点/宽度变化随 resize 重算。 */
+ *  否则头像条限宽到上限时组合会挤到 h1 / 设置 / 工件库；断点/宽度变化随 resize 重算。 */
 function syncActiveStripSideReserve() {
   const header = document.querySelector("header");
   const h1 = header?.querySelector("h1");
-  const settings = document.getElementById("open-settings");
+  const blobs = document.getElementById("open-blobs");
   const entry = document.getElementById("awaiting-inbox-entry");
-  if (!header || !h1 || !settings || !entry) return;
+  if (!header || !h1 || !blobs || !entry) return;
   const headerRect = header.getBoundingClientRect();
   const leftUsedPx = h1.getBoundingClientRect().right - headerRect.left;
-  const rightUsedPx = headerRect.right - settings.getBoundingClientRect().left;
+  const rightUsedPx = headerRect.right - blobs.getBoundingClientRect().left;
   // 票 #721 AC-2：入口隐藏时组合不成形，组合额外宽归零（预留量不虚增）。
   const entryVisible = !entry.classList.contains("hidden");
   const attachPx = deriveAwaitingInboxLayout(true, entryVisible, entry.getBoundingClientRect().width).attachPx;
