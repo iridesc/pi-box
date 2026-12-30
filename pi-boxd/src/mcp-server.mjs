@@ -20,6 +20,7 @@ import { listProjects } from "./project-list.mjs";
 import { queryConversationSummaries } from "./box-snapshot.mjs";
 import { loadConversationDetail } from "./conversation-detail-read.mjs";
 import { setConversationMeta } from "./conversation-meta.mjs";
+import { trackIfQueued } from "./steering-queue.mjs";
 import { listSchedules, setScheduleEnabled, upsertSchedule } from "./schedules.mjs";
 import { listGroups, listReports, readReport } from "./reports.mjs";
 import { invalidateStaticCache } from "./snapshot-cache.mjs";
@@ -525,15 +526,22 @@ export function createPiBoxToolCallers({ harness, context }) {
       const conversation = await harness.conversation(String(id), context);
       if (!conversation) throw new Error("Conversation not found");
       // 与 /api/send 同口径：提交 + 引导队列等待失败不改变提交结果。
+      const kind = args.whenBusy === "steer" ? "steer" : "followUp";
       const submission = await conversation.submit(
         {
           type: "input",
           content: text,
-          whenBusy: args.whenBusy === "steer" ? "steer" : "followUp",
+          whenBusy: kind,
         },
         context,
       );
       submission.wait(context).catch(() => {});
+      // 票 #774 AC-1/AC-2：与 /api/send 同口径登记来源（经 token 提交视同人类）。
+      await trackIfQueued(harness, context, id, submission.id, {
+        kind,
+        source: "human",
+        text,
+      });
       // 与 /api/send 同口径：外部经 token 提交视同人类介入；写元数据失败只记日志。
       await harness
         .commit((tx) => setConversationMeta(tx, id, {

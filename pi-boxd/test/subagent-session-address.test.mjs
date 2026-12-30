@@ -237,10 +237,15 @@ async function deliverFor(conversationId, answer, state, reporterId = 1, readSig
     conversationId: 44,
     taskId: reporterId,
     now: () => FAKE_NOW,
+    // 票 #774：deliver 阶段会把进入排队的提交登记进双队列视图，
+    // 所以要像真 TaskRuntime 那样提供 snapshot 与带 id 的 submit 返回值。
+    // 这里 inbox 为空 → 投递未排队（空闲即 placed）→ 不做来源登记。
+    snapshot: async () => ({ items: [] }),
     conversation: async () => ({
       submit: async (draft) => {
         submitted = draft;
         // 故意不返回 wait()：若回归到「phase 内 await submission.wait()」会直接报错。
+        return { id: 900 };
       },
     }),
     // 上游的结算信号：缺省给「已回答」的值。
@@ -366,7 +371,9 @@ test("#658 AC-1：report 阶段回流以 whenBusy=steer 投递（不再用 follo
   const state = { agents: {}, reporters: { "7": { id: 7 } } };
   const runtime = {
     conversationId: 44,
-    conversation: async () => ({ submit: async (draft) => { submitted = draft; } }),
+    // 票 #774：report 阶段同样做来源登记（inbox 为空 → 未排队 → 不登记）。
+    snapshot: async () => ({ items: [] }),
+    conversation: async () => ({ submit: async (draft) => { submitted = draft; return { id: 901 }; } }),
     commit: async (change) => change({ doc: async () => state }),
   };
   await report(

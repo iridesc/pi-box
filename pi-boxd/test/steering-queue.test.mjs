@@ -8,6 +8,12 @@
 // - AC-5 followUp 只在轮末（final）边界被 placed，不中途插入当前执行；
 // - AC-6 响应不透传图片 base64；会话不存在 404。
 //
+// 票 #774（父 spec #773）：条目带来源 + 非人类来源不可撤回 ——
+// - AC-1 每条带 source（human|schedule|agent），三类来源各走真实链路各覆盖一例；
+// - AC-2 来源登记缺失（等价于进程重启后）→ source 缺省、按未知来源拒绝撤回；
+// - AC-3 abort 对 source !== "human" 返回 ok:false + 拒绝原因，条目留在队列里；
+//        source === "human" 的既有 aborted / already_placed / not_found / settled 语义不变。
+//
 // 活体验证（真实 durable harness + faux 模型 + buildExtraRoutes 起真 HTTP 服务，不打桩）：
 // - AC-1 GET /api/steering-queue：会话不存在 → 404；空队列 → queue: []；
 //        每条含 submissionId / 文本 / 入队顺序 / status / kind，附件引导带 attachments 元数据；
@@ -182,6 +188,28 @@ async function waitQueueEmpty(id, label) {
   await waitFor(async () => (await getQueue(id)).data.queue.length === 0, label ?? "引导队列清空");
 }
 
+/** 等到某条从队列里消失（被消费/结算），替代直接轮询 submission 状态。 */
+async function waitRowGone(id, submissionId, label) {
+  await waitFor(
+    async () => !(await getQueue(id)).data.queue.some((row) => row.submissionId === submissionId),
+    label,
+  );
+}
+
+/**
+ * 等一个真实任务跑到终态、再把整个 harness 排空。
+ * 票 #774 的用例会创建真实任务（Reporter / ScheduleLlm），它们的回流会再触发
+ * 一次模型运行；不排干净就会有一个「无闸门」的运行漏到下一个用例，
+ * 抢走它的闸门造成偶发超时。
+ */
+async function drainTask(taskId, label) {
+  await waitFor(
+    async () => (await harness.getTask(taskId, context))?.state?.status === "terminal",
+    `${label}：任务终态`,
+  );
+  await harness.waitForIdle(context);
+}
+
 /**
  * 占用会话：发一条普通输入并钉住它的运行，返回释放函数。
  * 调用方应紧接着为「消费 steer 的后续运行」再登记一个闸门，
@@ -347,7 +375,8 @@ test("AC-2/AC-5：忙碌排队的 followUp 以 kind:followUp 排队；轮末边�
     order: 0,
     status: "queued",
     kind: "followUp",
-  }, "队列条目字段形状：submissionId / text / order / status / kind");
+    source: "human",
+  }, "队列条目字段形状：submissionId / text / order / status / kind / source");
 
   release();
   const submission = await harness.submission(Number(fid), context);
@@ -563,3 +592,255 @@ test("AC-6(#624)：带图片附件的 followUp → text 为纯字符串、响应
   await waitQueueEmpty(id, "AC-6：图片 followUp 消费完后队列清空");
 });
 
+// ———— 票 #774：条目带来源（human|schedule|agent）+ 非人类来源不可撤回 ————
+//
+// 三类来源都走真实链路（活体 durable harness + faux 模型 + 真 HTTP，与本文件
+// 上方用例同 seam），不打桩：
+// - human：经 /api/send 提交（下方用例）；
+// - agent：在活体 harness 上创建真实 ReporterTask，其 deliver 阶段向忙碌的子会话
+//   submit 派发消息；
+// - schedule：在活体 harness 上创建真实 ScheduleLlmTask，其 submit 阶段向忙碌
+//   会话 submit 定时任务提示词；
+// - source 缺省：绕过 HTTP 路由直接经 durable `conversation.submit()` 排队
+//   （不经过任何 trackIfQueued 登记）——等价于进程重启后「条目还在 inbox、
+//   内存登记已丢」的状态，不为此在生产代码里开测试钩子。
+
+const { ReporterTask } = await import("../src/subagent-extension.mjs");
+const { ScheduleLlmTask } = await import("../src/extension.mjs");
+
+/** 在活体 harness 上创建一个真实任务，返回 taskId。 */
+async function createTask(task, input, conversationId) {
+  const id = await harness.commit(
+    (tx) => tx.createTask(task, input, { ownership: { kind: "conversation" }, conversationId }),
+    context,
+  );
+  return id;
+}
+
+test("AC-1(#774)：经 /api/send 提交的条目带 source:human", async () => {
+  const { id } = await newConversation();
+  const release = await occupyConversation(id, [
+    fauxAssistantMessage("第一段"),
+    fauxAssistantMessage("消费完成"),
+  ]);
+  const releaseRun = holdNextRun();
+  const sid = await sendSteer(id, "人类的引导");
+
+  const queued = await getQueue(id);
+  assert.equal(queued.data.queue.find((row) => row.submissionId === sid)?.source, "human");
+
+  release();
+  await waitFor(async () => {
+    const snap = await getQueue(id);
+    return snap.data.queue.find((row) => row.submissionId === sid)?.status === "placed";
+  }, "placed");
+  // placed 态同样带来源（补齐 placed 走的是内存登记）。
+  assert.equal(
+    (await getQueue(id)).data.queue.find((row) => row.submissionId === sid).source,
+    "human",
+    "placed 态仍带 source",
+  );
+
+  releaseRun();
+  await waitQueueEmpty(id, "AC-1(#774)：队列清空");
+});
+
+test("AC-1(#774)：Agent 侧 submit（subagent deliver 派发）→ source:agent", async () => {
+  const { id: mainId } = await newConversation();
+  const { id: childId } = await newConversation();
+
+  // 子会话先忙起来：派发提交才会真的排队（空闲即 placed，不进队列）。
+  const releaseChild = await occupyConversation(childId, [fauxAssistantMessage("子会话第一段")]);
+  // 预钉消费派发 steer 的运行，保持 queued 中间态可观察。
+  const releaseDeliverRun = holdNextRun();
+
+  const taskId = await createTask(
+    ReporterTask,
+    { conversationId: Number(childId), message: "派发给子会话-774", followUp: false },
+    Number(mainId),
+  );
+
+  await waitFor(async () => (await getQueue(childId)).data.queue.length === 1, "agent 派发进入队列");
+  const row = (await getQueue(childId)).data.queue[0];
+  assert.equal(row.text, "派发给子会话-774");
+  assert.equal(row.kind, "steer");
+  assert.equal(row.source, "agent", "Agent 侧 submit 登记为 agent 来源");
+
+  releaseChild();
+  releaseDeliverRun();
+  await waitRowGone(childId, row.submissionId, "agent 派发被消费");
+  await waitQueueEmpty(childId, "AC-1(#774)：子会话队列清空");
+  await drainTask(taskId, "AC-1(#774)：agent 派发");
+});
+
+test("AC-1(#774)：定时任务 submit → source:schedule", async () => {
+  const { id } = await newConversation();
+  const release = await occupyConversation(id, [
+    fauxAssistantMessage("第一段"),
+    fauxAssistantMessage("定时提示词消费完成"),
+  ]);
+  const releaseRun = holdNextRun();
+
+  const taskId = await createTask(
+    ScheduleLlmTask,
+    { conversationId: Number(id), prompt: "定时任务提示词-774", occurrenceId: "774-schedule-source" },
+    Number(id),
+  );
+
+  await waitFor(async () => (await getQueue(id)).data.queue.length === 1, "定时任务 submit 进入队列");
+  const row = (await getQueue(id)).data.queue[0];
+  assert.equal(row.text, "定时任务提示词-774");
+  assert.equal(row.source, "schedule", "定时任务 submit 登记为 schedule 来源");
+
+  release();
+  releaseRun();
+  await waitRowGone(id, row.submissionId, "定时提示词被消费");
+  await waitQueueEmpty(id, "AC-1(#774)：队列清空");
+  await drainTask(taskId, "AC-1(#774)：定时任务");
+});
+
+test("AC-3(#774)：非 human 来源拒绝撤回且留在队列；human 撤回仍可用", async () => {
+  const { id } = await newConversation();
+  const release = await occupyConversation(id, [
+    fauxAssistantMessage("第一段"),
+    fauxAssistantMessage("边界消费完成"),
+  ]);
+  const releaseRun = holdNextRun();
+
+  // 同一个队列里混两条：human 一条 + agent 一条。
+  const humanId = await sendSteer(id, "人类的引导");
+  const agentTaskId = await createTask(
+    ReporterTask,
+    { conversationId: Number(id), message: "派发消息-774", followUp: false },
+    Number(id),
+  );
+  await waitFor(async () => (await getQueue(id)).data.queue.length === 2, "human + agent 两条同时排队");
+  const agentRow = (await getQueue(id)).data.queue.find((row) => row.text === "派发消息-774");
+  assert.equal(agentRow.source, "agent");
+
+  // —— 非 human 来源：拒绝撤回，条目留在队列里。
+  const rejected = await postJson("/api/steering-queue/abort", {
+    conversationId: id,
+    submissionId: agentRow.submissionId,
+  });
+  assert.equal(rejected.status, 200, "拒绝撤回不抛 500");
+  assert.equal(rejected.data.ok, false, "响应能看出被拒（ok:false）");
+  assert.equal(rejected.data.result, "source_not_human", "拒绝原因可读");
+  assert.deepEqual(
+    (await getQueue(id)).data.queue.map((row) => row.submissionId).sort(),
+    [humanId, agentRow.submissionId].sort(),
+    "被拒后 agent 条目仍留在队列里",
+  );
+
+  // —— human 来源：撤回照常可用。
+  const humanAbort = await postJson("/api/steering-queue/abort", {
+    conversationId: id,
+    submissionId: humanId,
+  });
+  assert.equal(humanAbort.status, 200);
+  assert.equal(humanAbort.data.ok, true, "human 撤回仍然成功");
+  assert.equal(humanAbort.data.result, "aborted");
+  assert.deepEqual(
+    (await getQueue(id)).data.queue.map((row) => row.submissionId),
+    [agentRow.submissionId],
+    "撤回后只剩 agent 条目",
+  );
+
+  release();
+  releaseRun();
+  await waitRowGone(id, agentRow.submissionId, "agent 派发被消费");
+  await waitQueueEmpty(id, "AC-3(#774)：队列清空");
+  await drainTask(agentTaskId, "AC-3(#774)：agent 派发");
+});
+
+test("AC-2(#774)：来源登记缺失（等价于进程重启后）→ source 缺省、按未知来源拒绝撤回", async () => {
+  const { id } = await newConversation();
+  const release = await occupyConversation(id, [
+    fauxAssistantMessage("第一段"),
+    fauxAssistantMessage("重启后的排队条目"),
+  ]);
+  const releaseRun = holdNextRun();
+
+  // 不经 HTTP 路由、直接经 durable 句柄排队：条目进 inbox，但没有任何来源登记。
+  const conversation = await harness.conversation(Number(id), context);
+  const orphan = await conversation.submit(
+    { type: "input", content: "重启后来源未知的排队条目", whenBusy: "steer" },
+    context,
+  );
+  await waitFor(async () => (await getQueue(id)).data.queue.length === 1, "未登记的条目进入队列");
+
+  const row = (await getQueue(id)).data.queue[0];
+  assert.equal(row.submissionId, String(orphan.id));
+  assert.equal(row.source, undefined, "查不到来源登记时 source 缺省（不返回该字段）");
+  assert.equal("source" in row, false, "响应里不出现 source 键");
+
+  const rejected = await postJson("/api/steering-queue/abort", {
+    conversationId: id,
+    submissionId: row.submissionId,
+  });
+  assert.equal(rejected.status, 200, "拒绝撤回不抛 500");
+  assert.equal(rejected.data.ok, false);
+  assert.equal(rejected.data.result, "source_unknown", "未知来源按不可撤回处理");
+  assert.deepEqual(
+    (await getQueue(id)).data.queue.map((r) => r.submissionId),
+    [row.submissionId],
+    "被拒的条目仍留在队列里",
+  );
+
+  release();
+  releaseRun();
+  await waitRowGone(id, row.submissionId, "未登记的条目被消费");
+  await waitQueueEmpty(id, "AC-2(#774)：队列清空");
+});
+
+// AC-1 第一条同时点名 MCP send_message —— 它走的是 mcp-server.mjs 自己的
+// trackIfQueued 登记（不是 /api/send 那条），单独覆盖一例。
+test("AC-1(#774)：MCP send_message 提交的排队条目同样带 source:human", async () => {
+  const { createMcpToken } = await import("../src/mcp-tokens.mjs");
+  const { token } = await createMcpToken({ name: "steering-queue-774" });
+  const rpc = async (body, sessionId) => {
+    const res = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        ...(sessionId === undefined ? {} : { "Mcp-Session-Id": sessionId }),
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, headers: res.headers, data: await res.json().catch(() => null) };
+  };
+  const init = await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } });
+  assert.equal(init.status, 200);
+  const sessionId = init.headers.get("mcp-session-id");
+
+  const { id } = await newConversation();
+  const release = await occupyConversation(id, [
+    fauxAssistantMessage("第一段"),
+    fauxAssistantMessage("MCP 消息消费完成"),
+  ]);
+  const releaseRun = holdNextRun();
+
+  const called = await rpc({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: "send_message", arguments: { conversationId: id, content: "经 MCP 提交的引导" } },
+  }, sessionId);
+  assert.equal(called.status, 200);
+  const sent = JSON.parse(called.data.result.content[0].text);
+  assert.equal(sent.ok, true);
+
+  await waitFor(async () => (await getQueue(id)).data.queue.length === 1, "MCP 提交进入队列");
+  const row = (await getQueue(id)).data.queue[0];
+  assert.equal(row.submissionId, sent.submissionId);
+  assert.equal(row.source, "human", "MCP send_message 登记的来源同样是人");
+
+  // 经 MCP 提交同样归人类可撤回。
+  const aborted = await postJson("/api/steering-queue/abort", { conversationId: id, submissionId: row.submissionId });
+  assert.equal(aborted.data.result, "aborted");
+
+  release();
+  releaseRun();
+  await waitQueueEmpty(id, "AC-1(#774)：队列清空");
+});

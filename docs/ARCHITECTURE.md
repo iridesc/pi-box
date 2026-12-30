@@ -134,7 +134,7 @@ server.listen(PORT)
 | `schedule-outcome.mjs` | 定时任务成败判定（纯函数，避免与 extension 循环依赖） |
 | `schedule-log.mjs` | 定时任务运行日志：落盘、保留清理、并发锁、幂等标记 |
 | `schedule-lock.mjs` | 定时运行锁的 durable 文档实现：`ScheduleStores` 文档顶层 locks map，commit 内原子抢/放锁，不用锁文件（ADR 0003 语义） |
-| `steering-queue.mjs` | 引导（steer）队列视图：durable inbox 是排队事实源，内存记录只补 placed 态展示 |
+| `steering-queue.mjs` | 引导（steer）/跟进（followUp）队列视图：durable inbox 是排队事实源，内存记录补 placed 态展示与条目来源（human/schedule/agent），撤回只放行人类来源 |
 | `exec.mjs` | 命令执行：spawn + 流式输出 + 超时杀整个进程组 |
 | `runtime-guard.mjs` | 派生子进程的环境隔离：数据目录变量改写到一次性沙箱、令牌摄掉（shell 与定时任务命令段共用一根清单） |
 | `tool-watchdog.mjs` | tool 任务运行时长 watchdog 与卡死自愈：running 槽位持续无进度超阈值 → abort 该 tool task，仍无进度则升级 abort 整个会话并释放调度锁 |
