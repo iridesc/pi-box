@@ -18,6 +18,10 @@ export const steerQueueCache = new Map();
 /** convKey → Map(submissionId → 悬浮条目节点)：当前渲染中的悬浮条目。 */
 export const steerRendered = new Map();
 
+/** submissionId → 首次观察到排队的毫秒时刻：排队时长的现算起点（票 #775 AC-8）。
+ *  服务端不提供入队时间戳（#774 范围外），客户端以首次见到该条目排队为准。 */
+const steerFirstSeenAt = new Map();
+
 /** 正在播放插入动画的 submissionId（防重复播放 / 防被 diff 误摘）。 */
 const steerAnimating = new Set();
 
@@ -44,9 +48,34 @@ function steerQueueRowView(row) {
     status,
     /** 票 #626 AC-5：kind ∈ steer / followUp（服务端 #624 归一口径）；缺行按 steer 兜底。 */
     kind: row?.kind === "followUp" ? "followUp" : "steer",
-    /** AC-4：只有 queued 条目能撤回；placed 条目只播插入动画。 */
-    canAbort: status === "queued",
+    /** 票 #775 AC-4：来源透传（human / schedule / agent；来源未知时缺省）。 */
+    source: row?.source,
+    /** 票 #775 AC-5：只有 queued 且来源为人的条目能撤回；
+     *  placed 与非人类/未知来源一律不给撤回按钮。 */
+    canAbort: status === "queued" && row?.source === "human",
   };
+}
+
+/** 票 #775 AC-4：来源 → 徽标文案。未知来源按「未知来源」展示，绝不显示成「人」。 */
+function steerSourceLabel(source) {
+  if (source === "human") return t("steer.sourceHuman");
+  if (source === "schedule") return t("steer.sourceSchedule");
+  if (source === "agent") return t("steer.sourceAgent");
+  return t("steer.sourceUnknown");
+}
+
+/** 票 #775 AC-8：排队毫秒数 → 时长小字（<1m 秒 / <1h 分 / 以上时+分）。 */
+function steerElapsedText(sinceMs) {
+  const total = Math.max(0, Math.floor(sinceMs / 1000));
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h${minutes % 60}m`;
+}
+
+/** 票 #775 AC-8：条目 → 「排队 Xs」文案。每次渲染（SSE tick 驱动）现算，不新起定时器。 */
+function steerElapsedLabel(submissionId) {
+  return t("steer.queuedFor", { time: steerElapsedText(Date.now() - steerFirstSeenAt.get(submissionId)) });
 }
 
 /** AC-4：撤回响应 → UI 动作（refill=回填输入框 / placed=播插入动画 / error=可见错误且条目保留）。 */
@@ -73,37 +102,45 @@ function updateSteerBoxVisibility(box) {
   box.hidden = box.childNodes.length === 0;
 }
 
-/** 票 #626 AC-5：引导组容器恒在后续组容器之上（后建的引导组插到后续组之前）。 */
-function steerGroupEl(box, kind) {
-  const cls = kind === "followUp" ? "steer-queue-group-followup" : "steer-queue-group-steer";
+/** 票 #775 AC-1/AC-2：两张独立卡片（带小标题）；引导卡恒在后续卡之上，
+ *  与条目到达顺序无关（后建的引导卡插到后续卡之前），上下位置固定不互相挤动。 */
+function steerCardEl(box, kind) {
+  const cls = kind === "followUp" ? "steer-card-followup" : "steer-card-steer";
   const existing = box.querySelector(`.${cls}`);
   if (existing) return existing;
-  const group = el("div", `steer-queue-group ${cls}`);
-  const followup = box.querySelector(".steer-queue-group-followup");
-  if (kind === "steer" && followup) box.insertBefore(group, followup);
-  else box.appendChild(group);
-  return group;
+  const card = el("div", `steer-card ${cls}`);
+  card.appendChild(el("div", "steer-card-title", kind === "followUp" ? t("common.later") : t("common.steer")));
+  const followup = box.querySelector(".steer-card-followup");
+  if (kind === "steer" && followup) box.insertBefore(card, followup);
+  else box.appendChild(card);
+  return card;
 }
 
-/** 票 #626 AC-5/AC-7：空组不渲染不占位——组内条目清空即移除容器。 */
-function pruneSteerGroups(box) {
-  for (const cls of ["steer-queue-group-steer", "steer-queue-group-followup"]) {
-    const group = box.querySelector(`.${cls}`);
-    if (group && group.childNodes.length === 0) group.remove();
+/** 票 #775 AC-9：空卡片（除小标题外无任何条目）整张移除，不渲染不占位。 */
+function pruneSteerCards(box) {
+  for (const cls of ["steer-card-steer", "steer-card-followup"]) {
+    const card = box.querySelector(`.${cls}`);
+    if (card && !card.querySelector(".steer-item")) card.remove();
   }
 }
 
-/** 单个悬浮条目：「引导」/「后续」标识 + 文本 + 撤回按钮（仅 queued）+ 错误提示（默认隐藏）。 */
+/** 单个悬浮条目：来源徽标 + 单行截断文本（hover title 看全文）+ 排队时长小字
+ *  + 撤回按钮（仅 queued 且 human 来源）+ 错误提示（默认隐藏）。
+ *  行内不再显示「引导」/「后续」标签——语义由所在卡片表达（票 #775 AC-3）。 */
 function createSteerItemEl(convKey, view) {
-  const followUp = view.kind === "followUp";
-  const item = el("div", followUp ? "steer-item steer-item-followup" : "steer-item");
+  const item = el("div", "steer-item");
   item.dataset.steerId = view.submissionId;
-  item.appendChild(el("span", "steer-item-badge", followUp ? t("common.later") : t("common.steer")));
-  item.appendChild(el("span", "steer-item-text", view.text));
+  item.appendChild(el("span", "steer-item-source", steerSourceLabel(view.source)));
+  const textEl = el("span", "steer-item-text", view.text);
+  // 票 #775 AC-7：单行截断（CSS ellipsis），全文经 hover title 查看，
+  // title 保留原始内容（含 `[定时任务 …]` 前缀）。
+  textEl.title = view.text;
+  item.appendChild(textEl);
+  item.appendChild(el("span", "steer-item-elapsed"));
   if (view.canAbort) {
     const abortBtn = el("button", "steer-item-abort", t("steer.withdraw"));
     abortBtn.type = "button";
-    abortBtn.title = followUp
+    abortBtn.title = view.kind === "followUp"
       ? t("steer.withdrawThisFollowUpTheText")
       : t("steer.withdrawThisSteerTheTextReturns");
     abortBtn.onclick = () => abortSteerItem(convKey, item, view.text);
@@ -140,9 +177,10 @@ async function abortSteerItem(convKey, item, text) {
     );
     if (outcome.kind === "refill") {
       item.remove();
+      steerFirstSeenAt.delete(item.dataset.steerId);
       // 服务端队列已变化：作废缓存，下次渲染强制重拉，避免悬浮项残留。
       steerQueueCache.delete(convKey);
-      pruneSteerGroups(steerQueueBox());
+      pruneSteerCards(steerQueueBox());
       updateSteerBoxVisibility(steerQueueBox());
       const composer = composerCache.get(convKey);
       if (composer) {
@@ -177,10 +215,13 @@ function startSteerPlacing(convKey, item) {
   if (abortBtn) abortBtn.disabled = true;
   const finish = () => {
     item.remove();
-    if (id) steerAnimating.delete(id);
+    if (id) {
+      steerAnimating.delete(id);
+      steerFirstSeenAt.delete(id);
+    }
     steerRendered.get(convKey)?.delete(id);
-    // 条目摘除后可能已无可见项：立即收起空组与空框，不等下次同步（避免占位）。
-    pruneSteerGroups(steerQueueBox());
+    // 条目摘除后可能已无可见项：立即收起空卡与空框，不等下次同步（避免占位）。
+    pruneSteerCards(steerQueueBox());
     updateSteerBoxVisibility(steerQueueBox());
   };
   item.addEventListener?.("animationend", finish, { once: true });
@@ -196,11 +237,12 @@ function refreshDetailAfterSteerPlaced(convKey) {
   }).catch(() => {});
 }
 
-/** AC-2/AC-3/AC-6（票 #626 AC-5 起按 kind 分组）：按服务端队列 diff 渲染悬浮队列。
- *  - 条目按 kind 归入引导 / 后续两个组容器，组内按发送顺序自上而下叠放；
- *  - 已渲染的 queued 条目变为 placed → 播插入动画并从队列消失；
+/** AC-2/AC-3/AC-6（票 #775 起为双卡片）：按服务端队列 diff 渲染悬浮队列。
+ *  - 条目按 kind 归入引导 / 后续两张卡片，卡内按发送顺序自上而下叠放；
+ *  - 每次渲染为所有在列条目现算排队时长（SSE tick 驱动，AC-8）；
+ *  - 已渲染的 queued 条目变为 placed → 播插入动画并从卡片消失；
  *  - 不再出现在队列里（且未播动画）的悬浮条目直接摘除；
- *  - 空组移除、没有任何可见条目时整体隐藏（AC-6/AC-7，不占位）。 */
+ *  - 空卡移除、没有任何可见条目时整体隐藏（AC-9，不占位）。 */
 function renderSteerQueueBox(box, convKey, queue) {
   let items = steerRendered.get(convKey);
   if (!items) {
@@ -216,9 +258,10 @@ function renderSteerQueueBox(box, convKey, queue) {
       // 刷新页面后服务端仍列着的 placed 历史条目不再悬浮展示，只播实时 placed 的动画。
       if (view.status !== "queued") continue;
       seen.add(view.submissionId);
+      if (!steerFirstSeenAt.has(view.submissionId)) steerFirstSeenAt.set(view.submissionId, Date.now());
       const item = createSteerItemEl(convKey, view);
       items.set(view.submissionId, item);
-      steerGroupEl(box, view.kind).appendChild(item);
+      steerCardEl(box, view.kind).appendChild(item);
       continue;
     }
     if (view.status === "placed") {
@@ -227,16 +270,22 @@ function renderSteerQueueBox(box, convKey, queue) {
       continue;
     }
     seen.add(view.submissionId);
-    steerGroupEl(box, view.kind).appendChild(existing); // appendChild 会移动已有节点：保持组内按发送顺序叠放
+    steerCardEl(box, view.kind).appendChild(existing); // appendChild 会移动已有节点：保持卡内按发送顺序叠放
   }
   for (const [id, item] of [...items]) {
     if (!seen.has(id)) {
       item.remove();
+      steerFirstSeenAt.delete(id);
       items.delete(id);
     }
   }
-  pruneSteerGroups(box); // 票 #626 AC-5：空组不渲染不占位。
-  // AC-6：空队列不占位（播动画中的条目仍在 childNodes 里，动画期间保持可见）。
+  // AC-8：排队时长按当前时刻现算；渲染由 SSE tick 驱动，不新起定时器。
+  for (const [id, item] of items) {
+    const elapsedEl = item.querySelector(".steer-item-elapsed");
+    if (elapsedEl) elapsedEl.textContent = steerElapsedLabel(id);
+  }
+  pruneSteerCards(box); // 票 #775 AC-9：空卡不渲染不占位。
+  // AC-9：空队列不占位（播动画中的条目仍在 childNodes 里，动画期间保持可见）。
   updateSteerBoxVisibility(box);
 }
 

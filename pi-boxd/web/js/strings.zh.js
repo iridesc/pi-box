@@ -877,6 +877,12 @@ export const STRINGS_ZH = {
   "sse.sseIsReconnectingReasonClickTo": "SSE 正在重新连接{reason}；点击立即重连",
   // ── steer ──
   "steer.failedToLoadTheSteerQueue": "引导队列加载失败（HTTP {status}）",
+  // 票 #775：行内来源徽标与排队时长小字。
+  "steer.queuedFor": "排队 {time}",
+  "steer.sourceAgent": "Agent",
+  "steer.sourceHuman": "人",
+  "steer.sourceSchedule": "定时任务",
+  "steer.sourceUnknown": "未知来源",
   "steer.withdraw": "撤回",
   "steer.withdrawFailedHttpStatus": "撤回失败（HTTP {status}）",
   "steer.withdrawFailedTheServerDidNot": "撤回失败：服务未返回成功",
