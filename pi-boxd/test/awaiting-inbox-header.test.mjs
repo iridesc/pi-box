@@ -40,10 +40,11 @@ test("#705 AC-1：信箱入口回居中——绝对定位 + 默认整行居中�
   assert.match(entryRule[0], /position: absolute/, "信箱入口应绝对定位（同 proxy-routes-strip 口径）");
   assert.match(entryRule[0], /left: 50%/, "CSS 兜底应为整行居中（left:50%）");
   assert.match(entryRule[0], /transform: translate\(-50%, -50%\)/, "居中回移口径与头像条一致");
-  // 靠右推手回到 #open-settings 一处（信箱脱离文档流后设置按钮须自行贴右缘）。
-  const settingsRule = css.match(/#open-settings \{[^}]*\}/);
-  assert.ok(settingsRule && /margin-left: auto/.test(settingsRule[0]),
-    "#open-settings 应是唯一的靠右推手");
+  // 靠右推手只在一处（票 #785 起在 #open-blobs：工件库入口紧挨 ⚙ 设置左侧，
+  // 两按钮一起贴右缘）。
+  const blobsRule = css.match(/#open-blobs \{[^}]*\}/);
+  assert.ok(blobsRule && /margin-left: auto/.test(blobsRule[0]),
+    "#open-blobs 应是唯一的靠右推手（票 #785）");
   // 无活跃 Agent 时信箱单独居中：JS 复位分支写回 left:50% + translate(-50%,-50%)。
   assert.match(source, /entry\.style\.left = "50%";\s*\n\s*entry\.style\.transform = "translate\(-50%, -50%\)";/,
     "无活跃 Agent 条时信箱复位为整行居中");
@@ -96,12 +97,13 @@ test("#705 AC-3：不回归——两侧预留量按实测（含组合额外宽�
   assert.equal(deriveActiveStripSideReserve(50, 120, 8), 256);
   assert.equal(deriveActiveStripSideReserve(300, 120, 8), 616);
   assert.equal(deriveActiveStripSideReserve(0, 0, 8), 16);
-  // 接线：实测值写入 header 变量；右侧占用改从 #open-settings 起算（信箱已脱离文档流），
+  // 接线：实测值写入 header 变量；右侧占用从 #open-blobs 起算（票 #785：
+  // 它是唯一靠右推手、右缘按钮组最左元素；信箱已脱离文档流），
   // 另加「头像条 | 竖线 | 信箱」组合额外宽，防止头像条限满时组合挤到两侧。
   assert.match(source, /header\.style\.setProperty\("--active-strip-side-reserve"/,
     "实测预留应写入 header 的 CSS 变量");
-  assert.match(source, /headerRect\.right - settings\.getBoundingClientRect\(\)\.left/,
-    "右侧占用应从 ⚙ 设置按钮左缘起算");
+  assert.match(source, /headerRect\.right - blobs\.getBoundingClientRect\(\)\.left/,
+    "右侧占用应从「工件库」按钮左缘起算（票 #785）");
   assert.match(source, /deriveActiveStripSideReserve\(leftUsedPx, rightUsedPx, ACTIVE_STRIP_SIDE_SLACK_PX\) \+ attachPx/,
     "预留量应加上组合额外宽（竖线 + 双间距 + 信箱实测宽）");
   // resize 顺序：先同步两侧预留、再重绘头像条（内含信箱组合摆放）、最后代理路由区。
@@ -149,8 +151,9 @@ test("#721 AC-2：隐藏时竖线也 hidden；隐藏态两侧预留不虚增", (
     "syncActiveStripSideReserve：入口隐藏时组合额外宽归零");
   // 竖线显隐仍由布局唯一驱动（no-attached 分支 add hidden，票 #705 既有口径）。
   assert.match(source, /divider\.classList\.add\("hidden"\)/, "竖线在组合不成形时 hidden");
-  // ⚙ 设置仍在 flex 流内（靠右推手），入口绝对定位不挤压它（#705 既有口径不回归）。
-  assert.match(css, /#open-settings \{[^}]*margin-left: auto/, "⚙ 设置位置不受入口隐藏影响");
+  // 靠右推手仍在 flex 流内（票 #785 起是 #open-blobs），入口绝对定位不挤压它
+  // （#705 既有口径不回归）。
+  assert.match(css, /#open-blobs \{[^}]*margin-left: auto/, "⚙ 设置 / 工件库位置不受信箱入口隐藏影响");
 });
 
 test("#721 AC-3：显隐翻转后重摆顶栏组合（预留 → 组合 → 路由区，同 resize 顺序）", () => {

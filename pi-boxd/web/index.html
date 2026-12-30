@@ -29,11 +29,12 @@
          relayoutHeaderAfterInboxVisibilityChange 回落（头像条/路由区/预留量）。 -->
     <div id="awaiting-inbox-divider" class="awaiting-inbox-divider hidden"></div>
     <button id="awaiting-inbox-entry" type="button" title="人类信箱">🙋 人类信箱<span id="awaiting-inbox-badge" class="awaiting-inbox-badge hidden">0</span></button>
-    <!-- 票 #785 AC-1：「工件库」入口，紧挨 ⚙ 设置左侧。刻意放在 ⚙ 设置 之前：
-         右侧占用（--active-strip-side-reserve）仍从 ⚙ 设置 左缘实测，
-         两个按钮一起被 ⚙ 设置 的 margin-left:auto 顶到右缘，
-         头像条 / 竖线 / 信箱入口 / 代理路由区的位置与限宽口径完全不变。
-         文案初值只是 JS 跑起来前的兜底，实际由 blobs-modal.js 按 locale 覆写。 -->
+    <!-- 票 #785 AC-1：「工件库」入口，紧挨 ⚙ 设置左侧。本按钮是 header 内
+         唯一的 margin-left:auto 靠右推手（style.css #open-blobs），⚙ 设置
+         排在它之后被一起顶到右缘；右侧占用（--active-strip-side-reserve）
+         也从本按钮左缘实测，头像条 / 竖线 / 信箱入口 / 代理路由区的位置
+         与限宽口径据此不变。文案初值只是 JS 跑起来前的兜底，
+         实际由 blobs-modal.js 按 locale 覆写。 -->
     <button id="open-blobs" type="button" title="工件库">🗄️ 工件库</button>
     <button id="open-settings" title="系统设置（模型 / Skills / MCP / MCP Token / 系统）">⚙ 设置</button>
   </header>

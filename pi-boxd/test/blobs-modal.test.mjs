@@ -2,7 +2,8 @@
 //
 // 覆盖（逐条对应 issue AC）：
 // - AC-1：顶栏 #open-blobs 按钮 + #blobs-modal 弹窗外壳；ESC / 点遮罩外关闭接线；
-//   ⚙ 设置 仍是 header 里唯一的 margin-left:auto 推手（不挤压既有布局）。
+//   #open-blobs 是 header 里唯一的 margin-left:auto 靠右推手（两按钮一起
+//   顶到右缘，⚙ 设置 自身无 auto 边距），且右侧占用实测从 #open-blobs 左缘起算。
 // - AC-2：列表五列（名称 / kind / 大小 / 归属 / 创建时间）；归属缺分量省略、
 //   全缺占位；每次打开弹窗重置到第 1 页重新拉取。
 // - AC-3：kind 下拉（全部 + 6 枚举）、project 下拉（全部 + 接口 projects）、
@@ -186,13 +187,35 @@ test("AC-1：顶栏有 #open-blobs 按钮，位置紧挨 #open-settings 之前",
   }
 });
 
-test("AC-1：#open-settings 仍是唯一靠右推手（不挤压既有顶栏布局）", () => {
+// 布局前提（票 #785 返工 F-1）：DOM 顺序本身不决定靠右；只有
+// margin-left:auto 推手 + 元素顺序共同决定布局。推手若在 ⚙ 设置 上，
+// 工件库会停在 h1 右侧；推手必须在 #open-blobs 上才能两按钮一起贴右缘。
+test("AC-1：#open-blobs 是唯一靠右推手，#open-settings 无 auto 边距", () => {
   // 注释里也提到 margin-left，先剥掉注释再扫规则。
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
   const pushers = [...noComments.matchAll(/([^{}]+)\{[^}]*margin-left: auto[^}]*\}/g)]
     .map((m) => m[1].trim())
     .filter((sel) => sel.includes("open-settings") || sel.includes("open-blobs"));
-  assert.deepEqual(pushers, ["#open-settings"], "顶栏靠右推手只有 #open-settings");
+  assert.deepEqual(pushers, ["#open-blobs"], "顶栏靠右推手只有 #open-blobs");
+  const settingsRules = [...noComments.matchAll(/#open-settings \{[^}]*\}/g)].map((m) => m[0]);
+  assert.ok(settingsRules.length > 0, "#open-settings 规则存在");
+  for (const rule of settingsRules) {
+    assert.ok(!/margin-left/.test(rule), `#open-settings 不得带 margin-left 声明：${rule}`);
+  }
+});
+
+test("AC-1：右侧占用实测从 #open-blobs 左缘起算（不是 ⚙ 设置）", async () => {
+  const activeSessionsSrc = await readFile(join(WEB_DIR, "js", "active-sessions.js"), "utf8");
+  const fnStart = activeSessionsSrc.indexOf("function syncActiveStripSideReserve");
+  const fnEnd = activeSessionsSrc.indexOf("export function relayoutHeaderAfterInboxVisibilityChange", fnStart);
+  assert.ok(fnStart > 0 && fnEnd > fnStart, "syncActiveStripSideReserve 可定位");
+  const reserveFn = activeSessionsSrc.slice(fnStart, fnEnd);
+  assert.ok(reserveFn.includes('document.getElementById("open-blobs")'),
+    "syncActiveStripSideReserve 应实测 #open-blobs");
+  assert.match(reserveFn, /headerRect\.right - blobs\.getBoundingClientRect\(\)\.left/,
+    "右侧占用从 #open-blobs 左缘起算");
+  assert.ok(!reserveFn.includes('getElementById("open-settings")'),
+    "不再从 ⚙ 设置 起算（两按钮一起被推手顶到右缘）");
 });
 
 test("AC-1：有 #blobs-modal 弹窗外壳（modal-content + head + × 关闭）", () => {

@@ -60,20 +60,22 @@ header {
 
 header h1 { font-size: 15px; margin: 0; color: #58a6ff; }
 .mobile-nav { display: none; }
-/* 票 #705 AC-1：信箱入口回居中（脱离文档流），唯一的靠右推手回到 #open-settings。 */
+/* 票 #705 AC-1：信箱入口回居中（脱离文档流）。
+   票 #785 AC-1：唯一靠右推手是 #open-blobs（工件库入口紧挨 ⚙ 设置左侧，
+   两按钮一起被顶到右缘）。推手只能有一处：margin-left:auto 有两个
+   会把元素顶到中间。 */
 #open-settings {
-  margin-left: auto;
   background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
   border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer;
 }
 #open-settings:hover { background: #30363d; }
 /* 票 #785 AC-1：顶栏「工件库」入口（⚙ 设置 左侧）。配色/圆角/内边距与
-   #open-settings 同款，但刻意不合并选择器：靠右推手必须仍只有
-   #open-settings 一处（margin-left:auto 有两个会把元素顶到半路）。
-   本按钮在流内排在 ⚙ 设置 之前，被它的 margin-left:auto 一起顶到右缘；
-   右侧占用仍从 ⚙ 设置 左缘实测（syncActiveStripSideReserve 不改），
-   故头像条 / 代理路由区 / 信箱入口的既有摆放与限宽口径完全不变。 */
+   #open-settings 同款，但刻意不合并选择器：margin-left:auto 推手必须
+   只有本按钮一处；syncActiveStripSideReserve 的右侧占用也从本按钮
+   左缘实测（流内最右组合的起点），头像条 / 代理路由区 / 信箱入口的
+   摆放与限宽口径据此不变。 */
 #open-blobs {
+  margin-left: auto;
   background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
   border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer;
 }
