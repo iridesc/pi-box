@@ -29,6 +29,12 @@
          relayoutHeaderAfterInboxVisibilityChange 回落（头像条/路由区/预留量）。 -->
     <div id="awaiting-inbox-divider" class="awaiting-inbox-divider hidden"></div>
     <button id="awaiting-inbox-entry" type="button" title="人类信箱">🙋 人类信箱<span id="awaiting-inbox-badge" class="awaiting-inbox-badge hidden">0</span></button>
+    <!-- 票 #785 AC-1：「工件库」入口，紧挨 ⚙ 设置左侧。刻意放在 ⚙ 设置 之前：
+         右侧占用（--active-strip-side-reserve）仍从 ⚙ 设置 左缘实测，
+         两个按钮一起被 ⚙ 设置 的 margin-left:auto 顶到右缘，
+         头像条 / 竖线 / 信箱入口 / 代理路由区的位置与限宽口径完全不变。
+         文案初值只是 JS 跑起来前的兜底，实际由 blobs-modal.js 按 locale 覆写。 -->
+    <button id="open-blobs" type="button" title="工件库">🗄️ 工件库</button>
     <button id="open-settings" title="系统设置（模型 / Skills / MCP / MCP Token / 系统）">⚙ 设置</button>
   </header>
 
@@ -73,6 +79,19 @@
     </div>
   </div>
 
+  <!-- 票 #785 AC-1：「工件库」弹窗（照 active-sessions-modal / 系统设置的既有 modal 模式）。
+       筛选栏 / 列表 / 分页 / 预览区全部由 blobs-modal.js 构建（文案统一走 i18n t()），
+       这里只留弹窗外壳；标题初值同样只是 JS 跑起来前的兜底。 -->
+  <div id="blobs-modal" class="modal hidden" aria-label="工件库">
+    <div class="modal-content modal-settings">
+      <div class="modal-head">
+        <h2 id="blobs-modal-title">工件库</h2>
+        <button id="close-blobs" class="close-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body" id="blobs-body"></div>
+    </div>
+  </div>
+
   <div id="settings-modal" class="modal hidden" aria-label="系统设置">
     <div class="modal-content modal-settings">
       <div class="modal-head">
@@ -89,8 +108,6 @@
           <button class="drawer-nav-item" data-tab="mcp-tokens" type="button">🔑 MCP Token</button>
           <button class="drawer-nav-item" data-tab="maintenance" type="button">🧰 系统维护</button>
           <button class="drawer-nav-item" data-tab="system" type="button">⚙ 系统</button>
-          <!-- 票 #765 AC-1：Blob 审计页与既有 7 个页签平级。 -->
-          <button class="drawer-nav-item" data-tab="blobs" type="button">🗄️ Blob 审计</button>
           <!-- 票 #445：退出登录是整弹窗级操作，常驻导航底部（在 6 个 tab 之后）。
                刻意不带 drawer-nav-item class，避免被 tab 切换逻辑当成 tab 处理。 -->
           <button id="logout-btn" type="button" title="退出登录（清除会话并回到登录页）">退出登录</button>
@@ -175,7 +192,6 @@
           <div id="tab-mcp-tokens" class="drawer-tab hidden"></div>
           <div id="tab-maintenance" class="drawer-tab hidden"></div>
           <div id="tab-system" class="drawer-tab hidden"></div>
-          <div id="tab-blobs" class="drawer-tab hidden"></div>
         </section>
       </div>
     </div>

@@ -67,6 +67,17 @@ header h1 { font-size: 15px; margin: 0; color: #58a6ff; }
   border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer;
 }
 #open-settings:hover { background: #30363d; }
+/* 票 #785 AC-1：顶栏「工件库」入口（⚙ 设置 左侧）。配色/圆角/内边距与
+   #open-settings 同款，但刻意不合并选择器：靠右推手必须仍只有
+   #open-settings 一处（margin-left:auto 有两个会把元素顶到半路）。
+   本按钮在流内排在 ⚙ 设置 之前，被它的 margin-left:auto 一起顶到右缘；
+   右侧占用仍从 ⚙ 设置 左缘实测（syncActiveStripSideReserve 不改），
+   故头像条 / 代理路由区 / 信箱入口的既有摆放与限宽口径完全不变。 */
+#open-blobs {
+  background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
+  border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+}
+#open-blobs:hover { background: #30363d; }
 
 main {
   flex: 1;
@@ -799,6 +810,7 @@ button:disabled, input:disabled, select:disabled {
     --active-strip-side-reserve: 150px; }
   header h1 { font-size: 14px; }
   #open-settings { padding: 5px 8px; }
+  #open-blobs { padding: 5px 8px; }
 
   .mobile-nav {
     order: 3; flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, 1fr);
@@ -2083,3 +2095,13 @@ select option.model-option-unavailable { color: #f85149; }
 .model-group-member-key { flex: 1 1 auto; min-width: 0; word-break: break-all; }
 .model-group-member-handle { cursor: grab; user-select: none; }
 .model-group-add-row { display: flex; align-items: center; gap: 8px; }
+
+/* ─── 工件库弹窗（票 #785） ─────────────────────────────────────
+   只补「弹窗外壳之外确实没有现成类可用」的部分：筛选行的换行、
+   分页条间距、内联预览的尺寸上限（否则大图/长 PDF 会撑破 .modal-body）。
+   表格 / 空态 / 按钮 / 下拉一律复用 .kv-table / .muted / .btn-secondary / .ui-select。 */
+.blobs-filter-row { flex-wrap: wrap; }
+.blobs-pager { margin-top: 8px; }
+.blobs-preview-image { max-width: 100%; max-height: 420px; object-fit: contain; }
+.blobs-preview-media { width: 100%; max-height: 420px; }
+.blobs-preview-frame { width: 100%; height: 420px; border: 1px solid #30363d; border-radius: 4px; }
