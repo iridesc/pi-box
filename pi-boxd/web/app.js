@@ -12,7 +12,6 @@ import { ensureConversationTree } from "./js/conversation-tree.js";
 import { helpTip } from "./js/help-tip.js";
 
 import { COLLAPSE_PANELS, collapseStripFor, initPanelCollapse } from "./js/panel-collapse.js";
-import { buildScheduleSection } from "./js/project-form.js";
 import { refresh, render, renderStatus } from "./js/render-pipeline.js";
 import { bootReportView, parseReportRoute } from "./js/reports.js";
 
@@ -690,30 +689,19 @@ if (REPORT_ROUTE) {
   refresh();
 }
 
-/**
- * 第三栏的项目设置面板：单列堆叠（改名 / 报告开关 / 定时任务）。
- * 票 #475：内容拆成三个子块（buildProjectNameForm / buildReportsToggle /
- * buildScheduleSection），弹窗版按 section 分屏复用同一份子块；
- * 第三栏仍由本函数单列组合，DOM 输出与拆分前一致。
- */
-export function buildProjectSettings(container, oldName, { onRenamed } = {}) {
-  if (!state.projects.includes(oldName)) {
-    container.appendChild(el("div", "muted", t("common.projectNoLongerExists")));
-    return;
-  }
-  const form = el("div", "view-form project-settings-form");
-  buildProjectNameForm(form, oldName, { onRenamed });
-  buildReportsToggle(form, oldName);
-  buildScheduleSection(form, oldName);
-  container.appendChild(form);
-}
-
-/** 项目名称表单 + 保存 / 删除按钮（票 #475 从 buildProjectSettings 拆出）。 */
-export function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
+/** 项目名称表单 + 保存 / 删除按钮（票 #475 从 buildProjectSettings 拆出）。
+ * 票 #782（AC-2）：元项目（oldName === state.metaProject）改名块整体禁用 ——
+ * 名称输入框 / 保存 / 删除按钮均 disabled，并附说明「元项目不可改名/删除」；
+ * 报告开关与定时任务不受影响（各自的构建函数不读此开关）。
+ * 票 #782（AC-4）：第三栏删除后本表单只被项目设置弹窗调用，
+ * onRenamed 恒由弹窗提供（改名后关旧弹窗按新名重开）。 */
+export function buildProjectNameForm(parent, oldName, { onRenamed }) {
+  const isMeta = oldName === state.metaProject;
   const nameInput = document.createElement("input");
   nameInput.type = "text";
   nameInput.value = oldName;
   nameInput.placeholder = t("app.projectNameLettersDigits");
+  nameInput.disabled = isMeta;
   // #568：重命名副作用是静态长解释（> 20 字）——收进标签旁的帮助提示，不再平铺。
   const nameRow = formRow(t("app.projectName"), nameInput);
   nameRow.firstChild.appendChild(helpTip(t("app.savingAlsoRenamesTheWorkspaceDirectory")));
@@ -721,7 +709,7 @@ export function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
 
   // 票 #737 AC-2：改项目图标入口从左栏项目行搬进本表单（与 Agent 编辑器同款交互）。
   // 元项目图标固定，不提供修改入口。
-  if (oldName !== state.metaProject) {
+  if (!isMeta) {
     const iconPreview = el("span", "entity-icon", iconOf("project", oldName));
     const iconRowControl = el("div", "agent-icon-row", "");
     iconRowControl.appendChild(iconPreview);
@@ -743,6 +731,7 @@ export function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
 
   const status = el("div", "form-status", "");
   const save = el("button", "btn-primary", t("app.saveProjectName"));
+  save.disabled = isMeta;
   save.onclick = async () => {
     const newName = nameInput.value.trim();
     if (!newName) {
@@ -770,18 +759,22 @@ export function buildProjectNameForm(parent, oldName, { onRenamed } = {}) {
     expandedProjects.delete(`agents-${oldName}`);
     expandedProjects.add(newName);
     saveExpandedProjects();
-    if (onRenamed) onRenamed(newName);
-    else selected = { type: "project", project: newName };
+    onRenamed(newName);
     await refresh();
   };
   const bar = el("div", "form-actions");
   bar.appendChild(save);
   const remove = el("button", "btn-danger", t("app.deleteProject"));
   remove.type = "button";
+  remove.disabled = isMeta;
   remove.onclick = () => openProjectDeleteDialog(oldName);
   bar.appendChild(remove);
   bar.appendChild(status);
   parent.appendChild(bar);
+  // 票 #782（AC-2）：禁用原因就地说明（元项目不可改名/删除）。
+  if (isMeta) {
+    parent.appendChild(el("div", "muted meta-immutable-hint", t("projform.metaProjectImmutable")));
+  }
 }
 
 /** 「启用报告功能」开关 + hint（票 #475 从 buildProjectSettings 拆出）。 */

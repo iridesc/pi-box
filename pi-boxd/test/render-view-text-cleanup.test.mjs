@@ -3,8 +3,11 @@
 // 4 处 view.textContent = ... 写入的直接文本子节点，导致从 actor / project /
 // 未选中 / 已删除会话状态切到正常会话后残留文本。
 //
+// 票 #782（AC-3）：第三栏项目设置面板删除后，renderProjectForm 不复存在，
+// project 态与 actor 态共用同一空态分支（不再是独立文本入口）。
+//
 // 覆盖（逐条对应 issue 的 AC）：
-// - AC-1：4 个 view.textContent 入口各一条回归测试：从该状态切到正常会话后，
+// - AC-1：各 view.textContent 入口各一条回归测试：从该状态切到正常会话后，
 //         #view 直接子节点里不再出现残留文本节点。
 // - AC-2：反复「actor → conversation」切换后，子节点结构与正常状态一致
 //         （view-head → view-body → composer），无多余节点。
@@ -12,7 +15,7 @@
 //         composerCache 的输入框 form 不被重建。
 //
 // 做法沿用既有前端测试：从 web/app.js（经 loadFrontendSource 拼接源码）逐字
-// 切出真实 renderView / renderProjectForm / renderConversation，在 vm 里用
+// 切出真实 renderView / renderConversation，在 vm 里用
 // 支持 childNodes 文本节点的极简假 DOM 执行，不引入 DOM 依赖、不起网络/服务。
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -147,7 +150,7 @@ function buildRuntime() {
     const conversationDetailCache = new Map();
     const conversationRenderCache = new Map();
     const detailRefreshState = new Map();
-    // state.projects 不含 "ghost"：让 renderProjectForm 走「项目已不存在」分支。
+    // 票 #782：project 态与 actor 态共用空态分支，不再需要 state.projects 兼容。
     const state = { projects: [] };
     let selected = null;
     let lastViewKey = "";
@@ -192,7 +195,6 @@ function buildRuntime() {
       if (text !== undefined) node.textContent = text;
       return node;
     }
-    ${sliceFunction(source, "renderProjectForm")}
     ${sliceFunction(source, "renderConversation")}
     ${sliceFunction(source, "renderView")}
     // 预置会话 #1 的详情缓存，让正常渲染路径同步走完。
@@ -257,12 +259,12 @@ test("AC-1b：actor 态「选择一个会话」文本 → 切到正常会话后�
   assertConvStructure(view);
 });
 
-test("AC-1c：project 态「（项目已不存在）」文本 → 切到正常会话后无残留", () => {
+test("AC-1c：project 态（票 #782 后与 actor 同空态）→ 切到正常会话后无残留", () => {
   const { api, view } = buildRuntime();
-  // state.projects 不含 ghost → renderProjectForm 走「项目已不存在」分支。
+  // 票 #782（AC-3）：project 态不再渲染项目设置面板，走同一空态分支。
   api.setSelected({ type: "project", project: "ghost" });
   api.renderView();
-  assert.equal(view.textContent, "（项目已不存在）", "项目缺失应显示占位文本");
+  assert.equal(view.textContent, "选择一个会话", "project 态应显示空态文本");
 
   api.setSelected(CONV);
   api.renderView();

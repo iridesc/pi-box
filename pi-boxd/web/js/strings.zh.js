@@ -541,8 +541,8 @@ export const STRINGS_ZH = {
   "pexport.projectsAndAssistants": "项目与助理",
   "pexport.reportGroupDefinitions": "报告组定义",
   // ── projform ──
-  "projform.iconProjectSettingsName": "{icon} 项目设置 · {name}",
   "projform.iconProjectSettingsName2": "{icon} 项目设置 · {name}",
+  "projform.metaProjectImmutable": "元项目不可改名 / 删除",
   "projform.newSchedule": "＋ 新建定时任务",
   "projform.project": "⚙ 项目",
   "projform.reports": "📄 报告功能",

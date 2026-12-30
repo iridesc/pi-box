@@ -3,7 +3,6 @@ import { contextDetailRows, getContextSummary, loadContextSummary, renderContext
 import { conversationBusy, flashHint, submitConversationRename } from "./conversation-actions.js";
 import { conversationDetailCache, conversationRenderCache, loadConversationDetail, renderConversationBody, stickProcessLists, updateStreamingTokenRate } from "./conversation-body.js";
 import { focusInlineRenameInput, makeInlineRenameInput } from "./inline-rename.js";
-import { renderProjectForm } from "./project-form.js";
 import { createPromptViewButton } from "./prompt-modal.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { findConversationById, sessionSourceLabel } from "./session-list.js";
@@ -47,8 +46,10 @@ export function renderView() {
     return;
   }
   view.className = "";
-  if (selected.type === "project") return renderProjectForm(view);
-  if (selected.type === "actor") {
+  // 票 #782（AC-3）：第三栏不再渲染项目设置面板 —— 选中项目
+  // （含文件树 / 报告树 / 定时任务回落）与 actor 一样展示空态；
+  // 项目设置唯一入口是左栏行尾 ⚙ 弹窗（project-form.js openProjectSettings）。
+  if (selected.type === "project" || selected.type === "actor") {
     view.className = "view-empty";
     view.textContent = t("views.selectAConversation");
     return;

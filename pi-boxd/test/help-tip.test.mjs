@@ -275,8 +275,9 @@ test("#568 AC-4：状态文案 / 空态 / 短 title 例外保留，不改帮助�
   // 状态型文案仍平铺：reportsHint 只写保存状态。
   assert.match(appSrc, /reportsHint\.textContent = t\("common\.saving"\)/);
   assert.match(appSrc, /reportsHint\.textContent = t\("app\.savedTheReportsEntryInThe"\)/);
-  // 空态占位不改。
-  assert.match(appSrc, /el\("div", "muted", t\("common\.projectNoLongerExists"\)\)/);
+  // 空态占位不改（票 #782：第三栏删除后，「项目已不存在」空态住在
+  // project-form.js 的 openProjectSettings 弹窗 section 里，仍为平铺 muted 文本）。
+  assert.match(projectFormSrc, /el\("div", "muted", t\("common\.projectNoLongerExists"\)\)/);
   // 计算中状态不改。
   assert.match(contextUsageSrc, /t\("context\.contextCalculating"\)/);
   // ≤ 20 字的按钮/动作说明保留原生 title。

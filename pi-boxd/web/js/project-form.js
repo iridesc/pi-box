@@ -1,8 +1,8 @@
-import { buildProjectNameForm, buildProjectSettings, buildReportsToggle, selected, setSelected } from "../app.js";
+import { buildProjectNameForm, buildReportsToggle } from "../app.js";
 
 import { claimModal } from "./modal-guard.js";
 import { buildExportSection } from "./project-export.js";
-import { refresh, render } from "./render-pipeline.js";
+import { refresh } from "./render-pipeline.js";
 import { fillScheduleList, openScheduleEditor, reloadSchedules } from "./schedules.js";
 import { openSectionedModal } from "./sectioned-modal.js";
 import { el, schedulesCache, state } from "./snapshot.js";
@@ -11,25 +11,13 @@ import { iconOf } from "./tree.js";
 import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
-
-export function renderProjectForm(view) {
-  const oldName = selected.project;
-  if (!state.projects.includes(oldName)) {
-    view.textContent = t("common.projectNoLongerExists");
-    return;
-  }
-  const head = el("div", "view-head");
-  head.appendChild(el("span", "view-title", t("projform.iconProjectSettingsName", { icon: iconOf("project", oldName), name: oldName })));
-  view.appendChild(head);
-  buildProjectSettings(view, oldName, {
-    onRenamed: (newName) => {
-      setSelected({ type: "project", project: newName });
-    },
-  });
-}
+// 票 #782（AC-3/AC-4）：第三栏项目设置面板（renderProjectForm）已删除，
+// 弹窗 openProjectSettings 是项目设置的唯一入口。
 
 /** 项目设置弹窗：票 #475 改用 openSectionedModal 骨架，
- * 与助理 / Agent 设置弹窗同一套（modal-head + 左侧导航 + Esc/遮罩关闭）。 */
+ * 与助理 / Agent 设置弹窗同一套（modal-head + 左侧导航 + Esc/遮罩关闭）。
+ * 票 #782（AC-1/AC-2）：元项目行也可打开本弹窗；元项目的改名块
+ * （输入框 / 保存 / 删除）由 buildProjectNameForm 内部整体禁用。 */
 export function openProjectSettings(project) {
   // 票 #473（AC-1）：同一项目设置弹窗已打开时忽略重复点击。
   const key = `project-settings:${project}`;
