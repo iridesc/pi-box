@@ -443,7 +443,7 @@ _Avoid_: 挂载点、可配置路由前缀（前缀固定；主站认证与 API 
 ### 工件（blob）存储
 
 **blob（工件）**:
-平台级的持久文件对象：**内容**落 `DATA_DIR/blobs/<uuid>`，**元信息**（id、name、size、sha256、mime、kind、project、agentPath、createdAt）进 durable 文档、**按 conversationId 索引**。用 `blob://<uuid>` 引用（文本引用，**不做存在性校验**）。**无大小上限、不去重、不清理、不按项目隔离**（任何项目/会话凭 id 可取）。工具面三个：`blob_put`（把当前 cwd 的文件存进库）、`blob_cp`（把 blob 拷到当前 cwd，默认不覆盖，`overwrite:true` 才覆盖）、`blob_list`（列本会话产出）；**没有 `blob_get`**——读取 = `blob_cp` 拷出来再用 `read`/`bash`。**模型使用约定**（工具说明里写，不是强制）：用户会看到的、要给上游上报的、要给下游传递的东西才放 blob，否则放项目目录即可。决策过程见 `docs/adr/0036-blob-store.md`。
+平台级的持久文件对象：**内容**落 `DATA_DIR/blobs/<uuid>`，**元信息**（id、name、size、sha256、mime、kind、project、agentPath、createdAt）进 durable 文档、**按 conversationId 索引**。用 `blob://<uuid>` 引用（文本引用，**不做存在性校验**）。**无大小上限、不去重、不清理、不按项目隔离**（任何项目/会话凭 id 可取）。工具面三个：`blob_put`（把当前 cwd 的文件存进库）、`blob_cp`（把 blob 拷到当前 cwd，默认不覆盖，`overwrite:true` 才覆盖）、`blob_list`（列本会话产出）；**没有 `blob_get`**——读取 = `blob_cp` 拷出来再用 `read`/`bash`。**模型使用约定**（工具说明里写，不是强制）：用户会看到的、要给上游上报的、要给下游传递的东西才放 blob，否则放项目目录即可。决策过程见 `docs/adr/0036-blob-store.md`。**UI 入口**：用户侧入口为顶栏「工件库」按钮与弹窗（按 kind/project 筛选、会话 id 精确搜索、分页、可预览类型内联预览）；原系统设置「Blob 审计」页签已移除。
 _Avoid_: 附件（那是用户上传的另一概念）、缓存、临时文件、对象存储（本项目不引入 S3）
 
 ### i18n（界面语言）
