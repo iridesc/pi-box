@@ -378,6 +378,7 @@ export const STRINGS_EN = {
   "groups.failedToSaveTheModelGroup": "Failed to save the model group",
   "groups.firstMemberPickOneFromThe": "First member (pick one from the configured models):\n{candidates}",
   "groups.modelGroupIdAlreadyExistsId": "Model group ID already exists: {id}",
+  "groups.modelGroupIdCannotBeEmpty": "Model group ID cannot be empty",
   "groups.modelGroupIdReferencedAsGroup": "Model group ID (referenced as group:<id>; errors if it already exists):",
   "groups.modelGroupName": "Model group name:",
   "groups.modelGroups": "👥 Model groups",
