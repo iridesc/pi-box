@@ -26,6 +26,7 @@ import {
 import { scheduleOutcome, commandExitOutcome, shouldRunLlmAfterCommand, commandTerminalStatus, NOOP_EXIT_CODE } from "./schedule-outcome.mjs";
 import { AnchorTask, ReporterTask, Subagents } from "./subagent-extension.mjs";
 import { ConversationMeta, setConversationMeta, refreshLastActivity } from "./conversation-meta.mjs";
+import { trackIfQueued } from "./steering-queue.mjs";
 
 export { Subagents, makeSubagentTool, createSubagentExtension, AnchorTask, ReporterTask } from "./subagent-extension.mjs";
 export { ConversationMeta, setConversationMeta } from "./conversation-meta.mjs";
@@ -133,7 +134,7 @@ export const ScheduleLlmTask = defineTask({
       const key = `answered-${runtime.taskId}`;
       try {
         // requestId 保证重启重投不会双发（durable 的 submissions_by_request 去重）。
-        await conversation.submit(
+        const submission = await conversation.submit(
           {
             type: "input",
             content: prompt,
@@ -142,6 +143,13 @@ export const ScheduleLlmTask = defineTask({
           },
           ctx,
         );
+        // 票 #774 AC-1/AC-2：定时任务的 submit 登记为 schedule 来源。
+        // 这里没传 whenBusy，只有会话忙碌时才会真排队（空闲即 placed 不登记）。
+        await trackIfQueued(runtime, ctx, conversationId, submission.id, {
+          kind: "followUp",
+          source: "schedule",
+          text: prompt,
+        });
         // 票 #362 AC-2：定时任务提示词落库即产生新 entry → 刷新该会话的最后活跃时间。
         await refreshLastActivity(runtime, conversationId, ctx);
         // sleeping：等待期间不占 invocation（上游 checkSleep：until 或非空 signals 至少一个）。
@@ -690,10 +698,17 @@ export const ScheduleCommandTask = defineTask({
           try {
             const main = await runtime.conversation(input.mainConversationId, ctx);
             if (main) {
-              await main.submit(
-                { type: "input", content: `[定时任务 ${input.scheduleName}]\n${answer}`, whenBusy: "followUp" },
+              const payload = `[定时任务 ${input.scheduleName}]\n${answer}`;
+              const submission = await main.submit(
+                { type: "input", content: payload, whenBusy: "followUp" },
                 ctx,
               );
+              // 票 #774 AC-1/AC-2：定时任务 finish 阶段回流主会话登记为 schedule 来源。
+              await trackIfQueued(runtime, ctx, input.mainConversationId, submission.id, {
+                kind: "followUp",
+                source: "schedule",
+                text: payload,
+              });
               // 票 #362 AC-2：定时任务回流落库即产生新 entry → 刷新主会话的最后活跃时间。
               await refreshLastActivity(runtime, input.mainConversationId, ctx);
               log.write(logLine("已回流项目主会话"));

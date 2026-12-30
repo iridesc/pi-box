@@ -20,7 +20,7 @@ import { isConversationPendingDestroy } from "./project-destroy.mjs";
 import { modelGateOf } from "./model-gate-handle.mjs";
 import { ProjectMutationError, renameConversationTitle } from "./project-mutations.mjs";
 import { staticCacheStats } from "./snapshot-cache.mjs";
-import { forgetSubmission, steeringQueueOf, trackIfQueued } from "./steering-queue.mjs";
+import { abortRejection, forgetSubmission, steeringQueueOf, trackIfQueued } from "./steering-queue.mjs";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import { rename } from "node:fs/promises";
@@ -217,8 +217,9 @@ export function conversationRoutes({harness, context}) {
         // /api/steering-queue 展示 placed 态（durable inbox 落库后条目即被
         // 移除，内存登记补齐 placed；空闲即 placed 的提交不登记）。
         await trackIfQueued(harness, context, Number(conversation.id), submission.id, {
-          conversationId: Number(conversation.id),
           kind,
+          // 票 #774 AC-1：/api/send 是人类提交入口。
+          source: "human",
           text: payload,
           ...(entry === undefined ? {} : { attachments: entry.data.attachments }),
         });
@@ -381,8 +382,10 @@ export function conversationRoutes({harness, context}) {
         sendJson(res, 200, { ok: true, queue });
       },
     },
-    // 队列撤回接口（票 #312 AC-3，票 #624 对 followUp 同样生效）：
-    // 对 queued 的 steer / followUp 调 durable 撤回；
+    // 队列撤回接口（票 #312 AC-3，票 #624 对 followUp 同样生效，票 #774 加来源鉴权）：
+    // 先判来源——只有人类来源的条目可撤回，非人类/来源未知一律拒绝
+    // （ok:false + result，条目留在队列里，不抛 500）；放行的再对 queued 的
+    // steer / followUp 调 durable 撤回：
     // placed → already_placed，不存在 → not_found，已结算 → settled，都不抛 500。
     "/api/steering-queue/abort": {
       method: "POST",
@@ -398,6 +401,10 @@ export function conversationRoutes({harness, context}) {
         if (numericConversationId !== undefined && (!Number.isSafeInteger(numericConversationId) || numericConversationId <= 0)) {
           res.writeHead(400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "Invalid conversationId" }));
+        }
+        const rejection = await abortRejection(harness, context, id, numericConversationId);
+        if (rejection !== null) {
+          return sendJson(res, 200, { ok: false, result: rejection });
         }
         const result = await harness.abortSubmission(id, context, numericConversationId);
         if (result === "aborted") forgetSubmission(id);

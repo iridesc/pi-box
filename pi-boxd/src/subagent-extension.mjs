@@ -24,6 +24,7 @@ import {
 import { AgentPathError, assertDirectChild } from "./agent-paths.mjs";
 import { buildHeredityChain, renderAgentHeredityPrompt } from "./heredity.mjs";
 import { ConversationMeta, setConversationMeta, refreshLastActivity } from "./conversation-meta.mjs";
+import { trackIfQueued } from "./steering-queue.mjs";
 import { pendingDestroyState } from "./project-destroy.mjs";
 import { projectFromCwd } from "./paths.mjs";
 
@@ -166,11 +167,17 @@ export const ReporterTask = defineTask({
       const subagent = await runtime.conversation(conversationId, ctx);
       const request = { type: "input", content: message, whenBusy: followUp ? "followUp" : "steer" };
       const key = `answered-${reporter.id}`;
-      await subagent.submit({
+      const submission = await subagent.submit({
         ...request,
         requestId: `pibox-reporter:${reporter.id}`,
         notify: { taskId: runtime.taskId, key },
       }, ctx);
+      // 票 #774 AC-1/AC-2：Agent 侧派发消息登记为 agent 来源。
+      await trackIfQueued(runtime, ctx, conversationId, submission.id, {
+        kind: request.whenBusy,
+        source: "agent",
+        text: message,
+      });
       // 票 #362 AC-2：派发消息落库即产生新 entry → 刷新该子会话的最后活跃时间。
       await refreshLastActivity(runtime, conversationId, ctx);
       // sleeping：等待期间不占 invocation（上游 checkSleep：until 或非空 signals 至少一个）。
@@ -255,7 +262,16 @@ export const ReporterTask = defineTask({
         // 票 #658：回流是新输入，统一走 steer——steer 在 postTools boundary 被 place
         // （one-at-a-time 逐条插入、不打断生成）；followUp 要等 final boundary，
         // park 的会话永远给不出 final，回流会卡死在 pi.inbox。
-        await main.submit({ type: "input", content: report, whenBusy: "steer", requestId: `pibox-report:${reporter.id}` }, ctx);
+        const submission = await main.submit(
+          { type: "input", content: report, whenBusy: "steer", requestId: `pibox-report:${reporter.id}` },
+          ctx,
+        );
+        // 票 #774 AC-1/AC-2：子会话回复回流主会话登记为 agent 来源。
+        await trackIfQueued(runtime, ctx, runtime.conversationId, submission.id, {
+          kind: "steer",
+          source: "agent",
+          text: report,
+        });
         // 票 #362 AC-2：子会话回复回流主会话落库 → 刷新主会话的最后活跃时间。
         await refreshLastActivity(runtime, runtime.conversationId, ctx);
       }
