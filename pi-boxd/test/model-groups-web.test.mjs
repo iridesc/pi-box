@@ -1,5 +1,6 @@
 // 票 #668（父 spec #664）：系统设置「模型组」页 + Agent/助理模型选择支持模型组
 // + 不可用模型三处标红与信息提示（前端侧）。
+// 票 #770（父 spec #747）：4 处原生 prompt() 收口到 ui-dialog 的 uiPrompt（文末专节）。
 //
 // 覆盖（逐条对应 issue AC）：
 // - AC-1：设置弹窗有「模型组」Tab（与既有 Tab 同级）；渲染组列表（名称 + 有序成员）；
@@ -17,7 +18,7 @@
 // 在 vm 沙箱里跑（环境无浏览器，像素级效果由 verifier 复核）。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
@@ -199,13 +200,19 @@ function cooldownState(keys) {
   };
 }
 
+/** vm 里放行一轮微任务/宏任务（uiPrompt / uiConfirm 都是异步弹窗）。 */
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
 /** 把模型组抽屉相关真实实现装进 vm 沙箱。
- *  serverGroups：模拟服务端保存态（GET 返回它；POST 覆盖它）。 */
+ *  serverGroups：模拟服务端保存态（GET 返回它；POST 覆盖它）。
+ *  prompts：按顺序作为 uiPrompt 的提交值（按 ui-dialog 契约 trim 后返回）；
+ *  队列耗尽即模拟「取消」（resolve null）。 */
 function setupDrawer({ settings = SETTINGS, state = { modelCooldown: [] }, prompts = [], confirmOk = true } = {}) {
   const dom = makeDocument();
   const posts = [];
   let server = JSON.parse(JSON.stringify(settings));
   const promptQueue = [...prompts];
+  const promptCalls = [];
   const alerts = [];
   const context = {
     t,
@@ -215,7 +222,11 @@ function setupDrawer({ settings = SETTINGS, state = { modelCooldown: [] }, promp
     uiAlert: async (opts) => { alerts.push(String(opts?.message ?? "")); },
     // 票 #750 AC-7：自建确认弹窗替换原生 confirm，注入 uiConfirm 异步 stub。
     uiConfirm: async () => confirmOk,
-    prompt: () => (promptQueue.length ? promptQueue.shift() : null),
+    // 票 #770 AC-5：4 处原生 prompt 已收口到 uiPrompt，vm 里注入异步 stub。
+    uiPrompt: async (options) => {
+      promptCalls.push(options);
+      return promptQueue.length ? String(promptQueue.shift()).trim() : null;
+    },
     active: null,
     popSeq: 0,
     state,
@@ -241,7 +252,7 @@ function setupDrawer({ settings = SETTINGS, state = { modelCooldown: [] }, promp
   const runtime = names.map((name) => sliceFunction(frontend, name)).join("\n");
   vm.createContext(context);
   vm.runInContext(runtime, context);
-  return { context, posts, alerts };
+  return { context, posts, alerts, promptCalls };
 }
 
 // ── AC-1：Tab 入口与渲染 ────────────────────────────────────────────────────
@@ -317,6 +328,7 @@ test("AC-1：改名 / 删除组 / 添加成员都走整份 modelGroups 保存", 
     const panel = context.document.getElementById("tab-model-groups");
     await context.renderDrawerModelGroups(panel);
     findByClass(allByClass(panel, "model-group-card")[0], "model-group-rename").click();
+    await tick();
     assert.equal(posts[0].modelGroups[0].name, "新主力", "改名提交");
   }
   {
@@ -325,7 +337,7 @@ test("AC-1：改名 / 删除组 / 添加成员都走整份 modelGroups 保存", 
     await context.renderDrawerModelGroups(panel);
     findByClass(allByClass(panel, "model-group-card")[1], "model-group-delete").click();
     // 票 #750：删除前先过 uiConfirm 异步弹窗，放行一轮再断言。
-    await new Promise((r) => setImmediate(r));
+    await tick();
     assert.deepEqual(posts[0].modelGroups.map((g) => g.id), ["main"], "删除组提交");
   }
   {
@@ -346,6 +358,7 @@ test("AC-1：新建组要求首个成员是已配置模型（后端会丢空成�
     const panel = context.document.getElementById("tab-model-groups");
     await context.renderDrawerModelGroups(panel);
     findByClass(panel, "model-group-create").click();
+    await tick();
     assert.equal(posts.length, 0, "重复 id 不发起保存");
     assert.ok(alerts.some((a) => a.includes("已存在")), "重复 id 有提示");
   }
@@ -354,6 +367,7 @@ test("AC-1：新建组要求首个成员是已配置模型（后端会丢空成�
     const panel = context.document.getElementById("tab-model-groups");
     await context.renderDrawerModelGroups(panel);
     findByClass(panel, "model-group-create").click();
+    await tick();
     assert.equal(posts.length, 0, "非已配置模型不作成员");
   }
   {
@@ -361,6 +375,7 @@ test("AC-1：新建组要求首个成员是已配置模型（后端会丢空成�
     const panel = context.document.getElementById("tab-model-groups");
     await context.renderDrawerModelGroups(panel);
     findByClass(panel, "model-group-create").click();
+    await tick();
     assert.deepEqual(posts[0].modelGroups.at(-1), { id: "extra", name: "补充组", models: ["my-gateway/m1"] },
       "新组带首个成员一次提交");
   }
@@ -537,4 +552,122 @@ test("AC-7：模型 Tab 保存 payload（sourceFormPayload）不触碰 modelGrou
 test("AC-7：红色标样式与下拉标红样式已定义（唯一载体复用 help-tip）", () => {
   assert.match(css, /\.help-tip-unavailable \.help-tip-btn \{ color: #f85149; \}/, "红标复用 help-tip 载体、只换颜色");
   assert.match(css, /select option\.model-option-unavailable \{ color: #f85149; \}/, "下拉内不可用选项红字");
+});
+
+// ── 票 #770（父 spec #747）：4 处原生 prompt() 收口到 uiPrompt ────────────────
+
+test("#770 AC-1：web 前端脚本（app.js + js/*.js）无裸 prompt( 调用（注释与字符串文案除外）", async () => {
+  const files = ["app.js", ...(await readdir(join(WEB_DIR, "js")))
+    .filter((f) => f.endsWith(".js")).map((f) => `js/${f}`)];
+  const hits = [];
+  for (const rel of files) {
+    // 只剔注释与字符串字面量（字典里的“prompt (instructions)”这类文案不是调用）。
+    const src = (await readFile(join(WEB_DIR, rel), "utf8"))
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+      .split("\n").filter((line) => !/^\s*\/\//.test(line)).join("\n");
+    for (const m of src.matchAll(/(^|[^.\w$])prompt\s*\(/g)) hits.push(`${rel}(${m.index})`);
+  }
+  assert.deepEqual(hits, [], `发现裸 prompt() 调用：${hits.join(", ")}`);
+});
+
+test("#770 AC-2：改名走 uiPrompt（初值=现有组名、文案=组名文案），提交走既有保存路径", async () => {
+  const { context, posts, promptCalls } = setupDrawer({ prompts: [" 新主力 "] });
+  const panel = context.document.getElementById("tab-model-groups");
+  await context.renderDrawerModelGroups(panel);
+  findByClass(allByClass(panel, "model-group-card")[0], "model-group-rename").click();
+  await tick();
+  assert.equal(promptCalls.length, 1, "只弹一次输入框");
+  assert.equal(promptCalls[0].title, t("groups.modelGroupName"), "弹窗文案沿用原 prompt 文案");
+  assert.equal(promptCalls[0].initialValue, "主力组", "初值是现有组名");
+  assert.deepEqual(posts[0].modelGroups[0].name, "新主力", "提交值 trim 后走 saveAndRerender");
+  assert.deepEqual(posts[0].modelGroups.map((g) => g.id), ["main", "backup"], "请求路径与 payload 结构不变");
+});
+
+test("#770 AC-2：改名取消（uiPrompt resolve null）不发任何请求", async () => {
+  const { context, posts, promptCalls } = setupDrawer();
+  const panel = context.document.getElementById("tab-model-groups");
+  await context.renderDrawerModelGroups(panel);
+  findByClass(allByClass(panel, "model-group-card")[0], "model-group-rename").click();
+  await tick();
+  assert.equal(promptCalls.length, 1, "弹了输入框");
+  assert.equal(posts.length, 0, "取消不发请求");
+});
+
+test("#770 AC-3：新建组 3 处 uiPrompt 串联（组 id → 首个成员 → 组名）", async () => {
+  const { context, posts, promptCalls } = setupDrawer({ prompts: ["extra", "my-gateway/m1", "补充组"] });
+  const panel = context.document.getElementById("tab-model-groups");
+  await context.renderDrawerModelGroups(panel);
+  findByClass(panel, "model-group-create").click();
+  await tick();
+  assert.equal(promptCalls.length, 3, "三步串联");
+  assert.equal(promptCalls[0].title, t("groups.modelGroupIdReferencedAsGroup"), "第一步问组 id");
+  assert.match(promptCalls[1].title, /openai\/gpt-4o/, "第二步列出已配置模型");
+  assert.equal(promptCalls[1].initialValue, "openai/gpt-4o", "第二步初值是首个候选");
+  assert.equal(promptCalls[2].title, t("groups.modelGroupName"), "第三步问组名");
+  assert.equal(promptCalls[2].initialValue, "extra", "第三步初值是刚填的组 id");
+  assert.deepEqual(posts[0].modelGroups.at(-1), { id: "extra", name: "补充组", models: ["my-gateway/m1"] },
+    "payload 与改造前一致");
+});
+
+test("#770 AC-3：取消任一环节即中止且不发请求", async () => {
+  for (const prompts of [[], ["extra"], ["extra", "my-gateway/m1"]]) {
+    const { context, posts, promptCalls } = setupDrawer({ prompts });
+    const panel = context.document.getElementById("tab-model-groups");
+    await context.renderDrawerModelGroups(panel);
+    findByClass(panel, "model-group-create").click();
+    await tick();
+    assert.equal(promptCalls.length, prompts.length + 1, `取消点在第 ${prompts.length + 1} 步`);
+    assert.equal(posts.length, 0, `第 ${prompts.length + 1} 步取消后不发请求`);
+  }
+});
+
+test("#770 AC-3：组 id 为空由 validate 在弹窗内提示（不关弹窗、不发请求）", async () => {
+  const { context, posts, promptCalls } = setupDrawer();
+  const panel = context.document.getElementById("tab-model-groups");
+  await context.renderDrawerModelGroups(panel);
+  findByClass(panel, "model-group-create").click();
+  await tick();
+  const validate = promptCalls[0].validate;
+  assert.equal(typeof validate, "function", "组 id 这一步带 validate（空值留在弹窗内提示）");
+  assert.ok(validate("").includes("不能为空"), "空值有提示文案");
+  assert.equal(validate("extra"), "", "非空值放行");
+  assert.equal(posts.length, 0, "未提交前不发请求");
+});
+
+test("#770 AC-3：既有校验路径文案保留（重复 id / 无已配置模型 / 首个成员非法）", async () => {
+  {
+    const { context, alerts } = setupDrawer({ prompts: ["main"] });
+    const panel = context.document.getElementById("tab-model-groups");
+    await context.renderDrawerModelGroups(panel);
+    findByClass(panel, "model-group-create").click();
+    await tick();
+    assert.deepEqual(alerts, [t("groups.modelGroupIdAlreadyExistsId", { id: "main" })], "重复 id 文案原文");
+  }
+  {
+    const empty = { ...SETTINGS, sources: [] };
+    const { context, alerts, promptCalls } = setupDrawer({ settings: empty, prompts: ["extra"] });
+    const panel = context.document.getElementById("tab-model-groups");
+    await context.renderDrawerModelGroups(panel);
+    findByClass(panel, "model-group-create").click();
+    await tick();
+    assert.deepEqual(alerts, [t("groups.noConfiguredModelYetSetOne")], "无已配置模型文案原文");
+    assert.equal(promptCalls.length, 1, "无候选时不再问首个成员");
+  }
+  {
+    const { context, alerts } = setupDrawer({ prompts: ["extra", "not-configured"] });
+    const panel = context.document.getElementById("tab-model-groups");
+    await context.renderDrawerModelGroups(panel);
+    findByClass(panel, "model-group-create").click();
+    await tick();
+    assert.deepEqual(alerts, [t("groups.theMemberMustBeAConfigured", { first: "not-configured" })],
+      "首个成员非法文案原文");
+  }
+});
+
+test("#770 AC-4：模型组抽屉不再 import 第三方、也不改后端接口", async () => {
+  const src = await readFile(join(WEB_DIR, "js", "model-groups-drawer.js"), "utf8");
+  const imports = [...src.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(imports.every((p) => p.startsWith("./")), `只允许相对模块导入：${imports.join(", ")}`);
+  assert.ok(src.includes("uiPrompt"), "4 处 prompt 收口到 ui-dialog 的 uiPrompt");
 });

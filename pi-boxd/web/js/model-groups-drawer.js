@@ -9,7 +9,7 @@ import { cooldownMark } from "./model-cooldown.js";
 import { helpTip } from "./help-tip.js";
 import { selectField } from "./select-field.js";
 import { el } from "./snapshot.js";
-import { uiAlert, uiConfirm } from "./ui-dialog.js";
+import { uiAlert, uiConfirm, uiPrompt } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 /** 当前已配置的模型键列表（`provider/modelId`，可跨提供商，AC-1）：
@@ -117,10 +117,12 @@ function groupCard(group, settings, rerender, status) {
   head.appendChild(el("span", "muted model-group-id", group.id));
   const rename = el("button", "btn-secondary model-group-rename", t("groups.rename"));
   rename.type = "button";
-  rename.onclick = () => {
-    const name = prompt(t("groups.modelGroupName"), group.name || "");
+  rename.onclick = async () => {
+    // 票 #770（AC-2）：uiPrompt 取消给 null，提交值已在 ui-dialog 内 trim 过。
+    // 提问文案走 title（整行 h3）：form-row label 在弹窗里是 100px 固定窄列，装不下整句。
+    const name = await uiPrompt({ title: t("groups.modelGroupName"), initialValue: group.name || "" });
     if (name === null) return;
-    saveAndRerender(groupsRenaming(groups, group.id, name.trim()), rerender, status);
+    saveAndRerender(groupsRenaming(groups, group.id, name), rerender, status);
   };
   const remove = el("button", "btn-secondary drawer-danger model-group-delete", t("groups.deleteGroup"));
   remove.type = "button";
@@ -201,10 +203,13 @@ export async function renderDrawerModelGroups(panel) {
   const create = el("button", "btn-secondary model-group-create", t("groups.newModelGroup"));
   create.type = "button";
   create.onclick = async () => {
-    const id = (prompt(t("groups.modelGroupIdReferencedAsGroup")) ?? "").trim();
-    if (!id) return;
-    // 票 #751 AC-3：新建组的校验反馈（原生 prompt 流程外的一次性结果）走 uiAlert；
-    // prompt 本身的退役由 #770 接手。
+    // 票 #770（AC-3）：3 处原生 prompt 串联为 uiPrompt；取消任一环节即中止、不发请求。
+    // 组 id 为空不关弹窗，由 validate 在弹窗内提示（uiPrompt 契约）。
+    const id = await uiPrompt({
+      title: t("groups.modelGroupIdReferencedAsGroup"),
+      validate: (value) => (value ? "" : t("groups.modelGroupIdCannotBeEmpty")),
+    });
+    if (id === null) return;
     if (groups.some((g) => g.id === id)) {
       await uiAlert({ message: t("groups.modelGroupIdAlreadyExistsId", { id: id }) });
       return;
@@ -215,13 +220,17 @@ export async function renderDrawerModelGroups(panel) {
       return;
     }
     // 后端归一化会丢弃成员为空的组：新组必须带首个成员才有意义。
-    const first = (prompt(t("groups.firstMemberPickOneFromThe", { candidates: candidates.join("\n") }), candidates[0]) ?? "").trim();
+    const first = await uiPrompt({
+      title: t("groups.firstMemberPickOneFromThe", { candidates: candidates.join(" ") }),
+      initialValue: candidates[0],
+    });
     if (!first) return;
     if (!candidates.includes(first)) {
       await uiAlert({ message: t("groups.theMemberMustBeAConfigured", { first: first }) });
       return;
     }
-    const name = (prompt(t("groups.modelGroupName"), id) ?? "").trim();
+    const name = await uiPrompt({ title: t("groups.modelGroupName"), initialValue: id });
+    if (name === null) return;
     try {
       await saveModelGroups([...groups, { id, name, models: [first] }]);
     } catch (error) {

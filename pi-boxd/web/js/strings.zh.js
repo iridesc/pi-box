@@ -378,6 +378,7 @@ export const STRINGS_ZH = {
   "groups.failedToSaveTheModelGroup": "保存模型组失败",
   "groups.firstMemberPickOneFromThe": "首个成员（从已配置模型里选一个）：\n{candidates}",
   "groups.modelGroupIdAlreadyExistsId": "模型组 ID 已存在：{id}",
+  "groups.modelGroupIdCannotBeEmpty": "模型组 ID 不能为空",
   "groups.modelGroupIdReferencedAsGroup": "模型组 ID（供 group:<id> 引用；已存在则报错）：",
   "groups.modelGroupName": "模型组名称：",
   "groups.modelGroups": "👥 模型组",
