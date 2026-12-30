@@ -273,7 +273,7 @@ const SLICED_FUNCTIONS = [
   "scheduleConversationBackfill",
   "renderConversationBody",
   "syncOptimisticSends",
-  "optimisticSendState",
+  "shouldRenderTurnWaiting",
   "optimisticEntryMatches",
   "isSyntheticUserMsg",
   "pruneConversationRenderCache",

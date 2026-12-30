@@ -268,7 +268,7 @@ const SLICED_FUNCTIONS = [
   "attachOlderScrollLoader",
   "renderConversationBody",
   "syncOptimisticSends",
-  "optimisticSendState",
+  "shouldRenderTurnWaiting",
   "optimisticEntryMatches",
   "isSyntheticUserMsg",
   "pruneConversationRenderCache",
