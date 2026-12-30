@@ -1,8 +1,8 @@
-// blob（工件）用户审计入口（票 #690）：
-// - GET /api/blobs：列表，可按 conversationId 过滤（精确路径，进 extraRoutes 路由表）；
+// blob（工件）用户审计入口（票 #690 / #784）：
+// - GET /api/blobs：列表，可按 conversationId / kind / project 过滤 + 分页（票 #784）；
 // - GET /api/blobs/<id>：下载/Range（extraRoutes 只支持精确路径匹配，
 //   带 id 的路径按 report-pages 的同款监听器层安装，见 installBlobRoutes）。
-// 本文件只做接线：列表上限/元信息查找/Range 响应等业务逻辑都在 blob.mjs。
+// 本文件只做接线：分页/元信息查找/Range 响应等业务逻辑都在 blob.mjs。
 
 import { listBlobsForAudit, sendBlob } from "./blob.mjs";
 import { fileError } from "./files.mjs";
@@ -10,15 +10,45 @@ import { queryOf, sendFileError, sendJson } from "./routes-shared.mjs";
 
 const BLOB_DOWNLOAD_PREFIX = "/api/blobs/";
 
+// 票 #784：kind 筛选枚举（与 blobKindOf 的产出一致）与分页收敛参数。
+const BLOB_LIST_KINDS = new Set(["image", "audio", "video", "pdf", "text", "binary"]);
+const BLOB_PAGE_SIZE_DEFAULT = 50;
+const BLOB_PAGE_SIZE_MAX = 200;
+
+/** page：1-based；缺省/非法取 1。 */
+function parseBlobListPage(raw) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 1) return 1;
+  return Math.floor(value);
+}
+
+/** pageSize：缺省 50；>200 收敛为 200；<1（含非法）取 50。 */
+function parseBlobListPageSize(raw) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 1) return BLOB_PAGE_SIZE_DEFAULT;
+  return Math.min(BLOB_PAGE_SIZE_MAX, Math.floor(value));
+}
+
 export function blobRoutes() {
   return {
-    // 列表：conversationId 省略 = 全部，给了 = 只列该会话（口径见 blob.mjs）。
+    // 列表：conversationId / kind / project 均可选、可叠加（口径见 blob.mjs）。
     "/api/blobs": {
       method: "GET",
       async handler(req, res) {
         const params = queryOf(req);
         try {
-          sendJson(res, 200, await listBlobsForAudit(params.get("conversationId")));
+          const kind = params.get("kind");
+          // 非法枚举值 → 400 JSON 错误（与其他 4xx 同口径走 sendFileError）。
+          if (kind !== null && !BLOB_LIST_KINDS.has(kind)) {
+            throw fileError(400, `Invalid kind (expected one of ${[...BLOB_LIST_KINDS].join("|")}): ${kind}`);
+          }
+          sendJson(res, 200, await listBlobsForAudit({
+            conversationId: params.get("conversationId"),
+            kind,
+            project: params.get("project"),
+            page: parseBlobListPage(params.get("page")),
+            pageSize: parseBlobListPageSize(params.get("pageSize")),
+          }));
         } catch (error) {
           sendFileError(res, error);
         }
