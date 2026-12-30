@@ -1,4 +1,6 @@
 // 票 #785（父 spec #783）：顶栏「工件库」弹窗 —— 筛选 / 搜索 / 分页 / 内联预览。
+// 票 #793（父 spec #783）：预览改为浮层——覆盖在列表之上的居中面板，
+// 修「预览渲染在列表下方不可见」。
 //
 // 口径：
 // - 入口在顶栏 ⚙ 设置 右侧（index.html #open-blobs）；弹窗照既有 modal 模式接线
@@ -29,6 +31,9 @@ const BLOB_PREVIEWABLE_KINDS = new Set(["image", "audio", "video", "pdf", "text"
 
 /** text 内联预览上限：超过就不取正文，只给下载入口（AC-5）。 */
 const BLOB_TEXT_INLINE_MAX_BYTES = 1024 * 1024;
+
+/** 预览浮层的 id（票 #793）：同一时刻至多一个，存在即代表浮层打开。 */
+const BLOB_PREVIEW_OVERLAY_ID = "blobs-preview-overlay";
 
 /** 列表五列的表头 key（AC-2）。 */
 const BLOB_TABLE_COLUMNS = [
@@ -178,30 +183,49 @@ function blobPreviewMedia(entry) {
   return frame;
 }
 
-/** 预览区（AC-5）：名称 + 「在新标签页打开」+ 内容；text 超限只给下载提示。 */
+function closeBlobPreview() {
+  document.getElementById(BLOB_PREVIEW_OVERLAY_ID)?.remove();
+}
+
+/** 预览浮层（票 #793 AC-1/AC-3）：名称 + 「在新标签页打开」+ 内容；
+ *  text 超限只给下载提示。浮层挂在 #blobs-body 内、盖在列表之上（居中面板，
+ *  照 drawer-submodal-backdrop 既有口径），主弹窗关闭 / 重开时随弹窗 DOM
+ *  一起清掉，不会残留。浮层内 fetch 未回时被关闭：写入的是已摘除节点，无副作用。 */
 async function showBlobPreview(entry) {
-  const panel = document.getElementById("blobs-preview");
-  panel.innerHTML = "";
-  const section = el("div", "drawer-section");
-  section.appendChild(el("h3", "", String(entry?.name ?? "")));
+  closeBlobPreview();
+  const backdrop = el("div", "blobs-preview-backdrop");
+  backdrop.id = BLOB_PREVIEW_OVERLAY_ID;
+  const panel = el("div", "blobs-preview-panel");
+  const head = el("div", "blobs-preview-head");
+  head.appendChild(el("h3", "", String(entry?.name ?? "")));
+  const closeBtn = el("button", "close-btn", "×");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", t("common.close"));
+  closeBtn.onclick = closeBlobPreview;
+  head.appendChild(closeBtn);
+  panel.appendChild(head);
   const openLink = el("a", "", t("blobs.openInNewTab"));
   openLink.href = blobUrl(entry);
   openLink.target = "_blank";
   openLink.rel = "noopener noreferrer";
-  section.appendChild(openLink);
-  panel.appendChild(section);
+  panel.appendChild(openLink);
+  backdrop.appendChild(panel);
+  backdrop.onclick = (event) => {
+    if (event.target === backdrop) closeBlobPreview();
+  };
+  document.getElementById("blobs-body").appendChild(backdrop);
   if (blobKind(entry) === "text" && Number(entry?.size) > BLOB_TEXT_INLINE_MAX_BYTES) {
-    section.appendChild(el("div", "muted",
+    panel.appendChild(el("div", "muted",
       t("blobs.textTooLargeNotice", { size: formatBytes(entry?.size) })));
     return;
   }
   if (blobKind(entry) !== "text") {
-    section.appendChild(blobPreviewMedia(entry));
+    panel.appendChild(blobPreviewMedia(entry));
     return;
   }
   const body = el("pre", "file-code");
   body.textContent = t("common.loading");
-  section.appendChild(body);
+  panel.appendChild(body);
   const response = await fetch(blobUrl(entry));
   if (!response.ok) {
     body.textContent = t("blobs.previewFailedMessage", { status: response.status });
@@ -262,8 +286,6 @@ function renderBlobsFilters() {
   status.id = "blobs-status";
   const list = el("div");
   list.id = "blobs-list";
-  const preview = el("div");
-  preview.id = "blobs-preview";
   const pager = el("div", "form-actions blobs-pager");
   pager.id = "blobs-pager";
 
@@ -272,7 +294,6 @@ function renderBlobsFilters() {
   body.appendChild(row);
   body.appendChild(status);
   body.appendChild(list);
-  body.appendChild(preview);
   body.appendChild(pager);
 }
 
@@ -337,5 +358,10 @@ document.getElementById("blobs-modal").onclick = (event) => {
 };
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
+  // 票 #793 AC-2：浮层打开时（id 节点存在即打开）Esc 只关浮层，不连带关主弹窗。
+  if (document.getElementById(BLOB_PREVIEW_OVERLAY_ID) !== null) {
+    closeBlobPreview();
+    return;
+  }
   if (!document.getElementById("blobs-modal").classList.contains("hidden")) closeBlobsModal();
 });

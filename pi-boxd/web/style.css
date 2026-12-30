@@ -2104,6 +2104,24 @@ select option.model-option-unavailable { color: #f85149; }
    表格 / 空态 / 按钮 / 下拉一律复用 .kv-table / .muted / .btn-secondary / .ui-select。 */
 .blobs-filter-row { flex-wrap: wrap; }
 .blobs-pager { margin-top: 8px; }
+/* 票 #793：预览浮层——覆盖在列表之上的居中面板，
+   照 .drawer-submodal-backdrop 既有口径（fixed 遮罩 + 居中面板）。 */
+.blobs-preview-backdrop {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 200;
+  display: flex; align-items: center; justify-content: center;
+}
+.blobs-preview-panel {
+  background: #161b22; border: 1px solid #30363d; border-radius: 8px;
+  padding: 22px 26px; width: 720px; max-width: min(94vw, 720px);
+  max-height: 88vh; overflow-y: auto;
+}
+.blobs-preview-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin-bottom: 10px;
+}
+.blobs-preview-head h3 {
+  margin: 0; font-size: 14px; color: #c9d1d9; word-break: break-all;
+}
 .blobs-preview-image { max-width: 100%; max-height: 420px; object-fit: contain; }
 .blobs-preview-media { width: 100%; max-height: 420px; }
 .blobs-preview-frame { width: 100%; height: 420px; border: 1px solid #30363d; border-radius: 4px; }
