@@ -211,7 +211,8 @@ function setupDrawer({ settings = SETTINGS, state = { modelCooldown: [] }, promp
     t,
     document: dom,
     console,
-    alert: (message) => alerts.push(String(message)),
+    // 票 #751 AC-3/AC-6：新建组校验反馈改走 uiAlert，vm 注入异步 stub（断言口径不变）。
+    uiAlert: async (opts) => { alerts.push(String(opts?.message ?? "")); },
     // 票 #750 AC-7：自建确认弹窗替换原生 confirm，注入 uiConfirm 异步 stub。
     uiConfirm: async () => confirmOk,
     prompt: () => (promptQueue.length ? promptQueue.shift() : null),
@@ -439,7 +440,7 @@ test("AC-3③：模型设置模型列表按快照标红（不论在不在组里�
     t,
     document: dom,
     console,
-    alert: () => {},
+    uiAlert: async () => {},
     confirm: () => true,
     active: null,
     popSeq: 0,

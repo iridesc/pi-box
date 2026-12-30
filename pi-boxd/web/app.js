@@ -368,7 +368,18 @@ export function getComposer(convKey, conv) {
     steerBtn.type = "button";
     steerBtn.hidden = true;
     row.append(attachBtn, input, sendBtn, steerBtn);
-    form.append(attachBar, row, filePicker);
+    // 票 #751 AC-2：输入区上方就地 notice 条（沿用 fb.notice 范式，错误样式），
+    // 收口原来的附件超限 / 仍在上传 / 上传失败 / 发送失败弹窗，不阻塞发送流程。
+    const notice = el("div", "composer-notice");
+    notice.hidden = true;
+    let noticeTimer = null;
+    const showNotice = (message) => {
+      notice.textContent = message;
+      notice.hidden = false;
+      if (noticeTimer) clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(() => { notice.hidden = true; }, 4000);
+    };
+    form.append(notice, attachBar, row, filePicker);
 
     /** 这条消息还没发出去的附件：{path,name,size,isImage,mimeType,previewUrl} */
     let pending = [];
@@ -471,15 +482,15 @@ export function getComposer(convKey, conv) {
       if (list.length === 0) return;
       const room = ATTACH_MAX_COUNT - pending.length;
       if (room <= 0) {
-        alert(t("app.atMostMaxAttachmentsAtA", { max: ATTACH_MAX_COUNT }));
+        showNotice(t("app.atMostMaxAttachmentsAtA", { max: ATTACH_MAX_COUNT }));
         return;
       }
-      if (list.length > room) alert(t("app.atMostMaxAttachmentsAtA2", { max: ATTACH_MAX_COUNT }));
+      if (list.length > room) showNotice(t("app.atMostMaxAttachmentsAtA2", { max: ATTACH_MAX_COUNT }));
       for (const file of list.slice(0, room)) {
         try {
           await uploadAttachment(file);
         } catch (error) {
-          alert(error.message);
+          showNotice(error.message);
         }
       }
     };
@@ -554,7 +565,7 @@ export function getComposer(convKey, conv) {
       if (!content && attachments.length === 0) return;
       // 上传还没完就别发，否则附件会丢
       if (pending.some((item) => item.uploading)) {
-        alert(t("app.attachmentsAreStillUploadingHoldOn"));
+        showNotice(t("app.attachmentsAreStillUploadingHoldOn"));
         return;
       }
       const sentCount = attachments.length;
@@ -600,7 +611,7 @@ export function getComposer(convKey, conv) {
           renderAttachBar();
         }
         updateButtons();
-        alert(error.message);
+        showNotice(error.message);
       }
     };
 

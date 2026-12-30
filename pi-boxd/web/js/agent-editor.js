@@ -7,7 +7,7 @@ import { appendMcpPicker } from "./mcp-picker.js";
 import { appendModelUnavailableSlot } from "./model-cooldown.js";
 import { appendThinkingLevelSection } from "./model-source-form.js";
 import { toggleSwitch } from "./toggle-switch.js";
-import { uiConfirm } from "./ui-dialog.js";
+import { uiAlert, uiConfirm } from "./ui-dialog.js";
 import { refresh, render } from "./render-pipeline.js";
 import { selectField } from "./select-field.js";
 import { openSectionedModal } from "./sectioned-modal.js";
@@ -330,7 +330,7 @@ export async function appendDirectAgentsSection(container, {
       const result = await deleteAgentWithSubtreeConfirm({
         project, name: agent.name, path: agent.path, scope: agent.scope ?? "project",
       });
-      if (result.error) { alert(result.error); return; }
+      if (result.error) { await uiAlert({ message: result.error }); return; }
       if (result.cancelled) return;
       await refresh();
       await reload();
@@ -412,7 +412,8 @@ export async function appendDirectAgentsSection(container, {
 
 export async function openAgentEditor({ scope, project = null, existing = null, parentPath = null, onSaved = null }) {
   if (existing?.locked) {
-    alert(t("agent.thisAgentIsLockedLockedTrue"));
+    // 票 #751 AC-3：locked 不可编辑属一次性操作结果，无就地位置，走 uiAlert。
+    await uiAlert({ message: t("agent.thisAgentIsLockedLockedTrue") });
     return;
   }
   // 元项目 Agent 的定义不依赖调用方传项目名：统一落到当前元项目。

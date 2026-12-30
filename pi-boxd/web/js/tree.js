@@ -9,6 +9,7 @@ import { openProjectSettings } from "./project-form.js";
 import { actorStatusFromTree, conversationTreeIndex, ensureConversationTree } from "./conversation-tree.js";
 import { actorStatusDotPresentation, unreadConversations } from "./unread.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
+import { uiAlert } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 import { agentsCache, el, state } from "./snapshot.js";
 
@@ -502,7 +503,8 @@ export function openIconPicker({ title, current, onPick }) {
       await onPick(value);
       render();
     } catch (error) {
-      alert(error.message || t("tree.failedToSaveTheIcon"));
+      // 票 #751 AC-3：图标弹窗已关闭，保存失败无就地位置，走 uiAlert。
+      await uiAlert({ message: error.message || t("tree.failedToSaveTheIcon") });
     }
   };
 

@@ -3,7 +3,7 @@ import { claimModal, releaseModal } from "./modal-guard.js";
 import { settingsLoadedTabs } from "./settings-tabs.js";
 import { el, state } from "./snapshot.js";
 import { toggleSwitch } from "./toggle-switch.js";
-import { uiConfirm } from "./ui-dialog.js";
+import { uiAlert, uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
@@ -63,14 +63,15 @@ export async function renderDrawerMcp(panel) {
         const res = await fetch("/api/mcp/retry", { method: "POST" });
         const data = await res.json();
         if (!data.ok) {
-          alert(t("mcp.reconnectFailedError", { error: data.error || t("common.unknownError") }));
+          // 票 #751 AC-3：MCP 重连结果（失败 / 已重连清单 / 无可重连项）走 uiAlert。
+          await uiAlert({ message: t("mcp.reconnectFailedError", { error: data.error || t("common.unknownError") }) });
         } else if (data.recovered?.length) {
-          alert(t("mcp.reconnectedNames", { names: data.recovered.join("、") }));
+          await uiAlert({ message: t("mcp.reconnectedNames", { names: data.recovered.join("、") }) });
         } else {
-          alert(t("mcp.nothingToReconnectTheFailedServers"));
+          await uiAlert({ message: t("mcp.nothingToReconnectTheFailedServers") });
         }
       } catch (error) {
-        alert(t("mcp.reconnectFailedMessage", { message: error.message }));
+        await uiAlert({ message: t("mcp.reconnectFailedMessage", { message: error.message }) });
       }
       retryBtn.disabled = false;
       retryBtn.textContent = t("mcp.reconnectFailedItems");

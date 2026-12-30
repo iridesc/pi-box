@@ -142,8 +142,9 @@ function makeSettingsRuntime() {
 function makeTreeRuntime() {
   const { document } = createFakeDom();
   const calls = { render: 0 };
+  // 票 #751 AC-6：图标保存失败提示改走 uiAlert，注入异步 stub。
   const runtime = new Function(
-    "document", "claimModal", "releaseModal", "render",
+    "document", "claimModal", "releaseModal", "uiAlert", "render",
     `
     ${sliceFn("el")}
     const ICON_EMOJI_GROUPS = [["常用", ["📁", "🤖"]]];
@@ -151,7 +152,7 @@ function makeTreeRuntime() {
     ${sliceFn("openIconPicker")}
     return { openIconPicker };
     `,
-  )(document, claimModal, releaseModal, () => { calls.render += 1; });
+  )(document, claimModal, releaseModal, async () => {}, () => { calls.render += 1; });
   return { ...runtime, document, calls };
 }
 
@@ -159,8 +160,9 @@ function makeTreeRuntime() {
 function makeReportsRuntime({ respond, confirmOk = true }) {
   const { document } = createFakeDom();
   const calls = { render: 0, invalidate: 0, alerts: [] };
+  // 票 #751 AC-6：已公开链接等一次性提示改走 uiAlert，注入异步 stub（断言口径不变）。
   const runtime = new Function(
-    "document", "fetch", "uiConfirm", "alert", "render",
+    "document", "fetch", "uiConfirm", "uiAlert", "render",
     "invalidateReportCaches", "expandedReportGroups", "claimModal", "releaseModal",
     `
     ${sliceFn("el")}
@@ -168,7 +170,7 @@ function makeReportsRuntime({ respond, confirmOk = true }) {
     return { openReportGroupEditor };
     `,
   )(
-    document, respond, async () => confirmOk, (message) => calls.alerts.push(String(message)),
+    document, respond, async () => confirmOk, (opts) => calls.alerts.push(String(opts?.message ?? "")),
     () => { calls.render += 1; }, () => { calls.invalidate += 1; }, new Set(),
     claimModal, releaseModal,
   );

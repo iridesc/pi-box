@@ -1,6 +1,6 @@
 import { composerCache, conversationDisplayTitle, detailRefreshState, getComposer, selected } from "../app.js";
 import { contextDetailRows, getContextSummary, loadContextSummary, renderContextBar } from "./context-usage.js";
-import { conversationBusy, submitConversationRename } from "./conversation-actions.js";
+import { conversationBusy, flashHint, submitConversationRename } from "./conversation-actions.js";
 import { conversationDetailCache, conversationRenderCache, loadConversationDetail, renderConversationBody, stickProcessLists, updateStreamingTokenRate } from "./conversation-body.js";
 import { focusInlineRenameInput, makeInlineRenameInput } from "./inline-rename.js";
 import { renderProjectForm } from "./project-form.js";
@@ -131,12 +131,13 @@ function renderConversation(view) {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        alert(data.error || t("views.stopFailed"));
+        // 票 #751 AC-2：终止失败走就地状态位（flashHint），不弹窗。
+        flashHint(stopBtn, data.error || t("views.stopFailed"));
         stopBtn.disabled = false;
       }
       // 成功后保持禁用，SSE 会按新状态重渲染并刷新按钮。
     } catch (error) {
-      alert(error.message);
+      flashHint(stopBtn, error.message);
       stopBtn.disabled = false;
     }
   };

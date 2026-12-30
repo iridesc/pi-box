@@ -4,7 +4,7 @@ import { fetchSkillLibrary } from "./agent-editor.js";
 import { helpTip } from "./help-tip.js";
 import { claimModal, releaseModal } from "./modal-guard.js";
 import { toggleSwitch } from "./toggle-switch.js";
-import { uiConfirm } from "./ui-dialog.js";
+import { uiAlert, uiConfirm } from "./ui-dialog.js";
 import { el } from "./snapshot.js";
 import { t } from "./i18n.js";
 
@@ -75,7 +75,8 @@ export async function renderDrawerSkills(panel) {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ name: s.name }),
           });
-          if (!response.ok) alert((await response.json()).error || t("common.deleteFailed"));
+          // 票 #751 AC-3：技能行无就地状态位，启停 / 删除失败走 uiAlert。
+          if (!response.ok) await uiAlert({ message: (await response.json()).error || t("common.deleteFailed") });
           await render();
         };
         actions.appendChild(remove);
@@ -88,7 +89,7 @@ export async function renderDrawerSkills(panel) {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ name: s.name, enabled: checked }),
           });
-          if (!response.ok) alert((await response.json()).error || t("common.operationFailed"));
+          if (!response.ok) await uiAlert({ message: (await response.json()).error || t("common.operationFailed") });
           await render();
         },
       });

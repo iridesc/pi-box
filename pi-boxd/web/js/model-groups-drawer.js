@@ -9,7 +9,7 @@ import { cooldownMark } from "./model-cooldown.js";
 import { helpTip } from "./help-tip.js";
 import { selectField } from "./select-field.js";
 import { el } from "./snapshot.js";
-import { uiConfirm } from "./ui-dialog.js";
+import { uiAlert, uiConfirm } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 /** 当前已配置的模型键列表（`provider/modelId`，可跨提供商，AC-1）：
@@ -56,7 +56,7 @@ export function groupsRenaming(groups, groupId, name) {
   return groups.map((g) => (g.id === groupId ? { ...g, name } : g));
 }
 
-/** 保存整份组列表；失败抛错（调用方 alert，不静默吞掉）。 */
+/** 保存整份组列表；失败抛错（调用方就地提示，不静默吞掉）。 */
 async function saveModelGroups(modelGroups) {
   const response = await fetch("/api/settings", {
     method: "POST",
@@ -67,12 +67,14 @@ async function saveModelGroups(modelGroups) {
   if (!response.ok) throw new Error(result.error || t("groups.failedToSaveTheModelGroup"));
 }
 
-/** 保存 + 整体重绘（重绘重新拉取服务端状态）；失败 alert。 */
-async function saveAndRerender(modelGroups, rerender) {
+/** 保存 + 整体重绘（重绘重新拉取服务端状态）；票 #751 AC-2：保存失败在所在抽屉
+ *  的 .form-status.err 就地显示（status 由 renderDrawerModelGroups 创建并逐层传入）。 */
+async function saveAndRerender(modelGroups, rerender, status) {
   try {
     await saveModelGroups(modelGroups);
   } catch (error) {
-    alert(error.message);
+    status.className = "form-status err";
+    status.textContent = error.message;
     return;
   }
   await rerender();
@@ -80,7 +82,7 @@ async function saveAndRerender(modelGroups, rerender) {
 
 /** 组成员一行：拖动手柄 + 成员键 + 不可用红标（AC-3①）+ 移除按钮。
  *  拖动（dragstart → drop）调序：顺序即优先级，落位即保存。 */
-function memberRow(group, member, index, groups, rerender) {
+function memberRow(group, member, index, groups, rerender, status) {
   const row = el("div", "model-group-member");
   row.draggable = true;
   row.appendChild(el("span", "model-group-member-handle muted", "⠿"));
@@ -101,13 +103,13 @@ function memberRow(group, member, index, groups, rerender) {
     const from = Number(ev.dataTransfer?.getData("text/plain"));
     if (!Number.isInteger(from) || from === index) return;
     const models = moveMember(group.models, from, index);
-    saveAndRerender(groupsReplacingMembers(groups, group.id, models), rerender);
+    saveAndRerender(groupsReplacingMembers(groups, group.id, models), rerender, status);
   });
   return row;
 }
 
 /** 单个组的卡片：名称 + id + 改名/删除按钮 + 有序成员列表 + 添加成员。 */
-function groupCard(group, settings, rerender) {
+function groupCard(group, settings, rerender, status) {
   const groups = settings.modelGroups ?? [];
   const card = el("section", "model-group-card");
   const head = el("div", "model-group-card-head");
@@ -118,14 +120,14 @@ function groupCard(group, settings, rerender) {
   rename.onclick = () => {
     const name = prompt(t("groups.modelGroupName"), group.name || "");
     if (name === null) return;
-    saveAndRerender(groupsRenaming(groups, group.id, name.trim()), rerender);
+    saveAndRerender(groupsRenaming(groups, group.id, name.trim()), rerender, status);
   };
   const remove = el("button", "btn-secondary drawer-danger model-group-delete", t("groups.deleteGroup"));
   remove.type = "button";
   remove.onclick = async () => {
     // 票 #750：AC-1 要求全部 js/*.js 不再有裸 confirm 调用，本处一并迁移（删除类 → danger）。
     if (!(await uiConfirm({ message: t("groups.deleteModelGroupNameAgentsAssistants", { name: group.name || group.id }), danger: true }))) return;
-    saveAndRerender(groups.filter((g) => g !== group), rerender);
+    saveAndRerender(groups.filter((g) => g !== group), rerender, status);
   };
   head.appendChild(rename);
   head.appendChild(remove);
@@ -136,7 +138,7 @@ function groupCard(group, settings, rerender) {
   }
   const list = el("div", "model-group-members");
   group.models.forEach((member, index) => {
-    list.appendChild(memberRow(group, member, index, groups, rerender));
+    list.appendChild(memberRow(group, member, index, groups, rerender, status));
   });
   card.appendChild(list);
 
@@ -153,7 +155,7 @@ function groupCard(group, settings, rerender) {
     add.onclick = () => {
       const key = select.value;
       if (!key) return;
-      saveAndRerender(groupsAddingMember(groups, group.id, key), rerender);
+      saveAndRerender(groupsAddingMember(groups, group.id, key), rerender, status);
     };
     addRow.appendChild(select);
     addRow.appendChild(add);
@@ -183,40 +185,49 @@ export async function renderDrawerModelGroups(panel) {
   title.appendChild(helpTip(t("groups.aModelGroupIsAnOrdered")));
   section.appendChild(title);
 
+  // 票 #751 AC-2：保存失败的 .form-status.err 就地状态位（随每次重绘重建）。
+  const status = el("div", "form-status");
+
   const groups = settings.modelGroups ?? [];
   if (groups.length === 0) {
     section.appendChild(el("div", "muted", t("groups.noModelGroupsYetUseThe")));
   }
   for (const group of groups) {
-    section.appendChild(groupCard(group, settings, rerender));
+    section.appendChild(groupCard(group, settings, rerender, status));
   }
+
+  section.appendChild(status);
 
   const create = el("button", "btn-secondary model-group-create", t("groups.newModelGroup"));
   create.type = "button";
   create.onclick = async () => {
     const id = (prompt(t("groups.modelGroupIdReferencedAsGroup")) ?? "").trim();
     if (!id) return;
+    // 票 #751 AC-3：新建组的校验反馈（原生 prompt 流程外的一次性结果）走 uiAlert；
+    // prompt 本身的退役由 #770 接手。
     if (groups.some((g) => g.id === id)) {
-      alert(t("groups.modelGroupIdAlreadyExistsId", { id: id }));
+      await uiAlert({ message: t("groups.modelGroupIdAlreadyExistsId", { id: id }) });
       return;
     }
     const candidates = configuredModelKeys(settings);
     if (candidates.length === 0) {
-      alert(t("groups.noConfiguredModelYetSetOne"));
+      await uiAlert({ message: t("groups.noConfiguredModelYetSetOne") });
       return;
     }
     // 后端归一化会丢弃成员为空的组：新组必须带首个成员才有意义。
     const first = (prompt(t("groups.firstMemberPickOneFromThe", { candidates: candidates.join("\n") }), candidates[0]) ?? "").trim();
     if (!first) return;
     if (!candidates.includes(first)) {
-      alert(t("groups.theMemberMustBeAConfigured", { first: first }));
+      await uiAlert({ message: t("groups.theMemberMustBeAConfigured", { first: first }) });
       return;
     }
     const name = (prompt(t("groups.modelGroupName"), id) ?? "").trim();
     try {
       await saveModelGroups([...groups, { id, name, models: [first] }]);
     } catch (error) {
-      alert(error.message);
+      // 票 #751 AC-2：保存失败就地显示在抽屉的 .form-status.err。
+      status.className = "form-status err";
+      status.textContent = error.message;
       return;
     }
     await rerender();

@@ -3,6 +3,7 @@ import { fileBrowser, isFileDrag, refreshFilePanel, pendingUploadDir, setPending
 import { openNewProjectModal } from "./new-project-modal.js";
 import { refresh, render } from "./render-pipeline.js";
 import { trackPendingConversation } from "./session-list.js";
+import { uiAlert } from "./ui-dialog.js";
 import { t } from "./i18n.js";
 
 // 票 #482：主界面的模块级交互接线（新建项目 / 移动端面板 / 文件上传入口）。
@@ -73,7 +74,8 @@ document.getElementById("new-conversation").onclick = async () => {
     render();
     await refresh();
   } catch (error) {
-    alert(error.message);
+    // 票 #751 AC-3：创建失败属无就地位置的一次性操作结果，走 uiAlert。
+    await uiAlert({ message: error.message });
   } finally {
     button.textContent = oldText;
     syncNewConversationButton(); // 票 #567 返工 F-1：恢复时按同一入口补回 disabled + 原因 title

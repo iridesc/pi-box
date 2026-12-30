@@ -266,7 +266,7 @@ function buildEditorRuntime() {
     document: dom.document,
     window: {},
     console,
-    alert: () => {},
+    uiAlert: async () => {},
     confirm: () => true,
     URLSearchParams,
     encodeURIComponent,
@@ -355,7 +355,7 @@ function buildDrawerRuntime({ fetchImpl }) {
       return fetchImpl(...args);
     },
     openMcpForm: () => {},
-    alert: () => {},
+    uiAlert: async () => {},
     settingsLoadedTabs: new Set(),
     console,
   };

@@ -4,6 +4,7 @@ import { helpTip } from "./help-tip.js";
 import { refresh } from "./render-pipeline.js";
 import { selectField, setSelectOptions } from "./select-field.js";
 import { reloadModelSettings } from "./settings.js";
+import { uiAlert } from "./ui-dialog.js";
 import { el } from "./snapshot.js";
 import { t } from "./i18n.js";
 
@@ -308,7 +309,8 @@ function defaultModelCheck(sourceId, modelId) {
     });
     const data = await r.json();
     if (!r.ok) {
-      alert(data.error || t("models.failedToSetTheDefaultModel"));
+      // 票 #751 AC-3：设默认失败属一次性操作结果（勾选行无就地状态位），走 uiAlert。
+      await uiAlert({ message: data.error || t("models.failedToSetTheDefaultModel") });
       return;
     }
     await reloadModelSettings(cfgCurrentSource);

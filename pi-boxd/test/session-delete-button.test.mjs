@@ -5,7 +5,7 @@
 //         样式与 .session-rename 一致（默认半透明，条目 hover/selected 时显示），hover 变色。
 // - AC-2：点击先弹二次确认弹窗（票 #750 起为 uiConfirm），文案含「不可恢复」与「全部历史」；取消不发请求、不改状态。
 // - AC-3：确认后 POST /api/conversation/delete，body { conversationId }；请求在途禁用按钮避免重复点击；
-//         失败（409/404/503/400）时 alert 服务端 error 文案，界面状态不变（选中不变、条目仍在）。
+//         失败（409/404/503/400）时 uiAlert 服务端 error 文案（票 #751：替换原生弹窗，断言口径不变），界面状态不变（选中不变、条目仍在）。
 // - AC-4：忙碌会话（running / waiting-tool / queued）🗑 置灰 + tooltip「先终止会话」，点击不确认、不发请求。
 // - AC-5：删除成功后 selected 正是被删会话 → selected = null、第三栏回 .view-empty「pi-box」；
 //         清理 conversationDetailCache / conversationRenderCache / composerCache / draftCache / unreadConversations。
@@ -221,7 +221,8 @@ function buildRuntime({ confirmResult = true, fetchImpl } = {}) {
       calls.confirm.push(opts?.message);
       return confirmResult;
     },
-    alert: (msg) => calls.alert.push(msg),
+    // 票 #751 AC-3/AC-6：删除失败提示改走 uiAlert，vm 注入异步 stub（消息断言口径不变）。
+    uiAlert: async (opts) => { calls.alert.push(String(opts?.message ?? "")); },
     // 票 #749：✎ 改为行内编辑入口（本测试只关心 🗑，行内编辑用 no-op 桩）。
     startTitleInlineEdit: () => {},
     setMobilePanel: (p) => calls.setMobilePanel.push(p),
@@ -345,7 +346,7 @@ for (const [status, errorText] of [
   [503, "服务维护中，请稍后再试"],
   [400, "conversationId 无效：必须为正整数"],
 ]) {
-  test(`AC-3：失败（${status}）时 alert 服务端文案、选中与条目状态不变`, async () => {
+  test(`AC-3：失败（${status}）时 uiAlert 服务端文案、选中与条目状态不变`, async () => {
     const { api, calls } = buildRuntime({
       fetchImpl: async () => ({ ok: false, status, json: async () => ({ error: errorText }) }),
     });
