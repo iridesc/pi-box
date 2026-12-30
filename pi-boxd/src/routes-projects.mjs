@@ -240,6 +240,12 @@ export function projectsRoutes({harness, context}) {
         // 票 #593：链路上提到 project-mutations.mjs，与 MCP 工具 rename_project 同一份实现；
         // 状态码映射保持原口径：not_found → 404，exists → 409，其余校验失败 → 400。
         const { oldName, newName } = await readBody(req);
+        // 票 #782（AC-5）：元项目防线 —— 改名涉及 "meta"（旧名或新名）一律 400，
+        // 不进入改名链路（元项目目录在 META_DIR，被改名会脱离系统布局）。
+        if (oldName === META_PROJECT || newName === META_PROJECT) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: `Project "${META_PROJECT}" is the system meta-project and cannot be renamed` }));
+        }
         try {
           const result = await renameProject(harness, context, oldName, newName);
           res.writeHead(200, { "Content-Type": "application/json" });
@@ -260,6 +266,12 @@ export function projectsRoutes({harness, context}) {
       method: "POST",
       async handler(req, res) {
         const { name, confirmation } = await readBody(req);
+        // 票 #782（AC-5）：元项目防线 —— 删除 "meta" 一律 400，先于一切校验，
+        // 消除误删元项目目录（META_DIR）的风险。
+        if (name === META_PROJECT) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: `Project "${META_PROJECT}" is the system meta-project and cannot be deleted` }));
+        }
         if (!name || confirmation !== name || !(await listProjects()).includes(name)) {
           res.writeHead(400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "Project not found or confirmation name does not match" }));

@@ -77,8 +77,10 @@ test("AC-2：renderAgentNode 的头像不再以 openIconPicker 为点击动作�
 });
 
 test("票 #737 AC-2：项目设置弹窗（buildProjectNameForm）提供图标编辑入口", () => {
+  // 票 #782：元项目判定收敛为 isMeta 局部量（同一判据：oldName === state.metaProject）。
   const formSrc = sliceFunction(source, "buildProjectNameForm");
-  assert.match(formSrc, /if \(oldName !== state\.metaProject\)/, "元项目不提供修改入口");
+  assert.match(formSrc, /const isMeta = oldName === state\.metaProject/, "元项目判据不变（oldName === state.metaProject）");
+  assert.match(formSrc, /if \(!isMeta\) \{[\s\S]*?openIconPicker/, "元项目不提供图标修改入口");
   assert.match(formSrc, /formRow\(t\("common\.icon"\), iconRowControl\)/, "基本信息区渲染「图标」行");
   assert.match(formSrc, /openIconPicker\(\{[\s\S]*?title: t\("app\.projectIconName"/, "图标行打开既有 emoji 选择器");
   assert.match(

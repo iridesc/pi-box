@@ -155,17 +155,17 @@ export function renderTree() {
     // 票 #704：元项目行的标签只显示项目名本身（元项目身份由
     // tree-project-meta class 与固定图标区分），不再拼接元项目后缀。
     row.appendChild(el("span", "tree-label", proj));
-    if (!isMeta) {
-      const projectSettings = el("button", "tree-settings", "⚙");
-      projectSettings.type = "button";
-      projectSettings.title = t("tree.projectSettingsNameSchedules");
-      projectSettings.setAttribute("aria-label", t("tree.configureProjectName", { name: proj }));
-      projectSettings.onclick = (ev) => {
-        ev.stopPropagation();
-        openProjectSettings(proj);
-      };
-      row.appendChild(projectSettings);
-    }
+    // 票 #782（AC-1）：元项目行同样提供 ⚙ —— 项目设置弹窗是唯一入口；
+    // 元项目的改名/删除在弹窗内置禁（project-form.js openProjectSettings）。
+    const projectSettings = el("button", "tree-settings", "⚙");
+    projectSettings.type = "button";
+    projectSettings.title = t("tree.projectSettingsNameSchedules");
+    projectSettings.setAttribute("aria-label", t("tree.configureProjectName", { name: proj }));
+    projectSettings.onclick = (ev) => {
+      ev.stopPropagation();
+      openProjectSettings(proj);
+    };
+    row.appendChild(projectSettings);
     if (selected?.type === "project" && selected.project === proj) row.classList.add("selected");
     // 票 #738 AC-1：项目行整行可点切换展开/收起；行内交互元素不触发。
     row.onclick = (event) => {

@@ -207,8 +207,10 @@ test("AC-2：左栏 📊 报告入口仅在开关为 true 时渲染（关闭时�
 });
 
 test("AC-1：项目设置里有「启用报告功能」滑动开关，默认 false，保存走新端点", () => {
-  const settingsIdx = appSrc.indexOf("function buildProjectSettings");
-  assert.ok(settingsIdx >= 0, "app.js 须有 buildProjectSettings");
+  // 票 #782：第三栏 buildProjectSettings 已删，开关块住在弹窗的
+  // buildProjectNameForm 与 openProjectDeleteDialog 之间的 buildReportsToggle 里。
+  const settingsIdx = appSrc.indexOf("function buildProjectNameForm");
+  assert.ok(settingsIdx >= 0, "app.js 须有 buildProjectNameForm");
   const block = appSrc.slice(settingsIdx, appSrc.indexOf("function openProjectDeleteDialog"));
   // 票 #565：勾选框换成滑动开关组件，无控件文字，语义靠行标签 + aria-label/title。
   assert.match(block, /reportsToggle = toggleSwitch\(\{/, "须是滑动开关组件（票 #565）");

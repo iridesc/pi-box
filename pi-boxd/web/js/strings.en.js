@@ -541,8 +541,8 @@ export const STRINGS_EN = {
   "pexport.projectsAndAssistants": "Projects and assistants",
   "pexport.reportGroupDefinitions": "Report group definitions",
   // ── projform ──
-  "projform.iconProjectSettingsName": "{icon} Project settings · {name}",
   "projform.iconProjectSettingsName2": "{icon} Project settings · {name}",
+  "projform.metaProjectImmutable": "The meta-project cannot be renamed or deleted",
   "projform.newSchedule": "＋ New schedule",
   "projform.project": "⚙ Project",
   "projform.reports": "📄 Reports",

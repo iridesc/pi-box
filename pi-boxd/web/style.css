@@ -566,8 +566,7 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .markdown-body a:hover { text-decoration: underline; }
 .markdown-body hr { height: 1px; margin: 14px 0; border: 0; background: #30363d; }
 
-/* ── 第三栏：表单 ── */
-.view-form { padding: 14px; overflow-y: auto; flex: 1; }
+/* ── 第三栏：表单 ──（票 #782：第三栏项目设置面板已删，其容器规则一并移除） */
 .form-label { color: #8b949e; font-size: 12px; margin: 12px 0 4px; }
 .form-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .form-row label { color: #8b949e; font-size: 12px; width: 72px; flex-shrink: 0; }
@@ -831,7 +830,6 @@ button:disabled, input:disabled, select:disabled {
   .agent-final { padding: 5px 10px 12px; }
   .agent-process { margin: 7px; }
 
-  .view-form { padding: 12px 10px; }
   .form-row { align-items: stretch; flex-direction: column; gap: 4px; }
   .form-row label { width: auto; }
   .form-actions { flex-wrap: wrap; }
@@ -1744,9 +1742,6 @@ body.mode-reports #file-upload-btn { display: none; }
    .active-agent-guide 线样式，行自身只做定位锚点；
    列位由 tree.js 按祖先列（根列 28px、逐级 +16px）写入 left。 */
 .tree-agent-node { position: relative; }
-
-/* 项目设置表单（第三栏）按钮左对齐更自然（和旧布局一致） */
-.project-settings-form .form-actions { justify-content: flex-start; }
 
 /* ─── 顶栏活跃 Agent 条（票 #95） ─────────────────────────────────────────────── */
 /* 位于 SSE 指示器与设置按钮之间：不换行、不撑高 header（头像高度与设置按钮一致，

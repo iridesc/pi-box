@@ -3,8 +3,10 @@
 // AC-1：openProjectSettings 走 openSectionedModal（modal-content modal-settings
 //   sectioned-modal + modal-head h2/× + sectioned-modal-foot + Esc/遮罩关闭）。
 // AC-2：左侧 drawer-nav 四个 section（项目 / 报告功能 / 分享导出（票 #604）/ 定时任务）可切换。
-// AC-3：第三栏 renderProjectForm（buildProjectSettings 单列组合）输出不回归。
 // AC-4：改名（重开弹窗）/ 删除入口 / 报告开关 / 定时任务入口 / 关闭后 refresh 都在。
+//
+// 票 #782（AC-3/AC-4）：第三栏项目设置面板（renderProjectForm / buildProjectSettings）
+//   已删除，原「第三栏不回归」用例移除；元项目 disable 见 project-settings-meta.test.mjs。
 //
 // 沿用既有 seam（同 modal-guard-reentry / conversation-select-entry 口径）：
 // 从前端源码按函数名切出真实实现（逐字），用 new Function 搭最小求值环境，
@@ -181,7 +183,7 @@ function makeRuntime({ respond } = {}) {
     "document", "fetch",
     "claimModal", "releaseModal", "isModalActive",
     "state", "iconOf", "refresh",
-    "expandedProjects", "saveExpandedProjects", "selected",
+    "expandedProjects", "saveExpandedProjects",
     "openProjectDeleteDialog",
     "expandedProjectSchedules", "schedulesCache", "fillScheduleList",
     "openScheduleEditor", "reloadSchedules",
@@ -195,7 +197,6 @@ function makeRuntime({ respond } = {}) {
     ${sliceFn("formRow")}
     ${sliceFn("openSectionedModal")}
     ${sliceFn("openProjectSettings")}
-    ${sliceFn("buildProjectSettings")}
     ${sliceFn("buildProjectNameForm")}
     ${sliceFn("buildReportsToggle")}
     ${sliceFn("buildScheduleSection")}
@@ -203,7 +204,7 @@ function makeRuntime({ respond } = {}) {
     ${sliceFn("setToggleSwitchChecked")}
     ${sliceFn("toggleSwitch")}
     return {
-      openProjectSettings, buildProjectSettings,
+      openProjectSettings,
       buildProjectNameForm, buildReportsToggle, buildScheduleSection,
       openSectionedModal,
     };
@@ -212,7 +213,7 @@ function makeRuntime({ respond } = {}) {
     document, fetchStub,
     claimModal, releaseModal, (key) => isModalActive(key),
     state, () => "📁", async () => { calls.refresh += 1; },
-    new Set(), () => {}, { type: "conversation", id: "keep-me" },
+    new Set(), () => {},
     (project) => calls.deleteDialogs.push(project),
     new Set(), {}, () => {},
     (project) => calls.scheduleEditors.push(project),
@@ -405,46 +406,4 @@ test("AC-4：项目已不存在时只展示提示（与改造前行为一致）"
   const modal = openModal(rt);
   assert.match(modal.textContent, /（项目已不存在）/, "应展示「项目已不存在」提示");
   assert.equal(findAll(modal, "drawer-nav-item").length, 1, "不再铺三个 section");
-});
-
-// ── AC-3：第三栏 buildProjectSettings（renderProjectForm）输出不回归 ────
-
-test("AC-3：第三栏仍是单列 view-form project-settings-form，内容与顺序不变", () => {
-  const rt = makeRuntime();
-  const view = rt.document.createElement("div");
-  rt.buildProjectSettings(view, "demo", {});
-  assert.equal(view.childNodes.length, 1, "第三栏容器里只有一个 form");
-  const form = view.childNodes[0];
-  assert.ok(String(form.className).split(" ").includes("project-settings-form"), "form class 不变");
-  // 单列堆叠顺序：项目名称行 → hint → 图标行（票 #737）→ 操作条（保存/删除）→ 报告开关行 → hint → 定时任务区块。
-  const rows = findAll(form, "form-row");
-  assert.equal(rows.length, 3, "三个 form-row（项目名称 / 图标（票 #737）/ 报告功能）");
-  // 票 #568：helpTip 挂在 label 内（label 尾部追加图标节点），
-  // label 自身的文本节点不变，逐字断言改取其首个文本子节点。
-  assert.equal(rows[0].querySelectorAll("label")[0].childNodes[0].textContent, "项目名称");
-  assert.equal(rows[1].querySelectorAll("label")[0].childNodes[0].textContent, "图标");
-  assert.equal(rows[2].querySelectorAll("label")[0].childNodes[0].textContent, "启用报告功能");
-  const buttons = findByTag(form, "BUTTON").map((b) => b.textContent);
-  assert.ok(buttons.includes("保存项目名称") && buttons.includes("删除项目"), "保存 / 删除按钮仍在 form 内");
-  assert.ok(buttons.includes("修改图标…"), "图标行有「修改图标…」入口（票 #737）");
-  // 票 #490（人决策 seq=3 豁免 DETAILS 断言）：定时任务区块不再是 details，常驻第三栏。
-  assert.equal(findByTag(form, "DETAILS").length, 0, "定时任务区块不再使用 details");
-  assert.equal(findAll(form, "project-schedules").length, 1, "定时任务区块仍在第三栏里");
-  // renderProjectForm 源码未被改动（仍走 view-head + buildProjectSettings）。
-  const renderFn = sliceFn("renderProjectForm");
-  assert.match(renderFn, /el\("span", "view-title"/, "第三栏仍是 view-head + view-title");
-  assert.match(renderFn, /buildProjectSettings\(view, oldName/, "第三栏仍调用 buildProjectSettings");
-});
-
-test("AC-3：第三栏改名走 selected 更新，不开新弹窗", async () => {
-  const rt = makeRuntime({ respond: () => ({}) });
-  const view = rt.document.createElement("div");
-  rt.buildProjectSettings(view, "demo", {});
-  const form = view.childNodes[0];
-  const nameInput = findByTag(form, "INPUT")[0];
-  nameInput.value = "renamed";
-  const save = findByTag(form, "BUTTON").find((b) => b.textContent === "保存项目名称");
-  await save.onclick();
-  assert.equal(rt.document.body.childNodes.length, 0, "第三栏保存不弹窗");
-  assert.equal(rt.calls.refresh, 1, "保存后 refresh 一次");
 });
