@@ -13,7 +13,7 @@ import { Readable } from "node:stream";
 import { buffer as readStream } from "node:stream/consumers";
 import { defineDoc } from "@earendil-works/pi-durable";
 import { BLOBS_DIR } from "./paths.mjs";
-import { fileError, LIST_MAX_ENTRIES, looksBinary, mediaKindOf, sniffVideoMime } from "./files.mjs";
+import { fileError, looksBinary, mediaKindOf, sniffVideoMime } from "./files.mjs";
 
 /** 元信息文档：单例（scope session），顶层是 conversationId → blobId → 元信息。
  *  与其他小状态文档一致走 delta（checkpointWhen 恒 false）。 */
@@ -197,18 +197,42 @@ async function getBlobMeta(id) {
   return null;
 }
 
+/** createdAt 倒序（同刻按 id 保证确定性）；票 #784 审计列表口径。 */
+function descByCreatedAt(a, b) {
+  if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? 1 : -1;
+  if (a.id !== b.id) return a.id < b.id ? 1 : -1;
+  return 0;
+}
+
 /**
- * 审计列表（GET /api/blobs）：conversationId 省略时列全部，给了就只列该会话。
- * 上限/截断口径对齐 files.mjs 的 LIST_MAX_ENTRIES（返回 { entries, truncated }）。
+ * 审计列表（GET /api/blobs，票 #784）：
+ * - conversationId / kind / project 三个筛选都可省略，给了就叠加精确匹配
+ *   （conversationId 沿用既有口径：空串视为未给）；
+ * - entries 按 createdAt 倒序（同刻按 id 保证确定性）；
+ * - total = 筛选后总条数；page（1-based）/ pageSize 分页切 entries；
+ * - projects = 全库（不做筛选）出现过的非空 project 名去重排序。
+ * 返回 { entries, total, page, pageSize, projects }。
  */
-export async function listBlobsForAudit(conversationId) {
+export async function listBlobsForAudit({
+  conversationId, kind, project, page = 1, pageSize = 50,
+} = {}) {
   const { harness, context } = requireStore();
   const root = (await harness.snapshot(BlobsDoc, context)) ?? {};
+  const projects = [...new Set(
+    Object.values(root)
+      .flatMap((entries) => Object.values(entries ?? {}))
+      .map((meta) => meta.project)
+      .filter((name) => typeof name === "string" && name.length > 0),
+  )].sort();
   const key = conversationKey(conversationId);
   const scopes = key ? [root[key] ?? {}] : Object.values(root);
-  const all = scopes.flatMap((entries) => Object.values(entries ?? {})).sort(byCreatedAt);
-  const truncated = all.length > LIST_MAX_ENTRIES;
-  return { entries: truncated ? all.slice(0, LIST_MAX_ENTRIES) : all, truncated };
+  let filtered = scopes.flatMap((entries) => Object.values(entries ?? {}));
+  if (kind) filtered = filtered.filter((meta) => meta.kind === kind);
+  if (project) filtered = filtered.filter((meta) => meta.project === project);
+  filtered.sort(descByCreatedAt);
+  const total = filtered.length;
+  const entries = filtered.slice((page - 1) * pageSize, page * pageSize);
+  return { entries, total, page, pageSize, projects };
 }
 
 /** 可内联预览的 kind（AC-2：image/audio/video/pdf/text；binary 一律下载）。 */
