@@ -387,7 +387,7 @@ test("AC-1：展开 / 收起由 fileTreeCollapsed 控制，根行箭头据此渲
   assert.ok(root.children.length > 0, "展开态渲染文件树");
   // 收起时 tree.js 不创建内联 host（由 tree.js 的 fileIsOpen 判断控制）。
   assert.match(treeSrc, /const fileIsOpen = filesFb !== null && !fileTreeCollapsed;/, "展开态 = 有 fb 且未收起");
-  assert.match(treeSrc, /fileIsOpen \? "▼" : "▶"/, "根行箭头随展开态切换");
+  assert.match(treeSrc, /fileIsOpen \? "⌄" : "›"/, "根行箭头随展开态切换（票 #738：⌄/›）");
 });
 
 // ── AC-2 ──────────────────────────────────────────────────────────────────────
@@ -564,7 +564,7 @@ test("AC-3：报告树内联展开 —— 组 → 报告列表；⚙ 设置 / �
 test("AC-3：`📊 报告` 行是树根（tree.js），点开 toggle 内联展开，不再 openProjectReports", () => {
   assert.match(treeSrc, /toggleInlineReportTree\(proj\)/, "报告根行点击 → 内联展开/收起");
   assert.doesNotMatch(treeSrc, /openProjectReports/, "tree.js 不再调用 openProjectReports");
-  assert.match(treeSrc, /reportIsOpen \? "▼" : "▶"/, "报告根行箭头随展开态切换");
+  assert.match(treeSrc, /reportIsOpen \? "⌄" : "›"/, "报告根行箭头随展开态切换（票 #738：⌄/›）");
 });
 
 // ── AC-4 ──────────────────────────────────────────────────────────────────────

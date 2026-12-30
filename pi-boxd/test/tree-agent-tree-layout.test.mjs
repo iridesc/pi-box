@@ -49,7 +49,8 @@ function sliceConstBlock(name) {
 // 票 #558：状态点改吃会话树同源索引 —— 树索引函数用真实实现，
 // ensureConversationTree 的 fetch 边界用返回 false 的计数桩（不重绘）。
 // 票 #737：左栏图标改纯展示 span，iconButton 已删除，不再注入。
-const runtimeSource = `
+function makeRuntimeSource(collapsedAgentsSeed = []) {
+  return `
   ${sliceConst("DEFAULT_ICONS")}
   ${sliceConst("FILE_TREE_INDENT")}
   ${sliceConst("FILE_TREE_ROOT_PAD")}
@@ -61,11 +62,21 @@ const runtimeSource = `
   ${sliceFunction(source, "iconOf")}
   ${sliceFunction(source, "flattenConversationTrees")}
   ${sliceFunction(source, "actorStatusFromTree")}
+  ${sliceConst("COLLAPSED_AGENTS_STORAGE_KEY")}
+  ${sliceFunction(source, "loadCollapsedAgents")}
+  ${sliceFunction(source, "saveCollapsedAgents")}
+  ${sliceFunction(source, "collapsedAgentKey")}
+  ${sliceFunction(source, "agentTreeVisibleFlat")}
+  // 票 #738 F-2：预置折叠集合可注入（渲染级断言用），默认空集 = 全展开。
+  const collapsedSeed = ${JSON.stringify(JSON.stringify(collapsedAgentsSeed))};
+  const localStorage = { getItem: () => collapsedSeed, setItem: () => {} };
+  const collapsedAgents = loadCollapsedAgents();
   ${sliceFunction(source, "renderTree")}
   const ensureConversationTree = async () => false;
   const conversationTreeIndex = () => null;
   return { DEFAULT_ICONS, el, actorStatusDotNode, iconOf, renderTree };
 `;
+}
 
 /** 最小假 DOM：只覆盖 renderTree 用到的元素形状（className / style /
  *  classList.add / setAttribute / appendChild / onclick）。 */
@@ -111,7 +122,7 @@ const AGENTS = [
 /** 跑一次 renderTree：返回树根子节点序列 + 各计数桩记录。
  *  票 #444：文件 / 报告两行改为左栏内联树根（点开在左栏内联展开），不再是
  *  「点开占第二栏」的 openProjectFiles / openProjectReports 入口。 */
-function renderTreeOnce({ agents = AGENTS, selected = null, reportsEnabled = { "proj-a": true } } = {}) {
+function renderTreeOnce({ agents = AGENTS, selected = null, reportsEnabled = { "proj-a": true }, collapsedAgents = [] } = {}) {
   const { document, treeRoot } = makeFakeDom();
   const calls = { setSelected: [], setMobilePanel: [], openAssistantEditor: [], openAgentEditor: [], toggleInlineFileTree: [], toggleInlineReportTree: [] };
   const state = {
@@ -133,7 +144,7 @@ function renderTreeOnce({ agents = AGENTS, selected = null, reportsEnabled = { "
     "actorStatusDotPresentation", "assistantDisplayNameFor",
     "fileBrowser", "fileTreeCollapsed", "fileTreeRootOps", "renderFileTreeInline", "toggleInlineFileTree",
     "reportBrowser", "reportTreeCollapsed", "renderReportTreeInline", "toggleInlineReportTree",
-    runtimeSource,
+    makeRuntimeSource(collapsedAgents),
   )(
     document, state, selected, new Set(["proj-a"]), { "proj-a": agents },
     null, noop, noop,
@@ -307,5 +318,29 @@ test("AC-1/AC-6：报告入口随 #457 开关显隐，divider + Agent 树结构�
     on.rows.map(rowSignature),
     ["project", "files", "reports", "divider", "assistant", "agent", "agent", "agent"],
     "报告开关开启 → 报告行回到 divider 之前",
+  );
+});
+
+// 票 #738 F-2：渲染级接线断言 —— 折叠集合经 loadCollapsedAgents → collapsedAgents
+// → renderAgentNode 真正接进渲染路径：折叠行的后代不出现在 DOM 行序列里，
+// 折叠行引导线按可见行序列收口（纯函数 agentTreeVisibleFlat 测不到这类接线缺陷）。
+test("票 #738 AC-6（渲染级）：预置折叠集合后，折叠 agent 行的后代不渲染、引导线按可见行重算", () => {
+  // 折叠 w1（proj-a/w1）：sub / leaf 应整体消失。
+  const { rows } = renderTreeOnce({ collapsedAgents: ["proj-a/w1"] });
+  const agentRows = rows.filter((n) => n.className.includes("tree-agent-node"));
+  assert.deepEqual(agentRows.map(labelOf), ["worker"], "折叠 w1 后 sub / leaf 不再渲染成 DOM 行");
+  // 折叠行自身箭头为 ›（折叠态字符）。
+  const arrow = agentRows[0].children.find((c) => c.className === "tree-arrow");
+  assert.equal(arrow.textContent, "›", "折叠行箭头为 ›");
+  // 引导线按可见行重算：w1 是可见序列末行（无后续行）→ 根列竖段 └ 收口，
+  // 不给被隐藏的子树留通高竖线段。
+  assert.deepEqual(guidesOf(agentRows[0]).map((g) => g.style.bottom), ["50%"],
+    "折叠行是可见末行：竖段收口（bottom:50%），不留被隐藏子树的竖线段");
+  // 折叠折叠行（重新展开）：不预置折叠时后代照常渲染（默认全展开不回归）。
+  const expanded = renderTreeOnce();
+  assert.deepEqual(
+    expanded.rows.filter((n) => n.className.includes("tree-agent-node")).map(labelOf),
+    ["worker", "sub", "leaf"],
+    "默认无折叠集合：后代全量渲染（回归保护）",
   );
 });

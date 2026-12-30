@@ -75,6 +75,54 @@ export function patchTreeStatusDots() {
   }
 }
 
+// ─── Agent 层级折叠状态（票 #738 AC-5） ─────────────────────────────────────
+// 与 expandedProjects 并列的新 key，存 `project/path` 集合；
+// 默认空集 = 全部展开（与 #738 之前的行为一致）。
+const COLLAPSED_AGENTS_STORAGE_KEY = "pi-box.collapsed-agents.v1";
+
+function loadCollapsedAgents() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(COLLAPSED_AGENTS_STORAGE_KEY) || "[]");
+    return new Set(Array.isArray(saved) ? saved.filter((key) => typeof key === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+const collapsedAgents = loadCollapsedAgents();
+
+function saveCollapsedAgents() {
+  try {
+    localStorage.setItem(COLLAPSED_AGENTS_STORAGE_KEY, JSON.stringify([...collapsedAgents]));
+  } catch {
+    // localStorage 可能被浏览器策略禁用；此时仍保留当前页面内的折叠状态。
+  }
+}
+
+/** 折叠身份键：project/path（与 expandedProjects 的 key 并列，不混用）。 */
+function collapsedAgentKey(project, agentPath) {
+  return `${project}/${agentPath}`;
+}
+
+/** 票 #738 AC-6：Agent 树按 DFS 展平成**可见行**序列。折叠行（isCollapsed）
+ *  不再展开子级 —— 序列与依赖它的「下一行深度」（agentNextDepth）都按可见行
+ *  重算，被隐藏的子树不占引导线列位、不留竖线段。 */
+function agentTreeVisibleFlat(agents, byPath, isCollapsed) {
+  const flat = [];
+  const walk = (a, rowDepth) => {
+    flat.push({ path: a.path, depth: rowDepth });
+    if (isCollapsed(a)) return;
+    for (const childPath of a.children ?? []) {
+      const child = byPath.get(childPath);
+      if (child) walk(child, rowDepth + 1);
+    }
+  };
+  for (const a of agents) {
+    if (a.parentPath === null) walk(a, 2);
+  }
+  return flat;
+}
+
 // ─── 左：项目树 ─────────────────────────────────────────────────────────────
 export function renderTree() {
   // 票 #558：树数据陈旧时后台拉取，拉到新数据后重绘本树（TTL 门控，
@@ -92,14 +140,8 @@ export function renderTree() {
     const isMeta = proj === state.metaProject;
     // 项目行
     const row = el("div", isMeta ? "tree-project tree-project-meta" : "tree-project");
-    const arrow = el("span", "tree-arrow", open ? "▼" : "▶");
-    arrow.onclick = (ev) => {
-      ev.stopPropagation();
-      if (open) expandedProjects.delete(proj);
-      else expandedProjects.add(proj);
-      saveExpandedProjects();
-      render();
-    };
+    // 票 #738 AC-2/AC-3：箭头纯视觉指示（不绑 click），折叠 › / 展开 ⌄。
+    const arrow = el("span", "tree-arrow", open ? "⌄" : "›");
     row.appendChild(arrow);
     // 票 #737：左栏图标纯展示；改图标入口搬进项目设置弹窗（app.js buildProjectNameForm）。
     // 元项目「固定」语义仍由 entity-icon-fixed class + title 表达。
@@ -124,6 +166,14 @@ export function renderTree() {
       row.appendChild(projectSettings);
     }
     if (selected?.type === "project" && selected.project === proj) row.classList.add("selected");
+    // 票 #738 AC-1：项目行整行可点切换展开/收起；行内交互元素不触发。
+    row.onclick = (event) => {
+      if (event?.target?.closest?.("button, a, input, .file-op")) return;
+      if (open) expandedProjects.delete(proj);
+      else expandedProjects.add(proj);
+      saveExpandedProjects();
+      render();
+    };
     root.appendChild(row);
     if (!open) continue;
 
@@ -138,7 +188,7 @@ export function renderTree() {
     // 票 #491 AC-3：文件子树的根 —— 用引导线（项目分支列竖段 + 横线）连回项目行。
     // 票 #500：下面还有同层行（报告行 / 助理行，depth=1），竖段通高（├）。
     appendTreeGuides(filesNode, 1, null, 1);
-    filesNode.appendChild(el("span", "tree-arrow", fileIsOpen ? "▼" : "▶"));
+    filesNode.appendChild(el("span", "tree-arrow", fileIsOpen ? "⌄" : "›"));
     filesNode.appendChild(el("span", "tree-label", t("tree.files")));
     if (selected?.type === "files" && selected.project === proj) filesNode.classList.add("selected");
     // 原「项目根目录」行的 ⬆ 上传 / ＋ 新建文件夹入口挂到 `🗄️ 文件` 行上（AC-1）。
@@ -160,7 +210,7 @@ export function renderTree() {
       const reportIsOpen = reportBrowser.project === proj && !reportTreeCollapsed;
       const reportsNode = el("div", "tree-item tree-reports");
       reportsNode.classList.add("tree-level-1");
-      reportsNode.appendChild(el("span", "tree-arrow", reportIsOpen ? "▼" : "▶"));
+      reportsNode.appendChild(el("span", "tree-arrow", reportIsOpen ? "⌄" : "›"));
       reportsNode.appendChild(el("span", "tree-label", t("tree.reports")));
       if (selected?.type === "reports" && selected.project === proj) reportsNode.classList.add("selected");
       reportsNode.onclick = (event) => {
@@ -235,19 +285,12 @@ export function renderTree() {
     // 票 #500：Agent 树按 DFS 展平成行序列（与活跃会话弹窗的节点序列同构），
     // 记录每行「之后一行的深度」：appendTreeGuides 据此判定各列竖段
     // 是通高（├，还有后续行）还是在横线处收口（└，子树末行）。
+    // 票 #738 AC-6：折叠后后代不参与 DFS —— 「下一行深度」按可见行重算，
+    // appendTreeGuides 不给被隐藏的子树留竖线段。
+    const isAgentCollapsed = (a) => collapsedAgents.has(collapsedAgentKey(proj, a.path));
     const agentNextDepth = new Map();
     {
-      const flat = [];
-      const walkPlan = (a, rowDepth) => {
-        flat.push({ path: a.path, depth: rowDepth });
-        for (const childPath of a.children ?? []) {
-          const child = agentsByPath.get(childPath);
-          if (child) walkPlan(child, rowDepth + 1);
-        }
-      };
-      for (const a of agents) {
-        if (a.parentPath === null) walkPlan(a, 2);
-      }
+      const flat = agentTreeVisibleFlat(agents, agentsByPath, isAgentCollapsed);
       for (let i = 0; i < flat.length; i += 1) {
         agentNextDepth.set(flat[i].path, i + 1 < flat.length ? flat[i + 1].depth : null);
       }
@@ -267,7 +310,11 @@ export function renderTree() {
         || (selectedConversation?.project === proj && selectedConversation.actorType === "agent"
           && (selectedConversation.agentPath ?? selectedConversation.actorName) === a.path);
       if (isSel) n.classList.add("selected");
-      // 票 #491 AC-7：Agent 行不可展开，不留空箭头占位。
+      // 票 #738 AC-4/AC-7：有（可渲染）子节点的 agent 行渲染箭头并可折叠；
+      // 叶子行不渲染箭头、不留占位。
+      const childPaths = (a.children ?? []).filter((childPath) => agentsByPath.has(childPath));
+      const collapsible = childPaths.length > 0;
+      if (collapsible) n.appendChild(el("span", "tree-arrow", isAgentCollapsed(a) ? "›" : "⌄"));
       const avatarText = a.icon || DEFAULT_ICONS.agent;
       const pathHint = a.parentPath
         ? (a.parentMissing ? t("tree.parentParentMissing", { parent: a.parentPath }) : t("tree.parentParent", { parent: a.parentPath }))
@@ -315,15 +362,26 @@ export function renderTree() {
       n.appendChild(agentSettings);
 
       // 单击角色：第二栏展示该 Agent 的全部会话。
+      // 票 #738 AC-7（方案 X）：带子节点的行 = 选中 + 切换折叠；叶子行 = 仅选中。
+      // 行尾 ⚙ 已 stopPropagation，不会触发这里的选中/折叠。
       n.onclick = () => {
         setSelected({ type: "actor", project: proj, actorType: "agent", actorName: a.path, agentPath: a.path, agentDepth: a.depth });
+        if (collapsible) {
+          const key = collapsedAgentKey(proj, a.path);
+          if (collapsedAgents.has(key)) collapsedAgents.delete(key);
+          else collapsedAgents.add(key);
+          saveCollapsedAgents();
+        }
         setMobilePanel("sessions");
         render();
       };
       root.appendChild(n);
-      for (const childPath of a.children ?? []) {
-        const child = agentsByPath.get(childPath);
-        if (child) renderAgentNode(child, depth + 1);
+      // 票 #738 AC-6：折叠行不递归渲染后代 —— 被隐藏的子树不出现在 DOM 里，
+      // 引导线已由 agentNextDepth（可见行序列）重算，不留竖线段。
+      if (!isAgentCollapsed(a)) {
+        for (const childPath of childPaths) {
+          renderAgentNode(agentsByPath.get(childPath), depth + 1);
+        }
       }
     };
     // depth 从 2 起：depth=1 是助理根（上方 aNode），Agent 树从根的下一层开始。
