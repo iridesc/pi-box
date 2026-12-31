@@ -386,6 +386,18 @@ _Avoid_: 全局模型、兜底模型（回退的是提供商可用性，不是�
 模型思考到什么程度的单值枚举 `off | minimal | low | medium | high | xhigh | max`（与 pi-ai 的 `ModelThinkingLevel`、pi-durable 的 `AgentState.thinkingLevel` 同名同值）。`off` 即禁用思考——一个值同时承载「启用/禁用」与「等级」，不再另设独立的启用/禁用开关。配置分两层：模型级默认（系统设置 → 模型，平台配置里模型的 `thinkingLevel`，或内置来源给出的 `modelThinkingLevels`）与 Agent 级覆盖（Agent / 助理定义上的 `thinkingLevel` 字段）。解析顺序 = Agent 覆盖 → 模型默认 → `off`；写入会话前用 `clampThinkingLevel(model, level)` 钳到该模型支持的等级，等级候选值由 `getSupportedThinkingLevels(model)` 按模型能力动态给出。决策过程见 `docs/adr/0028-thinking-level-single-value-two-layer-config.md`。
 _Avoid_: 思考强度、推理等级、思考开关（禁用就是 `off`，没有另一个开关）
 
+**在线目录（Online Catalog）**：
+在线取得的提供商模型条目集合：内置提供商的在线目录取自官方目录服务（公开、免鉴权，带 ETag / Last-Modified 条件缓存），自建提供商的在线目录取自提供商自身的列模型端点（仅 `openai-completions` 协议支持）。裁决关系：同 id 以在线目录为准、覆盖 SDK 内建目录；手写的模型定义优先于在线目录；拉取失败或在线结果整体为空时回退 SDK 内建目录。在线目录只决定可勾选的候选集，不自动改动用户勾选与默认模型。决策过程见 `docs/adr/0038-model-catalog-online-first.md`。
+_Avoid_: 在线来源、远端目录、云端目录（目录不标注「来源」，provider 语境一律用「提供商」）
+
+**SDK 内建目录（SDK Built-in Catalog）**：
+随 SDK 依赖（@earendil-works/pi-ai）打包的静态模型目录，内容随 SDK 发版更新、运行时不变。它始终作为兜底：在线目录拉取失败或整体为空时只用 SDK 内建目录；同 id 的条目被在线目录覆盖。
+_Avoid_: 静态目录、本地目录、内置模型（「内置」修饰的应是目录，不是模型）
+
+**模型定义（Model Definition）**：
+用户手写并保存的模型条目（含能力位与自定义 id）：属用户数据，优先于在线目录与 SDK 内建目录——在线目录只补充候选，不覆盖、不删除已有模型定义。
+_Avoid_: 手填（指录入动作，不是条目）、自定义模型、用户模型
+
 ### UI 控件
 
 **启用开关（Toggle Switch）**:
@@ -526,5 +538,8 @@ _Avoid_: 硬编码中文文案、数字/枚举消息码（明确不做）、后�
 | 词典 | Strings Dictionary |
 | 插值 | Interpolation |
 | 消息 key | Key |
+| 在线目录 | Online Catalog |
+| SDK 内建目录 | SDK Built-in Catalog |
+| 模型定义 | Model Definition |
 
 † 标注行的英文由本票补定：既有词条无英文括注（直属 Agent、后代 Agent、项目 Agent、活跃 Agent），或该术语尚无独立词条（其余行）。后续如调整，以词条标题括注为准并同步本表。
