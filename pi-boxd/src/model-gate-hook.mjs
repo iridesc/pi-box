@@ -57,7 +57,7 @@ function waitAbortedError(key, owner) {
 
 /**
  * 读当前配置里某模型的并发上限；每次取额度前重新读 config.json（保存即生效）。读不到 → null（不限）。
- * 票 #219 AC-3：provider 可能是运行时实例 id（minimax-cn 的实例是 minimax），
+ * 票 #219 AC-3：provider 可能是运行时实例 id（与配置来源 id 不一定相同），
  * 而 modelLimits 键恒为配置来源 id —— 用 `sourceIdsOf` 展开候选后交给
  * io.modelLimitOf 取上限（与显示侧 model-runs 同一个函数，键口径统一）。
  */

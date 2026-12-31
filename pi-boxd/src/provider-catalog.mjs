@@ -15,7 +15,9 @@ export const PROVIDERS = {
   xai: { name: "xAI (Grok)", defaultModel: "grok-4.3", defaultBaseUrl: "https://api.x.ai/v1", keyEnv: "XAI_API_KEY" },
   anthropic: { name: "Anthropic Claude", defaultModel: "claude-fable-5", defaultBaseUrl: "https://api.anthropic.com", keyEnv: "ANTHROPIC_API_KEY" },
   minimax: { name: "MiniMax (国际)", defaultModel: "MiniMax-M2.7", defaultBaseUrl: "https://api.minimax.io/anthropic", keyEnv: "MINIMAX_API_KEY" },
-  "minimax-cn": { name: "MiniMax (中国)", defaultModel: "MiniMax-M2.7", defaultBaseUrl: "https://api.minimaxi.com/anthropic", keyEnv: "MINIMAX_API_KEY" },
+  // 票 #803：keyEnv 必须与 SDK 中国区工厂查的环境变量名一致（minimaxCnProvider 用
+  // MINIMAX_CN_API_KEY），否则 makeAuthContext 匹配不上，中国区来源取不到已存的 key。
+  "minimax-cn": { name: "MiniMax (中国)", defaultModel: "MiniMax-M2.7", defaultBaseUrl: "https://api.minimaxi.com/anthropic", keyEnv: "MINIMAX_CN_API_KEY" },
 };
 
 // 给前端用的元数据列表（不含凭证环境变量名）

@@ -54,7 +54,7 @@ function groupFor(groups, key) {
  * 分组当前生效的并发上限（票 #219 AC-1/AC-2/AC-5）：
  * 只从 config.json 的 modelLimits 取（与闸门执行同一个数据源），与当前有没有人在排队无关。
  * 分组 key 的 provider 段是运行时实例 id；用 `candidatesOf` 展开成配置来源 id 候选
- * （minimax → [minimax, minimax-cn]）后逐个查，命中第一个合法上限；查不到 → null（不限）。
+ * （实例 id → 共享该实例的配置来源 id 列表）后逐个查，命中第一个合法上限；查不到 → null（不限）。
  * **不得从排队条目推导上限**（排队快照里的 limit 字段不再使用，AC-2）。
  */
 function configuredLimitOf(limits, candidatesOf, key) {

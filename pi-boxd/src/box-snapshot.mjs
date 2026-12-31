@@ -473,7 +473,7 @@ async function buildBoxSnapshotParts(harness, { staticFresh = false } = {}) {
   // （runsByProject，TTL 缓存 2s）；服务端不算已等待时长（前端用 enqueuedAt 现算，
   // 避免每秒快照都变化把「只推变化」的 SSE 打满）。
   // 票 #219：分组上限只从 config.json 的 modelLimits 取（与闸门执行同一个数据源），
-  // 候选解析用 configSourceIdsFor（实例 id minimax → 配置来源 minimax-cn 也能命中）。
+  // 候选解析用 configSourceIdsFor（实例 id 与配置来源 id 不同时也能命中）。
   // 读不到配置时按「全部不限」降级，不把快照变成故障源。
   const limitsCfg = await loadConfig().catch(() => null);
   const modelRuns = buildModelRuns(
