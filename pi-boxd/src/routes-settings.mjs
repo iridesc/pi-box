@@ -6,7 +6,8 @@ import { dropSourceModelLimits, dropSourceModelThinkingLevels, enabledModelIds, 
 import { modelGateOf } from "./model-gate-handle.mjs";
 import { limitGainedKeys } from "./model-gate.mjs";
 import { currentModel, models, refreshProvider, testCustomProviderConnection, testProviderConnection } from "./model.mjs";
-import { CUSTOM_API_LIST, PROVIDER_LIST, apiKeyEnvName, getAllProviderModels, isBuiltinProvider, validateSourceEntry } from "./providers.mjs";
+import { CUSTOM_API_LIST, PROVIDER_LIST, apiKeyEnvName, isBuiltinProvider, validateSourceEntry } from "./providers.mjs";
+import { getProviderModelCatalog } from "./model-catalog-online.mjs";
 import { maxRetriesFromConfig, parseMaxRetries } from "./retry-backoff.mjs";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 
@@ -38,7 +39,7 @@ export function settingsRoutes({harness, context}) {
     "/api/models": {
       method: "POST",
       async handler(req, res) {
-        const { provider } = await readBody(req);
+        const { provider, force } = await readBody(req);
         if (!isBuiltinProvider(provider)) {
           const cfg = await loadConfig();
           const entry = cfg.providers?.[provider];
@@ -51,10 +52,24 @@ export function settingsRoutes({harness, context}) {
           res.end(JSON.stringify({ provider, models: (entry.models ?? []).map((m) => m.id), source: "source" }));
           return;
         }
-        const all = await getAllProviderModels();
-        const modelIds = all[provider] ?? [];
+        // 票 #804：在线目录 + SDK 内建目录合并（在线不可达时静默回退内建，
+        // AC-3）；force=true 跳过缓存窗口强制刷新（AC-6）。本接口只读目录、
+        // 从不写配置：勾选（enabledModels）与默认模型不随目录变动（AC-7/AC-8）。
+        const cfg = await loadConfig();
+        const catalog = await getProviderModelCatalog(provider, { force: force === true });
+        const modelIds = catalog.entries.map((m) => m.id);
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ provider, models: modelIds, source: "provider-catalog" }));
+        res.end(JSON.stringify({
+          provider,
+          // 旧字段保持为模型 id 列表（既有前端据此渲染候选）。
+          models: modelIds,
+          // 完整候选条目：能力位 + 来源标识（AC-1 / AC-9）。
+          entries: catalog.entries,
+          source: "provider-catalog",
+          online: catalog.online,
+          // AC-7：已勾选但目录中已无此项 → 标记给界面；配置里的勾选状态保留。
+          missingEnabled: enabledModelIds(cfg, provider).filter((id) => !modelIds.includes(id)),
+        }));
       },
     },
     // 用当前表单或已保存凭证发一个最小真实请求（内置来源与自建来源分流）。

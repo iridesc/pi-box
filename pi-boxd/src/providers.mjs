@@ -201,23 +201,6 @@ export async function buildCustomProvider(id, entry) {
   });
 }
 
-// 懒加载 + 缓存所有内置来源的真实模型列表
-let providerModelsCache = null;
-export async function getAllProviderModels() {
-  if (providerModelsCache) return providerModelsCache;
-  const result = {};
-  for (const [id, def] of Object.entries(PROVIDERS)) {
-    try {
-      const p = await def.load();
-      result[id] = (await p.getModels()).map((m) => m.id);
-    } catch {
-      result[id] = [];
-    }
-  }
-  providerModelsCache = result;
-  return result;
-}
-
 // 构造 pi-ai 的 authContext：让 auth resolve 从 config.json 读 key（回退到 process.env）
 import { loadConfig, providerConfig, configuredProviders } from "./io.mjs";
 
