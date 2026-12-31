@@ -219,6 +219,7 @@ test("AC-1：元项目行渲染 ⚙ 按钮，点击调用 openProjectSettings(\"
   const runtimeSource = `
     ${sliceConst("DEFAULT_ICONS")}
     ${sliceConst("COLLAPSED_AGENTS_STORAGE_KEY")}
+    ${sliceConst("ASSISTANT_COLLAPSED_PATH")}
     ${sliceConst("FILE_TREE_INDENT")}
     ${sliceConst("FILE_TREE_ROOT_PAD")}
     ${sliceFn("treeRowPadding")}

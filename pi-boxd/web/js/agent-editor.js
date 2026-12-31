@@ -13,7 +13,7 @@ import { selectField } from "./select-field.js";
 import { openSectionedModal } from "./sectioned-modal.js";
 import { agentModelScopeTip, agentParentInvalidHint, appendAgentCheckboxGroup, appendCompactionSection, appendToolGroups, appendUpstreamHeredityBox, createNewDirectAgentButton } from "./settings.js";
 import { agentsCache, el, state } from "./snapshot.js";
-import { DEFAULT_ICONS, openIconPicker, saveEntityIcon } from "./tree.js";
+import { DEFAULT_ICONS, expandAssistantTree, openIconPicker, saveEntityIcon } from "./tree.js";
 import { t } from "./i18n.js";
 
 // 票 #482：app.js / settings.js 拆分后的职责模块。
@@ -744,6 +744,10 @@ async function buildAgentEditor({ scope, project = null, existing = null, parent
       return;
     }
     close();
+    // 票 #796 AC-6：新建直属 Agent（根层，existing 为空）保存成功后自动展开
+    // 该助理（清折叠键），使新建结果在左栏可见；编辑已有 Agent 不触发。
+    // 删除 Agent（deleteAgentWithSubtreeConfirm）不调用 —— 保持当前折叠选择。
+    if (!existing && !currentParent && project) expandAssistantTree(project);
     await refresh();
     if (onSaved) await onSaved();
   };

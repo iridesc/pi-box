@@ -81,6 +81,10 @@ export function patchTreeStatusDots() {
 // 默认空集 = 全部展开（与 #738 之前的行为一致）。
 const COLLAPSED_AGENTS_STORAGE_KEY = "pi-box.collapsed-agents.v1";
 
+// 票 #796 AC-5：助理（Agent 树根）的折叠键沿用「project/path」结构，
+// 路径位用保留标识 @assistant（Agent 名不允许 @ 开头，不会撞键）。
+const ASSISTANT_COLLAPSED_PATH = "@assistant";
+
 function loadCollapsedAgents() {
   try {
     const saved = JSON.parse(localStorage.getItem(COLLAPSED_AGENTS_STORAGE_KEY) || "[]");
@@ -103,6 +107,15 @@ function saveCollapsedAgents() {
 /** 折叠身份键：project/path（与 expandedProjects 的 key 并列，不混用）。 */
 function collapsedAgentKey(project, agentPath) {
   return `${project}/${agentPath}`;
+}
+
+/** 票 #796 AC-6：助理编辑弹窗里新建直属 Agent 保存成功后自动展开该助理
+ *  （清掉折叠键并持久化）；键本来就不在（默认展开）时不写存储。
+ *  删除 Agent 不调用本函数 —— 保持用户当前折叠选择。 */
+export function expandAssistantTree(project) {
+  const key = collapsedAgentKey(project, ASSISTANT_COLLAPSED_PATH);
+  if (!collapsedAgents.delete(key)) return;
+  saveCollapsedAgents();
 }
 
 /** 票 #738 AC-6：Agent 树按 DFS 展平成**可见行**序列。折叠行（isCollapsed）
@@ -239,11 +252,31 @@ export function renderTree() {
     const aSel = (selected?.type === "actor" && selected.project === proj && selected.actorType === "assistant")
       || (selectedConversation?.project === proj && selectedConversation.actorType === "assistant");
     if (aSel) aNode.classList.add("selected");
-    // 票 #491 AC-3/AC-7：助理行是 Agent 树的根 —— 引导线连回项目行；
-    // 不可展开，不再留空箭头占位（对齐由引导线承担）。
+    // 票 #491 AC-3/AC-7：助理行是 Agent 树的根 —— 引导线连回项目行。
     // 票 #500 AC-1：助理是项目分支列（12px）的末行（下方 Agent 树画在
     // 28px 列、不画 12px 列），竖段在横线处 └ 收口，不再向下穿出成「卜」。
     appendTreeGuides(aNode, 1, null, null);
+    // 票 #796 AC-1/AC-3：项目下有 Agent 时助理行渲染折叠箭头（折叠 › /
+    // 展开 ⌄）；无 Agent 不渲染箭头、不留占位。点箭头 = 只切换折叠
+    // （stopPropagation，不选中助理、不切会话栏）；行其余区域保持原有
+    // 选中行为。票 #796 AC-8：左栏只有这一处箭头绑 click，其余箭头仍是
+    // 纯视觉指示（#738 规则）。
+    const assistantTreeKey = collapsedAgentKey(proj, ASSISTANT_COLLAPSED_PATH);
+    const assistantHasAgents = agents.length > 0;
+    const assistantTreeCollapsed = assistantHasAgents && collapsedAgents.has(assistantTreeKey);
+    if (assistantHasAgents) {
+      const assistantArrow = el("span", "tree-arrow", assistantTreeCollapsed ? "›" : "⌄");
+      assistantArrow.title = t("tree.collapseOrExpandTheAgentTreeOfName", { name: proj });
+      assistantArrow.setAttribute("aria-label", t("tree.collapseOrExpandTheAgentTreeOfName", { name: proj }));
+      assistantArrow.onclick = (ev) => {
+        ev.stopPropagation();
+        if (collapsedAgents.has(assistantTreeKey)) collapsedAgents.delete(assistantTreeKey);
+        else collapsedAgents.add(assistantTreeKey);
+        saveCollapsedAgents();
+        render();
+      };
+      aNode.appendChild(assistantArrow);
+    }
     // 票 #737：左栏图标纯展示；改图标入口搬进助理编辑弹窗（assistant-editor.js）。
     const asstIcon = el("span", "entity-icon", iconOf("assistant", proj));
     aNode.appendChild(asstIcon);
@@ -274,6 +307,7 @@ export function renderTree() {
 
     if (agents.length === 0) {
       // 票 #158：元项目与业务项目同一套管理入口，都在助理配置弹窗里新建直属 Agent。
+      // 票 #796：无 Agent 时助理行没有箭头、不存在折叠态，提示行照常渲染。
       const hint = el("div", "tree-agent-empty tree-level-1", t("tree.createADirectSubAgentIn"));
       hint.style.cursor = "pointer";
       hint.onclick = (event) => {
@@ -282,6 +316,9 @@ export function renderTree() {
       };
       root.appendChild(hint);
     }
+    // 票 #796 AC-2/AC-4：助理折叠 = 隐藏整棵 Agent 树（全部层级的 Agent 行）；
+    // 纯左栏收纳 —— 助理行本身、状态点、⚙ 与第二栏会话列表不受影响。
+    if (assistantTreeCollapsed) continue;
     const agentsByPath = new Map(agents.map((a) => [a.path, a]));
     // 票 #500：Agent 树按 DFS 展平成行序列（与活跃会话弹窗的节点序列同构），
     // 记录每行「之后一行的深度」：appendTreeGuides 据此判定各列竖段

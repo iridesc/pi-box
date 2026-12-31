@@ -943,6 +943,7 @@ export const STRINGS_ZH = {
   "tree.agentConfiguration": "Agent 配置",
   "tree.assistantSettings": "助理设置",
   "tree.chooseAnIcon": "选择图标",
+  "tree.collapseOrExpandTheAgentTreeOfName": "折叠 / 展开项目 {name} 的 Agent 树",
   "tree.configureAgentName": "配置 Agent {name}",
   "tree.configureProjectName": "设置项目 {name}",
   "tree.configureTheAssistantOfName": "设置 {name} 的助理",

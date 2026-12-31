@@ -943,6 +943,7 @@ export const STRINGS_EN = {
   "tree.agentConfiguration": "Agent configuration",
   "tree.assistantSettings": "Assistant settings",
   "tree.chooseAnIcon": "Choose an icon",
+  "tree.collapseOrExpandTheAgentTreeOfName": "Collapse / expand the agent tree of project {name}",
   "tree.configureAgentName": "Configure agent {name}",
   "tree.configureProjectName": "Configure project {name}",
   "tree.configureTheAssistantOfName": "Configure the assistant of {name}",

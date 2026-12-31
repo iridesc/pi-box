@@ -63,18 +63,21 @@ function makeRuntimeSource(collapsedAgentsSeed = []) {
   ${sliceFunction(source, "flattenConversationTrees")}
   ${sliceFunction(source, "actorStatusFromTree")}
   ${sliceConst("COLLAPSED_AGENTS_STORAGE_KEY")}
+  ${sliceConst("ASSISTANT_COLLAPSED_PATH")}
   ${sliceFunction(source, "loadCollapsedAgents")}
   ${sliceFunction(source, "saveCollapsedAgents")}
   ${sliceFunction(source, "collapsedAgentKey")}
   ${sliceFunction(source, "agentTreeVisibleFlat")}
   // 票 #738 F-2：预置折叠集合可注入（渲染级断言用），默认空集 = 全展开。
+  // 票 #796：setItem 记录到 __writes，断言折叠切换 / 展开的持久化写入。
   const collapsedSeed = ${JSON.stringify(JSON.stringify(collapsedAgentsSeed))};
-  const localStorage = { getItem: () => collapsedSeed, setItem: () => {} };
+  const __writes = [];
+  const localStorage = { getItem: () => collapsedSeed, setItem: (k, v) => __writes.push([k, String(v)]) };
   const collapsedAgents = loadCollapsedAgents();
   ${sliceFunction(source, "renderTree")}
   const ensureConversationTree = async () => false;
   const conversationTreeIndex = () => null;
-  return { DEFAULT_ICONS, el, actorStatusDotNode, iconOf, renderTree };
+  return { DEFAULT_ICONS, el, actorStatusDotNode, iconOf, renderTree, __writes };
 `;
 }
 
@@ -162,7 +165,7 @@ function renderTreeOnce({ agents = AGENTS, selected = null, reportsEnabled = { "
     (proj) => calls.toggleInlineReportTree.push(proj),
   );
   runtime.renderTree();
-  return { rows: treeRoot.children, calls };
+  return { rows: treeRoot.children, calls, writes: runtime.__writes };
 }
 
 /** 按特征 class 给每行定身份。 */
@@ -343,4 +346,102 @@ test("票 #738 AC-6（渲染级）：预置折叠集合后，折叠 agent 行的
     ["worker", "sub", "leaf"],
     "默认无折叠集合：后代全量渲染（回归保护）",
   );
+});
+
+// ── 票 #796：左栏项目根 Agent（助理行）支持折叠 ────────────────────────────────
+
+test("票 #796 AC-1：项目下有 Agent 时助理行渲染折叠箭头（默认展开态 ⌄，带 aria-label）", () => {
+  const { rows } = renderTreeOnce();
+  const assistant = rows.find((n) => n.className.includes("tree-assistant"));
+  const arrow = assistant.children.find((c) => c.className === "tree-arrow");
+  assert.ok(arrow, "有 Agent 时助理行渲染折叠箭头");
+  assert.equal(arrow.textContent, "⌄", "默认展开态显示 ⌄");
+  assert.ok(arrow.attrs["aria-label"], "箭头带 aria-label（票 #796 AC-9 走字典）");
+});
+
+test("票 #796 AC-1：项目下没有 Agent 时助理行不渲染箭头（不留空占位）", () => {
+  const { rows } = renderTreeOnce({ agents: [] });
+  const assistant = rows.find((n) => n.className.includes("tree-assistant"));
+  assert.equal(assistant.children.find((c) => c.className === "tree-arrow"), undefined, "无 Agent 时无箭头");
+});
+
+test("票 #796 AC-2/AC-5：助理折叠（proj-a/@assistant）后全部 Agent 行不渲染；默认展开不回归", () => {
+  const { rows } = renderTreeOnce({ collapsedAgents: ["proj-a/@assistant"] });
+  assert.equal(rows.filter((n) => n.className.includes("tree-agent-node")).length, 0,
+    "折叠后第一层及更深层 Agent 行都不渲染");
+  const assistant = rows.find((n) => n.className.includes("tree-assistant"));
+  // 助理行本身、⚙ 配置入口在折叠态下仍可见（AC-2）。
+  assert.ok(assistant.children.find((c) => c.className === "tree-settings"), "折叠态 ⚙ 仍可见");
+  const arrow = assistant.children.find((c) => c.className === "tree-arrow");
+  assert.equal(arrow.textContent, "›", "折叠态箭头显示 ›");
+  // 键沿用「项目 + 路径」结构（AC-5），折叠态持久化在既有 key 里（下一测试断言写入）。
+  const expanded = renderTreeOnce();
+  assert.equal(expanded.rows.filter((n) => n.className.includes("tree-agent-node")).length, 3,
+    "默认（空折叠集合）全展开：三层 Agent 全渲染");
+});
+
+test("票 #796 AC-3/AC-5：点助理箭头只切换折叠并持久化，不选中、不切栏；点行其余区域仍选中助理", () => {
+  const { rows, calls, writes } = renderTreeOnce();
+  const assistant = rows.find((n) => n.className.includes("tree-assistant"));
+  const arrow = assistant.children.find((c) => c.className === "tree-arrow");
+  let stopped = false;
+  arrow.onclick({ stopPropagation: () => { stopped = true; }, target: { closest: () => null } });
+  assert.ok(stopped, "箭头点击阻止冒泡（不触发行选中）");
+  assert.equal(calls.setSelected.length, 0, "点箭头不选中助理");
+  assert.equal(calls.setMobilePanel.length, 0, "点箭头不切到会话栏");
+  const savedKeys = writes.flatMap(([k, v]) => (k === "pi-box.collapsed-agents.v1" ? JSON.parse(v) : []));
+  assert.deepEqual(savedKeys, ["proj-a/@assistant"], "折叠态写入既有 pi-box.collapsed-agents.v1（proj/@assistant 键）");
+  // 点行其余区域：保持现有行为（选中该助理 + 切到会话栏）。
+  click(assistant);
+  assert.deepEqual(calls.setSelected.at(-1), {
+    type: "actor", project: "proj-a", actorType: "assistant", actorName: "助理",
+  }, "点助理行其余区域仍选中该助理");
+  assert.equal(calls.setMobilePanel.at(-1), "sessions", "点助理行其余区域仍切到会话栏");
+});
+
+test("票 #796 AC-6：expandAssistantTree 清助理折叠键并持久化；未折叠时不写存储", () => {
+  const store = new Map();
+  let setCount = 0;
+  const fakeLocalStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { setCount += 1; store.set(k, String(v)); },
+  };
+  const mod = new Function("localStorage", `
+    ${sliceConst("COLLAPSED_AGENTS_STORAGE_KEY")}
+    ${sliceConst("ASSISTANT_COLLAPSED_PATH")}
+    ${sliceFunction(source, "loadCollapsedAgents")}
+    ${sliceFunction(source, "saveCollapsedAgents")}
+    ${sliceFunction(source, "collapsedAgentKey")}
+    ${sliceFunction(source, "expandAssistantTree")}
+    const collapsedAgents = loadCollapsedAgents();
+    return { collapsedAgents, expandAssistantTree, KEY: COLLAPSED_AGENTS_STORAGE_KEY };
+  `)(fakeLocalStorage);
+  store.set(mod.KEY, JSON.stringify(["proj-a/@assistant", "proj-a/w1"]));
+  // 重新加载（模拟刷新后读取持久化的折叠态）。
+  const reloaded = new Function("localStorage", `
+    ${sliceConst("COLLAPSED_AGENTS_STORAGE_KEY")}
+    ${sliceConst("ASSISTANT_COLLAPSED_PATH")}
+    ${sliceFunction(source, "loadCollapsedAgents")}
+    ${sliceFunction(source, "saveCollapsedAgents")}
+    ${sliceFunction(source, "collapsedAgentKey")}
+    ${sliceFunction(source, "expandAssistantTree")}
+    const collapsedAgents = loadCollapsedAgents();
+    return { collapsedAgents, expandAssistantTree, KEY: COLLAPSED_AGENTS_STORAGE_KEY };
+  `)(fakeLocalStorage);
+  assert.ok(reloaded.collapsedAgents.has("proj-a/@assistant"), "刷新后折叠态保持（AC-5 持久化）");
+  reloaded.expandAssistantTree("proj-a");
+  assert.ok(!reloaded.collapsedAgents.has("proj-a/@assistant"), "展开清掉助理折叠键");
+  assert.ok(reloaded.collapsedAgents.has("proj-a/w1"), "其它 Agent 的折叠键不受影响");
+  assert.equal(JSON.parse(store.get(mod.KEY)).join(","), "proj-a/w1", "展开结果已持久化");
+  const countAfterExpand = setCount;
+  reloaded.expandAssistantTree("proj-a");
+  assert.equal(setCount, countAfterExpand, "未折叠时再调用不写存储（幂等）");
+});
+
+test("票 #796 AC-6：新建直属 Agent 保存路径接线 expandAssistantTree；删除路径不接线", () => {
+  const saveSection = source.slice(source.indexOf("async function buildAgentEditor("));
+  assert.match(saveSection, /if \(!existing && !currentParent && project\) expandAssistantTree\(project\);/,
+    "新建（根层）Agent 保存成功后自动展开该助理");
+  const deleteFn = sliceFunction(source, "deleteAgentWithSubtreeConfirm");
+  assert.doesNotMatch(deleteFn, /expandAssistantTree/, "删除 Agent 不自动展开（保持当前折叠选择）");
 });
