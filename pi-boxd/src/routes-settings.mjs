@@ -8,6 +8,7 @@ import { limitGainedKeys } from "./model-gate.mjs";
 import { currentModel, models, refreshProvider, testCustomProviderConnection, testProviderConnection } from "./model.mjs";
 import { CUSTOM_API_LIST, PROVIDER_LIST, apiKeyEnvName, isBuiltinProvider, validateSourceEntry } from "./providers.mjs";
 import { getProviderModelCatalog } from "./model-catalog-online.mjs";
+import { getCustomProviderCatalog } from "./model-catalog-custom.mjs";
 import { maxRetriesFromConfig, parseMaxRetries } from "./retry-backoff.mjs";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 
@@ -35,14 +36,30 @@ export function settingsRoutes({harness, context}) {
         res.end(JSON.stringify({ providers: [...PROVIDER_LIST, ...custom] }));
       },
     },
-    // 某个来源的模型目录：内置来源取 SDK 目录，自建来源返回已定义的模型 id。
+    // 某个来源的模型目录：内置来源取 SDK 目录，自建来源返回已定义的模型 id；
+    // 自建来源带 online:true 时在线获取候选 id（票 #805，只补候选不写配置）。
     "/api/models": {
       method: "POST",
       async handler(req, res) {
-        const { provider, force } = await readBody(req);
+        const { provider, force, online, baseUrl, apiKey, api } = await readBody(req);
         if (!isBuiltinProvider(provider)) {
           const cfg = await loadConfig();
           const entry = cfg.providers?.[provider];
+          // 票 #805：表单当前值（baseUrl/apiKey/api）可直接携带，不必先保存来源。
+          if (online === true) {
+            const result = await getCustomProviderCatalog(provider, {
+              saved: entry,
+              form: { baseUrl, apiKey, api },
+            });
+            if (!result.ok) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: result.error, reason: result.reason }));
+              return;
+            }
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(result));
+            return;
+          }
           if (!entry) {
             res.writeHead(400, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ error: `Unknown provider: ${provider}` }));
