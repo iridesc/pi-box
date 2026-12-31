@@ -26,7 +26,10 @@ const LOADERS = {
   xai: () => import("@earendil-works/pi-ai/providers/xai").then((m) => m.xaiProvider()),
   anthropic: () => import("@earendil-works/pi-ai/providers/anthropic").then((m) => m.anthropicProvider()),
   minimax: () => import("@earendil-works/pi-ai/providers/minimax").then((m) => m.minimaxProvider()),
-  "minimax-cn": () => import("@earendil-works/pi-ai/providers/minimax").then((m) => m.minimaxProvider()),
+  // 票 #803：中国区必须用 SDK 自己的 minimaxCnProvider——它的实例 id 是 "minimax-cn"、
+  // 模型 baseUrl 指向 api.minimaxi.com、凭证查 MINIMAX_CN_API_KEY。
+  // 之前复用国际工厂会让「MiniMax (中国)」实际打到国际站（除非用户恰好手填中国区 baseUrl）。
+  "minimax-cn": () => import("@earendil-works/pi-ai/providers/minimax-cn").then((m) => m.minimaxCnProvider()),
 };
 
 /** 内置来源定义（元数据 + 动态 factory）。 */

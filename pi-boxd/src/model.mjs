@@ -26,7 +26,8 @@ let model = { provider: "openai", modelId: "gpt-4o" };
 let useFaux = true;
 let faux = null;
 let hasKey = false;
-// config 里的来源 id → 实际 provider 实例 id（minimax-cn 用 minimaxProvider 时是 "minimax"）。
+// config 里的来源 id → 实际 provider 实例 id（两者可能不同；历史上
+// minimax-cn 误用国际工厂时实例是 "minimax"，票 #803 已改成中国区工厂）。
 const instanceByConfig = new Map();
 
 export { models, model as currentModel };
@@ -73,8 +74,9 @@ export function resolveModelRef(providerId, modelId) {
 
 /**
  * 运行时 provider 实例 id → 配置来源 id 候选列表（票 #219 AC-3）。
- * 内置来源里存在「配置 id ≠ 实例 id」的情况（minimax-cn 用 minimaxProvider 时实例是
- * minimax），而 config.json 的 modelLimits 键恒为配置来源 id。执行侧与显示侧拿到
+ * 配置 id 与实例 id 可能不同（历史上 minimax-cn 误用国际工厂时实例是 minimax，
+ * 票 #803 已修正；展开机制保留，防 SDK 工厂 id 变动或共享实例），
+ * 而 config.json 的 modelLimits 键恒为配置来源 id。执行侧与显示侧拿到
  * 实例 id 后都用本函数展开候选，再交给 io.modelLimitOf 取上限，保证键口径统一。
  * 返回列表首项恒为实例 id 本身（历史直接命中的情况），后面是共享同一实例的其它配置来源 id。
  * initProvider 之前（候选表为空）只返回 [instanceId]。
