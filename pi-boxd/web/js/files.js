@@ -946,7 +946,7 @@ function appendFileRows(container, fb, rel, depth, outerNextDepth = null) {
     if (!isDir && fb.selected === item.path) row.classList.add("selected");
     if (isDir && fb.currentDir === item.path) row.classList.add("file-row-current");
     // 票 #491 AC-7：文件行不留空箭头占位，对齐由引导线承担。
-    if (isDir) row.appendChild(el("span", "file-arrow", open ? "▼" : "▶"));
+    if (isDir) row.appendChild(el("span", "file-arrow", open ? "⌄" : "›"));
     row.appendChild(el("span", "file-icon", fileIcon(item)));
 
     const renaming = fb.edit?.type === "rename" && fb.edit.path === item.path;

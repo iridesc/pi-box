@@ -25,6 +25,7 @@ const source = await loadFrontendSource();
 const css = await readFile(join(WEB_DIR, "style.css"), "utf8");
 const filesSrc = await readFile(join(WEB_DIR, "js", "files.js"), "utf8");
 const treeSrc = await readFile(join(WEB_DIR, "js", "tree.js"), "utf8");
+const reportsSrc = await readFile(join(WEB_DIR, "js", "reports.js"), "utf8");
 const activeSessionsSrc = await readFile(join(WEB_DIR, "js", "active-sessions.js"), "utf8");
 
 function makeNode(tag) {
@@ -192,11 +193,11 @@ test("AC-4：文件树根目录条目从层级 2 起（appendFileRows 传 2，�
 
 // ── AC-6：折叠三角统一盒模型 ─────────────────────────────────────────────────
 
-test("AC-6 + 票 #738 AC-2/AC-3：.tree-arrow 与 .file-arrow 共用一条统一规则（同字号/同宽度/同居中，箭头弱化为纯指示）", () => {
-  const m = /\.tree-arrow,\s*\.file-arrow\s*\{([^}]*)\}/.exec(css);
-  assert.ok(m, "存在 .tree-arrow, .file-arrow 合并规则");
+test("AC-6 + 票 #738 AC-2/AC-3 + 票 #797 AC-3：.tree-arrow / .file-arrow / .report-arrow 共用一条统一规则（同字号/同宽度/同居中，箭头弱化为纯指示）", () => {
+  const m = /\.tree-arrow,\s*\.file-arrow,\s*\.report-arrow\s*\{([^}]*)\}/.exec(css);
+  assert.ok(m, "存在 .tree-arrow, .file-arrow, .report-arrow 合并规则（三类箭头共用同一条盒模型）");
   const block = m[1];
-  assert.match(block, /width:\s*14px/, "同宽度");
+  assert.match(block, /width:\s*14px/, "同宽度（14px 固定宽，切换时不跳动）");
   assert.match(block, /font-size:\s*11px/, "同字号（票 #738：11px）");
   assert.match(block, /display:\s*inline-flex/, "票 #738 AC-3b：inline-flex 居中");
   assert.match(block, /align-items:\s*center/, "AC-3b：垂直居中");
@@ -205,19 +206,43 @@ test("AC-6 + 票 #738 AC-2/AC-3：.tree-arrow 与 .file-arrow 共用一条统一
   assert.match(block, /color:\s*#6e7681/, "票 #738：颜色弱化");
   assert.match(block, /pointer-events:\s*none/, "票 #738 AC-2：箭头纯视觉指示");
   assert.doesNotMatch(block, /text-align/, "AC-3b：不再用 text-align 居中");
-  assert.match(css, /\.tree-project:hover \.tree-arrow, \.tree-item:hover \.tree-arrow\s*\{\s*color:\s*#58a6ff;\s*\}/,
-    "hover 仍亮 #58a6ff（由所属行悬停驱动）");
-  // 不再有各自独立的 .file-arrow 盒模型规则。
+  // 票 #797 AC-3：hover 由所属行驱动（项目/普通行 + 文件行 + 报告组行）。
+  assert.match(css, /\.tree-project:hover \.tree-arrow, \.tree-item:hover \.tree-arrow,\s*\.file-row:hover \.file-arrow,\s*\.report-group-row:hover \.report-arrow\s*\{\s*color:\s*#58a6ff;\s*\}/,
+    "hover 仍亮 #58a6ff，由所属行悬停驱动（含文件行 / 报告行）");
+  // 不再有各自独立的 .file-arrow / .report-arrow 盒模型规则。
   assert.doesNotMatch(css, /\.file-arrow\s*\{[^}]*font-size:\s*10px/, "旧的 10px 独立规则已删除");
+  assert.doesNotMatch(css, /\n\.report-arrow\s*\{/, "票 #797：.report-arrow 的独立盒模型规则（宽 11px / 字号）已删除");
 });
 
 // ── AC-7：不可展开行不留空箭头占位 ───────────────────────────────────────────
 
-test("AC-7：源码里不再有空字符串的箭头占位 span", () => {
+test("#738 AC-7：源码里不再有空字符串的箭头占位 span", () => {
   assert.doesNotMatch(treeSrc, /el\("span", "tree-arrow", ""\)/, "tree.js 无空 tree-arrow 占位");
   assert.doesNotMatch(filesSrc, /el\("span", "file-arrow", ""\)/, "files.js 无空 file-arrow 占位");
   // 目录行箭头只在 isDir 时渲染；mkdir 输入行不再画箭头。
   assert.match(filesSrc, /if \(isDir\) row\.appendChild\(el\("span", "file-arrow"/, "file-arrow 仅目录行渲染");
+});
+
+// ── 票 #797：文件树 / 报告树箭头统一到 ›/⌄ + 复用统一盒模型 ────────────
+
+test("#797 AC-1/AC-2：文件树与报告树源码不再出现 ▶/▼ 折叠字符，改用 ⌄（展开）/ ›（折叠）", () => {
+  assert.doesNotMatch(filesSrc, /"▶"|"▼"/, "files.js 不再用 ▶/▼ 字符");
+  assert.doesNotMatch(reportsSrc, /"▶"|"▼"/, "reports.js 不再用 ▶/▼ 字符");
+  assert.match(filesSrc, /el\("span", "file-arrow", open \? "⌄" : "›"\)/,
+    "文件树目录行：展开态 ⌄ / 折叠态 ›");
+  assert.match(reportsSrc, /el\("span", "report-arrow", isOpen \? "⌄" : "›"\)/,
+    "报告组行：展开态 ⌄ / 折叠态 ›");
+});
+
+test("#797 AC-1/AC-5：目录行仍渲染箭头、文件行不渲染；箭头仍纯视觉（不单独绑 click）", () => {
+  assert.match(filesSrc, /if \(isDir\) row\.appendChild\(el\("span", "file-arrow", open \? "⌄" : "›"\)\)/,
+    "文件树箭头只在 isDir 时渲染，文件行不留占位");
+  const clickable = (treeSrc.match(/\w*[Aa]rrow\.onclick/g) ?? [])
+    .concat(reportsSrc.match(/\w*[Aa]rrow\.onclick/g) ?? []);
+  assert.deepEqual(clickable, ["assistantArrow.onclick"],
+    "票 #797 后仍只有助理行箭头可点；文件/报告箭头不单独绑 click");
+  assert.match(reportsSrc, /row\.onclick = \(event\) => \{[\s\S]*?expandedReportGroups\.(delete|add)\(key\)/,
+    "报告组行整行点击仍承担展开/收起（AC-5）");
 });
 
 // ── AC-1/AC-6：引导线样式参数（CSS） ─────────────────────────────────────────

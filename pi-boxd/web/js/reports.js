@@ -152,7 +152,7 @@ export function renderReportTreeInline(host, project) {
     row.style.paddingLeft = `${treeRowPadding(2)}px`;
     appendTreeGuides(row, 2);
     if (isOpen) row.classList.add("open");
-    row.appendChild(el("span", "report-arrow", isOpen ? "▼" : "▶"));
+    row.appendChild(el("span", "report-arrow", isOpen ? "⌄" : "›"));
     row.appendChild(el("span", "report-icon", "📊"));
     const main = el("div", "report-main");
     main.appendChild(el("div", "report-name", group.name));
