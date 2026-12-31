@@ -165,11 +165,18 @@
                           <input id="source-model-add" type="text" placeholder="模型 ID，如 qwen3-35b-a3b" />
                           <button id="source-model-add-btn" class="btn-secondary" type="button">添加模型</button>
                         </div>
+                        <!-- 票 #806 AC-1：「获取模型」统一入口——内置与自建提供商都渲染这一块；
+                             标题与按钮文案由 JS 按字典 t(key) 填充（AC-9），HTML 里不写死文案。 -->
                         <div class="cfg-models-catalog" id="source-catalog-row">
                           <div class="cfg-models-catalog-head">
-                            <span class="muted">可用模型目录</span>
-                            <button id="fetch-models" class="btn-secondary" type="button">获取可用模型</button>
+                            <span class="muted" id="cfg-model-catalog-title"></span>
+                            <span class="cfg-catalog-head-actions">
+                              <span id="cfg-catalog-help"></span>
+                              <button id="refresh-models" class="btn-secondary" type="button"></button>
+                              <button id="fetch-models" class="btn-secondary" type="button"></button>
+                            </span>
                           </div>
+                          <div class="muted form-hint hidden" id="cfg-catalog-protocol-hint"></div>
                           <div id="cfg-model-catalog-list" class="cfg-model-catalog-list"></div>
                         </div>
                       </div>

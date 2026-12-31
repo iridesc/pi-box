@@ -1055,6 +1055,11 @@ header h1.sse-reconnecting {
   color: #8b949e; cursor: pointer; font-size: 12px; line-height: 1; padding: 2px 6px;
 }
 .cfg-model-catalog-add:hover { color: #c9d1d9; border-color: #58a6ff; }
+/* 票 #806：统一获取入口的头部按钮组、来源徽标与「目录中已无此项」标记。 */
+.cfg-catalog-head-actions { display: flex; align-items: center; gap: 6px; }
+.cfg-model-catalog-check { margin: 0; flex: 0 0 auto; }
+.cfg-catalog-source { color: #8b949e; }
+.cfg-catalog-missing { color: var(--warn-fg); }
 .cfg-inline { display: inline-flex; align-items: center; gap: 5px; color: #8b949e; font-size: 12px; white-space: nowrap; }
 .cfg-inline input { margin: 0; flex-shrink: 0; }
 
