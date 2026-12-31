@@ -231,23 +231,32 @@ test("AC-1/AC-2：引导线构件样式 —— 1px #30363d 绝对定位；横线
 
 // ── 票 #738：三行整行可点 + 箭头弱化 ›/⌄ + Agent 层级可折叠（持久化） ────────
 
-test("#738 AC-1：项目行整行可点 toggle；三处箭头不再单独绑 click", () => {
+test("#738 AC-1：项目行整行可点 toggle；项目行箭头不单独绑 click", () => {
   assert.match(treeSrc, /row\.onclick = \(event\) => \{/, "项目行有 row.onclick");
   // 项目行切换落在 row.onclick 内（整行可点）。
   assert.match(treeSrc, /row\.onclick[\s\S]*?expandedProjects\.add\(proj\);[\s\S]*?saveExpandedProjects\(\);/, "整行点击切 expandedProjects 并持久化");
-  assert.doesNotMatch(treeSrc, /arrow\.onclick/, "箭头不再单独绑 click（AC-2）");
+  assert.doesNotMatch(treeSrc, /\barrow\.onclick/, "项目行箭头（变量 arrow）不单独绑 click（AC-2）");
   assert.match(treeSrc, /if \(event\?\.target\?\.closest\?\.\("button, a, input, \.file-op"\)\) return;\n      if \(open\) expandedProjects\.delete\(proj\);/, "行内交互元素不触发切换");
   // 文件 / 报告行仍整行可点。
   assert.match(treeSrc, /filesNode\.onclick = \(event\) => \{/, "🗄️ 文件行整行可点");
   assert.match(treeSrc, /reportsNode\.onclick = \(event\) => \{/, "📊 报告行整行可点");
 });
 
-test("#738 AC-3：三行 + agent 行箭头都用 ⌄（展开）/›（折叠），不再用 ▶/▼", () => {
+test("票 #796 AC-3/AC-8：唯一可点的箭头是助理行箭头，其它行箭头仍是纯视觉指示", () => {
+  assert.match(treeSrc, /assistantArrow\.onclick = \(ev\) => \{/, "助理行箭头绑 click（票 #796 AC-3）");
+  assert.match(treeSrc, /assistantArrow\.onclick[\s\S]*?ev\.stopPropagation\(\);/, "点箭头阻止冒泡，不触发行选中（AC-3）");
+  const clickable = treeSrc.match(/\w*[Aa]rrow\.onclick/g) ?? [];
+  assert.deepEqual(clickable, ["assistantArrow.onclick"],
+    "左栏只有助理行箭头可点；项目/文件/报告/agent 行箭头不绑 click（#738 AC-2 不回归）");
+});
+
+test("#738 AC-3：三行 + 助理行 + agent 行箭头都用 ⌄（展开）/›（折叠），不再用 ▶/▼", () => {
   assert.doesNotMatch(treeSrc, /"▶"|"▼"/, "tree.js 不再用 ▶/▼ 字符");
-  // 三行是 `展开态 ? "⌄" : "›"`；agent 行是 `isAgentCollapsed(a) ? "›" : "⌄"`（条件反向）。
+  // 项目 / 文件 / 报告行是 `展开态 ? "⌄" : "›"`；助理行（票 #796）与 agent 行是
+  // `折叠态 ? "›" : "⌄"`（条件反向）。
   const pairs = (treeSrc.match(/"⌄" : "›"/g) ?? []).length
     + (treeSrc.match(/"›" : "⌄"/g) ?? []).length;
-  assert.equal(pairs, 4, "四处：项目行 / 文件行 / 报告行 / agent 行");
+  assert.equal(pairs, 5, "五处：项目行 / 文件行 / 报告行 / 助理行（票 #796）/ agent 行");
 });
 
 test("#738 AC-5：折叠状态持久化读写（localStorage 新 key，默认全展开）", () => {

@@ -54,6 +54,7 @@ const runtimeSource = `
   ${sliceFunction(source, "actorStatusFromTree")}
   ${sliceFunction(source, "iconOf")}
   ${sliceConst("COLLAPSED_AGENTS_STORAGE_KEY")}
+  ${sliceConst("ASSISTANT_COLLAPSED_PATH")}
   ${sliceFunction(source, "loadCollapsedAgents")}
   ${sliceFunction(source, "saveCollapsedAgents")}
   ${sliceFunction(source, "collapsedAgentKey")}
