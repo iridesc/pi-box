@@ -198,11 +198,12 @@ body:not(.mode-files) #panel-view { border-right: none; }
 .tree-level-1 { padding-left: 28px; }
 .tree-level-2 { padding-left: 44px; }
 .tree-section { color: #c9d1d9; margin-top: 2px; }
-/* 票 #491 AC-6 + 票 #738 AC-2/AC-3：可展开行的折叠箭头统一盒模型 ——
+/* 票 #491 AC-6 + 票 #738 AC-2/AC-3 + 票 #797 AC-3：可展开行的折叠箭头统一盒模型 ——
+   项目 / 文件树 / 报告树三类箭头共用同一条规则：
    同字号/同宽度/同居中；inline-flex 居中让 ›/⌄ 字形在 14px 盒子里
    视觉居中（AC-3b）；字号 11px、颜色弱化 #6e7681，切换时行高与
    缩进不跳动；pointer-events: none：箭头纯视觉指示，整行点击承担切换。 */
-.tree-arrow, .file-arrow {
+.tree-arrow, .file-arrow, .report-arrow {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -215,8 +216,11 @@ body:not(.mode-files) #panel-view { border-right: none; }
   user-select: none;
 }
 /* 箭头 hover 仍亮 #58a6ff：pointer-events: none 后箭头自身收不到
-   hover，改由所属行悬停驱动（票 #738 AC-2/AC-3）。 */
-.tree-project:hover .tree-arrow, .tree-item:hover .tree-arrow { color: #58a6ff; }
+   hover，改由所属行悬停驱动（票 #738 AC-2/AC-3；票 #797 AC-3：
+   文件行 / 报告行同样由行驱动）。 */
+.tree-project:hover .tree-arrow, .tree-item:hover .tree-arrow,
+.file-row:hover .file-arrow,
+.report-group-row:hover .report-arrow { color: #58a6ff; }
 .tree-label { font-weight: 500; }
 .tree-settings {
   flex: 0 0 auto; margin-left: auto; padding: 1px 4px;
@@ -1647,7 +1651,9 @@ body.mode-reports #file-upload-btn { display: none; }
 }
 .report-group-row:hover { background: #1f2937; }
 .report-group-row.open { background: rgba(31, 111, 235, .12); border-color: rgba(31, 111, 235, .35); }
-.report-arrow { flex: 0 0 auto; width: 11px; color: #8b949e; font-size: 10px; }
+/* 票 #797 AC-3：.report-arrow 复用上方 .tree-arrow, .file-arrow, .report-arrow
+   统一盒模型；旧的独立盒模型（11px 宽 / #8b949e / 10px 字号）与
+   9px 字号规则均已删除，不要重新引入。 */
 .report-icon { flex: 0 0 auto; font-size: 12px; }
 .report-main { flex: 1 1 auto; min-width: 0; }
 .report-name {
@@ -1721,7 +1727,6 @@ body.mode-reports #file-upload-btn { display: none; }
 .report-danger { color: #f85149 !important; border-color: rgba(248, 81, 73, .4) !important; }
 .report-danger:hover { background: rgba(248, 81, 73, .12) !important; }
 .form-hint { font-size: 10.5px; color: #6e7681; margin: -2px 0 8px; }
-.report-arrow { font-size: 9px; }
 .report-item-open { flex: 0 0 auto; font-size: 10px; color: #484f58; }
 .report-item-row:hover .report-item-open { color: #58a6ff; }
 
