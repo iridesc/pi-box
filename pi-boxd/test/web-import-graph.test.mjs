@@ -84,7 +84,7 @@ test("AC-3 自检：扫描器必须能在「拆分漏 import」时报出孤儿�
   assert.deepEqual(broken, []);
 });
 
-test("AC-2：桩 DOM 下真实求值两个接线模块，8 个按钮 onclick 全部绑定", async () => {
+test("AC-2：桩 DOM 下真实求值两个接线模块，9 个按钮 onclick 全部绑定", async () => {
   const dir = await mkdtemp(join(tmpdir(), "wiring-eval-"));
   await mkdir(join(dir, "js"));
   // 按真实模块的 import 清单生成桩依赖（具名导入逐一导出，保证 ESM 链接通过）。
@@ -108,11 +108,12 @@ test("AC-2：桩 DOM 下真实求值两个接线模块，8 个按钮 onclick 全
     await writeFile(join(dir, rel), await readFile(join(WEB_DIR, rel), "utf8"));
   }
 
-  // 桩 DOM：getElementById 按 id 缓存元素，元素只需支持求值期的 addEventListener 与属性赋值。
+  // 桩 DOM：getElementById 按 id 缓存元素，元素只需支持求值期的 addEventListener /
+  // appendChild（票 #806：目录区 helpTip 挂载）与属性赋值。
   const elements = new Map();
   globalThis.document = {
     getElementById: (id) => {
-      if (!elements.has(id)) elements.set(id, { addEventListener() {} });
+      if (!elements.has(id)) elements.set(id, { addEventListener() {}, appendChild() {} });
       return elements.get(id);
     },
     querySelectorAll: () => [],
@@ -120,7 +121,7 @@ test("AC-2：桩 DOM 下真实求值两个接线模块，8 个按钮 onclick 全
   try {
     await import(pathToFileURL(join(dir, "js", "add-source-panel.js")).href);
     await import(pathToFileURL(join(dir, "js", "app-wiring.js")).href);
-    for (const id of ["source-save", "source-delete", "source-test", "add-source", "fetch-models", "source-model-add-btn"]) {
+    for (const id of ["source-save", "source-delete", "source-test", "add-source", "fetch-models", "refresh-models", "source-model-add-btn"]) {
       assert.equal(typeof elements.get(id)?.onclick, "function", `${id} 的 onclick 应绑定成功`);
     }
     for (const id of ["new-project", "new-conversation"]) {

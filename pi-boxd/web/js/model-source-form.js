@@ -27,6 +27,10 @@ export let cfgEnabledModels = [];
 
 export let cfgModelsCatalog = [];
 
+// 票 #806 AC-8：已勾选但目录中已无此项的模型 id（后端 missingEnabled 原样落地，
+// 只展示与标记，不改动勾选状态）。
+let cfgCatalogMissing = [];
+
 let cfgEditingModel = "";
 
 export let cfgNewSource = null;
@@ -130,6 +134,12 @@ export function appendThinkingLevelSection(container, { modelSelect, settings, s
 
 export function sourceById(id) {
   return cfgSources.find((s) => s.id === id) ?? null;
+}
+
+/** 当前来源是否内置（已保存来源看 source.builtin，新建草稿看草稿）。 */
+export function currentSourceBuiltin() {
+  const source = sourceById(cfgCurrentSource);
+  return source ? !!source.builtin : !!(cfgNewSource?.builtin);
 }
 
 export function sourceDisplayName(source) {
@@ -386,9 +396,23 @@ function renderSourceForm() {
     keyHint.classList.add("hidden");
   }
 
-  // 内置来源：模型来自官方目录，只能勾选；自建来源：手填模型定义。
+  // 内置来源：模型来自目录，只能勾选；自建来源：手填模型定义（手填行仍保留）。
   document.getElementById("source-model-add-row").classList.toggle("hidden", builtin);
-  document.getElementById("source-catalog-row").classList.toggle("hidden", !builtin);
+  // 票 #806 AC-1：「获取模型」是统一入口——目录结果区不再按来源隐藏，
+  // 内置与自建渲染同一按钮与结果区；协议分档说明只对自建来源展示。
+  const protocolHint = document.getElementById("cfg-catalog-protocol-hint");
+  protocolHint.classList.toggle("hidden", builtin);
+  protocolHint.textContent = t("models.customProtocolHint");
+  // 票 #806 AC-9：目录区标题与按钮文案走字典（index.html 不硬编码文案）。
+  document.getElementById("cfg-model-catalog-title").textContent = t("models.catalogTitle");
+  document.getElementById("fetch-models").textContent = t("models.fetchModels");
+  document.getElementById("refresh-models").textContent = t("models.refreshCatalog");
+  // 票 #806 AC-4：三种来源含义的统一说明——目录区只挂一处 helpTip；
+  // 文本传函数（打开气泡时才求值），切换界面语言后按当前字典生效。
+  const helpSlot = document.getElementById("cfg-catalog-help");
+  if (helpSlot.childNodes.length === 0) {
+    helpSlot.appendChild(helpTip(() => t("models.catalogSourceHelp")));
+  }
   document.getElementById("source-delete").classList.toggle("hidden", !source);
   document.getElementById("source-status").textContent = "";
   renderSourceModels();
@@ -585,25 +609,95 @@ function modelCapabilityEditor(model) {
   return wrap;
 }
 
-/** 模型目录（票 #441 AC-3）：逐项列表，每项后面一个 ➕ 按钮；已添加的项不再列出。 */
+/** 票 #806 AC-4：目录条目的来源徽标（在线目录 / SDK 内建目录 / 模型定义）。
+ *  无来源标识的条目（理论上不出现于后端响应）不渲染徽标。 */
+function catalogSourceBadge(entry) {
+  const labels = {
+    online: t("models.catalogSourceOnline"),
+    builtin: t("models.catalogSourceBuiltin"),
+    saved: t("models.catalogSourceManual"),
+  };
+  const text = labels[entry.source];
+  return text ? el("span", "provider-tab-badge cfg-catalog-source", text) : null;
+}
+
+/** 票 #806 AC-2/AC-8：内置目录条目的勾选行（勾选 = 加入已启用模型）。
+ *  mark 非空时追加「目录中已无此项」标记（markHelp 为其悬停说明，均走字典）。 */
+function catalogCheckRow(entry, checked, mark, markHelp) {
+  const row = el("div", "cfg-model-catalog-item");
+  const label = el("label", "cfg-inline");
+  const box = el("input");
+  box.type = "checkbox";
+  box.className = "cfg-model-catalog-check";
+  box.checked = checked;
+  box.setAttribute("aria-label", entry.id);
+  box.onchange = () => {
+    if (box.checked) {
+      if (!cfgEnabledModels.includes(entry.id)) cfgEnabledModels.push(entry.id);
+    } else {
+      cfgEnabledModels = cfgEnabledModels.filter((m) => m !== entry.id);
+      cfgCatalogMissing = cfgCatalogMissing.filter((m) => m !== entry.id);
+    }
+    renderSourceModels();
+  };
+  label.appendChild(box);
+  label.appendChild(el("span", "cfg-model-catalog-id", entry.id));
+  row.appendChild(label);
+  // AC-4：每个目录条目标注来源。
+  const badge = catalogSourceBadge(entry);
+  if (badge) row.appendChild(badge);
+  if (mark) {
+    const tag = el("span", "provider-tab-badge cfg-catalog-missing", mark);
+    if (markHelp) tag.title = markHelp;
+    row.appendChild(tag);
+  }
+  return row;
+}
+
+/** 模型目录（票 #806）：统一入口、内置与自建共用同一结果区。
+ *  - 内置（AC-2/AC-8）：全部条目可勾选（勾选 = 加入已启用模型），
+ *    已勾选但目录中已无此项的模型保留列出、保留勾选并被标记；
+ *  - 自建（AC-3）：候选条目带 ➕，添加即进入手填式编辑（填能力位后保存），
+ *    候选本身不自动成为已定义模型；已定义条目列出但不再提供 ➕。 */
 export function fillModelCatalog() {
   const box = document.getElementById("cfg-model-catalog-list");
   if (!box) return;
   box.innerHTML = "";
-  const chosen = new Set(cfgEnabledModels.concat(cfgSourceModels.map((m) => m.id)));
-  const list = cfgModelsCatalog.filter((m) => !chosen.has(m));
-  if (list.length === 0) {
+  const builtin = currentSourceBuiltin();
+
+  if (builtin) {
+    if (cfgModelsCatalog.length === 0 && cfgCatalogMissing.length === 0) {
+      box.appendChild(el("div", "muted", t("models.noModelCanBeAdded")));
+      return;
+    }
+    const enabled = new Set(cfgEnabledModels);
+    for (const entry of cfgModelsCatalog) {
+      box.appendChild(catalogCheckRow(entry, enabled.has(entry.id), null, null));
+    }
+    // AC-8：已勾选但目录中已无此项——保留列出与勾选态，标记 + 说明（文案走字典）。
+    for (const id of cfgCatalogMissing) {
+      box.appendChild(catalogCheckRow({ id }, true, t("models.noLongerInCatalog"), t("models.noLongerInCatalogHelp")));
+    }
+    return;
+  }
+
+  if (cfgModelsCatalog.length === 0) {
     box.appendChild(el("div", "muted", t("models.noModelCanBeAdded")));
     return;
   }
-  for (const id of list) {
+  const defined = new Set(cfgSourceModels.map((m) => m.id));
+  for (const entry of cfgModelsCatalog) {
     const row = el("div", "cfg-model-catalog-item");
-    row.appendChild(el("span", "cfg-model-catalog-id", id));
-    const add = el("button", "cfg-model-catalog-add", "➕");
-    add.type = "button";
-    add.title = t("models.addModelId", { id: id });
-    add.onclick = () => addModel(id);
-    row.appendChild(add);
+    row.appendChild(el("span", "cfg-model-catalog-id", entry.id));
+    const badge = catalogSourceBadge(entry);
+    if (badge) row.appendChild(badge);
+    if (!defined.has(entry.id)) {
+      const add = el("button", "cfg-model-catalog-add", "➕");
+      add.type = "button";
+      add.title = t("models.addModelId", { id: entry.id });
+      add.onclick = () => addModel(entry.id);
+      row.appendChild(add);
+    }
     box.appendChild(row);
   }
 }
@@ -625,6 +719,9 @@ export function addModel(modelId) {
       contextWindow: 128000,
       maxTokens: 16384,
     });
+    // 票 #806 AC-3：添加候选 / 手填后直接进入手填式编辑（展开能力编辑，
+    // 用户填能力位后保存）；保存前候选不会成为服务端已定义模型。
+    cfgEditingModel = id;
   }
   renderSourceModels();
   fillModelCatalog();
@@ -643,6 +740,7 @@ function selectSource(id) {
   // 票 #308 AC-3：思考等级同样从已存配置回填（不回填会在下次保存时抹掉已存值）。
   cfgModelThinkingLevels = initModelThinkingLevels(source);
   cfgModelsCatalog = [];
+  cfgCatalogMissing = [];
   renderSourceTree();
   renderSourceForm();
   fillModelCatalog();
@@ -668,7 +766,9 @@ export function applyModelSettings(selectId) {
   }
 }
 
-/** 模型目录缓存的写入口（add-source-panel 拉取目录后落库；ESM 导入绑定不可重赋值）。 */
-export function setCfgModelsCatalog(next) {
+/** 模型目录缓存的写入口（add-source-panel 拉取目录后落库；ESM 导入绑定不可重赋值）。
+ *  missing = 已勾选但目录中已无此项的模型 id（票 #806 AC-8），缺省为空。 */
+export function setCfgModelsCatalog(next, missing = []) {
   cfgModelsCatalog = next;
+  cfgCatalogMissing = missing;
 }

@@ -1,7 +1,7 @@
 // 模型设置页改造（票 #441）：
 //  AC-1 左栏改纯提供商列表（不再有模型子行）；
 //  AC-2 已启用模型可折叠配置（内置与自建来源统一，默认收起，点条目展开/再点收起）；
-//  AC-3 模型目录逐项 ➕ 加入已启用模型；
+//  AC-3 模型目录逐项 ➕ 加入已启用模型（票 #806 后：内置改勾选、自建保留 ➕，见下方 #806 用例）；
 //  AC-4 保存 payload 语义不变；AC-5 无死控件/死代码。
 // 行为检查沿用仓库既有 seam：从前端源码按函数名切出真实实现 + 最小 DOM 垫片，
 // 在 vm 沙箱里跑（环境无浏览器，像素级效果由 verifier 复核）。
@@ -138,6 +138,8 @@ function setup(state) {
     'const THINKING_LEVEL_ALL = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];',
     sliceFunction(frontend, "el"),
     sliceFunction(frontend, "sourceById"),
+    // 票 #806：当前来源是否内置（fillModelCatalog 的新依赖）。
+    sliceFunction(frontend, "currentSourceBuiltin"),
     sliceFunction(frontend, "sourceDisplayName"),
     sliceFunction(frontend, "sourceModelIds"),
     sliceFunction(frontend, "sourceModelDefs"),
@@ -160,6 +162,9 @@ function setup(state) {
     sliceFunction(frontend, "renderSourceModels"),
     sliceFunction(frontend, "renderSourceTree"),
     sliceFunction(frontend, "fillModelCatalog"),
+    // 票 #806：目录条目的来源徽标与勾选行（fillModelCatalog 的新依赖）。
+    sliceFunction(frontend, "catalogSourceBadge"),
+    sliceFunction(frontend, "catalogCheckRow"),
     sliceFunction(frontend, "addModel"),
     // 票 #668：模型条目的不可用红标（本用例无冷却条目，只验空路径）。
     sliceFunction(frontend, "cooldownEntries"),
@@ -177,6 +182,8 @@ function setup(state) {
     cfgEnabledModels: [],
     cfgSourceModels: [],
     cfgModelsCatalog: [],
+    // 票 #806 AC-8：已勾选但目录中已无此项的模型 id。
+    cfgCatalogMissing: [],
     cfgEditingModel: "",
     cfgCurrentSource: "",
     cfgNewSource: null,
@@ -320,22 +327,91 @@ test("AC-2：条目里的勾选/移除按钮不触发展开", () => {
 
 // ── AC-3 ────────────────────────────────────────────────────────────────────
 
-test("AC-3：模型目录逐项列出，每项一个 ➕ 按钮，点 ➕ 加入已启用模型", () => {
+test("票 #806 AC-2：内置目录条目全部可勾选，勾选加入已启用模型、取消勾选移除", () => {
   const box = setup({
     cfgSources: [BUILTIN_SOURCE],
     cfgCurrentSource: "openai",
     cfgEnabledModels: ["gpt-4o"],
-    cfgModelsCatalog: ["gpt-4o", "gpt-4o-mini"],
+    cfgModelsCatalog: [
+      { id: "gpt-4o", source: "online" },
+      { id: "gpt-4o-mini", source: "builtin" },
+    ],
   });
   box.fillModelCatalog();
   const catalog = box.document.getElementById("cfg-model-catalog-list");
   const items = allByClass(catalog, "cfg-model-catalog-item");
-  assert.equal(items.length, 1, "已添加的模型不应再列出");
-  assert.equal(items[0].textContent, "gpt-4o-mini➕");
-  const add = findByClass(items[0], "cfg-model-catalog-add");
-  assert.ok(add, "每项应有 ➕ 按钮");
+  assert.equal(items.length, 2, "目录条目全部列出（勾选态由 checkbox 表达，不再过滤已启用项）");
+  const checks = allByClass(catalog, "cfg-model-catalog-check");
+  assert.equal(checks.length, 2, "每个条目一个勾选框");
+  assert.equal(checks[0].checked, true, "已启用模型呈现勾选态");
+  assert.equal(checks[1].checked, false, "未启用模型呈现未勾选态");
+  checks[1].checked = true;
+  checks[1].onchange();
+  assert.deepEqual([...box.cfgEnabledModels], ["gpt-4o", "gpt-4o-mini"], "勾选加入已启用模型");
+  checks[0].checked = false;
+  checks[0].onchange();
+  assert.deepEqual([...box.cfgEnabledModels], ["gpt-4o-mini"], "取消勾选移除已启用模型");
+});
+
+test("票 #806 AC-4：内置目录条目标注来源（在线目录 / SDK 内建目录）", () => {
+  const box = setup({
+    cfgSources: [BUILTIN_SOURCE],
+    cfgCurrentSource: "openai",
+    cfgModelsCatalog: [
+      { id: "gpt-4o", source: "online" },
+      { id: "gpt-4o-mini", source: "builtin" },
+    ],
+  });
+  box.fillModelCatalog();
+  const catalog = box.document.getElementById("cfg-model-catalog-list");
+  const badges = allByClass(catalog, "cfg-catalog-source").map((b) => b.textContent);
+  assert.deepEqual(badges, [t("models.catalogSourceOnline"), t("models.catalogSourceBuiltin")]);
+});
+
+test("票 #806 AC-8：已勾选但目录中已无此项的模型保留勾选并被标记，取消勾选一并清除标记", () => {
+  const box = setup({
+    cfgSources: [BUILTIN_SOURCE],
+    cfgCurrentSource: "openai",
+    cfgEnabledModels: ["gpt-4o", "old-model"],
+    cfgModelsCatalog: [{ id: "gpt-4o", source: "online" }],
+    cfgCatalogMissing: ["old-model"],
+  });
+  box.fillModelCatalog();
+  const catalog = box.document.getElementById("cfg-model-catalog-list");
+  const marks = allByClass(catalog, "cfg-catalog-missing");
+  assert.equal(marks.length, 1, "应有一个「目录中已无此项」标记");
+  assert.equal(marks[0].textContent, t("models.noLongerInCatalog"));
+  assert.ok(marks[0].title, "标记应带字典文案的悬停说明");
+  const checks = allByClass(catalog, "cfg-model-catalog-check");
+  assert.equal(checks[1].checked, true, "已勾选但目录缺失的模型保留勾选态");
+  checks[1].checked = false;
+  checks[1].onchange();
+  assert.deepEqual([...box.cfgEnabledModels], ["gpt-4o"], "用户主动取消才移除勾选");
+  assert.deepEqual([...box.cfgCatalogMissing], [], "取消勾选后标记一并清除");
+});
+
+test("票 #806 AC-3：自建目录候选带 ➕，添加即进入手填式编辑且不自动成为已定义模型", () => {
+  const box = setup({
+    cfgSources: [CUSTOM_SOURCE],
+    cfgCurrentSource: "my-gateway",
+    cfgSourceModels: [{ ...CUSTOM_SOURCE.models[0] }],
+    cfgModelsCatalog: [
+      { id: "m1", source: "saved" },
+      { id: "m2", source: "online" },
+    ],
+  });
+  box.fillModelCatalog();
+  const catalog = box.document.getElementById("cfg-model-catalog-list");
+  const items = allByClass(catalog, "cfg-model-catalog-item");
+  assert.equal(items.length, 2, "候选与已定义条目都列出（各自带来源徽标）");
+  assert.equal(allByClass(items[0], "cfg-model-catalog-add").length, 0, "已定义条目不再提供 ➕");
+  assert.equal(allByClass(catalog, "cfg-catalog-source")[0].textContent, t("models.catalogSourceManual"), "已定义条目标注模型定义来源");
+  assert.equal(allByClass(catalog, "cfg-catalog-source")[1].textContent, t("models.catalogSourceOnline"), "在线条目标注在线目录来源");
+  const add = allByClass(items[1], "cfg-model-catalog-add")[0];
+  assert.ok(add, "在线候选应有 ➕ 按钮");
   add.onclick();
-  assert.deepEqual([...box.cfgEnabledModels], ["gpt-4o", "gpt-4o-mini"], "点 ➕ 应加入已启用模型");
+  assert.equal(box.cfgSourceModels.length, 2, "点 ➕ 后加入表单草稿");
+  assert.equal(box.cfgEditingModel, "m2", "添加候选后直接进入手填式编辑（展开能力编辑）");
 });
 
 test("AC-3：旧的 select / 添加选中项控件已删除（不留死控件）", () => {

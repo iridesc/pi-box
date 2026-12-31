@@ -1,5 +1,5 @@
 import { MASKED_API_KEY } from "../app.js";
-import { addModel, cfgApis, cfgCatalog, cfgCurrentSource, cfgModelsCatalog, cfgSources, fillModelCatalog, setCfgModelsCatalog, sourceById, sourceDisplayName } from "./model-source-form.js";
+import { addModel, cfgApis, cfgCatalog, cfgCurrentSource, cfgSources, currentSourceBuiltin, fillModelCatalog, setCfgModelsCatalog, sourceById, sourceDisplayName } from "./model-source-form.js";
 import { refresh } from "./render-pipeline.js";
 import { reloadModelSettings, sourceFormPayload } from "./settings.js";
 import { selectField } from "./select-field.js";
@@ -100,27 +100,83 @@ function renderAddSourcePanel() {
 
 const sourceKeyInput = document.getElementById("source-key");
 
-/** 拉取来源的模型目录（内置来源取 SDK 目录；自建来源返回已定义模型）。 */
-async function fetchModelCatalog() {
+/** 票 #806：构造 /api/models 请求体（同步纯函数，便于按函数切片测试）。
+ *  - 内置：force=true 强制刷新（AC-7，跳过服务端窗口期）；
+ *  - 自建：online:true 携带表单当前值（baseUrl/apiKey/api，不必先保存）；
+ *    apiKey 为空时不携带，后端回落已保存的 key（掩码值永远不会发出去）。 */
+function fetchModelsRequestBody({ builtin, provider, force, baseUrl, api, apiKey }) {
+  if (builtin) return force ? { provider, force: true } : { provider };
+  const body = { provider, online: true, baseUrl, api };
+  if (apiKey) body.apiKey = apiKey;
+  return body;
+}
+
+/** 票 #806 AC-6：anthropic-messages 协议没有标准列模型端点（ADR 0038 决策 2），
+ *  点击获取只提示手填、不发起请求。 */
+function customProtocolUnsupported(builtin, api) {
+  return !builtin && api === "anthropic-messages";
+}
+
+/** 票 #806 AC-5：获取成功后的状态文案——内置在线不可达时明确说明已回退内建目录。 */
+function catalogStatusText({ builtin, online, count }) {
+  if (builtin && online?.status === "unreachable") {
+    return t("models.usingBuiltinCatalogOnlineUnreachable");
+  }
+  return t("addsource.catalogContainsCountModels", { count });
+}
+
+/** 拉取来源的模型目录（票 #806：内置取合并目录，自建在线取候选）。 */
+async function fetchModelCatalog({ force = false } = {}) {
   const status = document.getElementById("source-status");
+  const keyInput = document.getElementById("source-key");
+  const builtin = currentSourceBuiltin();
+  const body = fetchModelsRequestBody({
+    builtin,
+    provider: cfgCurrentSource,
+    force,
+    baseUrl: document.getElementById("source-baseurl").value,
+    api: document.getElementById("source-api").value,
+    apiKey: keyInput.dataset.masked === "true" ? "" : keyInput.value,
+  });
   status.className = "form-status";
   status.textContent = t("addsource.fetchingTheModelCatalog");
   const r = await fetch("/api/models", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ provider: cfgCurrentSource }),
+    body: JSON.stringify(body),
   });
   const data = await r.json();
   if (!r.ok) {
+    // AC-5：自建获取失败原样展示后端英文原因（i18n 约定：后端错误不翻译）。
     status.className = "form-status err";
     status.textContent = `❌ ${data.error || t("addsource.fetchFailed")}`;
     return false;
   }
-  setCfgModelsCatalog(data.models ?? []);
+  // AC-6 的后端侧兜底（前端已先本地拦截）：响应显式 supported:false 时只提示。
+  if (data.supported === false) {
+    status.className = "form-status";
+    status.textContent = t("models.protocolNotSupportedManualEntry");
+    return false;
+  }
+  // AC-8：missingEnabled 只落库展示，不改动已勾选状态。
+  const entries = data.entries ?? [];
+  setCfgModelsCatalog(entries, builtin ? (data.missingEnabled ?? []) : []);
   fillModelCatalog();
   status.className = "form-status ok";
-  status.textContent = t("addsource.catalogContainsCountModels", { count: cfgModelsCatalog.length });
+  status.textContent = catalogStatusText({ builtin, online: data.online, count: entries.length });
   return true;
+}
+
+/** 票 #806 AC-1/AC-6：统一获取入口的协议分档门禁——anthropic-messages 只提示
+ *  不发请求；其余协议照常执行。获取与强制刷新共用。 */
+function withProtocolGate(run) {
+  if (customProtocolUnsupported(currentSourceBuiltin(), document.getElementById("source-api").value)) {
+    const status = document.getElementById("source-status");
+    status.className = "form-status";
+    status.textContent = t("models.protocolNotSupportedManualEntry");
+    return;
+  }
+  return run();
 }
 
 sourceKeyInput.onfocus = () => {
@@ -147,7 +203,10 @@ document.getElementById("source-model-add").onkeydown = (ev) => {
   if (ev.key === "Enter") { ev.preventDefault(); addModel(ev.target.value); }
 };
 
-document.getElementById("fetch-models").onclick = fetchModelCatalog;
+// 票 #806 AC-1：统一「获取模型」入口——内置与自建同一按钮；
+// AC-7：强制刷新一次的途径（跳过服务端窗口期）；两者都过协议分档门禁（AC-6）。
+document.getElementById("fetch-models").onclick = () => withProtocolGate(() => fetchModelCatalog({}));
+document.getElementById("refresh-models").onclick = () => withProtocolGate(() => fetchModelCatalog({ force: true }));
 
 // 「＋ 添加」：内置来源从目录选，自建来源手填
 document.getElementById("add-source").onclick = () => {
