@@ -1,6 +1,8 @@
 // 票 #785（父 spec #783）：顶栏「工件库」弹窗 —— 筛选 / 搜索 / 分页 / 内联预览。
 // 票 #793（父 spec #783）：预览改为浮层——覆盖在列表之上的居中面板，
 // 修「预览渲染在列表下方不可见」。
+// 票 #813：text 工件里 Markdown（.md/.markdown/.mdx）改走既有 markdownBlock
+// 管线默认渲染，提供「渲染 / 源码」切换（文案复用文件面板 files.*）。
 //
 // 口径：
 // - 入口在顶栏 ⚙ 设置 右侧（index.html #open-blobs）；弹窗照既有 modal 模式接线
@@ -14,6 +16,7 @@
 // app.js 以副作用导入把它接进模块图；其余函数都是内部步骤，
 // 单测按仓库既有 seam 从源码切片进 vm 沙箱跑（同 blobs-drawer 时期的口径）。
 
+import { markdownBlock } from "./conversation-body.js";
 import { formatBytes } from "./format-bytes.js";
 import { t } from "./i18n.js";
 import { el } from "./snapshot.js";
@@ -31,6 +34,10 @@ const BLOB_PREVIEWABLE_KINDS = new Set(["image", "audio", "video", "pdf", "text"
 
 /** text 内联预览上限：超过就不取正文，只给下载入口（AC-5）。 */
 const BLOB_TEXT_INLINE_MAX_BYTES = 1024 * 1024;
+
+/** 工件名是否 Markdown（票 #813）：扩展名口径与文件面板 files.js 的
+ *  MARKDOWN_RE 相同（.md / .markdown / .mdx，不区分大小写）。 */
+const BLOB_MARKDOWN_RE = /\.(md|markdown|mdx)$/i;
 
 /** 预览浮层的 id（票 #793）：同一时刻至多一个，存在即代表浮层打开。 */
 const BLOB_PREVIEW_OVERLAY_ID = "blobs-preview-overlay";
@@ -223,15 +230,42 @@ async function showBlobPreview(entry) {
     panel.appendChild(blobPreviewMedia(entry));
     return;
   }
-  const body = el("pre", "file-code");
-  body.textContent = t("common.loading");
-  panel.appendChild(body);
+  // 票 #813：Markdown 工件默认渲染 + 「渲染 / 源码」切换（源码态标签显示
+  // 「渲染」，与文件面板 files.js 的按钮口径一致）；非 Markdown 仍是纯文本 <pre>。
+  const isMarkdown = BLOB_MARKDOWN_RE.test(String(entry?.name ?? ""));
+  let markdownSource = false;
+  let text = null; // null = 正文未取回；加载 / 失败提示直写容器，不进渲染函数。
+  const content = el("div", "blobs-preview-text");
+  content.textContent = t("common.loading");
+  panel.appendChild(content);
+  const renderTextContent = () => {
+    content.innerHTML = "";
+    if (isMarkdown && !markdownSource) {
+      content.appendChild(markdownBlock(text));
+      return;
+    }
+    const pre = el("pre", "file-code");
+    pre.textContent = text;
+    content.appendChild(pre);
+  };
   const response = await fetch(blobUrl(entry));
   if (!response.ok) {
-    body.textContent = t("blobs.previewFailedMessage", { status: response.status });
+    content.textContent = t("blobs.previewFailedMessage", { status: response.status });
     return;
   }
-  body.textContent = await response.text();
+  text = await response.text();
+  if (isMarkdown) {
+    const toggle = el("button", "btn-secondary", t("files.source"));
+    toggle.type = "button";
+    toggle.onclick = () => {
+      markdownSource = !markdownSource;
+      toggle.textContent = markdownSource ? t("files.rendered") : t("files.source");
+      renderTextContent();
+    };
+    // 标题栏内、× 之前：[名称, 渲染/源码, ×]（加载完成才给切换入口）。
+    head.insertBefore(toggle, closeBtn);
+  }
+  renderTextContent();
 }
 
 /** 筛选栏 + 各内容容器（AC-3）：只在打开弹窗时建一次——

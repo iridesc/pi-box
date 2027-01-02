@@ -1,5 +1,7 @@
 // 票 #785（父 spec #783）：顶栏「工件库」弹窗（前端侧）。
 // 票 #793（父 spec #783）：预览改为浮层（AC-1…AC-5 按 #793 口径重验）。
+// 票 #813：text 工件中 Markdown（.md/.markdown/.mdx）走既有 markdownBlock
+// 管线默认渲染 + 「渲染 / 源码」切换；非 md 纯文本不变；1 MB 上限不变。
 //
 // 覆盖（逐条对应 issue AC）：
 // - AC-1：顶栏 #open-blobs 按钮 + #blobs-modal 弹窗外壳；ESC / 点遮罩外关闭接线；
@@ -69,6 +71,14 @@ class FakeNode {
   get innerHTML() { return this._text; }
   set innerHTML(value) { this.childNodes = []; this._text = String(value ?? ""); }
   appendChild(node) { node.parentNode = this; this.childNodes.push(node); return node; }
+  // 票 #813：渲染/源码切换按钮要插到标题栏内（× 之前），需要 insertBefore。
+  insertBefore(node, reference) {
+    node.parentNode = this;
+    const index = this.childNodes.indexOf(reference);
+    if (index < 0) this.childNodes.push(node);
+    else this.childNodes.splice(index, 0, node);
+    return node;
+  }
   replaceChildren(...nodes) { this.childNodes = nodes.slice(); this._text = ""; }
   // 票 #793：浮层关闭靠 remove()；父节点引用由 appendChild 维护。
   remove() {
@@ -102,6 +112,9 @@ function findById(root, id) {
 
 let fetchUrls = [];
 let fetchImpl = async () => { throw new Error("fetch 未设置"); };
+// 票 #813：markdownBlock 探针——真实渲染由 conversation-body 自己的测试覆盖，
+// 这里只验工件库的路由：.md 走 markdownBlock、非 md 不走。
+const markdownBlockCalls = [];
 const body = new FakeNode("div");
 const modal = new FakeNode("div");
 modal.id = "blobs-modal";
@@ -152,6 +165,13 @@ const sandbox = {
   fetch: (url, ...rest) => {
     fetchUrls.push(String(url));
     return fetchImpl(url, ...rest);
+  },
+  markdownBlock: (text) => {
+    markdownBlockCalls.push(String(text ?? ""));
+    const node = new FakeNode("div");
+    node.className = "markdown-body";
+    node.textContent = String(text ?? "");
+    return node;
   },
   console,
 };
@@ -568,6 +588,101 @@ test("#793 AC-3：预览正文取失败时显示失败原因（不静默）", as
   assert.ok(overlay.textContent.includes(t("blobs.previewFailedMessage", { status: 404 })),
     `展示失败原因：${overlay.textContent}`);
 });
+
+// ── 票 #813：Markdown 工件走既有 markdownBlock 管线 ────────
+
+test("#813：Markdown 预览复用既有 markdownBlock（不自写解析、不引新依赖）", async () => {
+  assert.match(blobsSrc, /import \{ markdownBlock \} from "\.\/conversation-body\.js"/,
+    "从会话正文既有模块导入 markdownBlock");
+});
+
+test("#813 AC-1：.md / .markdown / .mdx（含大小写）的 text 工件按 Markdown 渲染，不出纯文本 <pre>", async () => {
+  await openWith(LIST);
+  for (const name of ["doc.md", "guide.markdown", "page.mdx", "UP.MD"]) {
+    markdownBlockCalls.length = 0;
+    const content = `# 标题\n\n- 条目\n\n\`\`\`js\nconst a = 1;\n\`\`\`\n`;
+    fetchImpl = async () => ({ ok: true, status: 200, text: async () => content });
+    sandbox.showBlobPreview({ id: "m1", name, size: content.length, kind: "text" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(markdownBlockCalls, [content], `${name} 的正文交给 markdownBlock`);
+    const overlay = previewOverlay();
+    assert.equal(collect(overlay, (n) => n.className === "markdown-body").length, 1,
+      `${name} 渲染出 markdown-body 节点`);
+    assert.equal(collect(overlay, (n) => n.tagName === "PRE").length, 0,
+      `${name} 不再以原始纯文本 <pre> 展示`);
+    sandbox.closeBlobPreview();
+  }
+});
+
+test("#813 AC-2：非 Markdown 的 text 工件仍按纯文本展示（不走 markdownBlock）", async () => {
+  await openWith(LIST);
+  markdownBlockCalls.length = 0;
+  fetchImpl = async () => ({ ok: true, status: 200, text: async () => "plain text" });
+  sandbox.showBlobPreview({ id: "x2", name: "notes.txt", size: 10, kind: "text" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(markdownBlockCalls, [], "非 md 不调 markdownBlock");
+  const pre = collect(previewOverlay(), (n) => n.tagName === "PRE")[0];
+  assert.ok(pre, "非 md 仍是 <pre> 纯文本");
+  assert.equal(pre.textContent, "plain text");
+  assert.equal(collect(previewOverlay(), (n) => n.tagName === "BUTTON").length, 1,
+    "非 md 没有渲染/源码切换按钮（只有 ×）");
+});
+
+test("#813 AC-2：Markdown 默认渲染，「渲染 / 源码」切换复用文件面板文案与按钮口径", async () => {
+  await openWith(LIST);
+  markdownBlockCalls.length = 0;
+  const content = "# t\n\n正文\n";
+  fetchImpl = async () => ({ ok: true, status: 200, text: async () => content });
+  sandbox.showBlobPreview({ id: "m2", name: "doc.md", size: content.length, kind: "text" });
+  await new Promise((resolve) => setImmediate(resolve));
+  const overlay = previewOverlay();
+  const head = collect(overlay, (n) => n.className === "blobs-preview-head")[0];
+  const buttons = head.childNodes.filter((n) => n.tagName === "BUTTON");
+  assert.equal(buttons.length, 2, "标题栏内 × 与切换按钮各一");
+  const [toggle, closeBtn] = buttons;
+  assert.equal(toggle.textContent, t("files.source"), "默认渲染态，按钮文案是「源码」");
+  assert.equal(toggle.className, "btn-secondary", "按钮口径同文件面板");
+  assert.equal(closeBtn.textContent, "×", "× 仍在切换按钮之后");
+
+  // 切到源码：原始文本进 <pre>，不再走 markdownBlock；文案变「渲染」。
+  markdownBlockCalls.length = 0;
+  toggle.onclick();
+  assert.equal(toggle.textContent, t("files.rendered"), "源码态按钮文案是「渲染」");
+  const pre = collect(overlay, (n) => n.tagName === "PRE")[0];
+  assert.ok(pre && pre.textContent === content, "源码态展示原始正文");
+  assert.deepEqual(markdownBlockCalls, [], "源码态不调 markdownBlock");
+
+  // 切回渲染：重新走 markdownBlock，<pre> 消失。
+  toggle.onclick();
+  assert.equal(toggle.textContent, t("files.source"));
+  assert.deepEqual(markdownBlockCalls, [content], "切回渲染重新走 markdownBlock");
+  assert.equal(collect(overlay, (n) => n.tagName === "PRE").length, 0);
+});
+
+test("#813 AC-5：text >1 MB 不内联的上限行为保持（.md 同样受限，不 fetch、不渲染）", async () => {
+  await openWith(LIST);
+  fetchUrls = [];
+  markdownBlockCalls.length = 0;
+  fetchImpl = async () => { throw new Error("不该取正文"); };
+  sandbox.showBlobPreview({
+    id: "m3", name: "big.md", size: 1024 * 1024 + 1, kind: "text",
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(fetchUrls, [], "超限不 fetch 正文");
+  assert.deepEqual(markdownBlockCalls, [], "超限不走 markdownBlock");
+  const overlay = previewOverlay();
+  assert.ok(overlay.textContent.includes(t("blobs.textTooLargeNotice", { size: formatBytes(1024 * 1024 + 1) })));
+});
+
+test("#813 AC-3：预览长行不撑破面板——源码/纯文本视图换行，宽块靠 .markdown-body 内滚", async () => {
+  assert.match(css,
+    /\.blobs-preview-panel pre\.file-code \{[^}]*white-space: pre-wrap/,
+    "面板内 pre 改 pre-wrap（长行按容器宽度换行）");
+  // 渲染视图的宽代码块 / 宽表格内滚复用 .markdown-body 既有样式，不另写一份。
+  assert.match(css, /\.markdown-body pre \{[^}]*overflow: auto/);
+  assert.match(css, /\.markdown-body table \{[^}]*max-width: 100%/);
+});
+
 
 // ── AC-6：旧「Blob 审计」页签移除 ───────────────────────────────────────
 

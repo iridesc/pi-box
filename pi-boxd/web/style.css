@@ -2135,3 +2135,7 @@ select option.model-option-unavailable { color: #f85149; }
 .blobs-preview-image { max-width: 100%; max-height: 420px; object-fit: contain; }
 .blobs-preview-media { width: 100%; max-height: 420px; }
 .blobs-preview-frame { width: 100%; height: 420px; border: 1px solid #30363d; border-radius: 4px; }
+/* 票 #813 AC-3：预览文本约束在面板宽度内——源码 / 纯文本视图的长行换行；
+   渲染视图的宽代码块 / 宽表格由 .markdown-body 既有样式在块内滚动，
+   面板整体不出横向滚动条。 */
+.blobs-preview-panel pre.file-code { white-space: pre-wrap; word-break: break-word; }
